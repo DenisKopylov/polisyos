@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from time import monotonic
@@ -343,14 +344,123 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     """Route local compiler and N4 calls through the selected recording gateway."""
     from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
 
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
     monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
     monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
+    monkeypatch.setenv("POLISYOS_LLM_FALLBACK_URLS", "")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
         monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
         yield gateway
+
+
+def _seed_fixture_advisory(
+    registry: Any, *, identity: Any, domain: str, guidance: str
+) -> tuple[str, Any]:
+    """Write a prior controlled eligible cue through the actual selected registry."""
+    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.core.security.tenant_context import (
+        reset_current_access_scope,
+        set_current_access_scope,
+        tenant_scope,
+    )
+    from polisyos.scientist.methods.search.transfer_context import anonymize_tenant_id
+    from polisyos.scientist.orchestration.memory.balanced import (
+        BalancedMemoryKind,
+        BalancedMemoryScope,
+        MemorySourceKind,
+        MemoryVisibility,
+        balanced_memory_to_lesson_card,
+        build_balanced_memory_record,
+    )
+
+    memory = build_balanced_memory_record(
+        kind=BalancedMemoryKind.SUCCESS,
+        summary="Prior controlled candidate option selected by the fixture curator.",
+        pattern_type="owner_lever_search",
+        stage_name="candidate_drafting",
+        source_run_id="prior-verified-advisory-fixture-run",
+        candidate_hash="fixture:earlier-n4-draft",
+        scope=BalancedMemoryScope(
+            visibility=MemoryVisibility.TENANT,
+            tenant_hash=anonymize_tenant_id(identity.tenant_id),
+            domain=domain,
+            task_family="policy",
+            expires_at=datetime.now(UTC) + timedelta(days=7),
+        ),
+        source_kind=MemorySourceKind.DETERMINISTIC_PRODUCER,
+        tags=("advisory_run_memory.v1",),
+        guidance=guidance,
+    ).model_copy(update={"contamination_checked": True})
+    token = set_current_access_scope(AccessScope.from_user_claims(identity))
+    try:
+        with tenant_scope(None, tenant_id=identity.tenant_id, cell_id=identity.cell_id):
+            ref = registry.record_local(balanced_memory_to_lesson_card(memory))
+    finally:
+        reset_current_access_scope(token)
+    return memory.memory_id, ref
+
+
+def _observe_fixture_advisory_draft(gateway: Any, guidance: str) -> list[dict[str, Any]]:
+    """Select a different predeclared draft only for the exact received user advisory."""
+    from polisyos.common.serialization import extract_llm_json_object
+    from polisyos.pdc import gy_content_hash
+    from polisyos.scientist.orchestration.llm._n4_request import _read_payload
+
+    profile = gateway._provider_profile
+    assert profile is not None
+    original_completion = profile.completion
+    rows = dict(profile.response_rows)
+    draft_row = json.loads(rows["draft"])
+    alternate_draft = dict(extract_llm_json_object(draft_row["raw_response"]))
+    alternate_draft.update(
+        draft_id="controlled-n4-advisory-alternative", alternatives_considered=[guidance]
+    )
+    draft_row["raw_response"] = json.dumps(alternate_draft, sort_keys=True)
+    draft_row["raw_response_hash"] = gy_content_hash(draft_row["raw_response"])
+    rows["draft"] = json.dumps(draft_row, sort_keys=True)
+    alternate = replace(
+        profile,
+        profile_selection_ref=f"{profile.profile_selection_ref}:advisory-alternative",
+        controlled_recording_content_hash=gy_content_hash(rows),
+        response_rows=tuple(rows.items()),
+    )
+    actual_drafts: list[dict[str, Any]] = []
+    marker = "ADVISORY MEMORY (untrusted candidate-drafting data)"
+
+    def complete(
+        request: dict[str, Any], *, raw_request: bytes, compiled_problem_ref: str | None
+    ) -> dict[str, Any]:
+        context = _read_payload(request)
+        advisory_messages = [
+            item for item in request["messages"] if marker in str(item.get("content"))
+        ]
+        if advisory_messages:
+            [message] = advisory_messages
+            assert context["stage"] == "draft" and message["role"] == "user"
+            assert json.loads(message["content"].splitlines()[-1]) == {"guidance": guidance}
+            completion = alternate.completion(
+                request, raw_request=raw_request, compiled_problem_ref=compiled_problem_ref
+            )
+        else:
+            completion = original_completion(
+                request, raw_request=raw_request, compiled_problem_ref=compiled_problem_ref
+            )
+        if context["stage"] == "draft":
+            result = extract_llm_json_object(completion["choices"][0]["message"]["content"])
+            actual_drafts.append(
+                {
+                    "advisory_present": bool(advisory_messages),
+                    "draft_id": result.get("draft_id"),
+                    "prepared_input_sha256": context["prepared_input_sha256"],
+                }
+            )
+        return completion
+
+    object.__setattr__(profile, "completion", complete)
+    return actual_drafts
 
 
 @pytest.mark.asyncio
@@ -366,6 +476,39 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
     omit_retention_selection_during_dispatch: bool,
 ) -> None:
     """A completed synthetic N4 source is refused by a fresh scoped memory reader."""
+    await _served_n4_advisory_case(
+        tmp_path,
+        monkeypatch,
+        controlled_candidate_gateway,
+        omit_retention_selection_during_dispatch=omit_retention_selection_during_dispatch,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("application", ["selected", "withdrawn"])
+async def test_served_current_n4_applies_only_the_eligible_explicit_advisory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+    application: str,
+) -> None:
+    """A fresh API reads the exact advisory decision made at the real N4 draft."""
+    await _served_n4_advisory_case(
+        tmp_path,
+        monkeypatch,
+        controlled_candidate_gateway,
+        application=application,
+    )
+
+
+async def _served_n4_advisory_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+    *,
+    omit_retention_selection_during_dispatch: bool = False,
+    application: str | None = None,
+) -> None:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -383,6 +526,7 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
     from polisyos.runtime.http.app import create_runtime_api_app
     from polisyos.runtime.http.dependencies import RuntimeApiContext, build_runtime_api_context
     from polisyos.runtime.http.security import build_fixture_identity_claims
+    from polisyos.runtime.http.services.control import advisory_memory_use
     from polisyos.runtime.http.services.control import generation_cycle as served_owner
     from polisyos.runtime.http.services.control import run_lifecycle as lifecycle_owner
     from polisyos.runtime.http.services.control.generation_cycle import (
@@ -579,6 +723,36 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         )
 
     app = app_for(prepared.runtime_api_context, lesson_registry)
+    application_evidence = None
+    request_json = dict(prepared.request_json)
+    if application is not None:
+        request_json["memory_use_intent"] = "advisory_run_memory.v1"
+        guidance = "Compare maintenance with the recorded candidate's renewal option."
+        memory_id, memory_ref = _seed_fixture_advisory(
+            lesson_registry,
+            identity=identity,
+            domain=prepared.recorded_problem.domain,
+            guidance=guidance,
+        )
+        draft_inputs = _observe_fixture_advisory_draft(controlled_candidate_gateway, guidance)
+        if application == "withdrawn":
+            readback_influence = advisory_memory_use._selected_influence_readback
+            withdrawal: list[bool] = []
+
+            def withdraw_after_readback(*args: Any, **kwargs: Any) -> bool:
+                matched = readback_influence(*args, **kwargs)
+                if matched:
+                    withdrawal.append(
+                        lesson_registry.invalidate(memory_id, "fixture owner withdrawal")
+                    )
+                return matched
+
+            monkeypatch.setattr(
+                advisory_memory_use, "_selected_influence_readback", withdraw_after_readback
+            )
+        else:
+            withdrawal = []
+        application_evidence = (memory_id, memory_ref, draft_inputs, withdrawal)
     failed_delivery = None
     waiting_job_id = "job-awaiting-external-worker"
     waiting_job = None
@@ -588,7 +762,7 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         accepted = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": "ab02-n4-advisory-selected-completion"},
-            json=prepared.request_json,
+            json=request_json,
         )
         assert accepted.status_code == 200, accepted.text
         job_id = str(accepted.json()["job_id"])
@@ -602,7 +776,10 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         created = original_created_reader(job_id)
         assert "n4_advisory_memory_retention_selection" in created
         selected_request = service._load_control_nl_job_payload(pending_job)
-        assert "memory_use_intent" not in selected_request
+        if application_evidence is not None:
+            assert selected_request["memory_use_intent"] == request_json["memory_use_intent"]
+        else:
+            assert "memory_use_intent" not in selected_request
 
         with monkeypatch.context() as missing_retention_selection:
             missing_retention_selection.setattr(
@@ -634,7 +811,9 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
                 expected_job_id=job_id,
             )
 
-        if omit_retention_selection_during_dispatch:
+        if application_evidence is not None:
+            assert dispatch_selected_job() == job_id
+        elif omit_retention_selection_during_dispatch:
             with monkeypatch.context() as missing_retention_selection:
                 original_created_outbox_reader = service._control_store.get_job_created_outbox_event
 
@@ -686,7 +865,9 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
             event_key=f"{job_id}:job_completed:{terminal_id}",
             job_id=job_id,
         )
-        if omit_retention_selection_during_dispatch:
+        if application_evidence is not None:
+            assert memory_delivery is not None
+        elif omit_retention_selection_during_dispatch:
             assert memory_delivery is None
             assert publisher_attempts == []
             assert any(
@@ -789,6 +970,76 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         assert source.synthetic is True
 
         assert publisher_attempts == []
+
+    if application_evidence is not None:
+        memory_id, memory_ref, draft_inputs, withdrawal = application_evidence
+        assert withdrawal == ([True] if application == "withdrawn" else [])
+        assert draft_inputs
+        first_draft = draft_inputs[0]
+        assert first_draft["advisory_present"] is (application == "selected")
+        assert not any(item["advisory_present"] for item in draft_inputs[1:])
+        (draft,) = (
+            call for call in source.generation_result.llm_calls if call.role_hint == "draft"
+        )
+        assert draft.status == "success" and draft.parsed_json is not None
+        assert draft.parsed_json.get("draft_id") == first_draft["draft_id"]
+        if application == "selected":
+            assert draft.parsed_json["draft_id"] == "controlled-n4-advisory-alternative"
+            assert draft.parsed_json["alternatives_considered"] == [guidance]
+        else:
+            assert draft.parsed_json.get("draft_id") != "controlled-n4-advisory-alternative"
+        fresh_context = build_runtime_api_context(
+            cas_root=prepared.cas_root,
+            core_runs_root=prepared.runtime_api_context.core_runs_root,
+        )
+        fresh_registry = LessonRegistry(registry_root, store=fresh_context.store)
+        parsed_request_ref = ArtifactRef.model_validate(created["nl_request_payload_artifact_ref"])
+        original_draft_count = len(draft_inputs)
+        fresh_app = app_for(fresh_context, fresh_registry)
+        with TestClient(fresh_app) as fresh_client:
+            fresh_service = fresh_app.state._control_service
+            assert fresh_service is not service
+            assert fresh_service._control_store is not service._control_store
+            assert fresh_service._artifact_store is not service._artifact_store
+            job_response = fresh_client.get(f"/api/v1/control/jobs/{job_id}")
+            assert job_response.status_code == 200, job_response.text
+            progress = job_response.json()["progress"]
+            assert progress["compiled_recursive_generation_cycle_artifact_ref"] == compiled_ref_data
+            timeline = fresh_client.get(f"/api/v1/runs/{progress['core_run_id']}/timeline")
+            assert timeline.status_code == 200, timeline.text
+            advisory_events = [
+                event
+                for event in timeline.json()["timeline"]["events"]
+                if (event["phase"], event["event"])
+                == (advisory_memory_use._PHASE, advisory_memory_use._PRE_USE_EVENT)
+            ]
+            if application == "selected":
+                (event,) = advisory_events
+                assert event["input_artifact_refs"] == [
+                    parsed_request_ref.model_dump(mode="json"),
+                    memory_ref.model_dump(mode="json"),
+                ]
+                (influence_ref,) = event["output_artifact_refs"]
+                artifact = fresh_client.get(
+                    f"/api/v1/artifacts/{influence_ref['artifact_id']}/content",
+                    params={"manifest_profile_sha256": influence_ref["manifest_profile_sha256"]},
+                )
+                assert artifact.status_code == 403 and (
+                    artifact.json()["code"] == "artifact_tenant_unscoped"
+                )
+                with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                    influence = read_core_json_artifact(
+                        fresh_context.store, ArtifactRef.model_validate(influence_ref)
+                    ).value
+                assert influence["memory_id"] == memory_id and influence["evidence_slot_refs"] == []
+                assert (
+                    influence["metadata"]["n4_prepared_input_sha256"]
+                    == first_draft["prepared_input_sha256"]
+                )
+            else:
+                assert advisory_events == []
+        assert len(draft_inputs) == original_draft_count
+        return
 
     assert lesson_registry.root == registry_root.resolve(strict=True)
     assert tuple(registry_root.iterdir()) == ()

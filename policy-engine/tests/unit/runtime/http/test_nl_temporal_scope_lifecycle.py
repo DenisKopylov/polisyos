@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,6 +31,7 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.control import NaturalLanguageRunRequest
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
+from polisyos.runtime.http.services.control import ControlPlaneService
 from polisyos.runtime.http.services.control.job_attempt_publication import _nl_request_body_bytes
 from polisyos.runtime.http.services.control.job_scope_admission import _NL_JOB_OWNER_CONTEXT_KEYS
 from polisyos.runtime.http.services.control_plane_store import ControlJobLeaseLostError
@@ -42,12 +44,41 @@ _SCOPE = {"valid_at": "2026-01-01T00:00:00Z", "tx_at": None, "scenario_id": "req
 _STOP = "temporal_fixture_stopped_after_real_cursor_bridge"
 
 
-async def _launch(service, *, scope: object = ..., context: dict | None = None):
+def _build_temporal_worker(tmp_path: Path) -> ControlPlaneService:
+    from polisyos.scientist.orchestration.engine.budget import BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+
+    service = _build_control_service(tmp_path)
+    service.bind_llm_producer_settlement_store(
+        BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(tmp_path / "producer-ledger.json"))
+    )
+    return service
+
+
+async def _launch(
+    service,
+    *,
+    scope: object = ...,
+    context: dict | None = None,
+    memory_use_intent: object = ...,
+    run_budget_scope: object = ...,
+    run_budget_usd: object = ...,
+    candidate_acquisition_intent: object = ...,
+):
     values = {"request": "Record this requested cursor only.", "llm_model": "simulated-qwen"}
     if scope is not ...:
         values["temporal_scope"] = scope
     if context is not None:
         values["context"] = context
+    if memory_use_intent is not ...:
+        values["memory_use_intent"] = memory_use_intent
+    if run_budget_scope is not ...:
+        values["run_budget_scope"] = run_budget_scope
+    if run_budget_usd is not ...:
+        values["run_budget_usd"] = run_budget_usd
+    if candidate_acquisition_intent is not ...:
+        values["candidate_acquisition_intent"] = candidate_acquisition_intent
     request = NaturalLanguageRunRequest.model_validate(values)
     claims = _fixture_claims()
     launch = await service.launch_nl_run(
@@ -91,6 +122,120 @@ def _assert_temporal_bridge(response, compiler_inputs: dict[str, Any], expected_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "memory_use_intent",
+        "run_budget_scope",
+        "candidate_acquisition_intent",
+        "expected_schema",
+        "expected_handoff",
+    ),
+    [
+        (
+            None,
+            ...,
+            ...,
+            "polisyos.runtime.control_nl_request_snapshot.v3",
+            False,
+        ),
+        (
+            "advisory_run_memory.v1",
+            ...,
+            ...,
+            "polisyos.runtime.control_nl_request_snapshot.v6",
+            True,
+        ),
+        (
+            "advisory_run_memory.v1",
+            "metered_paid_producers_and_bounded_candidate",
+            "bounded_experiment_voi_unknown",
+            "polisyos.runtime.control_nl_request_snapshot.v6",
+            True,
+        ),
+    ],
+)
+async def test_temporal_worker_preserves_null_and_composes_affirmative_memory_snapshot(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    memory_use_intent: str | None,
+    run_budget_scope: object,
+    candidate_acquisition_intent: object,
+    expected_schema: str,
+    expected_handoff: bool,
+) -> None:
+    """Replay null as historic v3 and carry positive intent with its exact v6 cursor."""
+    service = _build_temporal_worker(tmp_path)
+    observed: list[Any] = []
+
+    def stop_after_admission(context: Any) -> None:
+        observed.append(context)
+        raise RuntimeError(_STOP)
+
+    monkeypatch.setattr(service, "_execute_control_nl_job", stop_after_admission)
+    try:
+        _, launch = await _launch(
+            service,
+            scope=_SCOPE,
+            memory_use_intent=memory_use_intent,
+            run_budget_scope=run_budget_scope,
+            candidate_acquisition_intent=candidate_acquisition_intent,
+        )
+        job = service._control_store.get_job(launch.job_id)
+        assert job is not None
+        created = service._control_store.get_job_created_event_payload(launch.job_id)
+        selected_ref = ArtifactRef.model_validate(created["nl_request_payload_artifact_ref"])
+        payload = service._load_control_nl_job_payload(job)
+        snapshot = payload["nl_request_snapshot"]
+        assert snapshot["schema_version"] == expected_schema
+        assert payload.get("temporal_scope") == _SCOPE
+        assert snapshot["request"].get("temporal_scope") == _SCOPE
+        if memory_use_intent is None:
+            assert "memory_use_intent" not in snapshot["request"]
+            assert "memory_use_intent" not in payload
+        else:
+            assert snapshot["request"]["memory_use_intent"] == memory_use_intent
+            assert payload["memory_use_intent"] == memory_use_intent
+        if run_budget_scope is ...:
+            assert "run_budget_scope" not in snapshot["request"]
+            assert "run_budget_scope" not in payload
+        else:
+            assert snapshot["request"]["run_budget_scope"] == run_budget_scope
+            assert payload["run_budget_scope"] == run_budget_scope
+        if candidate_acquisition_intent is ...:
+            assert "candidate_acquisition_intent" not in snapshot["request"]
+            assert "candidate_acquisition_intent" not in payload
+        else:
+            assert (
+                snapshot["request"]["candidate_acquisition_intent"] == candidate_acquisition_intent
+            )
+            assert payload["candidate_acquisition_intent"] == candidate_acquisition_intent
+
+        assert (
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=launch.job_id,
+            )
+            == launch.job_id
+        )
+        response = service.get_job_status(launch.job_id)
+        assert response.state == "failed" and response.error_message == _STOP
+        assert len(observed) == 1
+        context = observed[0]
+        binding = response.progress["temporal_scope_request_binding"]
+        assert binding["request_snapshot_schema"] == expected_schema
+        assert context.trusted_source_context["temporal_scope"] == _SCOPE
+        assert (context.advisory_memory_request is not None) is expected_handoff
+        if expected_handoff:
+            assert context.advisory_memory_request.authorized_request_ref == selected_ref
+            assert context.advisory_memory_request.job_run_id == launch.run_id
+        else:
+            assert context.advisory_memory_request is None
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
 async def test_selected_job_created_queue_reopens_in_fresh_worker_and_projects_requested_intent(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,7 +273,7 @@ async def test_selected_job_created_queue_reopens_in_fresh_worker_and_projects_r
     finally:
         first.close()
 
-    fresh = _build_control_service(tmp_path)
+    fresh = _build_temporal_worker(tmp_path)
     compiler_inputs: dict[str, Any] = {}
     try:
         assert fresh._artifact_store is not initial_store
@@ -458,7 +603,7 @@ async def test_cursor_reader_reconstructs_complete_owner_profile_before_admittin
 async def test_progress_updates_retain_cursor_binding_and_reject_conflicting_replacement(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    service = _build_control_service(tmp_path)
+    service = _build_temporal_worker(tmp_path)
     compiler_inputs: dict[str, Any] = {}
     try:
         _, launch = await _launch(service, scope=_SCOPE)
@@ -564,7 +709,7 @@ async def test_dto_to_queue_bridge_removal_is_detected_behaviorally(
 async def test_queue_to_cursor_producer_removal_breaks_the_same_fresh_projection_oracle(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    service = _build_control_service(tmp_path)
+    service = _build_temporal_worker(tmp_path)
     observed: dict[str, Any] = {}
     try:
         _, launch = await _launch(service, scope=_SCOPE)
@@ -594,7 +739,7 @@ async def test_queue_to_cursor_producer_removal_breaks_the_same_fresh_projection
 async def test_mixed_legacy_worker_retains_unselected_request_and_no_temporal_artifact(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    service = _build_control_service(tmp_path)
+    service = _build_temporal_worker(tmp_path)
     observed: dict[str, Any] = {}
     try:
         _, launch = await _launch(service)
@@ -623,5 +768,117 @@ async def test_mixed_legacy_worker_retains_unselected_request_and_no_temporal_ar
         assert "temporal_scope_request_binding" not in response.progress
         assert "time_context_ref" not in response.runtime_quality_artifact_refs
         assert "temporal_scope" not in observed["trusted_source_context"]
+        assert "n4_advisory_preparer_for_domain" not in observed
     finally:
         service.close()
+
+
+@pytest.mark.asyncio
+async def test_completed_v6_budget_history_reopens_selected_profile_after_restart(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Historical budget replay requires the event-selected v6 profile after restart."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from polisyos.core.security import (
+        AccessScope,
+        reset_current_access_scope,
+        set_current_access_scope,
+        tenant_scope,
+    )
+    from polisyos.runtime.http.services.control.run_lifecycle import (
+        _read_original_run_budget_scope_historical,
+    )
+
+    service = _build_control_service(tmp_path)
+    claims = _fixture_claims()
+    try:
+        monkeypatch.setattr(service, "_compile_control_nl_job", lambda _context: None)
+        _, launch = await _launch(
+            service,
+            scope=_SCOPE,
+            memory_use_intent="advisory_run_memory.v1",
+            run_budget_scope="metered_paid_producers_and_bounded_candidate",
+            run_budget_usd=5,
+            candidate_acquisition_intent="bounded_experiment_voi_unknown",
+        )
+        assert (
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=launch.job_id,
+            )
+            == launch.job_id
+        )
+        response = service.get_job_status(launch.job_id)
+        assert response.state == "completed"
+        job = service._control_store.get_job(launch.job_id)
+        assert job is not None and job.payload_ref
+        event = service._control_store.get_job_created_event_payload(launch.job_id)
+        selected_ref = ArtifactRef.model_validate(event["nl_request_payload_artifact_ref"])
+        assert selected_ref.manifest_profile_sha256 is not None
+        closure = SimpleNamespace(
+            tenant_id=claims.tenant_id,
+            cell_id=claims.cell_id,
+            run_id=launch.run_id,
+            source_job_id=launch.job_id,
+            source_payload_ref=job.payload_ref,
+        )
+    finally:
+        service.close()
+
+    # Read the same completed job and selected CAS profile through new owner
+    # instances; the original selection event remains the historical source.
+    fresh = _build_control_service(tmp_path)
+    access_token = set_current_access_scope(AccessScope.from_user_claims(claims))
+    try:
+        fresh_job = fresh._control_store.get_job(launch.job_id)
+        assert fresh_job is not None and fresh_job.state == "completed"
+        with tenant_scope(None, tenant_id=claims.tenant_id, cell_id=claims.cell_id):
+            reopened = fresh._load_control_nl_job_payload(fresh_job)
+            assert reopened["nl_request_snapshot"]["schema_version"] == (
+                "polisyos.runtime.control_nl_request_snapshot.v6"
+            )
+            assert reopened["memory_use_intent"] == "advisory_run_memory.v1"
+
+            def read_historical(*, created_event=None):
+                return _read_original_run_budget_scope_historical(
+                    artifact_store=fresh._artifact_store,
+                    get_job=fresh._control_store.get_job,
+                    historical_execution_scope=(
+                        fresh._control_store.historical_completed_job_execution_scope
+                    ),
+                    get_created_event=(
+                        created_event or fresh._control_store.get_job_created_event_payload
+                    ),
+                    closure=closure,
+                )
+
+            evidence = read_historical()
+            assert evidence.source_payload_ref == fresh_job.payload_ref
+            assert evidence.run_budget_usd == Decimal("5")
+            assert evidence.scope_explicit is True
+            assert evidence.run_budget_scope == "metered_paid_producers_and_bounded_candidate"
+            assert evidence.candidate_acquisition_intent == "bounded_experiment_voi_unknown"
+            assert evidence.memory_use_intent == "advisory_run_memory.v1"
+            assert evidence.request_snapshot_schema == (
+                "polisyos.runtime.control_nl_request_snapshot.v6"
+            )
+
+            def without_selected_profile(job_id: str) -> dict[str, Any]:
+                created = fresh._control_store.get_job_created_event_payload(job_id)
+                return {
+                    key: value
+                    for key, value in created.items()
+                    if key != "nl_request_payload_artifact_ref"
+                }
+
+            with pytest.raises(
+                ValueError,
+                match="candidate_unpriced_budget_selected_request_not_established",
+            ):
+                read_historical(created_event=without_selected_profile)
+    finally:
+        reset_current_access_scope(access_token)
+        fresh.close()

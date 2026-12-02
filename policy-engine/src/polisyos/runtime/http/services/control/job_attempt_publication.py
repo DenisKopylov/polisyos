@@ -182,6 +182,7 @@ _NL_REQUEST_SNAPSHOT_SCHEMA_V2 = "polisyos.runtime.control_nl_request_snapshot.v
 _NL_REQUEST_SNAPSHOT_SCHEMA_V3 = "polisyos.runtime.control_nl_request_snapshot.v3"
 _NL_REQUEST_SNAPSHOT_SCHEMA_V4 = "polisyos.runtime.control_nl_request_snapshot.v4"
 _NL_REQUEST_SNAPSHOT_SCHEMA_V5 = "polisyos.runtime.control_nl_request_snapshot.v5"
+_NL_REQUEST_SNAPSHOT_SCHEMA_V6 = "polisyos.runtime.control_nl_request_snapshot.v6"
 _NL_REQUEST_SNAPSHOT_NEW_FIELDS = (
     "value_data_profile_ref",
     "value_data_unit_id",
@@ -206,6 +207,8 @@ _NL_ROUTE_ACTION = "control.launch_nl_run"
 
 def _nl_request_snapshot_schema(request: NaturalLanguageRunRequest) -> str:
     """Choose the request snapshot version from executable intent and selected inputs."""
+    if request.memory_use_intent is not None:
+        return _NL_REQUEST_SNAPSHOT_SCHEMA_V6
     if "candidate_acquisition_intent" in request.model_fields_set:
         return _NL_REQUEST_SNAPSHOT_SCHEMA_V5
     if "run_budget_scope" in request.model_fields_set:
@@ -240,17 +243,31 @@ def _nl_request_snapshot_request_values(
             _NL_REQUEST_SNAPSHOT_SCHEMA_V3,
             _NL_REQUEST_SNAPSHOT_SCHEMA_V4,
             _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
+            _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
         }
         or "temporal_scope" not in request.model_fields_set
     ):
         values.pop("temporal_scope", None)
     if (
-        selected_schema not in {_NL_REQUEST_SNAPSHOT_SCHEMA_V4, _NL_REQUEST_SNAPSHOT_SCHEMA_V5}
+        selected_schema
+        not in {
+            _NL_REQUEST_SNAPSHOT_SCHEMA_V4,
+            _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
+            _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
+        }
         or "run_budget_scope" not in request.model_fields_set
     ):
         values.pop("run_budget_scope", None)
-    if selected_schema != _NL_REQUEST_SNAPSHOT_SCHEMA_V5:
+    if selected_schema not in {
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
+    }:
         values.pop("candidate_acquisition_intent", None)
+    if (
+        selected_schema != _NL_REQUEST_SNAPSHOT_SCHEMA_V6
+        or "memory_use_intent" not in request.model_fields_set
+    ):
+        values.pop("memory_use_intent", None)
     return values
 
 
@@ -328,6 +345,7 @@ def _nl_request_snapshot_content_hash(snapshot: Mapping[str, Any]) -> str:
             _NL_REQUEST_SNAPSHOT_SCHEMA_V3,
             _NL_REQUEST_SNAPSHOT_SCHEMA_V4,
             _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
+            _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
         }
         or snapshot.get("digest_profile") != _NL_REQUEST_SNAPSHOT_DIGEST_PROFILE
     ):
@@ -459,7 +477,13 @@ def _build_nl_authorization_receipt(
         parsed_request = NaturalLanguageRunRequest.model_validate_json(request_body_bytes)
     except (TypeError, ValueError) as exc:
         raise ValueError("nl_route_authorization_request_body_invalid") from exc
-    if parsed_request.model_dump(mode="json") != request.model_dump(mode="json"):
+    parsed_values = parsed_request.model_dump(mode="json")
+    request_values = request.model_dump(mode="json")
+    if parsed_request.memory_use_intent is None:
+        parsed_values.pop("memory_use_intent", None)
+    if request.memory_use_intent is None:
+        request_values.pop("memory_use_intent", None)
+    if parsed_values != request_values:
         raise ValueError("nl_route_authorization_request_body_mismatch")
     request_snapshot = {
         "schema_version": _nl_request_snapshot_schema(request),
@@ -772,6 +796,7 @@ def _validate_nl_request_snapshot(
         _NL_REQUEST_SNAPSHOT_SCHEMA_V3,
         _NL_REQUEST_SNAPSHOT_SCHEMA_V4,
         _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
     }:
         raise ValueError("nl_authorized_request_snapshot_schema_invalid")
     if raw_snapshot.get("digest_profile") != _NL_REQUEST_SNAPSHOT_DIGEST_PROFILE:
@@ -859,7 +884,11 @@ def _validate_nl_request_snapshot(
         scope_in_request = "temporal_scope" in raw_request
         scope_in_payload = "temporal_scope" in payload
         if snapshot_schema == _NL_REQUEST_SNAPSHOT_SCHEMA_V3 or (
-            snapshot_schema in {_NL_REQUEST_SNAPSHOT_SCHEMA_V4, _NL_REQUEST_SNAPSHOT_SCHEMA_V5}
+            snapshot_schema in {
+                _NL_REQUEST_SNAPSHOT_SCHEMA_V4,
+                _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
+                _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
+            }
             and scope_in_request
         ):
             if not scope_in_request or not scope_in_payload or request.temporal_scope is None:
@@ -869,7 +898,11 @@ def _validate_nl_request_snapshot(
             raise ValueError("nl_authorized_request_payload_mismatch")
     budget_in_request = "run_budget_scope" in raw_request
     budget_in_payload = "run_budget_scope" in payload
-    if snapshot_schema in {_NL_REQUEST_SNAPSHOT_SCHEMA_V4, _NL_REQUEST_SNAPSHOT_SCHEMA_V5}:
+    if snapshot_schema in {
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V4,
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
+    }:
         if budget_in_request != budget_in_payload or (
             snapshot_schema == _NL_REQUEST_SNAPSHOT_SCHEMA_V4 and not budget_in_request
         ):
@@ -888,7 +921,26 @@ def _validate_nl_request_snapshot(
         expected_payload["candidate_acquisition_intent"] = request.model_dump(mode="json")[
             "candidate_acquisition_intent"
         ]
+    elif snapshot_schema == _NL_REQUEST_SNAPSHOT_SCHEMA_V6:
+        if experiment_in_request != experiment_in_payload:
+            raise ValueError("nl_authorized_request_payload_mismatch")
+        if experiment_in_request:
+            expected_payload["candidate_acquisition_intent"] = request.model_dump(mode="json")[
+                "candidate_acquisition_intent"
+            ]
     elif experiment_in_request or experiment_in_payload:
+        raise ValueError("nl_authorized_request_payload_mismatch")
+    memory_in_request = "memory_use_intent" in raw_request
+    memory_in_payload = "memory_use_intent" in payload
+    if snapshot_schema == _NL_REQUEST_SNAPSHOT_SCHEMA_V6:
+        if not memory_in_request or not memory_in_payload:
+            raise ValueError("nl_authorized_request_payload_mismatch")
+        if request.memory_use_intent != "advisory_run_memory.v1":
+            raise ValueError("nl_authorized_request_snapshot_memory_intent_not_affirmative")
+        expected_payload["memory_use_intent"] = request.model_dump(mode="json")[
+            "memory_use_intent"
+        ]
+    elif memory_in_request or memory_in_payload:
         raise ValueError("nl_authorized_request_payload_mismatch")
     _validate_nl_snapshot_payload_fields(payload, expected_payload)
 

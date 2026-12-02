@@ -1,0 +1,33 @@
+id = "2026-12-02-e02-n4-advisory-memory-use"
+title = "Allow scoped advisory memory in the first N4 draft"
+type = "changed"
+component = "runtime"
+owner = "team-polisyos"
+summary = "An authorized user can request bounded advisory memory for one initial Generic N4 draft. Runtime binds the chosen lesson and exact prepared input to a run timeline event. A withdrawal observed before admission leaves the original draft input in place."
+evidence = [
+  "tests/integration/runtime_quality/test_n4_advisory_memory_retention_served.py",
+  "tests/unit/runtime/http/test_nl_temporal_scope_lifecycle.py",
+]
+compatibility = "The launch request adds a single optional property. Omission and null leave advisory use disabled. Existing launch responses and request snapshots remain readable."
+change_class = "schema-openapi-abi"
+surface_classification = "public-api: NaturalLanguageRunRequest.memory_use_intent"
+migration = "Use updated generated types to send the explicit opt-in. Enable it only after the consuming Runtime readers support the affirmative v6 request snapshot."
+api = "POST /api/v1/control/runs/nl accepts memory_use_intent advisory_run_memory.v1. GET /api/v1/runs/{run_id}/timeline serves the scoped pre-use event."
+limitations = "Application requires a verified current lesson under a configured tenant and cell profile. Its authority is advisory. Appointed production lesson retention remains separately scoped."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = false
+migration_docs = ["docs/reference/api/control.md", "packages/runtime-api-client/README.md"]
+runbook_docs = []
+
+[[compatibility_change]]
+id = "nl-run-advisory-memory-intent"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "api: POST /api/v1/control/runs/nl"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "An optional one-run advisory opt-in binds eligible memory to the first N4 draft."
+generated_client_compatibility = "requires_regeneration"
+migration_docs = ["docs/reference/api/control.md", "packages/runtime-api-client/README.md"]
+runbook_docs = []

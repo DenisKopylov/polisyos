@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         GenericModelInputInitialReconciliationOutcome,
     )
     from polisyos.runtime.quality.candidate_simulation import CandidateSimulationExecutionV5
+    from polisyos.runtime.quality.design_generation import _N4FirstDraftAdvisory
     from polisyos.runtime.quality.generation_cycle import _GenerationCycleN5Completion
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationRequest
 
@@ -877,6 +878,20 @@ class ControlNLJobExecutionMixin:
                 lambda: self._llm_producer_settlement_store.resolve_producer_event_safe(event_id)
             )
 
+        def advisory_preparer_for_domain(
+            domain: str,
+        ) -> Callable[[], _N4FirstDraftAdvisory | None] | None:
+            from polisyos.runtime.http.services.control.advisory_memory_use import (
+                _n4_advisory_preparer,
+            )
+
+            return _n4_advisory_preparer(
+                context,
+                domain=domain,
+                control_store=self._control_store,
+                registry_providers=self._registry_providers,
+            )
+
         joint_request_payload_ref = None
         if payload.get("joint_interaction_candidate_intent") == "authored_joint_components.v1":
             created = self._control_store.get_job_created_event_payload(job.job_id)
@@ -965,6 +980,13 @@ class ControlNLJobExecutionMixin:
                     ),
                     trusted_source_context=trusted_source_context,
                     measurement_root_execution_binding=measurement_root_execution_binding,
+                    **(
+                        {"n4_advisory_preparer_for_domain": advisory_preparer_for_domain}
+                        if context.advisory_memory_request is not None
+                        and context.admission.attempt == 1
+                        and generic_cycle_simulation_handoff_resolver is not None
+                        else {}
+                    ),
                 ),
                 timeout_seconds=max(120.0, 120.0 * max_cycles),
             )

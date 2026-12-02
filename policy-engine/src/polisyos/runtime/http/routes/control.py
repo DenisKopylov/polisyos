@@ -308,6 +308,37 @@ def _get_principal(request: Request) -> RuntimePrincipal:
     return RuntimePrincipal.from_user_claims(claims)
 
 
+def _require_memory_use_user(
+    request: Request,
+    *,
+    principal: RuntimePrincipal,
+    bound_permission: BoundActionPermissionVerification,
+) -> None:
+    """Require the exact authorized user scope for an explicit memory-use request."""
+    scope = getattr(request.state, "authz_effective_scope", None)
+    verification = bound_permission.verification
+    if (
+        not isinstance(scope, AccessScope)
+        or scope.principal_type != "user"
+        or not scope.user_sub
+        or not scope.tenant_id
+        or not scope.cell_id
+        or (scope.tenant_id, scope.cell_id, scope.user_sub)
+        != (principal.tenant_id, principal.cell_id, principal.subject)
+        or frozenset(role.value for role in scope.roles) != principal.roles
+        or getattr(request.state, "action_permission_verification", None) is not bound_permission
+        or verification.subject != principal.subject
+        or verification.tenant_id != principal.tenant_id
+        or frozenset(role.value for role in verification.roles) != principal.roles
+        or verification.requirement is not _LAUNCH_NL_RUN_AUTHZ.requirement
+        or RuntimePermission.RUNS_LAUNCH not in verification.granted_permissions
+    ):
+        raise forbidden(
+            "Advisory memory use requires an authorized user-scoped natural-language launch.",
+            code="action_permission_denied",
+        )
+
+
 def _artifact_ref(artifact_id: str | None, *, kind: str, media_type: str) -> ArtifactRef | None:
     if artifact_id is None:
         return None
@@ -531,6 +562,13 @@ async def launch_nl_run(
             "The natural-language launch must consume its exact route authorization proof",
             code="nl_route_authorization_proof_not_established",
         )
+    principal = _get_principal(request)
+    if body.memory_use_intent is not None:
+        _require_memory_use_user(
+            request,
+            principal=principal,
+            bound_permission=bound_permission,
+        )
 
     def _bind_attempt_id(attempt_id: str) -> None:
         request.state.control_pre_admission_attempt_id = attempt_id
@@ -538,7 +576,7 @@ async def launch_nl_run(
     result = await control.launch_nl_run(
         body,
         request_id=request_id,
-        principal=_get_principal(request),
+        principal=principal,
         authorization_proof=bound_permission,
         authorization_request_body=await request.body(),
         authorization_query_bytes=bytes(request.scope.get("query_string", b"")),

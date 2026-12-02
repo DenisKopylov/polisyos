@@ -1088,9 +1088,17 @@ def _require_candidate_experiment_policy_intent_historical(
         OriginalRunBudgetScopeEvidence,
     )
 
+    if type(evidence) is not OriginalRunBudgetScopeEvidence:
+        raise ValueError("candidate_experiment_policy_intent_not_established")
+    snapshot_schema_matches = (
+        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v5"
+        and evidence.memory_use_intent is None
+    ) or (
+        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
+        and evidence.memory_use_intent == "advisory_run_memory.v1"
+    )
     if (
-        type(evidence) is not OriginalRunBudgetScopeEvidence
-        or (
+        (
             evidence.tenant_id,
             evidence.cell_id,
             evidence.run_id,
@@ -1101,7 +1109,7 @@ def _require_candidate_experiment_policy_intent_historical(
         or evidence.run_budget_scope != "metered_paid_producers_and_bounded_candidate"
         or not evidence.candidate_acquisition_intent_present
         or evidence.candidate_acquisition_intent != policy.experiment_intent
-        or evidence.request_snapshot_schema != "polisyos.runtime.control_nl_request_snapshot.v5"
+        or not snapshot_schema_matches
         or evidence.source_payload_ref != policy.source_payload_ref
         or evidence.request_content_hash != policy.request_content_hash
         or evidence.run_budget_usd != policy.original_metered_budget_usd

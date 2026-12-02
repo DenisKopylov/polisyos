@@ -50,6 +50,14 @@ TEMPORAL_SCOPE_SCHEMA_VERSION = "1.0"
 TEMPORAL_SCOPE_PRODUCER = "polisyos.runtime.http.services.control.temporal_scope"
 _TEMPORAL_SCOPE_CANON = CanonSpec(version="0.2.0", forbid_floats=False, exclude_none=False)
 _NL_PAYLOAD_KIND = "runtime.control_job_payload.natural_language_run"
+_NL_TEMPORAL_REQUEST_SNAPSHOT_SCHEMAS = frozenset(
+    {
+        "polisyos.runtime.control_nl_request_snapshot.v3",
+        "polisyos.runtime.control_nl_request_snapshot.v4",
+        "polisyos.runtime.control_nl_request_snapshot.v5",
+        "polisyos.runtime.control_nl_request_snapshot.v6",
+    }
+)
 
 
 class TemporalScopeRequestBinding(BaseModel):
@@ -65,7 +73,12 @@ class TemporalScopeRequestBinding(BaseModel):
     tenant_id: str = Field(min_length=1)
     cell_id: str = Field(min_length=1)
     request_content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    request_snapshot_schema: Literal["polisyos.runtime.control_nl_request_snapshot.v3"]
+    request_snapshot_schema: Literal[
+        "polisyos.runtime.control_nl_request_snapshot.v3",
+        "polisyos.runtime.control_nl_request_snapshot.v4",
+        "polisyos.runtime.control_nl_request_snapshot.v5",
+        "polisyos.runtime.control_nl_request_snapshot.v6",
+    ]
     request_payload_ref: ArtifactRef
     temporal_scope_ref: ArtifactRef
     predicate_basis: Literal["recomputed"] = "recomputed"
@@ -209,7 +222,7 @@ def _read_selected_nl_job_payload(
     value = _read_selected_nl_payload_value(store=store, ref=ref)
     if "temporal_scope" not in value and value.get("joint_interaction_candidate_intent") != (
         "authored_joint_components.v1"
-    ):
+    ) and value.get("memory_use_intent") != "advisory_run_memory.v1":
         raise ValueError("nl_temporal_scope_selected_queue_invalid")
     receipt = _validate_nl_authorization_receipt(value.get(_NL_AUTHORIZATION_RECEIPT_KEY))
     _validate_nl_request_snapshot(value, receipt)
@@ -288,7 +301,7 @@ def read_authored_joint_request_payload(
     return payload
 
 
-def _request_scope(payload: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+def _request_scope(payload: Mapping[str, Any]) -> tuple[dict[str, Any], str, str]:
     """Recompute cursor presence and request digest from the authorized snapshot."""
     receipt = _validate_nl_authorization_receipt(payload.get(_NL_AUTHORIZATION_RECEIPT_KEY))
     _validate_nl_request_snapshot(payload, receipt)
@@ -296,11 +309,14 @@ def _request_scope(payload: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
     request = NaturalLanguageRunRequest.model_validate(snapshot["request"])
     values = request.model_dump(mode="json")
     scope = values.get("temporal_scope")
-    if not isinstance(scope, dict) or snapshot["schema_version"] != (
-        "polisyos.runtime.control_nl_request_snapshot.v3"
+    snapshot_schema = snapshot.get("schema_version")
+    if (
+        not isinstance(scope, dict)
+        or type(snapshot_schema) is not str
+        or snapshot_schema not in _NL_TEMPORAL_REQUEST_SNAPSHOT_SCHEMAS
     ):
         raise ValueError("nl_temporal_scope_request_not_selected")
-    return scope, _nl_request_snapshot_content_hash(snapshot)
+    return scope, _nl_request_snapshot_content_hash(snapshot), snapshot_schema
 
 
 def _scope_options(
@@ -343,8 +359,8 @@ def resolve_temporal_scope_for_job(
     """Replay an exact requested-view profile against the current admitted job."""
     queue_ref = _selected_ref(created.get("nl_request_payload_artifact_ref"), kind=_NL_PAYLOAD_KIND)
     queued_payload = _read_selected_nl_job_payload(store=store, job=job, created=created)
-    expected_scope, request_hash = _request_scope(queued_payload)
-    if _request_scope(payload) != (expected_scope, request_hash):
+    expected_scope, request_hash, request_snapshot_schema = _request_scope(queued_payload)
+    if _request_scope(payload) != (expected_scope, request_hash, request_snapshot_schema):
         raise ValueError("nl_temporal_scope_mutable_worker_request_mismatch")
     expected_options = _scope_options(job=job, scope=scope, queue_ref=queue_ref)
     expected = TemporalScopeRequestBinding(
@@ -353,7 +369,7 @@ def resolve_temporal_scope_for_job(
         tenant_id=str(scope.tenant_id),
         cell_id=str(scope.cell_id),
         request_content_hash=request_hash,
-        request_snapshot_schema="polisyos.runtime.control_nl_request_snapshot.v3",
+        request_snapshot_schema=request_snapshot_schema,
         request_payload_ref=queue_ref,
         temporal_scope_ref=binding.temporal_scope_ref,
     )
@@ -391,8 +407,8 @@ def materialize_temporal_scope_for_job(
 ) -> TemporalScopeRequestBinding:
     """Write or recover the same selected intent, then perform a fresh exact read."""
     queued_payload = _read_selected_nl_job_payload(store=store, job=job, created=created)
-    selected_scope, request_hash = _request_scope(queued_payload)
-    if _request_scope(payload) != (selected_scope, request_hash):
+    selected_scope, request_hash, request_snapshot_schema = _request_scope(queued_payload)
+    if _request_scope(payload) != (selected_scope, request_hash, request_snapshot_schema):
         raise ValueError("nl_temporal_scope_mutable_worker_request_mismatch")
     queue_ref = _selected_ref(created.get("nl_request_payload_artifact_ref"), kind=_NL_PAYLOAD_KIND)
     options = _scope_options(job=job, scope=scope, queue_ref=queue_ref)
@@ -408,7 +424,7 @@ def materialize_temporal_scope_for_job(
             tenant_id=str(scope.tenant_id),
             cell_id=str(scope.cell_id),
             request_content_hash=request_hash,
-            request_snapshot_schema="polisyos.runtime.control_nl_request_snapshot.v3",
+            request_snapshot_schema=request_snapshot_schema,
             request_payload_ref=queue_ref,
             temporal_scope_ref=ref,
         )

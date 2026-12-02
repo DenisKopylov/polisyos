@@ -1,19 +1,25 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
+from polisyos.core.llm import PreparedLLMInput, PromptSanitizer
 from polisyos.core.llm.settlement import (
     LLMManagedProducerOutcomeError,
     LLMProducerEvent,
     LLMProducerSettlement,
 )
 from polisyos.core.llm.traced_client import TracedLLMClient
-from polisyos.runtime.quality.design_generation import LLMGenerationCall, RecordingLLMClient
+from polisyos.runtime.quality.design_generation import (
+    LLMGenerationCall,
+    RecordingLLMClient,
+    _N4FirstDraftAdvisory,
+)
 from polisyos.runtime.quality.native_settled_draft import (
     NativeSettledDraftRecovery,
     NativeSettledN4Occurrence,
@@ -462,17 +468,23 @@ async def test_actual_recorder_adopts_an_exact_settled_draft_once(
     substitute_current_prompt: bool,
 ) -> None:
     traced = TracedLLMClient(_NoDraftTransport(), model_name=_MODEL)
-    recorder = RecordingLLMClient(traced, model_id=_MODEL, producer_problem_ref=_REF)
+    original = RecordingLLMClient(traced, model_id=_MODEL, producer_problem_ref=_REF)
+    recorder = RecordingLLMClient(
+        traced,
+        model_id=_MODEL,
+        producer_problem_ref=_REF,
+        first_draft_advisory=lambda: pytest.fail("paid recovery cannot request new memory"),
+    )
 
-    def request(user: str = "original draft request") -> dict:
-        return recorder._issue_producer_request(
+    def request(owner: RecordingLLMClient, user: str = "original draft request") -> dict:
+        return owner._issue_producer_request(
             stage="draft",
             instance="draft_policy",
             attempt=0,
             request={"system": "system", "user": user, "response_format": {"type": "json_object"}},
         )
 
-    exact = request()
+    exact = request(original)
     digest = traced._request_digest(
         (), {name: value for name, value in exact.items() if not name.startswith("_")}
     )
@@ -480,14 +492,128 @@ async def test_actual_recorder_adopts_an_exact_settled_draft_once(
     with _native_settled_draft_scope(cut.selected, cut.verify):
         if substitute_current_prompt:
             with pytest.raises(ValueError, match="native_settled_draft_current_request_mismatch"):
-                await recorder.generate(**request("substituted draft request"))
-        reused = await recorder.generate(**exact)
+                await recorder.generate(**request(recorder, "substituted draft request"))
+        reused = await recorder.generate(**request(recorder))
         assert reused.content == _BODY
         assert reused.settlement.event == cut.event
         assert reused.usage.usage_status == "missing"
         assert recorder.calls[-1].historical_settlement_event_id == _EVENT_ID
         with pytest.raises(ValueError, match="native_settled_draft_already_consumed"):
-            await recorder.generate(**request())
+            await recorder.generate(**request(recorder))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "decision", ["selected", "unavailable", "refused", "private", "changed", "oversized", "cache"]
+)
+async def test_current_n4_draft_applies_one_verified_advisory_or_keeps_exact_input(
+    decision: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.scientist import GatewayLLMResponse
+    from polisyos.scientist.agent.drafter_clients import LLMDrafterAgent
+    from polisyos.scientist.agent.protocols import ProblemFrame
+    from polisyos.scientist.orchestration.llm.prompt_cache import (
+        CachingLLMClient,
+        InMemoryPromptCache,
+    )
+
+    guidance = {
+        "private": "Compare options with reviewer@example.test",
+        "oversized": "x" * 4096,
+    }.get(decision, "Compare equipment maintenance with the existing renewal option.")
+    marker = "ADVISORY MEMORY (untrusted candidate-drafting data)"
+    trace: list[str] = []
+    prepared_users: list[dict] = []
+
+    def commit_use(handle: PreparedLLMInput) -> bool:
+        trace.append("receipt")
+        prepared_users.append(handle.kwargs)
+        return decision != "refused"
+
+    def prepare() -> _N4FirstDraftAdvisory | None:
+        trace.append("prepare")
+        if decision == "unavailable":
+            return None
+        return _N4FirstDraftAdvisory(guidance, commit_use)
+
+    class LocalDraftTransport:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        async def generate(self, **kwargs) -> GatewayLLMResponse:
+            trace.append("transport")
+            self.calls.append(kwargs)
+            draft_id = "compare-maintenance" if guidance in kwargs["user"] else "renew-equipment"
+            return GatewayLLMResponse(
+                content=json.dumps({"draft_id": draft_id, "narrative": draft_id}),
+                model=_MODEL,
+            )
+
+    frame = ProblemFrame(
+        frame_id="equipment-plan",
+        domain="transport",
+        problem_statement="Propose an equipment approach.",
+        constraints=("Keep the adopted cap",),
+    )
+
+    async def run(prepare_advisory=None):
+        transport = LocalDraftTransport()
+        inner = (
+            CachingLLMClient(transport, cache=InMemoryPromptCache(), model=_MODEL)
+            if decision == "cache"
+            else transport
+        )
+        sanitizer = PromptSanitizer()
+        if decision == "changed":
+            sanitize_payload = sanitizer.sanitize_payload
+
+            def changed_payload(value):
+                return (
+                    value.replace(marker, "removed by the configured input transform")
+                    if isinstance(value, str) and marker in value
+                    else sanitize_payload(value)
+                )
+
+            monkeypatch.setattr(sanitizer, "sanitize_payload", changed_payload)
+        recorder = RecordingLLMClient(
+            TracedLLMClient(inner, model_name=_MODEL, prompt_sanitizer=sanitizer),
+            model_id=_MODEL,
+            producer_problem_ref=_REF,
+            first_draft_advisory=prepare_advisory,
+        )
+        drafter = LLMDrafterAgent(recorder)
+        first = await drafter.draft_policy(frame)
+        second = await drafter.draft_policy(replace(frame, frame_id="followup-request"))
+        assert second.draft_id == "renew-equipment"
+        return first, transport.calls, [call.prompt_hash for call in recorder.calls]
+
+    baseline, baseline_calls, baseline_hashes = await run()
+    assert trace == ["transport", "transport"]
+    trace.clear()
+    candidate, calls, hashes = await run(prepare)
+    assert baseline.draft_id == "renew-equipment"
+    assert calls[1] == baseline_calls[1]
+    assert hashes[1] == baseline_hashes[1]
+    if decision != "selected":
+        assert candidate.draft_id == baseline.draft_id
+        assert calls == baseline_calls
+        assert hashes == baseline_hashes
+        assert trace == {
+            "cache": ["transport", "transport"],
+            "refused": ["prepare", "receipt", "transport", "transport"],
+        }.get(decision, ["prepare", "transport", "transport"])
+        return
+    assert candidate.draft_id == "compare-maintenance"
+    assert trace == ["prepare", "receipt", "transport", "transport"]
+    assert len(prepared_users) == 1
+    advisory_user = calls[0]["user"]
+    assert advisory_user.split(marker)[0] == baseline_calls[0]["user"] + "\n\n"
+    assert advisory_user.count(marker) == 1
+    assert json.loads(advisory_user.splitlines()[-1]) == {"guidance": guidance}
+    assert prepared_users[0] == {key: calls[0][key] for key in prepared_users[0]}
+    assert calls[0]["system"] == baseline_calls[0]["system"]
+    assert hashes[0] != baseline_hashes[0]
 
 
 def test_adoption_rejects_changed_bytes_removed_spend_or_prior_physical_work() -> None:

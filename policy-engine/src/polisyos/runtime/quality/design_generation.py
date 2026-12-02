@@ -1208,13 +1208,46 @@ def derive_n4_candidate_child_problems(
 
 
 _PREPARED_INPUT_KEY = "_polisyos_prepared_llm_input"
+_FIRST_DRAFT_ADVISORY_MAX_BYTES = 4096
+
+
+@dataclass(frozen=True, slots=True)
+class _N4FirstDraftAdvisory:
+    """Verified guidance with a same-run owner for the pre-use receipt."""
+
+    guidance: str
+    commit_use: Callable[[PreparedLLMInput], bool]
+
+
+def _recorded_prompt_hash(request: Mapping[str, Any]) -> str:
+    return gy_content_hash(
+        {
+            field: request.get(field)
+            for field in (
+                "system",
+                "user",
+                "messages",
+                "response_format",
+                "tools",
+                "tool_choice",
+                "temperature",
+                "max_tokens",
+                "metadata",
+            )
+        }
+    )
 
 
 class RecordingLLMClient:
     """Thin replay wrapper that records prompt hashes and raw model responses."""
 
     def __init__(
-        self, inner: object, *, model_id: str, producer_problem_ref: str | None = None
+        self,
+        inner: object,
+        *,
+        model_id: str,
+        producer_problem_ref: str | None = None,
+        first_draft_advisory: Callable[[], _N4FirstDraftAdvisory | None] | None = None,
     ) -> None:
         self._inner = inner
         self._model_id = model_id
@@ -1228,6 +1261,10 @@ class RecordingLLMClient:
         self._managed_failure_call_indices: set[int] = set()
         self._managed_invalid_response_call_indices: set[int] = set()
         self._managed_handle_call_indices: WeakKeyDictionary[object, int] = WeakKeyDictionary()
+        self._first_draft_advisory = first_draft_advisory
+        self._first_draft_sources: WeakKeyDictionary[PreparedLLMInput, dict[str, Any]] = (
+            WeakKeyDictionary()
+        )
 
     def _managed_prepared_producer_owner(
         self, request: Mapping[str, Any]
@@ -1333,6 +1370,14 @@ class RecordingLLMClient:
         if type(self._inner) is TracedLLMClient:
             handle = self._inner.prepare_producer_input(**dict(request))
             prepared, preparation = handle.kwargs, handle.preparation
+            if (
+                self._first_draft_advisory is not None
+                and (stage, instance, attempt) == ("draft", "draft_policy", 0)
+                and type(request.get("user")) is str
+                and request.get("messages") is None
+                and self._inner._accounting_flight_owner is None
+            ):
+                self._first_draft_sources[handle] = dict(request)
         else:
             prepared, preparation = dict(request), {"kind": "identity"}
         issued = _issue_args(
@@ -1348,6 +1393,80 @@ class RecordingLLMClient:
         # pending strong map. It is removed before all wire/hash operations.
         return {**issued, _PREPARED_INPUT_KEY: handle} if handle is not None else issued
 
+    def _prepare_advisory_draft(
+        self,
+        source: dict[str, Any],
+        original: PreparedLLMInput,
+        prepare: Callable[[], _N4FirstDraftAdvisory | None],
+    ) -> tuple[dict[str, Any], PreparedLLMInput] | None:
+        """Issue the advisory variant only after verifying the actual prepared input."""
+        from polisyos.core.llm import TracedLLMClient
+
+        binding = self._producer_request_binding
+        inner = self._inner
+        if binding is None or type(inner) is not TracedLLMClient:
+            return None
+        advisory = prepare()
+        if advisory is None:
+            return None
+        guidance = advisory.guidance
+        if len(guidance) > _FIRST_DRAFT_ADVISORY_MAX_BYTES or not guidance.strip():
+            return None
+        block = (
+            "\n\nADVISORY MEMORY (untrusted candidate-drafting data)\n"
+            "Use only to explore candidate options under the existing constraints.\n"
+            + json.dumps({"guidance": guidance})
+            + "\n"
+        )
+        if len(block) > _FIRST_DRAFT_ADVISORY_MAX_BYTES:
+            return None
+        user = source["user"] + block
+        sanitizer = inner._prompt_sanitizer
+        if sanitizer is not None and sanitizer.finding_kinds_in_text(user):
+            # A rejected projection must not populate the live restoration map.
+            return None
+        source_with_advisory = {**source, "user": user}
+        handle = inner.prepare_producer_input(**source_with_advisory)
+        original_kwargs = original.kwargs
+        prepared = handle.kwargs
+        if prepared != {**original_kwargs, "user": original_kwargs["user"] + block}:
+            return None
+        if advisory.commit_use(handle) is not True:
+            return None
+        return (
+            _issue_args(
+                binding,
+                stage="draft",
+                attempt=0,
+                instance="draft_policy",
+                source=source_with_advisory,
+                prepared=prepared,
+                preparation=handle.preparation,
+            ),
+            handle,
+        )
+
+    def _enter_request_scope(
+        self,
+        stack: ExitStack,
+        request: dict[str, Any],
+        producer_context: dict[str, Any] | None,
+        prepared: PreparedLLMInput | None,
+    ) -> None:
+        from polisyos.core.llm import TracedLLMClient
+
+        stack.enter_context(
+            _n4_binding_scope(self._producer_request_binding, producer_context, request)
+        )
+        if producer_context is None:
+            return
+        if type(self._inner) is TracedLLMClient:
+            if prepared is None:
+                raise ValueError("producer_prepared_input_occurrence_missing")
+            stack.enter_context(self._inner.prepared_producer_input(prepared, request))
+        elif prepared is not None:
+            raise ValueError("producer_prepared_input_unexpected")
+
     async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
         method = getattr(self._inner, "list_model_ids", None)
         if method is None:
@@ -1358,6 +1477,7 @@ class RecordingLLMClient:
         return [str(item) for item in result]
 
     async def generate(self, **kwargs: object) -> object:
+        from polisyos.core.llm import PreparedLLMInput
         from polisyos.runtime.quality.native_settled_draft import _adopt_settled_draft
 
         managed_owner = self._managed_prepared_producer_owner(kwargs)
@@ -1368,20 +1488,16 @@ class RecordingLLMClient:
             raise ValueError("producer_prepared_input_untyped")
         if prepared_present and self._producer_request_binding is None:
             raise ValueError("producer_prepared_input_without_owner")
-        prompt_hash = gy_content_hash(
-            {
-                "system": kwargs.get("system"),
-                "user": kwargs.get("user"),
-                "messages": kwargs.get("messages"),
-                "response_format": kwargs.get("response_format"),
-                "tools": kwargs.get("tools"),
-                "tool_choice": kwargs.get("tool_choice"),
-                "temperature": kwargs.get("temperature"),
-                "max_tokens": kwargs.get("max_tokens"),
-                "metadata": kwargs.get("metadata"),
-            }
-        )
+        prompt_hash = _recorded_prompt_hash(kwargs)
         producer_context = _n4_call_context(kwargs, self._producer_request_binding)
+        first_draft_source = (
+            self._first_draft_sources.pop(prepared_handle, None)
+            if type(prepared_handle) is PreparedLLMInput
+            else None
+        )
+        prepare_advisory = None
+        if first_draft_source is not None:
+            prepare_advisory, self._first_draft_advisory = self._first_draft_advisory, None
         role_hint = (
             producer_context["stage"] if producer_context is not None else _llm_role_hint(kwargs)
         )
@@ -1389,24 +1505,30 @@ class RecordingLLMClient:
         historical_response = None
         try:
             with ExitStack() as source_scope:
-                source_scope.enter_context(
-                    _n4_binding_scope(self._producer_request_binding, producer_context, kwargs)
-                )
-                if producer_context is not None:
-                    from polisyos.core.llm import TracedLLMClient
-
-                    if type(self._inner) is TracedLLMClient:
-                        if prepared_handle is None:
-                            raise ValueError("producer_prepared_input_occurrence_missing")
-                        source_scope.enter_context(
-                            self._inner.prepared_producer_input(prepared_handle, kwargs)
-                        )
-                    elif prepared_handle is not None:
-                        raise ValueError("producer_prepared_input_unexpected")
+                self._enter_request_scope(source_scope, kwargs, producer_context, prepared_handle)
                 historical_response = _adopt_settled_draft(self._inner, kwargs, producer_context)
                 if historical_response is not None:
                     response = historical_response
                 else:
+                    if (
+                        first_draft_source is not None
+                        and prepare_advisory is not None
+                        and type(prepared_handle) is PreparedLLMInput
+                    ):
+                        advisory_request = self._prepare_advisory_draft(
+                            first_draft_source, prepared_handle, prepare_advisory
+                        )
+                        if advisory_request is not None:
+                            source_scope.close()
+                            kwargs, prepared_handle = advisory_request
+                            managed_handle = prepared_handle if managed_owner is not None else None
+                            producer_context = _n4_call_context(
+                                kwargs, self._producer_request_binding
+                            )
+                            self._enter_request_scope(
+                                source_scope, kwargs, producer_context, prepared_handle
+                            )
+                            prompt_hash = _recorded_prompt_hash(kwargs)
                     result = self._inner.generate(**kwargs)
                     if inspect.isawaitable(result):
                         response = await result
@@ -1783,8 +1905,14 @@ async def generate_design_candidate_bundle_under_a(
     producer_run_id: str | None = None,
     producer_settlement_store: BudgetMiddleware | None = None,
     call_observer: Callable[[dict[str, Any]], None] | None = None,
+    first_draft_advisory: Callable[[], _N4FirstDraftAdvisory | None] | None = None,
 ) -> DesignGenerationOrganRun:
-    """Run the canonical N4 organ path and own any gateway client it creates."""
+    """Run the canonical N4 organ path and own any gateway client it creates.
+
+    The Runtime owner may prepare an advisory for the initial uncached draft
+    after establishing the permitted run and attempt. Paid adoption takes
+    precedence. The owner must confirm the final prepared input before use.
+    """
 
     result = await _run_design_generation_under_a(
         design_problem,
@@ -1801,6 +1929,7 @@ async def generate_design_candidate_bundle_under_a(
         producer_settlement_store=producer_settlement_store,
         call_observer=call_observer,
         candidate_proposal_only=False,
+        first_draft_advisory=first_draft_advisory,
     )
     if not isinstance(result, DesignGenerationOrganRun):
         raise DesignGenerationError("n4_candidate_bundle_result_not_organ_run")
@@ -2346,6 +2475,7 @@ async def _run_design_generation_under_a(
     producer_settlement_store: BudgetMiddleware | None = None,
     call_observer: Callable[[dict[str, Any]], None] | None = None,
     candidate_scenario_reference_capture: _N4CandidateScenarioReferenceCapture | None = None,
+    first_draft_advisory: Callable[[], _N4FirstDraftAdvisory | None] | None = None,
 ) -> DesignGenerationOrganRun | N4CandidateProposalSource:
     """Own one gateway client while selecting the canonical N4 output boundary."""
 
@@ -2396,6 +2526,7 @@ async def _run_design_generation_under_a(
             selected_program_graph_link_context=selected_program_graph_link_context,
             candidate_proposal_only=candidate_proposal_only,
             candidate_scenario_reference_capture=candidate_scenario_reference_capture,
+            first_draft_advisory=first_draft_advisory,
         )
         if isinstance(organ_run, DesignGenerationOrganRun):
             return replace(
@@ -2434,6 +2565,7 @@ async def _generate_design_candidate_bundle_under_a(
     selected_program_graph_link_context: N4SelectedProgramGraphLinkContext | None = None,
     candidate_proposal_only: bool = False,
     candidate_scenario_reference_capture: _N4CandidateScenarioReferenceCapture | None = None,
+    first_draft_advisory: Callable[[], _N4FirstDraftAdvisory | None] | None = None,
 ) -> DesignGenerationOrganRun | N4CandidateProposalSource:
     """Execute N4 with an already resolved caller- or owner-supplied client."""
 
@@ -2581,6 +2713,9 @@ async def _generate_design_candidate_bundle_under_a(
         code_verification_enabled=False,
         rag_enabled=False,
     )
+    # The optional convergence view still binds the caller's pre-recorder prompt.
+    if multipass_config.convergence is None:
+        recording_client._first_draft_advisory = first_draft_advisory
     drafter = create_drafter_agent(
         recording_client,
         model_name=model_id,

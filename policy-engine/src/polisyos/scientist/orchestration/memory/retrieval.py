@@ -39,7 +39,12 @@ from polisyos.scientist.orchestration.memory.contracts import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from polisyos.scientist.methods.search.lessons import LessonCard, LessonQuery, LessonRegistry
+    from polisyos.scientist.methods.search.lessons import (
+        LessonCard,
+        LessonQuery,
+        LessonRegistry,
+        _AdvisoryLessonRead,
+    )
 
 
 class MemoryRetrievedLesson(BaseModel):
@@ -165,14 +170,20 @@ def retrieve_balanced_memories_from_registry(
     bias_policy: BalancedMemoryBiasPolicy | dict[str, Any] | None = None,
     revoked_memory_ids: Iterable[str] = (),
     limit: int = 10,
+    advisory_read: _AdvisoryLessonRead | None = None,
 ) -> BalancedMemoryRetrievalResult:
     """Query the lesson registry for balanced success/failure/opportunity memory."""
 
     active_limit = max(1, limit)
     candidate_limit = min(100, max(query.limit, active_limit * len(BalancedMemoryKind)))
     active_query = query.model_copy(update={"limit": candidate_limit})
+    candidates = (
+        registry.query_with_source_refs(active_query)
+        if advisory_read is None
+        else registry._query_advisory_with_source_refs(advisory_read, active_query)
+    )
     return _retrieve_balanced_memories(
-        registry.query_with_source_refs(active_query),
+        candidates,
         context=context,
         contamination_policy=contamination_policy,
         decay_policy=decay_policy,

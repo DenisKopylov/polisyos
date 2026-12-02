@@ -1002,6 +1002,15 @@ class NaturalLanguageRunRequest(BaseModel):
             "Omission or null does not authorize this experiment."
         ),
     )
+    memory_use_intent: Literal["advisory_run_memory.v1"] | None = Field(
+        default=None,
+        description=(
+            "Explicit request to use applicable historical memory as advisory guidance for this "
+            "run only. Requires an authenticated user with runs.launch permission. Memory is "
+            "not current claim evidence or decision authority; source selection and the runtime "
+            "influence trace remain server-owned. Omission or null does not request memory use."
+        ),
+    )
     per_model_budget_usd: float | None = Field(default=None, ge=0.0)
     checkpoint_policy: CheckpointPolicyType = "strict"
     execution_profile: ExecutionProfile | None = None
@@ -1033,6 +1042,8 @@ class NaturalLanguageRunRequest(BaseModel):
             serialized.pop("run_budget_scope", None)
         if "candidate_acquisition_intent" not in self.model_fields_set:
             serialized.pop("candidate_acquisition_intent", None)
+        if "memory_use_intent" not in self.model_fields_set:
+            serialized.pop("memory_use_intent", None)
         if "temporal_scope" not in self.model_fields_set:
             serialized.pop("temporal_scope", None)
         elif self.temporal_scope is not None and isinstance(serialized.get("temporal_scope"), dict):

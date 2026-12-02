@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -28,7 +29,7 @@ from polisyos.core.contracts import (
     assert_memory_influence_not_claim_evidence,
     build_memory_influence_record,
 )
-from polisyos.scientist.methods.search.lessons import LessonRegistry
+from polisyos.scientist.methods.search.lessons import LessonRegistry, _AdvisoryLessonRead
 from polisyos.scientist.methods.search.transfer_context import (
     TransferContext,
     TransferTenantScopeStatus,
@@ -37,6 +38,7 @@ from polisyos.scientist.methods.search.transfer_context import (
 from polisyos.scientist.orchestration.memory.applicability import MemoryApplicabilityContext
 from polisyos.scientist.orchestration.memory.balanced import (
     BalancedMemoryApplicability,
+    BalancedMemoryDecayPolicy,
     BalancedMemoryRecord,
     MemorySourceStatus,
     MemoryVisibility,
@@ -115,6 +117,10 @@ class MemoryUseAdmission(BaseModel):
     actor_subject: str = Field(min_length=1)
     authorized_nl_request: AuthorizedNLAdvisoryMemoryRequest | None = None
     retrieval_registry: LessonRegistry | None = Field(default=None, exclude=True, repr=False)
+    advisory_read: _AdvisoryLessonRead | None = Field(default=None, exclude=True, repr=False)
+    advisory_decay_policy: BalancedMemoryDecayPolicy | None = Field(
+        default=None, exclude=True, repr=False
+    )
     authorized_request_ref: ArtifactRef
     applicability_context: MemoryApplicabilityContext
     selected_memory: BalancedMemoryRetrievedRecord | None = None
@@ -143,6 +149,11 @@ class MemoryUseAdmission(BaseModel):
             or self.authorized_nl_request.authorized_request_ref != self.authorized_request_ref
         ):
             raise ValueError("memory_authority_authorized_request_binding_mismatch")
+        if (self.advisory_read is None) != (self.advisory_decay_policy is None) or (
+            self.advisory_read is not None
+            and (self.authorized_nl_request is None or self.selected_memory is None)
+        ):
+            raise ValueError("memory_authority_advisory_reader_not_bound")
         if self.selected_memory is None:
             if self.retrieval_event is not None or not self.no_memory_reason:
                 raise ValueError("memory_authority_empty_selection_not_established")
@@ -315,16 +326,21 @@ def _verify_memory_advisory_source(
         raise ValueError("memory_authority_index_owner_not_established")
     if require_current_index:
         try:
-            current_index = registry.index_snapshot(
-                context=TransferContext(
-                    task_family=admission.applicability_context.task_family,
-                    domain=admission.applicability_context.domain,
-                    run_id=run_id,
-                    tenant_hash=expected_tenant_hash,
-                    tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
-                    timestamp=application_at,
+            if admission.advisory_read is None:
+                current_index = registry.index_snapshot(
+                    context=TransferContext(
+                        task_family=admission.applicability_context.task_family,
+                        domain=admission.applicability_context.domain,
+                        run_id=run_id,
+                        tenant_hash=expected_tenant_hash,
+                        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+                        timestamp=application_at,
+                    )
                 )
-            )
+            else:
+                current_index = registry._advisory_index_snapshot(
+                    admission.advisory_read, at=application_at
+                )
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             raise ValueError("memory_authority_current_index_not_established") from error
         current_entries = [
@@ -393,7 +409,9 @@ def _verify_memory_advisory_source(
     applicability_context = admission.applicability_context.model_copy(
         update={"now": application_at}
     )
-    applicability = evaluate_balanced_memory_applicability(memory, applicability_context)
+    applicability = evaluate_balanced_memory_applicability(
+        memory, applicability_context, decay_policy=admission.advisory_decay_policy
+    )
     if not applicability.applies:
         raise ValueError("memory_authority_source_expired_before_application")
     if (
@@ -471,6 +489,7 @@ def prepare_verified_memory_advisory(
     admission: MemoryUseAdmission,
     application_at: datetime,
     publication_budget: CheckpointPublicationBudget | None = None,
+    n4_prepared_input_sha256: str | None = None,
 ) -> PreparedMemoryAdvisory | None:
     """Verify and persist one advisory-only memory influence record for a run."""
     source = verify_memory_advisory_source(
@@ -480,6 +499,11 @@ def prepare_verified_memory_advisory(
         admission=admission,
         application_at=application_at,
     )
+    if (n4_prepared_input_sha256 is None) != (admission.advisory_read is None) or (
+        n4_prepared_input_sha256 is not None
+        and re.fullmatch(r"[0-9a-f]{64}", n4_prepared_input_sha256) is None
+    ):
+        raise ValueError("memory_authority_n4_prepared_input_not_bound")
     if source is None:
         return None
     contamination_check = MemoryAuthorityContaminationCheck(
@@ -512,6 +536,11 @@ def prepare_verified_memory_advisory(
             "applicability_evaluated_at": source.applicability_evaluated_at.isoformat(),
             "contamination_check": contamination_check.model_dump(mode="json"),
             "evidence_slot_admission": "forbidden",
+            **(
+                {"n4_prepared_input_sha256": n4_prepared_input_sha256}
+                if n4_prepared_input_sha256 is not None
+                else {}
+            ),
         },
     )
     # The typed BalancedMemoryApplicability is the single authority decision.

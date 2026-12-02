@@ -41,6 +41,22 @@ memory influence must be visible in the Research DAG.
 - A retrieved or applied memory event must be represented in the Research DAG
   with `memory_influence_visible = true`.
 
+## Explicit Advisory Use In N4
+
+An authenticated NL run may request advisory memory for its initial uncached
+Generic N4 draft. Runtime resolves the configured profile within the run's
+tenant and cell, checks the selected lesson's current applicability, and
+prepares the bounded advisory with its source reference. The selected influence
+record binds the authorized request and source to the digest of the actual
+prepared N4 input. Its evidence-slot list is empty.
+
+The active run owner reads the influence record back and checks the authoritative
+lesson index again immediately before committing the pre-use timeline event.
+Withdrawal observed at that check leaves the original provider input in place
+and withholds the event. The selected artifact and timeline allow an independent
+scoped reader to verify use after restart. Subsequent generations and paid
+draft adoption use their existing selection and replay policies.
+
 ## Contamination Posture
 
 The hidden eval rule is fail-closed: reusable memory may describe that a hidden

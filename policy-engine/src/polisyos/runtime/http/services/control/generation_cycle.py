@@ -99,6 +99,7 @@ if TYPE_CHECKING:
         DesignGenerationOrganRun,
         GenerationUnderAResult,
         N4CandidateProposalSource,
+        _N4FirstDraftAdvisory,
     )
     from polisyos.runtime.quality.evaluation_safety import (
         EvalSafetyVerifierPort,
@@ -1995,6 +1996,7 @@ def _generic_root_n4_generation_port(
     call_observer: Callable[[dict[str, object]], None] | None = None,
     prefetched_organ_run: DesignGenerationOrganRun | None = None,
     min_diverse_candidates: int = 3,
+    first_draft_advisory: Callable[[], _N4FirstDraftAdvisory | None] | None = None,
 ) -> N4GenerationPort:
     """Keep the same configured N4 producer when reusing its cycle-zero organ."""
     from polisyos.runtime.quality.generation_cycle import N4GenerationPort
@@ -2009,6 +2011,11 @@ def _generic_root_n4_generation_port(
         call_observer=call_observer,
         prefetched_organ_run=prefetched_organ_run,
         min_diverse_candidates=min_diverse_candidates,
+        **(
+            {"first_draft_advisory": first_draft_advisory}
+            if first_draft_advisory is not None
+            else {}
+        ),
     )
 
 
@@ -2066,6 +2073,10 @@ async def compile_and_run_recursive_generation_cycle(
     capability_resolver: CapabilityResolverPort | None = None,
     promotion_runtime: PromotionRuntime | None = None,
     measurement_root_execution_binding: MeasurementRootExecutionBinding | None = None,
+    n4_advisory_preparer_for_domain: Callable[
+        [str], Callable[[], _N4FirstDraftAdvisory | None] | None
+    ]
+    | None = None,
     repo_root: Path | None = None,
 ) -> (
     CompiledRecursiveGenerationCycleRun
@@ -2702,6 +2713,12 @@ async def compile_and_run_recursive_generation_cycle(
                 producer_settlement_store=producer_settlement_store,
                 call_observer=_observe_n4_call,
                 min_diverse_candidates=generic_root_min_diverse_candidates,
+                **(
+                    {"first_draft_advisory": n4_advisory_preparer_for_domain(problem.domain)}
+                    if n4_advisory_preparer_for_domain is not None
+                    and root_n4_generation_port is None
+                    else {}
+                ),
             )
             root_organ = await root_source_port(
                 problem,

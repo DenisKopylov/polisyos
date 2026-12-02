@@ -1343,6 +1343,92 @@ def test_nl_request_snapshot_digest_profile_accepts_float_and_type_key() -> None
     assert digest == ("sha256:56ab3d64aaacfd3fc0175f89f499c10f31f9082d2191181e3635f7082a615ded")
 
 
+def test_memory_use_intent_is_optional_and_bound_through_the_selected_request_snapshot() -> None:
+    from polisyos.runtime.http.services.control.job_attempt_publication import (
+        _nl_request_snapshot_request_values,
+        _nl_request_snapshot_schema,
+        _validate_nl_request_snapshot,
+    )
+    from polisyos.runtime.http.services.control.run_lifecycle import (
+        _NL_REQUEST_SNAPSHOT_DIGEST_PROFILE,
+        _nl_request_snapshot_content_hash,
+    )
+
+    legacy_request = NaturalLanguageRunRequest(
+        request="Keep historical launches on the no-memory path.",
+        llm_models=["simulated-qwen"],
+    )
+    assert _nl_request_snapshot_schema(legacy_request).endswith(".v1")
+    assert "memory_use_intent" not in legacy_request.model_dump(mode="json")
+    assert "memory_use_intent" not in _nl_request_snapshot_request_values(legacy_request)
+
+    request = NaturalLanguageRunRequest(
+        request="Use applicable history as advisory guidance for this run.",
+        llm_models=["simulated-qwen"],
+        memory_use_intent="advisory_run_memory.v1",
+    )
+    schema_version = _nl_request_snapshot_schema(request)
+    assert schema_version.endswith(".v6")
+    request_values = _nl_request_snapshot_request_values(request)
+    assert request_values["memory_use_intent"] == "advisory_run_memory.v1"
+    snapshot = {
+        "schema_version": schema_version,
+        "digest_profile": _NL_REQUEST_SNAPSHOT_DIGEST_PROFILE,
+        "request": request_values,
+        "normalized_llm_models": ["simulated-qwen"],
+    }
+    payload = {
+        "nl_request_snapshot": snapshot,
+        "request": request.request,
+        "joint_interaction_candidate_intent": request.joint_interaction_candidate_intent,
+        "context": dict(request.context),
+        "domain_hint": request.domain_hint,
+        "data_source": None,
+        "target_world_scope_profile_id": request.target_world_scope_profile_id,
+        "max_iterations": request.max_iterations,
+        "llm_models": ["simulated-qwen"],
+        "max_parallel_models": request.max_parallel_models,
+        "run_budget_usd": request.run_budget_usd,
+        "per_model_budget_usd": request.per_model_budget_usd,
+        "checkpoint_policy": request.checkpoint_policy,
+        "execution_plan_ref": request.execution_plan_ref,
+        "execution_plan": request.execution_plan,
+        "stop_criteria": request.stop_criteria,
+        "governance_constraints": request.governance_constraints,
+        "expected_outputs": request.expected_outputs,
+        "memory_use_intent": request.memory_use_intent,
+    }
+
+    _validate_nl_request_snapshot(payload, None)
+
+    payload["memory_use_intent"] = None
+    with pytest.raises(ValueError, match="nl_authorized_request_payload_mismatch"):
+        _validate_nl_request_snapshot(payload, None)
+
+    null_snapshot = deepcopy(snapshot)
+    null_snapshot["request"]["memory_use_intent"] = None
+    null_intent_payload = {
+        **payload,
+        "nl_request_snapshot": null_snapshot,
+        "memory_use_intent": None,
+    }
+    null_intent_receipt = {
+        "request_content_hash": _nl_request_snapshot_content_hash(null_snapshot)
+    }
+    for receipt in (None, null_intent_receipt):
+        with pytest.raises(
+            ValueError,
+            match="nl_authorized_request_snapshot_memory_intent_not_affirmative",
+        ):
+            _validate_nl_request_snapshot(null_intent_payload, receipt)
+
+    with pytest.raises(ValueError):
+        NaturalLanguageRunRequest(
+            request="No client-selected memory refs are accepted.",
+            memory_use_intent={"memory_id": "caller-selected"},  # type: ignore[arg-type]
+        )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "nonfinite_value",

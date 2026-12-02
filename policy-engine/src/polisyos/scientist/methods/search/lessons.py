@@ -8,7 +8,7 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,8 +16,9 @@ from enum import Enum
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -44,6 +45,7 @@ from polisyos.scientist.methods.search.transfer_context import (
     TransferSourceScope,
     TransferTenantScopeStatus,
     _retained_transfer_provenance_weight,
+    anonymize_tenant_id,
     build_transfer_hop,
     compute_provenance_weight,
     decode_transfer_scope_path,
@@ -52,6 +54,9 @@ from polisyos.scientist.methods.search.transfer_context import (
     transfer_scope_path_parts,
     transfer_scope_refusal,
 )
+
+if TYPE_CHECKING:
+    from polisyos.core.run import RunContext
 
 _LESSON_CARD_KIND = "scientist.search.lesson_card"
 _LESSON_INDEX_KIND = "scientist.search.lesson_index"
@@ -715,6 +720,23 @@ def _scope_refusal(path: Path, reason: TransferScopeRefusalReason) -> TransferSc
     return make_transfer_scope_refusal(path, reason)
 
 
+class _AdvisoryLessonRead:
+    """Opaque read attachment issued by one exact registry."""
+
+    __slots__ = ("__weakref__",)
+
+    def __init__(self) -> None:
+        raise TypeError("advisory lesson readers are issued by the selected registry")
+
+
+@dataclass(frozen=True, slots=True)
+class _AdvisoryLessonReadBinding:
+    run: RunContext
+    root: Path
+    scope: TransferContext
+    require_current: Callable[[], None]
+
+
 class LessonRegistry:
     """CAS-backed lesson registry with atomic namespaced indexes."""
 
@@ -731,6 +753,10 @@ class LessonRegistry:
         self._transfer_policy = transfer_policy or TransferPolicy()
         self._root.mkdir(parents=True, exist_ok=True)
         self._last_snapshot_ref: ArtifactRef | None = None
+        self._advisory_readers: WeakKeyDictionary[
+            _AdvisoryLessonRead, _AdvisoryLessonReadBinding
+        ] = WeakKeyDictionary()
+        self._advisory_readers_lock = threading.Lock()
 
     @property
     def root(self) -> Path:
@@ -1261,6 +1287,99 @@ class LessonRegistry:
             return self._query_local_aggregated(context, target_context=target)
         return self._query_local(context, target_context=target)
 
+    def _attach_advisory_read(
+        self,
+        *,
+        run: RunContext,
+        request_ref: ArtifactRef,
+        root: Path,
+        domain: str,
+        require_current: Callable[[], None],
+    ) -> _AdvisoryLessonRead:
+        """Attach a local read to the Runtime-owned request in an active Core run."""
+        from polisyos.core.run import RunContext
+
+        require_current()
+        if (
+            type(run) is not RunContext
+            or not run.run_manifest.control_job_id
+            or request_ref.kind != "runtime.control_job_payload.natural_language_run"
+            or request_ref.manifest_profile_sha256 is None
+            or not any(
+                record.phase == "core"
+                and record.event == "RUN_INPUT_ADDED"
+                and request_ref in record.refs.inputs
+                for record in run._read_active_runtime_owner_trace()
+            )
+        ):
+            raise ValueError("advisory_lesson_active_request_not_established")
+        owner = run.artifact_tenant_context()
+        if owner is None:
+            raise ValueError("advisory_lesson_active_owner_not_established")
+        scope = TransferContext(
+            task_family="policy",
+            domain=domain,
+            run_id=run.run_manifest.run_id,
+            tenant_hash=anonymize_tenant_id(owner.tenant_id),
+            tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        )
+        binding = _AdvisoryLessonReadBinding(run, root, scope, require_current)
+        self._require_advisory_read_owner(binding)
+        read = object.__new__(_AdvisoryLessonRead)
+        with self._advisory_readers_lock:
+            self._advisory_readers[read] = binding
+        return read
+
+    def _require_advisory_read_owner(self, binding: _AdvisoryLessonReadBinding) -> None:
+        owner = binding.run.artifact_tenant_context()
+        read_owner_scope = getattr(self._store, "ownership_scope_evidence", None)
+        if (
+            owner is None
+            or not owner.cell_id
+            or anonymize_tenant_id(owner.tenant_id) != binding.scope.tenant_hash
+            or binding.run.run_manifest.run_id != binding.scope.run_id
+            or self._root != binding.root
+            or binding.root.resolve(strict=True) != binding.root
+            or self._store is not binding.run.store
+            or not callable(read_owner_scope)
+            or read_owner_scope() != owner.model_dump(mode="json", exclude_none=True)
+        ):
+            raise ValueError("advisory_lesson_custody_not_established")
+
+    def _advisory_read_scope(self, read: _AdvisoryLessonRead, *, at: datetime) -> TransferContext:
+        with self._advisory_readers_lock:
+            binding = (
+                self._advisory_readers.get(read) if type(read) is _AdvisoryLessonRead else None
+            )
+        if binding is None:
+            raise ValueError("advisory_lesson_read_not_issued")
+        binding.require_current()
+        self._require_advisory_read_owner(binding)
+        resolved = binding.scope.model_copy(update={"timestamp": timestamps.ensure_utc(at)})
+        index_path = self._index_path_for_context(resolved)
+        if index_path.resolve() != index_path:
+            raise ValueError("advisory_lesson_index_path_not_bound")
+        return resolved
+
+    def _query_advisory_with_source_refs(
+        self, read: _AdvisoryLessonRead, query: LessonQuery
+    ) -> list[tuple[LessonCard, ArtifactRef]]:
+        scope = self._advisory_read_scope(read, at=self._query_time(query))
+        if (query.tenant_hash, query.task_family, query.domain) != (
+            scope.tenant_hash,
+            scope.task_family,
+            scope.domain,
+        ) or query.tags != ["advisory_run_memory.v1"]:
+            raise ValueError("advisory_lesson_query_scope_mismatch")
+        return self._query_local(
+            query, target_context=scope, advisory_snapshot=self._index_snapshot_for_scope(scope)
+        )
+
+    def _advisory_index_snapshot(
+        self, read: _AdvisoryLessonRead, *, at: datetime
+    ) -> LessonIndexSnapshot:
+        return self._index_snapshot_for_scope(self._advisory_read_scope(read, at=at))
+
     def query_with_transfer(
         self,
         context: LessonQuery,
@@ -1753,7 +1872,9 @@ class LessonRegistry:
         if context is None:
             active_context = resolve_transfer_context()
             return self._aggregate_local_snapshot(target_context=active_context)
-        active_context = resolve_transfer_context(transfer_context=context)
+        return self._index_snapshot_for_scope(resolve_transfer_context(transfer_context=context))
+
+    def _index_snapshot_for_scope(self, active_context: TransferContext) -> LessonIndexSnapshot:
         path = self._index_path_for_context(active_context)
         legacy_path = self._legacy_index_path_for_context(active_context)
         if legacy_path.exists():
@@ -1798,10 +1919,15 @@ class LessonRegistry:
         target_context: TransferContext,
         policy: TransferPolicy | None = None,
         select_transfer_source_domain: bool = False,
+        advisory_snapshot: LessonIndexSnapshot | None = None,
     ) -> list[tuple[LessonCard, ArtifactRef]]:
         now = self._query_time(query, target_context=target_context)
         accessed_at = datetime.now(UTC)
-        snapshot = self.index_snapshot(context=target_context)
+        snapshot = (
+            advisory_snapshot
+            if advisory_snapshot is not None
+            else self.index_snapshot(context=target_context)
+        )
         source_domain = query.domain if select_transfer_source_domain else None
         card_query = query.model_copy(update={"domain": None}) if source_domain else query
         results: list[tuple[LessonCard, ArtifactRef]] = []
@@ -1821,11 +1947,12 @@ class LessonRegistry:
             if card is None or not self._matches_query(card, card_query):
                 continue
             results.append((card, entry.artifact_ref))
-            self._record_access(
-                entry,
-                index_path=self._index_path_for_context(target_context),
-                now=accessed_at,
-            )
+            if advisory_snapshot is None:
+                self._record_access(
+                    entry,
+                    index_path=self._index_path_for_context(target_context),
+                    now=accessed_at,
+                )
             if len(results) >= query.limit:
                 break
         return results

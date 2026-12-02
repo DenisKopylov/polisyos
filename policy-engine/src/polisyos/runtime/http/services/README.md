@@ -78,6 +78,17 @@ Runtime HTTP errors remain structured problems, but their exception state is mut
 context-manager and middleware propagation cannot replace the intended status/code with a frozen
 instance error.
 
+## Selected NL advisory memory
+
+[`control/advisory_memory_use.py`](control/advisory_memory_use.py) owns the
+ordinary worker's pre-use step for the initial uncached Generic N4 draft. It
+reopens the user's selected request and the server's current lesson profile,
+then commits the prepared-input digest and selected references through the
+same Core run's timeline. The worker checks the source again after reading
+back the influence artifact. An observed withdrawal leaves the original N4
+input in place. Request admission, lesson retention, and public evidence
+admission keep their respective owners.
+
 ## Selected NL temporal intent
 
 `control/temporal_scope.py` owns materialization and exact-profile replay of a caller-selected

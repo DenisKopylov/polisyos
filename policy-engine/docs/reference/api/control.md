@@ -6,7 +6,7 @@ Freshness: 2026-10-14
 Owner: `@runtime-owners`
 Source of truth: `src/polisyos/runtime/http/routes/control.py`, the existing owners under `src/polisyos/runtime/http/services/control/` (public aggregation in `control/api.py` and lifecycle in `control/run_lifecycle.py`), `src/polisyos/runtime/http/services/control_plane_store.py`, `src/polisyos/runtime/http/mutation_policy.py`, `src/polisyos/runtime/http/execution_policy.py`, and `schemas/runtime_api_v1.openapi.json`
 Source pin: `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`
-Validation status: Source and test-reference inspection only for this documentation update; the listed tests and contract check were not run.
+Validation status: The selected advisory-memory use and withdrawal scenarios, historical request compatibility cases, and API artifact generation passed. The broader command list below describes this page's standing validation scope.
 Validation:
 
 - `uv run pytest -q tests/unit/runtime/http/test_control_import_boundary.py tests/unit/runtime/http/test_control_api.py tests/unit/runtime/http/test_runtime_api_write_path_hardening.py tests/unit/runtime/http/test_control_hardening.py`
@@ -216,7 +216,21 @@ Launch an agent-circuit run from a natural-language request.
 - Request body: `NaturalLanguageRunRequest`
   - Required: `request`
   - Optional: `context`, `data_source`, `domain_hint`, `execution_profile`, `expected_outputs`, `governance_constraints`, `llm_model`, `llm_models`, `max_iterations`
+  - Optional per-run advisory opt-in: `memory_use_intent: "advisory_run_memory.v1"`
 - Response body: `RunLaunchResponse`
+
+An authorized user can opt in for one run. Runtime binds the opt-in to the
+authenticated request and looks up applicable memory in the tenant and cell's
+configured profile. The advisory can shape the first uncached N4 draft in an
+initial Generic generation. Omission, `null`, or the absence of a current
+eligible lesson leaves the draft input unchanged.
+
+The run timeline at `GET /api/v1/runs/{run_id}/timeline` records
+`ADVISORY_MEMORY_PRE_USE_COMMITTED` when Runtime admits the advisory for use.
+The event links the exact selected request, source lesson, and advisory
+influence artifact. The influence artifact carries the prepared-input digest
+and remains in the run's tenant and cell scope. Its authority is limited to
+advisory input for that draft.
 
 ```bash
 curl -X POST "http://localhost:8000/api/v1/control/runs/nl" \

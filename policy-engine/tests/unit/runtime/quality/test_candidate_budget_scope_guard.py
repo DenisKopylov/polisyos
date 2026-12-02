@@ -265,6 +265,25 @@ async def test_historical_original_scope_reopens_legacy_job_and_requires_creatio
         with pytest.raises(ValueError, match="candidate_experiment_intent_not_established"):
             _require_candidate_experiment_intent_historical(evidence)
 
+        affirmative_memory_evidence = replace(
+            evidence,
+            run_budget_usd=Decimal("5"),
+            scope_explicit=True,
+            run_budget_scope="metered_paid_producers_and_bounded_candidate",
+            request_snapshot_schema="polisyos.runtime.control_nl_request_snapshot.v6",
+            request_content_hash="sha256:" + "a" * 64,
+            candidate_acquisition_intent_present=True,
+            candidate_acquisition_intent="bounded_experiment_voi_unknown",
+            memory_use_intent="advisory_run_memory.v1",
+        )
+        assert _require_candidate_experiment_intent_historical(
+            affirmative_memory_evidence
+        ) == affirmative_memory_evidence
+        with pytest.raises(ValueError, match="candidate_experiment_intent_not_established"):
+            _require_candidate_experiment_intent_historical(
+                replace(affirmative_memory_evidence, memory_use_intent=None)
+            )
+
         def missing_event(_job_id):
             raise RuntimeError("control_job_created_event_count_not_one")
 

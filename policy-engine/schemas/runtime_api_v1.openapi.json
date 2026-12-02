@@ -33598,6 +33598,19 @@
             "title": "Max Parallel Models",
             "type": "integer"
           },
+          "memory_use_intent": {
+            "anyOf": [
+              {
+                "const": "advisory_run_memory.v1",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Explicit request to use applicable historical memory as advisory guidance for this run only. Requires an authenticated user with runs.launch permission. Memory is not current claim evidence or decision authority; source selection and the runtime influence trace remain server-owned. Omission or null does not request memory use.",
+            "title": "Memory Use Intent"
+          },
           "model_spec_ref": {
             "anyOf": [
               {

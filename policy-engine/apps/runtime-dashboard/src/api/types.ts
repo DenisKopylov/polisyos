@@ -16737,6 +16737,11 @@ export interface components {
        * @default 1
        */
       max_parallel_models?: number;
+      /**
+       * Memory Use Intent
+       * @description Explicit request to use applicable historical memory as advisory guidance for this run only. Requires an authenticated user with runs.launch permission. Memory is not current claim evidence or decision authority; source selection and the runtime influence trace remain server-owned. Omission or null does not request memory use.
+       */
+      memory_use_intent?: "advisory_run_memory.v1" | null;
       model_spec_ref?: components["schemas"]["ArtifactRef-Input"] | null;
       /** Per Model Budget Usd */
       per_model_budget_usd?: number | null;

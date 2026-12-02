@@ -1506,6 +1506,126 @@ class TestDecisionValidity:
 
 
 class TestLaunchNlRun:
+    def test_explicit_null_memory_temporal_request_keeps_v3_and_exact_raw_body_proof(
+        self, runtime_api_env
+    ):
+        import hashlib
+
+        from polisyos.core.security import reset_current_access_scope, set_current_access_scope
+        from polisyos.core.security.access_scope import AccessScope
+
+        client = runtime_api_env["client"]
+        service = runtime_api_env["app"].state._control_service
+        request_body = (
+            b'{"request":"Record this requested cursor only.",'
+            b'"llm_model":"simulated-qwen",'
+            b'"temporal_scope":{"valid_at":"2026-01-01T00:00:00Z",'
+            b'"tx_at":null,"scenario_id":"requested-scenario"},'
+            b'"memory_use_intent":null}'
+        )
+
+        response = client.post(
+            "/api/v1/control/runs/nl",
+            headers={
+                "Idempotency-Key": "nl-explicit-null-memory-temporal-v3-20261201",
+                "Content-Type": "application/json",
+            },
+            content=request_body,
+        )
+
+        assert response.status_code == 200
+        response_body = response.json()
+        job = service._control_store.get_job(response_body["job_id"])
+        assert job is not None
+        tenant_id = str(runtime_api_env["tenant_a"])
+        cell_id = str(runtime_api_env["cell_a"])
+        reader_claims = _claims(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            jti="nl-explicit-null-memory-reader",
+            roles=frozenset({PolicyOSRole.ADMIN}),
+        )
+        scope_token = set_current_access_scope(AccessScope.from_user_claims(reader_claims))
+        try:
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                payload = service._load_control_nl_job_payload(job)
+        finally:
+            reset_current_access_scope(scope_token)
+        snapshot = payload["nl_request_snapshot"]
+        receipt = payload["nl_authorization_receipt"]
+
+        assert snapshot["schema_version"] == "polisyos.runtime.control_nl_request_snapshot.v3"
+        assert snapshot["request"]["temporal_scope"] == {
+            "valid_at": "2026-01-01T00:00:00Z",
+            "tx_at": None,
+            "scenario_id": "requested-scenario",
+        }
+        assert "memory_use_intent" not in snapshot["request"]
+        assert "memory_use_intent" not in payload
+        assert receipt["resource"]["body_sha256"] == (
+            "sha256:" + hashlib.sha256(request_body).hexdigest()
+        )
+
+    def test_memory_use_intent_requires_the_exact_user_scoped_launch_proof(self) -> None:
+        from polisyos.core.security.access_scope import AccessScope
+        from polisyos.runtime.http.errors import RuntimeHTTPError
+        from polisyos.runtime.http.routes.control import _require_memory_use_user
+        from tests.unit.runtime.http.control_service_test_support import (
+            bound_nl_authorization_proof,
+        )
+
+        claims = _claims(
+            tenant_id="tenant-memory-user",
+            cell_id="cell-memory-user",
+            jti="jwt-memory-user",
+            roles=frozenset({PolicyOSRole.ADMIN}),
+        )
+        body = NaturalLanguageRunRequest(
+            request="Use applicable history as advisory guidance for this run.",
+            llm_models=["gpt-4o"],
+            memory_use_intent="advisory_run_memory.v1",
+        )
+        proof = bound_nl_authorization_proof(claims, body)
+        principal = RuntimePrincipal.from_user_claims(claims)
+        request = SimpleNamespace(
+            state=SimpleNamespace(
+                authz_effective_scope=AccessScope.from_user_claims(claims),
+                action_permission_verification=proof,
+            )
+        )
+
+        _require_memory_use_user(
+            request,
+            principal=principal,
+            bound_permission=proof,
+        )
+
+        service_scope = AccessScope.for_service(
+            tenant_id=claims.tenant_id,
+            cell_id=claims.cell_id,
+            spiffe_id="spiffe://policyos/memory-worker",
+        )
+        service_principal = RuntimePrincipal.from_access_scope(service_scope)
+        service_identity = SimpleNamespace(
+            sub=service_principal.subject,
+            tenant_id=service_scope.tenant_id,
+            cell_id=service_scope.cell_id,
+            jti="jwt-memory-service",
+            roles=service_scope.roles,
+        )
+        service_proof = bound_nl_authorization_proof(service_identity, body)
+        request.state.authz_effective_scope = service_scope
+        request.state.action_permission_verification = service_proof
+
+        with pytest.raises(RuntimeHTTPError) as exc_info:
+            _require_memory_use_user(
+                request,
+                principal=service_principal,
+                bound_permission=service_proof,
+            )
+
+        assert exc_info.value.code == "action_permission_denied"
+
     def test_launch_nl_run_without_model_is_typed_refusal(self, runtime_api_env):
         client = runtime_api_env["client"]
         resp = client.post(

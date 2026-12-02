@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactRef
     from polisyos.runtime.quality import DesignProblem
     from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContext
+    from polisyos.scientist.orchestration.memory.authority import (
+        AuthorizedNLAdvisoryMemoryRequest,
+    )
 
     from ..control_plane_store import (
         ControlJobExecutionAdmission,
@@ -173,6 +176,108 @@ def _candidate_simulation_is_current(
 class ControlNLJobAdmissionMixin:
     """Prepare typed inputs and currentness callbacks for NL job execution."""
 
+    def _prepare_control_nl_advisory_memory_request(
+        self,
+        *,
+        job: ControlJobRecord,
+        execution_scope: ControlJobExecutionScope,
+        payload: Mapping[str, Any],
+        execution_intent_binding: Mapping[str, Any],
+    ) -> AuthorizedNLAdvisoryMemoryRequest | None:
+        """Carry an explicit advisory-memory opt-in from the selected request owner."""
+        memory_use_intent = payload.get("memory_use_intent")
+        if memory_use_intent is None:
+            return None
+        if memory_use_intent != "advisory_run_memory.v1":
+            raise ValueError("nl_advisory_memory_request_not_established")
+
+        from polisyos.core.artifacts import ArtifactRef
+        from polisyos.scientist.orchestration.memory.authority import (
+            AuthorizedNLAdvisoryMemoryRequest,
+        )
+
+        if (
+            execution_scope.status != "established"
+            or not execution_scope.tenant_id
+            or not execution_scope.cell_id
+            or not execution_scope.actor_subject
+            or execution_scope.actor_authenticated is not True
+            or execution_scope.actor_subject != job.submitted_by
+            or not job.run_id
+            or payload.get("run_id") != job.run_id
+            or payload.get("tenant_id") != execution_scope.tenant_id
+            or payload.get("cell_id") != execution_scope.cell_id
+        ):
+            raise ValueError("nl_advisory_memory_request_scope_not_established")
+
+        request_snapshot = payload.get("nl_request_snapshot")
+        snapshot_request = (
+            request_snapshot.get("request")
+            if isinstance(request_snapshot, Mapping)
+            else None
+        )
+        if (
+            not isinstance(snapshot_request, Mapping)
+            or snapshot_request.get("memory_use_intent") != memory_use_intent
+        ):
+            raise ValueError("nl_advisory_memory_request_snapshot_not_established")
+
+        raw_roles = execution_intent_binding.get("actor_roles")
+        authorization_receipt = execution_intent_binding.get("authorization_receipt")
+        if (
+            execution_intent_binding.get("job_id") != job.job_id
+            or execution_intent_binding.get("run_id") != job.run_id
+            or execution_intent_binding.get("admission_status") != "established"
+            or execution_intent_binding.get("actor_subject") != execution_scope.actor_subject
+            or execution_intent_binding.get("actor_authenticated") is not True
+            or execution_intent_binding.get("tenant_id") != execution_scope.tenant_id
+            or execution_intent_binding.get("cell_id") != execution_scope.cell_id
+            or not isinstance(raw_roles, (tuple, list))
+            or tuple(raw_roles) != execution_scope.actor_roles
+            or not isinstance(authorization_receipt, Mapping)
+            or authorization_receipt != payload.get("nl_authorization_receipt")
+        ):
+            raise ValueError("nl_advisory_memory_request_authorization_not_established")
+
+        created = self._control_store.get_job_created_event_payload(job.job_id)
+        if (
+            created.get("job_id") != job.job_id
+            or created.get("run_id") != job.run_id
+            or created.get("job_kind") != "natural_language_run"
+            or created.get("payload_ref") != job.payload_ref
+            or created.get("submitted_by") != job.submitted_by
+            or created.get("execution_scope") != self._execution_scope_payload(execution_scope)
+            or created.get("execution_intent_binding")
+            != payload.get("execution_intent_binding")
+            or created.get("intent_digest")
+            != execution_intent_binding.get("intent_digest")
+        ):
+            raise ValueError("nl_advisory_memory_request_creation_event_mismatch")
+        try:
+            authorized_request_ref = ArtifactRef.model_validate(
+                created["nl_request_payload_artifact_ref"], strict=True
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("nl_advisory_memory_request_selected_ref_not_established") from error
+        if (
+            str(authorized_request_ref.artifact_id) != job.payload_ref
+            or authorized_request_ref.kind
+            != "runtime.control_job_payload.natural_language_run"
+            or authorized_request_ref.media_type != "application/json"
+            or authorized_request_ref.manifest_profile_sha256 is None
+            or not self._artifact_store.verify(authorized_request_ref).ok
+        ):
+            raise ValueError("nl_advisory_memory_request_selected_ref_not_established")
+
+        return AuthorizedNLAdvisoryMemoryRequest(
+            control_job_id=job.job_id,
+            job_run_id=job.run_id,
+            tenant_id=execution_scope.tenant_id,
+            cell_id=execution_scope.cell_id,
+            actor_subject=execution_scope.actor_subject,
+            authorized_request_ref=authorized_request_ref,
+        )
+
     def _prepare_control_nl_job_context(
         self,
         *,
@@ -219,11 +324,25 @@ class ControlNLJobAdmissionMixin:
         start_core_attempt_callback: Callable[[], tuple[str, run.RunContext]],
     ) -> _ControlNLJobContext | None:
         """Resolve policy intent, evaluation-safety admission, and compiler inputs."""
+        advisory_memory_request = self._prepare_control_nl_advisory_memory_request(
+            job=job,
+            execution_scope=execution_scope,
+            payload=payload,
+            execution_intent_binding=execution_intent_binding,
+        )
         context: _ControlNLJobContext | None = None
+
+        def record_advisory_memory_request(run_context: run.RunContext) -> None:
+            if advisory_memory_request is None:
+                return
+            request_ref = advisory_memory_request.authorized_request_ref
+            if request_ref not in run_context.run_manifest.inputs:
+                run_context.add_input(request_ref)
 
         def start_core_attempt_for_nl() -> tuple[str, run.RunContext]:
             nonlocal core_run_id, core_run_context
             core_run_id, core_run_context = start_core_attempt_callback()
+            record_advisory_memory_request(core_run_context)
             if context is not None:
                 context.core_run_id = core_run_id
                 context.core_run_context = core_run_context
@@ -303,10 +422,13 @@ class ControlNLJobAdmissionMixin:
             compiler_context=compiler_context,
             trusted_source_context=trusted_source_context,
             profile_id=profile_id,
-            start_core_attempt_callback=start_core_attempt_callback,
+            advisory_memory_request=advisory_memory_request,
+            start_core_attempt_callback=start_core_attempt_for_nl,
             core_run_id=core_run_id,
             core_run_context=core_run_context,
         )
+        if core_run_context is not None:
+            record_advisory_memory_request(core_run_context)
         return context
 
     def _prepare_control_nl_temporal_context(self, context: _ControlNLJobContext) -> None:

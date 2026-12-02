@@ -2203,7 +2203,10 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.data_forge_binding import (
         MeasurementRootExecutionBinding,
     )
-    from polisyos.runtime.quality.design_generation import GenerationUnderAResult
+    from polisyos.runtime.quality.design_generation import (
+        GenerationUnderAResult,
+        _N4FirstDraftAdvisory,
+    )
     from polisyos.runtime.quality.design_problem import DesignProblem
     from polisyos.runtime.quality.epoch_certificate_issuance import (
         DecisionPacketEpochIssuanceOwner,
@@ -2343,6 +2346,7 @@ class OriginalRunBudgetScopeEvidence:
     request_content_hash: str | None
     candidate_acquisition_intent_present: bool = False
     candidate_acquisition_intent: Literal["bounded_experiment_voi_unknown"] | None = None
+    memory_use_intent: Literal["advisory_run_memory.v1"] | None = None
 
 
 @dataclass(frozen=True)
@@ -8344,6 +8348,30 @@ def _read_original_run_budget_scope_historical(
             request_content_hash=None,
         )
     event = get_created_event(job.job_id)
+    selected_request_raw = event.get("nl_request_payload_artifact_ref")
+    snapshot = payload.get("nl_request_snapshot")
+    snapshot_schema = snapshot.get("schema_version") if isinstance(snapshot, Mapping) else None
+    selected_request_ref: ArtifactRef | None = None
+    if selected_request_raw is not None:
+        try:
+            selected_request_ref = ArtifactRef.model_validate(selected_request_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "candidate_unpriced_budget_selected_request_not_established"
+            ) from exc
+        if (
+            selected_request_ref.kind != "runtime.control_job_payload.natural_language_run"
+            or selected_request_ref.media_type != "application/json"
+            or selected_request_ref.manifest_profile_sha256 is None
+            or str(selected_request_ref.artifact_id) != job.payload_ref
+        ):
+            raise ValueError("candidate_unpriced_budget_selected_request_not_established")
+        selected_payload = load_core_json_artifact(artifact_store, selected_request_ref)
+        if not isinstance(selected_payload, dict) or selected_payload != payload:
+            raise ValueError("candidate_unpriced_budget_selected_request_not_established")
+        payload = selected_payload
+    elif snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6":
+        raise ValueError("candidate_unpriced_budget_selected_request_not_established")
     manifest_ref = event.get("capability_manifest_ref")
     if not isinstance(manifest_ref, str):
         raise ValueError("candidate_unpriced_budget_source_not_established")
@@ -8378,6 +8406,17 @@ def _read_original_run_budget_scope_historical(
     )
     receipt = binding.get("authorization_receipt")
     snapshot = payload.get("nl_request_snapshot")
+    snapshot_schema = snapshot.get("schema_version") if isinstance(snapshot, Mapping) else None
+    memory_use_intent = payload.get("memory_use_intent")
+    expected_scope_schema = (
+        "polisyos.runtime.control_nl_request_snapshot.v5"
+        if "candidate_acquisition_intent" in payload
+        else "polisyos.runtime.control_nl_request_snapshot.v4"
+    )
+    snapshot_schema_matches = snapshot_schema == expected_scope_schema or (
+        snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
+        and memory_use_intent == "advisory_run_memory.v1"
+    )
     if (
         binding.get("admission_status") != "established"
         or binding.get("actor_authenticated") is not True
@@ -8388,12 +8427,7 @@ def _read_original_run_budget_scope_historical(
         or event.get("intent_digest") != binding.get("intent_digest")
         or not isinstance(receipt, Mapping)
         or not isinstance(snapshot, Mapping)
-        or snapshot.get("schema_version")
-        != (
-            "polisyos.runtime.control_nl_request_snapshot.v5"
-            if "candidate_acquisition_intent" in payload
-            else "polisyos.runtime.control_nl_request_snapshot.v4"
-        )
+        or not snapshot_schema_matches
         or not isinstance(receipt.get("request_content_hash"), str)
     ):
         raise ValueError("candidate_unpriced_budget_scope_not_established")
@@ -8412,6 +8446,7 @@ def _read_original_run_budget_scope_historical(
         request_content_hash=receipt["request_content_hash"],
         candidate_acquisition_intent_present="candidate_acquisition_intent" in payload,
         candidate_acquisition_intent=payload.get("candidate_acquisition_intent"),
+        memory_use_intent=memory_use_intent,
     )
 
 
@@ -8432,10 +8467,17 @@ def _require_candidate_experiment_intent_historical(
     evidence: OriginalRunBudgetScopeEvidence,
 ) -> OriginalRunBudgetScopeEvidence:
     """Validate the existing historical candidate-intent declaration."""
+    snapshot_schema_matches = (
+        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v5"
+        and evidence.memory_use_intent is None
+    ) or (
+        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
+        and evidence.memory_use_intent == "advisory_run_memory.v1"
+    )
     if (
         not evidence.candidate_acquisition_intent_present
         or evidence.candidate_acquisition_intent != "bounded_experiment_voi_unknown"
-        or evidence.request_snapshot_schema != "polisyos.runtime.control_nl_request_snapshot.v5"
+        or not snapshot_schema_matches
     ):
         raise ValueError("candidate_experiment_intent_not_established")
     return evidence
@@ -9288,6 +9330,10 @@ class ControlPlaneService(
             Callable[[DesignProblem], GenericCycleSimulationContextHandoffV1 | None] | None
         ) = None,
         generic_cycle_simulation_currentness_resolver: Callable[[], bool] | None = None,
+        n4_advisory_preparer_for_domain: Callable[
+            [str], Callable[[], _N4FirstDraftAdvisory | None] | None
+        ]
+        | None = None,
         verified_nl_job_scope: VerifiedNLJobScope | None = None,
         n4_recursive_source: GenerationUnderAResult | None = None,
         recursive_leaf_context_owner: RecursiveLeafContextOwner | None = None,
@@ -9450,6 +9496,11 @@ class ControlPlaneService(
                 joint_interaction_request_payload_ref=joint_interaction_request_payload_ref,
                 n4_proposal_only=n4_proposal_only,
                 n4_proposal_only_origin=n4_proposal_only_origin,
+                **(
+                    {"n4_advisory_preparer_for_domain": n4_advisory_preparer_for_domain}
+                    if n4_advisory_preparer_for_domain is not None
+                    else {}
+                ),
                 producer_run_id=producer_run_id,
                 producer_settlement_store=self._llm_producer_settlement_store,
                 _producer_budget_reconciler=producer_budget_reconciler,
@@ -19714,6 +19765,11 @@ class ControlPlaneService(
             **(
                 {"candidate_acquisition_intent": request.candidate_acquisition_intent}
                 if "candidate_acquisition_intent" in request.model_fields_set
+                else {}
+            ),
+            **(
+                {"memory_use_intent": request.memory_use_intent}
+                if request.memory_use_intent is not None
                 else {}
             ),
             "per_model_budget_usd": request.per_model_budget_usd,

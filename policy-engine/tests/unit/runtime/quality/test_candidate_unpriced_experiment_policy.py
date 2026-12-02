@@ -552,6 +552,16 @@ def test_selected_experiment_policy_preserves_v1_and_reopens_its_exact_v2_view(
             candidate_policy._require_candidate_experiment_policy_intent_historical(
                 evidence=evidence, policy=policy, scope=scope
             )
+            memory_evidence = replace(
+                evidence,
+                request_snapshot_schema="polisyos.runtime.control_nl_request_snapshot.v6",
+                memory_use_intent="advisory_run_memory.v1",
+            )
+            candidate_policy._require_candidate_experiment_policy_intent_historical(
+                evidence=memory_evidence,
+                policy=policy,
+                scope=scope,
+            )
             for changed in (
                 replace(evidence, candidate_acquisition_intent_present=False),
                 replace(evidence, candidate_acquisition_intent=None),
@@ -567,6 +577,14 @@ def test_selected_experiment_policy_preserves_v1_and_reopens_its_exact_v2_view(
                     candidate_policy._require_candidate_experiment_policy_intent_historical(
                         evidence=changed, policy=policy, scope=scope
                     )
+            with pytest.raises(
+                ValueError, match="candidate_experiment_policy_intent_not_established"
+            ):
+                candidate_policy._require_candidate_experiment_policy_intent_historical(
+                    evidence=replace(memory_evidence, memory_use_intent=None),
+                    policy=policy,
+                    scope=scope,
+                )
             for selected, selected_policy in (
                 (ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "9" * 64}), policy),
                 (

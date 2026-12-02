@@ -136,7 +136,10 @@ if TYPE_CHECKING:
         VerifiedNLJobScope,
     )
     from polisyos.runtime.quality.design_axes.outcome_prediction import ForecastIntervalSupport
-    from polisyos.runtime.quality.design_generation import N4SelectedProgramGraphLinkContext
+    from polisyos.runtime.quality.design_generation import (
+        N4SelectedProgramGraphLinkContext,
+        _N4FirstDraftAdvisory,
+    )
     from polisyos.runtime.quality.generation_source import _GenerationSourceReadExpectations
     from polisyos.runtime.quality.intervention_atom_binding import InterventionAtomBinding
     from polisyos.runtime.quality.model_input_requirements import (
@@ -5613,6 +5616,7 @@ class N4GenerationPort:
         call_observer: Callable[[dict[str, Any]], None] | None = None,
         prefetched_organ_run: object | None = None,
         min_diverse_candidates: int = 3,
+        first_draft_advisory: Callable[[], _N4FirstDraftAdvisory | None] | None = None,
     ) -> None:
         if type(min_diverse_candidates) is not int or min_diverse_candidates < 1:
             raise ValueError("n4_min_diverse_candidates_invalid")
@@ -5626,6 +5630,7 @@ class N4GenerationPort:
         self._call_observer = call_observer
         self._prefetched_organ_run = prefetched_organ_run
         self._min_diverse_candidates = min_diverse_candidates
+        self._first_draft_advisory = first_draft_advisory
         self._grounding_run_budget = None
 
     def bind_grounding_run_budget(self, budget: object) -> None:
@@ -5704,6 +5709,11 @@ class N4GenerationPort:
             producer_settlement_store=self._producer_settlement_store,
             call_observer=self._call_observer,
             min_diverse_candidates=self._min_diverse_candidates,
+            **(
+                {"first_draft_advisory": self._first_draft_advisory}
+                if self._first_draft_advisory is not None and cycle_index == 0
+                else {}
+            ),
             **(
                 {"selected_program_graph_link_context": selected_program_graph_link_context}
                 if selected_program_graph_link_context is not None

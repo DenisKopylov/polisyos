@@ -101,6 +101,15 @@ retry and conflict behavior. These generated types were inspected at snapshot
 `d02335d79d2a026622a96c2fed7028b2e1ead31a`; the Runtime API contract checker was
 not run for this README update.
 
+## Natural-language advisory memory
+
+`NaturalLanguageRunRequest.memory_use_intent` accepts the optional value
+`"advisory_run_memory.v1"`. Omission and `null` leave advisory use disabled.
+Keep the same request body and `Idempotency-Key` for an exact retry. Runtime
+owns authorization, applicable lesson selection, and the run's pre-use
+timeline event. The field asks for advisory input on that run. The response
+still uses the existing `RunLaunchResponse` contract.
+
 ## Registered source and cancellation transport
 
 The generated client exposes the Runtime API's registered SQL registration,

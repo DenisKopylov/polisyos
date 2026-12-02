@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, SchemaInfo
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactWriteOptions,
+    SchemaInfo,
+)
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.control import NaturalLanguageRunRequest
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
@@ -15,23 +20,36 @@ from polisyos.runtime.http.services.control.temporal_scope import (
     read_authored_joint_request_payload,
     read_nl_job_payload,
 )
+from polisyos.runtime.http.services.control_plane_store import ControlJobExecutionScope
+from polisyos.scientist.orchestration.memory.authority import AuthorizedNLAdvisoryMemoryRequest
 from tests._helpers.control_worker import dispatch_one_control_job
 from tests._helpers.runtime_http import _build_control_service, _valid_intake_for_mode
 from tests.unit.runtime.http.control_service_test_support import bound_nl_authorization_proof
 from tests.unit.runtime.http.test_control_service_di import _fixture_claims
 
 
-async def _admit(service: Any, *, intent: str | None) -> tuple[Any, dict[str, Any]]:
+async def _admit(
+    service: Any,
+    *,
+    intent: str | None,
+    memory_use_intent: str | None = None,
+) -> tuple[Any, dict[str, Any]]:
     """Use the real durable intake rather than constructing authorization fields."""
-    request = NaturalLanguageRunRequest(
-        request="Simulate this explicitly authored candidate compound only.",
-        llm_model="simulated-qwen",
-        context={
+    request_values: dict[str, Any] = {
+        "request": "Simulate this explicitly authored candidate compound only.",
+        "llm_model": "simulated-qwen",
+        "context": {
             "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
                 mode="json"
             )
         },
-        joint_interaction_candidate_intent=intent,
+        "joint_interaction_candidate_intent": intent,
+    }
+    if memory_use_intent is not None:
+        request_values["memory_use_intent"] = memory_use_intent
+    request = NaturalLanguageRunRequest.model_validate(
+        request_values,
+        strict=True,
     )
     claims = _fixture_claims()
     launch = await service.launch_nl_run(
@@ -174,6 +192,189 @@ async def test_an_independently_admitted_ordinary_request_cannot_author_a_joint_
 
 
 @pytest.mark.asyncio
+async def test_memory_request_reopens_only_its_selected_profile_and_fails_closed_on_drift(
+    tmp_path: Path,
+) -> None:
+    """Memory opt-in selects an owner-bound queue and keeps its profile fail-closed."""
+    service = _build_control_service(tmp_path)
+    try:
+        launch, created = await _admit(
+            service,
+            intent=None,
+            memory_use_intent="advisory_run_memory.v1",
+        )
+        job = service._control_store.get_job(launch.job_id)
+        assert job is not None and job.payload_ref
+        selected = ArtifactRef.model_validate(created["nl_request_payload_artifact_ref"])
+        assert str(selected.artifact_id) == job.payload_ref
+        outbox = service._control_store.get_job_created_outbox_event(launch.job_id)
+        assert outbox is not None
+        assert outbox.payload["nl_request_payload_artifact_ref"] == selected.model_dump(
+            mode="json"
+        )
+
+        payload = read_nl_job_payload(
+            store=service._artifact_store,
+            job=job,
+            created=created,
+            legacy_reader=service._load_payload_ref,
+        )
+        assert payload["memory_use_intent"] == "advisory_run_memory.v1"
+        assert payload["nl_request_snapshot"]["request"]["memory_use_intent"] == (
+            "advisory_run_memory.v1"
+        )
+        assert "memory_id" not in payload
+
+        missing_selection = {
+            key: value
+            for key, value in created.items()
+            if key != "nl_request_payload_artifact_ref"
+        }
+        with pytest.raises(ValueError, match="selected_queue_not_established"):
+            read_nl_job_payload(
+                store=service._artifact_store,
+                job=job,
+                created=missing_selection,
+                legacy_reader=service._load_payload_ref,
+            )
+
+        _, foreign_created = await _admit(
+            service,
+            intent=None,
+            memory_use_intent="advisory_run_memory.v1",
+        )
+        foreign_selection = {
+            **created,
+            "nl_request_payload_artifact_ref": foreign_created[
+                "nl_request_payload_artifact_ref"
+            ],
+        }
+        with pytest.raises(ValueError, match="selected_queue_binding_mismatch"):
+            read_nl_job_payload(
+                store=service._artifact_store,
+                job=job,
+                created=foreign_selection,
+                legacy_reader=service._load_payload_ref,
+            )
+
+        missing_profile = {
+            **created,
+            "nl_request_payload_artifact_ref": selected.model_copy(
+                update={"manifest_profile_sha256": None}
+            ).model_dump(mode="json"),
+        }
+        with pytest.raises(ValueError, match="selected_ref_invalid"):
+            read_nl_job_payload(
+                store=service._artifact_store,
+                job=job,
+                created=missing_profile,
+                legacy_reader=service._load_payload_ref,
+            )
+
+        assert selected.manifest_profile_sha256 is not None
+        selected_manifest = service._artifact_store._manifest_path_for_ref(
+            selected.artifact_id,
+            selected.manifest_profile_sha256,
+        )
+        selected_manifest.unlink()
+        with pytest.raises(
+            ValueError,
+            match="nl_temporal_scope_selected_queue_integrity_failed",
+        ):
+            service._load_control_nl_job_payload(job)
+
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_advisory_memory_handoff_uses_selected_request_and_admitted_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Create only a typed, run-bound request from the durable selected event."""
+    service = _build_control_service(tmp_path)
+    try:
+        launch, created = await _admit(
+            service,
+            intent=None,
+            memory_use_intent="advisory_run_memory.v1",
+        )
+        job = service._control_store.get_job(launch.job_id)
+        assert job is not None
+        payload = service._load_control_nl_job_payload(job)
+        scope_payload = created["execution_scope"]
+        scope = ControlJobExecutionScope(
+            status=scope_payload["status"],
+            tenant_id=scope_payload["tenant_id"],
+            cell_id=scope_payload["cell_id"],
+            actor_subject=scope_payload["actor_subject"],
+            actor_authenticated=scope_payload["actor_authenticated"],
+            actor_roles=tuple(scope_payload["actor_roles"]),
+        )
+
+        request = service._prepare_control_nl_advisory_memory_request(
+            job=job,
+            execution_scope=scope,
+            payload=payload,
+            execution_intent_binding=payload["execution_intent_binding"],
+        )
+        assert type(request) is AuthorizedNLAdvisoryMemoryRequest
+        assert request.control_job_id == job.job_id
+        assert request.job_run_id == job.run_id == launch.run_id
+        assert (request.tenant_id, request.cell_id, request.actor_subject) == (
+            scope.tenant_id,
+            scope.cell_id,
+            scope.actor_subject,
+        )
+        selected_ref = ArtifactRef.model_validate(created["nl_request_payload_artifact_ref"])
+        assert request.authorized_request_ref == selected_ref
+
+        without_intent = dict(payload)
+        without_intent.pop("memory_use_intent")
+        assert (
+            service._prepare_control_nl_advisory_memory_request(
+                job=job,
+                execution_scope=scope,
+                payload=without_intent,
+                execution_intent_binding=payload["execution_intent_binding"],
+            )
+            is None
+        )
+        with pytest.raises(ValueError, match="nl_advisory_memory_request_scope_not_established"):
+            service._prepare_control_nl_advisory_memory_request(
+                job=job,
+                execution_scope=replace(scope, actor_subject="foreign-user"),
+                payload=payload,
+                execution_intent_binding=payload["execution_intent_binding"],
+            )
+
+        original_created_reader = service._control_store.get_job_created_event_payload
+        monkeypatch.setattr(
+            service._control_store,
+            "get_job_created_event_payload",
+            lambda job_id: {
+                key: value
+                for key, value in original_created_reader(job_id).items()
+                if key != "nl_request_payload_artifact_ref"
+            },
+        )
+        with pytest.raises(
+            ValueError,
+            match="nl_advisory_memory_request_selected_ref_not_established",
+        ):
+            service._prepare_control_nl_advisory_memory_request(
+                job=job,
+                execution_scope=scope,
+                payload=payload,
+                execution_intent_binding=payload["execution_intent_binding"],
+            )
+
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
 async def test_worker_uses_creation_selected_ref_and_stops_when_that_ref_is_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -243,5 +444,66 @@ async def test_worker_uses_creation_selected_ref_and_stops_when_that_ref_is_remo
         assert refused.state == "failed"
         assert "selected_queue_not_established" in str(refused.error_message)
         assert len(compiler_inputs) == 1
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_carries_advisory_request_and_records_its_exact_ref_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the admitted worker handoff without invoking a memory consumer."""
+    from polisyos.scientist.orchestration.engine.budget import BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+
+    service = _build_control_service(tmp_path)
+    service.bind_llm_producer_settlement_store(
+        BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(tmp_path / "producer-ledger.json"))
+    )
+    observed: list[tuple[AuthorizedNLAdvisoryMemoryRequest, str, list[ArtifactRef]]] = []
+    stop = "advisory_memory_handoff_fixture_stopped_before_planner"
+
+    def stop_before_planner(context: Any) -> None:
+        request = context.advisory_memory_request
+        assert type(request) is AuthorizedNLAdvisoryMemoryRequest
+        first_run_id, first_run_context = context.start_core_attempt()
+        second_run_id, second_run_context = context.start_core_attempt()
+        assert first_run_context is second_run_context
+        assert first_run_id == second_run_id
+        observed.append(
+            (
+                request,
+                first_run_id,
+                list(first_run_context.run_manifest.inputs),
+            )
+        )
+        raise RuntimeError(stop)
+
+    monkeypatch.setattr(service, "_execute_control_nl_job", stop_before_planner)
+    try:
+        launch, created = await _admit(
+            service,
+            intent=None,
+            memory_use_intent="advisory_run_memory.v1",
+        )
+        selected_ref = ArtifactRef.model_validate(created["nl_request_payload_artifact_ref"])
+        assert (
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=launch.job_id,
+            )
+            == launch.job_id
+        )
+        status = service.get_job_status(launch.job_id)
+        assert status.state == "failed" and status.error_message == stop
+        assert len(observed) == 1
+        request, core_run_id, inputs = observed[0]
+        assert request.control_job_id == launch.job_id
+        assert request.job_run_id == launch.run_id
+        assert core_run_id != request.job_run_id
+        assert inputs.count(selected_ref) == 1
     finally:
         service.close()

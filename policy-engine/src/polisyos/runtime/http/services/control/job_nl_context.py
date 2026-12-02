@@ -23,6 +23,9 @@ if TYPE_CHECKING:
         GenericCycleSimulationContextHandoffV1,
     )
     from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBinding
+    from polisyos.scientist.orchestration.memory.authority import (
+        AuthorizedNLAdvisoryMemoryRequest,
+    )
 
     from ..control_plane_store import (
         ControlJobExecutionAdmission,
@@ -50,6 +53,11 @@ class _ControlNLJobContext:
     compiler_context: dict[str, object]
     trusted_source_context: dict[str, object | None]
     profile_id: object
+    advisory_memory_request: AuthorizedNLAdvisoryMemoryRequest | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+    )
     candidate_simulation_context_binding: dict[str, object] = field(default_factory=dict)
     candidate_simulation_currentness_resolver: Callable[[], bool] | None = None
     cycle_substrate_context_resolver: Callable[[object], object | None] | None = None

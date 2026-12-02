@@ -566,6 +566,19 @@ def _require_exact_bytes(value: object, refusal_code: str) -> bytes:
     return value
 
 
+def _parse_core_manifest_profile(
+    raw_manifest_bytes: bytes,
+    *,
+    allow_profile_absent: bool = False,
+) -> CanonicalProfileDeclaration:
+    return parse_canonical_profile(
+        raw_manifest_bytes,
+        profile_model=CanonInfo,
+        allow_profile_absent=allow_profile_absent,
+        supported_versions=("0.2.0", "0.3.0"),
+    )
+
+
 def _read_core_manifest_profile_with_bytes(
     store: object,
     selector: object,
@@ -598,11 +611,8 @@ def _read_core_manifest_profile_with_bytes(
         raise
     except (AttributeError, NotImplementedError, TypeError) as exc:
         raise CanonicalProfileRefusalError("canon_profile_raw_manifest_unavailable") from exc
-    declaration = parse_canonical_profile(
-        raw_manifest_bytes,
-        profile_model=CanonInfo,
-        allow_profile_absent=allow_profile_absent,
-        supported_versions=("0.2.0", "0.3.0"),
+    declaration = _parse_core_manifest_profile(
+        raw_manifest_bytes, allow_profile_absent=allow_profile_absent
     )
     try:
         if manifest_profile_sha256 is None:
@@ -1402,6 +1412,29 @@ def _decode_core_payload_under_declaration(
     )
 
 
+def _decode_core_payload_for_manifest(
+    raw_payload_bytes: bytes,
+    declaration: CanonicalProfileDeclaration,
+    manifest: ArtifactManifest,
+) -> CanonicalProfileRead:
+    return _bind_selected_artifact_identity(
+        _decode_core_payload_under_declaration(raw_payload_bytes, declaration),
+        artifact_id=str(manifest.artifact_id),
+        manifest_profile_sha256=artifact_manifest_profile_sha256(manifest),
+    )
+
+
+def _decode_core_json_snapshot(
+    raw_payload_bytes: bytes,
+    raw_manifest_bytes: bytes,
+    manifest: ArtifactManifest,
+) -> CanonicalProfileRead:
+    """Decode the members already bound to one exact Core owner read."""
+    return _decode_core_payload_for_manifest(
+        raw_payload_bytes, _parse_core_manifest_profile(raw_manifest_bytes), manifest
+    )
+
+
 class _CoreJsonBoundedReadAbortError(Exception):
     """Stop a bounded owner stream without its normal drain-and-verify finish."""
 
@@ -1963,12 +1996,7 @@ def read_core_json_artifact(
         and content_hash(raw_payload_bytes) != typed_manifest.artifact_id.hex
     ):
         raise CanonicalProfileRefusalError("canon_profile_selected_payload_identity_mismatch")
-    read = _decode_core_payload_under_declaration(raw_payload_bytes, declaration)
-    return _bind_selected_artifact_identity(
-        read,
-        artifact_id=str(typed_manifest.artifact_id),
-        manifest_profile_sha256=artifact_manifest_profile_sha256(typed_manifest),
-    )
+    return _decode_core_payload_for_manifest(raw_payload_bytes, declaration, typed_manifest)
 
 
 def load_core_json_artifact(

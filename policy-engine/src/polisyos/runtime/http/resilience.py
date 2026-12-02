@@ -31,8 +31,11 @@ from weakref import WeakKeyDictionary
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from polisyos.common.canonical_profile import CanonicalProfileRead
     from polisyos.core.artifacts import (
         ArtifactID,
+        ArtifactManifest,
+        ArtifactRef,
         ArtifactStore,
         Ed25519Verifier,
         SignatureVerificationResult,
@@ -64,6 +67,7 @@ _CAS_OPERATION_METHOD_LABELS = {
     "get_raw_manifest_bytes_bounded": "cas_get_raw_manifest_bytes_bounded",
     "get_raw_manifest_bytes_bounded_for_input": "cas_get_raw_manifest_bytes_bounded_for_input",
     "get_manifest_bytes": "cas_get_manifest_bytes",
+    "read_selected_core_json_snapshot": "cas_read_selected_core_json_snapshot",
 }
 _CAS_ERROR_LABELS: tuple[tuple[type[BaseException], _RuntimeCasGuardFailureKind, str], ...] = (
     (NotADirectoryError, "os_error", "not_a_directory"),
@@ -1132,6 +1136,28 @@ def _require_runtime_filesystem_guard(
     ):
         raise ValueError("registered_sql_guard_binding_changed")
     return binding
+
+
+def _read_guarded_selected_core_json_snapshot(
+    guarded_store: object, ref: ArtifactRef
+) -> tuple[CanonicalProfileRead, ArtifactManifest] | None:
+    """Read an exact JSON artifact through the registered filesystem CAS guard."""
+    from polisyos.core.artifacts.store import FileSystemCAS
+
+    try:
+        binding = _require_runtime_filesystem_guard(guarded_store)
+    except ValueError:
+        return None
+    reader = MethodType(FileSystemCAS.read_selected_core_json_snapshot, binding.backend)
+    return cast(
+        "tuple[CanonicalProfileRead, ArtifactManifest] | None",
+        GuardedDependencyProxy._run_registered_stock_scoped_read(
+            cast("GuardedDependencyProxy", guarded_store),
+            "read_selected_core_json_snapshot",
+            reader,
+            ref,
+        ),
+    )
 
 
 def _require_runtime_ambient_ownership(guarded_store: object) -> None:

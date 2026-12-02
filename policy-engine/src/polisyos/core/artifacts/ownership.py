@@ -1622,8 +1622,9 @@ class ArtifactOwnershipIndex:
         cell_id: str | None,
         blob_operation: str,
         view_operation: str,
-    ) -> None:
-        """Authorize one scoped blob and exact-view read from one current generation."""
+        include_generation_token: bool = False,
+    ) -> str | None:
+        """Authorize one scoped blob and view, optionally returning its generation."""
         aid = _coerce_artifact_id(artifact_id)
         normalized_tenant = _normal_tenant_id(tenant_id)
         normalized_cell = _normal_cell_id(cell_id)
@@ -1666,7 +1667,9 @@ class ArtifactOwnershipIndex:
             )
             for record in artifact_records
         ):
-            return
+            return (
+                self._generation_token_for_snapshot(snapshot) if include_generation_token else None
+            )
         raise ArtifactOwnershipError(
             f"Manifest view {manifest_profile_sha256} for artifact {aid} is not owned "
             f"by tenant {_owner_label(normalized_tenant, normalized_cell)} for {view_operation}"
@@ -2541,6 +2544,40 @@ _STOCK_MANIFEST_OWNERSHIP_READERS = tuple(
     )
 )
 
+_STOCK_SELECTED_BLOB_VIEW_READERS = _STOCK_MANIFEST_OWNERSHIP_READERS + tuple(
+    (name, vars(ArtifactOwnershipIndex)[name])
+    for name in (
+        "require_blob_reader",
+        "is_blob_readable_by",
+        "require_view_owner",
+        "_require_blob_reader_and_view_owner",
+    )
+)
+
+
+def _has_stock_ownership_readers(
+    index: ArtifactOwnershipIndex,
+    readers: tuple[tuple[str, object], ...],
+) -> bool:
+    if type(index) is not ArtifactOwnershipIndex:
+        return False
+    class_members = vars(ArtifactOwnershipIndex)
+    if (
+        ArtifactOwnershipIndex.__getattribute__ is not object.__getattribute__
+        or "__getattr__" in class_members
+    ):
+        return False
+    instance_members = vars(index)
+    return all(
+        name not in instance_members and class_members.get(name) is original
+        for name, original in readers
+    )
+
+
+def _has_stock_selected_blob_view_readers(index: ArtifactOwnershipIndex) -> bool:
+    """Identify the unmodified reader for an owned blob and exact view pair."""
+    return _has_stock_ownership_readers(index, _STOCK_SELECTED_BLOB_VIEW_READERS)
+
 
 def _capture_stock_scoped_manifest_ownership(
     index: ArtifactOwnershipIndex,
@@ -2549,18 +2586,8 @@ def _capture_stock_scoped_manifest_ownership(
     cell_id: str | None,
 ) -> tuple[Callable[[ArtifactID, str | None], bool], str] | None:
     """Use one generation when the complete ownership read path is stock."""
-    if type(index) is not ArtifactOwnershipIndex:
+    if not _has_stock_ownership_readers(index, _STOCK_MANIFEST_OWNERSHIP_READERS):
         return None
-    class_members = vars(ArtifactOwnershipIndex)
-    if (
-        ArtifactOwnershipIndex.__getattribute__ is not object.__getattribute__
-        or "__getattr__" in class_members
-    ):
-        return None
-    instance_members = vars(index)
-    for name, original in _STOCK_MANIFEST_OWNERSHIP_READERS:
-        if name in instance_members or class_members.get(name) is not original:
-            return None
     return index._capture_scoped_manifest_ownership(tenant_id=tenant_id, cell_id=cell_id)
 
 

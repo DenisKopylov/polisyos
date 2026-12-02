@@ -19,6 +19,7 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.runtime.http.resilience import guard_runtime_cas
 from polisyos.runtime.http.services.control.run_lifecycle import (
     AcquisitionRouteLoopAuthoritySink,
     _read_verified_acquisition_action_phase,
@@ -782,6 +783,74 @@ def test_readonly_phase_reader_reconciles_actual_sqlite_history(
                     ),
                 )
     assert pins() == before
+
+
+def test_registered_guard_reuses_selected_phase_ownership(
+    generation_owner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    record_property,
+) -> None:
+    """Reopen a durable SQL/CAS phase through the registered Runtime guard."""
+    sink, writer_database, writer = generation_owner
+    head = _persist_generation(sink, generation=1, job_id="selected-guarded-history")
+    ref = artifact_ref_for_manifest(
+        writer.get_manifest(ArtifactID.model_validate(head.receipt_ref))
+    )
+    assert ref.manifest_profile_sha256 is not None
+    assert writer_database.list_diagnostic_events(event_id=head.durable_event_id)
+
+    database = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
+    owner = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    generation_path = owner._ownership_index._load_snapshot().generation_path
+    assert generation_path is not None
+    complete_generation_reads = 0
+    real_digest = hashlib.file_digest
+
+    def count_generation_digest(stream, algorithm):
+        nonlocal complete_generation_reads
+        result = real_digest(stream, algorithm)
+        if Path(stream.name) == generation_path:
+            complete_generation_reads += 1
+        return result
+
+    monkeypatch.setattr(hashlib, "file_digest", count_generation_digest)
+    scope = tenant_scope(None, tenant_id=head.tenant_id, cell_id=head.cell_id)
+    with scope, closing(guard_runtime_cas(owner)) as guarded:
+        scalar = _read_verified_acquisition_action_phase(
+            artifact_store=owner,
+            event_log=RuntimeDiagnosticEventLog(store=database, artifact_store=owner),
+            receipt_ref=head.receipt_ref,
+            selected_ref=ref,
+            control_store=database,
+        )
+        scalar_reads = complete_generation_reads
+        complete_generation_reads = 0
+        events = RuntimeDiagnosticEventLog(store=database, artifact_store=guarded)
+        guarded_read = _read_verified_acquisition_action_phase(
+            artifact_store=guarded,
+            event_log=events,
+            receipt_ref=head.receipt_ref,
+            selected_ref=ref,
+            control_store=database,
+        )
+        assert guarded_read == scalar
+        record_property("scalar_owner_generation_reads", scalar_reads)
+        record_property("guarded_owner_generation_reads", complete_generation_reads)
+        assert scalar_reads - complete_generation_reads == 3
+        assert guarded_read.durable_event_id == head.durable_event_id
+
+        database._execute(
+            "DELETE FROM control_diagnostic_events WHERE event_id = ?", (head.durable_event_id,)
+        )
+        with pytest.raises(ValueError, match="authority_orphan_cas"):
+            _read_verified_acquisition_action_phase(
+                artifact_store=guarded,
+                event_log=events,
+                receipt_ref=head.receipt_ref,
+                selected_ref=ref,
+                control_store=database,
+            )
 
 
 def test_missing_candidate_frontier_owner_has_no_authority_side_effects(

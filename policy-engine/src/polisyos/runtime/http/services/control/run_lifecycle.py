@@ -137,6 +137,7 @@ from polisyos.runtime.http.execution_policy import (
 )
 from polisyos.runtime.http.resilience import (
     _GuardedStoreSignatureVerifier,
+    _read_guarded_selected_core_json_snapshot,
     build_guarded_signature_verifier,
     guard_runtime_cas,
     guard_runtime_control_store,
@@ -2760,10 +2761,19 @@ def _read_verified_acquisition_action_phase(
     ):
         raise ValueError("acquisition_action_receipt_profile_invalid")
     selector = selected_ref if selected_ref is not None else artifact_id
-    payload = artifact_store.get_bytes(selector)
+    snapshot = (
+        _read_guarded_selected_core_json_snapshot(artifact_store, selected_ref)
+        if selected_ref is not None
+        else None
+    )
+    payload = (
+        artifact_store.get_bytes(selector) if snapshot is None else snapshot[0].raw_payload_bytes
+    )
     if "sha256:" + hashlib.sha256(payload).hexdigest() != receipt_ref:
         raise ValueError("acquisition_action_head_receipt_hash_mismatch")
-    manifest = read_core_manifest_profile(artifact_store, selector)[0]
+    manifest = (
+        read_core_manifest_profile(artifact_store, selector)[0] if snapshot is None else snapshot[1]
+    )
     if selected_ref is not None and artifacts.artifact_ref_identity_key(
         artifact_ref_for_manifest(manifest)
     ) != artifacts.artifact_ref_identity_key(selected_ref):
@@ -2796,13 +2806,16 @@ def _read_verified_acquisition_action_phase(
         schema_name = "polisyos.runtime.AcquisitionCandidateExperimentPhaseReceipt"
     else:
         raise ValueError("acquisition_action_head_receipt_kind_invalid")
-    receipt = receipt_type.model_validate(
+    profile_read = (
         read_core_json_artifact(
             artifact_store,
             artifact_ref_for_manifest(manifest),
             raw_payload_bytes=payload,
-        ).value
+        )
+        if snapshot is None
+        else snapshot[0]
     )
+    receipt = receipt_type.model_validate(profile_read.value)
     schema = manifest.artifact_schema
     tenant = manifest.tenant_context
     closure = manifest.same_input_closure

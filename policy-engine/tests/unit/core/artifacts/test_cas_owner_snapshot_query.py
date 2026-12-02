@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from collections import Counter
 from collections.abc import Mapping
@@ -13,7 +14,15 @@ from pathlib import Path
 import pytest
 
 import polisyos.core.artifacts.ownership as ownership_module
-from polisyos.core.artifacts import ArtifactIntegrityError
+from polisyos.core.artifacts import (
+    ArtifactIntegrityError,
+    ArtifactManifest,
+    artifact_ref_for_manifest,
+)
+from polisyos.core.artifacts.canonical_profile import (
+    read_core_json_artifact,
+    read_core_manifest_profile,
+)
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.ownership import (
@@ -48,6 +57,273 @@ def _edge(ref: ArtifactRef, role: str, profile: str | None) -> InputRef:
 def _target_blob(root: Path, payload: bytes) -> Path:
     digest = hashlib.sha256(payload).hexdigest()
     return root / "artifacts" / "sha256" / digest[:2] / digest[2:4] / f"{digest}.blob"
+
+
+def _selected_json(store: FileSystemCAS, *, kind: str = "test.owner_receipt") -> ArtifactRef:
+    return store.put_json(
+        {"selected": 7},
+        PutOptions(kind=kind, media_type="application/json"),
+        return_selected_profile=True,
+    )
+
+
+def _read_receipt_separately(store: FileSystemCAS, ref: ArtifactRef):
+    data = store.get_bytes(ref)
+    manifest, _profile = read_core_manifest_profile(store, ref)
+    read = read_core_json_artifact(
+        store, artifact_ref_for_manifest(manifest), raw_payload_bytes=data
+    )
+    return read, manifest
+
+
+def test_selected_json_snapshot_reduces_complete_generation_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One exact receipt read verifies current ownership at entry and release."""
+    store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a", cell_id="cell-a")
+    ref = _selected_json(store)
+    expected = _read_receipt_separately(store, ref)
+    index = store._ownership_index
+    generation = index._load_snapshot().generation_path
+    assert generation is not None
+    generation_bytes = generation.stat().st_size
+    complete_reads: list[int] = []
+    real_file_digest = hashlib.file_digest
+
+    def observe_digest(stream, algorithm):
+        if Path(stream.name) != generation:
+            return real_file_digest(stream, algorithm)
+        observed_bytes = 0
+
+        class CountedStream:
+            def readable(self) -> bool:
+                return stream.readable()
+
+            def readinto(self, buffer: memoryview) -> int:
+                nonlocal observed_bytes
+                count = stream.readinto(buffer)
+                observed_bytes += count
+                return count
+
+        result = real_file_digest(CountedStream(), algorithm)
+        complete_reads.append(observed_bytes)
+        return result
+
+    monkeypatch.setattr(hashlib, "file_digest", observe_digest)
+    assert _read_receipt_separately(store, ref) == expected
+    assert complete_reads == [generation_bytes] * 5
+
+    complete_reads.clear()
+    reader = getattr(store, "read_selected_core_json_snapshot", None)
+    read = reader(ref) if callable(reader) else None
+    if read is None:
+        read = _read_receipt_separately(store, ref)
+    assert read == expected
+    assert read[0].value == {"selected": 7}
+    assert complete_reads == [generation_bytes] * 2
+
+
+def test_selected_json_snapshot_rechecks_a_competing_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new persisted owner generation during the read invalidates its release cut."""
+    root = tmp_path / "cas"
+    store = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+    ref = _selected_json(store)
+    expected = _read_receipt_separately(store, ref)
+    coordinator = store._coordinator
+    own_stripe = coordinator._stripe(ref.artifact_id)
+    other_id = next(
+        candidate
+        for index in range(64)
+        if coordinator._stripe(candidate := ArtifactID.from_sha256_hex(f"{index:064x}"))
+        != own_stripe
+    )
+    generation = store._ownership_index._load_snapshot().generation_path
+    assert generation is not None
+    advanced = False
+    real_file_digest = hashlib.file_digest
+
+    def digest_then_publish(stream, algorithm):
+        nonlocal advanced
+        result = real_file_digest(stream, algorithm)
+        if not advanced and Path(stream.name) == generation:
+            advanced = True
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path\n"
+                    "import sys\n"
+                    "from polisyos.core.artifacts.ownership import ArtifactOwnershipIndex\n"
+                    "ArtifactOwnershipIndex(Path(sys.argv[1])).record_owner("
+                    "sys.argv[2], tenant_id='tenant-b', cell_id='cell-b')\n",
+                    str(root),
+                    str(other_id),
+                ],
+                check=True,
+                timeout=10,
+            )
+        return result
+
+    monkeypatch.setattr(hashlib, "file_digest", digest_then_publish)
+    with pytest.raises(ArtifactOwnershipError, match="selected_core_json_owner_generation_changed"):
+        store.read_selected_core_json_snapshot(ref)
+    assert advanced
+    fresh = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+    assert fresh._ownership_index.is_owned_by(other_id, tenant_id="tenant-b", cell_id="cell-b")
+    assert fresh.read_selected_core_json_snapshot(ref) == expected
+
+
+@pytest.mark.parametrize("member", ["generation", "blob"])
+def test_selected_json_snapshot_detects_same_size_mtime_corruption(
+    tmp_path: Path, member: str
+) -> None:
+    """A warm owner still checks the actual generation and selected payload bytes."""
+    root = tmp_path / "cas"
+    store = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+    ref = _selected_json(store)
+    expected = store.read_selected_core_json_snapshot(ref)
+    assert expected is not None
+    if member == "generation":
+        generation = store._ownership_index._load_snapshot().generation_path
+        assert generation is not None
+        path = generation
+        failure = ValueError
+    else:
+        path, _ = store._paths(ref.artifact_id)
+        failure = ArtifactIntegrityError
+    metadata = path.stat()
+    original = path.read_bytes()
+    path.write_bytes(b"!" + original[1:])
+    os.utime(path, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    assert (path.stat().st_size, path.stat().st_mtime_ns) == (
+        metadata.st_size,
+        metadata.st_mtime_ns,
+    )
+    with pytest.raises(failure):
+        store.read_selected_core_json_snapshot(ref)
+    path.write_bytes(original)
+    assert store.read_selected_core_json_snapshot(ref) == expected
+
+
+def test_selected_json_snapshot_rejects_manifest_change_between_cuts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same manifest profile can carry changed physical sidecar bytes."""
+    from polisyos.core.artifacts import canonical_profile
+
+    store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a", cell_id="cell-a")
+    ref = _selected_json(store)
+    path = store._manifest_path_for_ref(ref.artifact_id, ref.manifest_profile_sha256)
+    original = path.read_bytes()
+    created_at = json.loads(original)["created_at"].encode()
+    changed = original.replace(created_at, b"1" + created_at[1:], 1)
+    assert changed != original
+    assert artifact_ref_for_manifest(ArtifactManifest.model_validate_json(changed)) == ref
+    metadata = path.stat()
+    decode = canonical_profile._decode_core_json_snapshot
+
+    def change_during_decode(*args):
+        path.write_bytes(changed)
+        os.utime(path, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+        return decode(*args)
+
+    monkeypatch.setattr(canonical_profile, "_decode_core_json_snapshot", change_during_decode)
+    with pytest.raises(ArtifactIntegrityError, match="selected_core_json_manifest_changed"):
+        store.read_selected_core_json_snapshot(ref)
+
+
+def test_selected_json_snapshot_keeps_exact_owner_and_view_separate(tmp_path: Path) -> None:
+    """Separate blob grants do not imply owner authority for another exact view."""
+    root = tmp_path / "cas"
+    store = FileSystemCAS(root)
+    tenant_a = store.for_tenant("tenant-a", cell_id="cell-a")
+    tenant_b = store.for_tenant("tenant-b", cell_id="cell-b")
+    a_ref = _selected_json(tenant_a)
+    b_ref = _selected_json(tenant_b, kind="test.alternate_receipt")
+    assert a_ref.artifact_id == b_ref.artifact_id
+    assert a_ref.manifest_profile_sha256 is not None
+    assert a_ref.manifest_profile_sha256 != b_ref.manifest_profile_sha256
+    assert tenant_b.read_selected_core_json_snapshot(b_ref) == _read_receipt_separately(
+        tenant_b, b_ref
+    )
+    with pytest.raises(ArtifactOwnershipError, match="Manifest view"):
+        tenant_b.read_selected_core_json_snapshot(a_ref)
+    wrong_cell = store.for_tenant("tenant-a", cell_id="cell-b")
+    with pytest.raises(ArtifactOwnershipError, match="payload is not readable"):
+        wrong_cell.read_selected_core_json_snapshot(a_ref)
+    index = store._ownership_index
+    index.record_view_owner(
+        a_ref.artifact_id, a_ref.manifest_profile_sha256, tenant_id="tenant-c", cell_id="cell-c"
+    )
+    view_only = store.for_tenant("tenant-c", cell_id="cell-c")
+    with pytest.raises(ArtifactOwnershipError, match="payload is not readable"):
+        view_only.read_selected_core_json_snapshot(a_ref)
+
+
+def test_selected_json_snapshot_refuses_uncommitted_exact_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Persisted blob and view bytes do not bypass the exact pending transaction."""
+    root = tmp_path / "cas"
+    writer = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+
+    def stop_before_owner_generation(*args, **kwargs):
+        raise RuntimeError("test interrupts the durable owner publication")
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(writer._ownership_index, "_write_payload", stop_before_owner_generation)
+        with pytest.raises(RuntimeError, match="interrupts the durable owner publication"):
+            _selected_json(writer)
+
+    (path,) = (root / "artifacts" / "sha256").rglob("*.view.*.manifest.json")
+    ref = artifact_ref_for_manifest(ArtifactManifest.model_validate_json(path.read_bytes()))
+    assert writer._paths(ref.artifact_id)[0].is_file()
+    fresh = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+    with pytest.raises(ArtifactOwnershipError) as refusal:
+        fresh.read_selected_core_json_snapshot(ref)
+    assert getattr(refusal.value, "code", None) == "artifact_transaction_pending"
+    assert _selected_json(writer) == ref
+    assert fresh.read_selected_core_json_snapshot(ref) == _read_receipt_separately(fresh, ref)
+
+
+def test_selected_json_snapshot_leaves_public_revocation_at_existing_owner(tmp_path: Path) -> None:
+    """Public capture and replay continue through their operation-specific admission."""
+    root = tmp_path / "cas"
+    store = FileSystemCAS(root).with_ambient_ownership_enforcement()
+    owner_token = store._register_governed_public_read_owner()
+    record_id = "gpr_" + "b" * 32
+    with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
+        ref = _selected_json(store)
+        with store._capture_public_read_set() as capture:
+            assert store.read_selected_core_json_snapshot(ref) is None
+            expected = _read_receipt_separately(store, ref)
+        store._record_governed_public_read_closure(record_id, capture, owner_token=owner_token)
+
+    with store._authorize_governed_public_read(record_id, owner_token=owner_token):
+        assert store.read_selected_core_json_snapshot(ref) is None
+        assert _read_receipt_separately(store, ref) == expected
+        assert ArtifactOwnershipIndex(root)._revoke_public_read_closure(record_id)
+        assert store.read_selected_core_json_snapshot(ref) is None
+        with pytest.raises(ArtifactPublicReadClosureUnavailableError):
+            _read_receipt_separately(store, ref)
+
+
+def test_selected_json_snapshot_preserves_replaced_scalar_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exact store with a custom typed reader still uses that reader."""
+    store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a", cell_id="cell-a")
+    ref = _selected_json(store)
+
+    def custom_reader(_selector: ArtifactRef):
+        raise LookupError("custom typed reader")
+
+    monkeypatch.setattr(store, "get_manifest", custom_reader)
+    assert store.read_selected_core_json_snapshot(ref) is None
+    with pytest.raises(LookupError, match="custom typed reader"):
+        _read_receipt_separately(store, ref)
 
 
 def test_repeated_input_views_recheck_all_roles_without_thawing_index(

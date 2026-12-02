@@ -40,7 +40,7 @@ from typing import (
 from pydantic import ValidationError
 
 from polisyos.common.canonical import _admit_canon_spec
-from polisyos.common.canonical_profile import CanonicalProfileRefusalError
+from polisyos.common.canonical_profile import CanonicalProfileRead, CanonicalProfileRefusalError
 from polisyos.core.security.exceptions import AuthorizationDeniedError
 
 from ..canon import content_hash
@@ -167,6 +167,7 @@ from .ownership import (
     ArtifactTransactionPendingError,
     _ArtifactTransactionLease,
     _capture_stock_scoped_manifest_ownership,
+    _has_stock_selected_blob_view_readers,
     _normal_cell_id,
     _normal_tenant_id,
 )
@@ -2797,6 +2798,67 @@ class FileSystemCAS:
         if selected is None:
             raise ArtifactIntegrityError("CAS exact import did not publish its selected view")
         return selected
+
+    def read_selected_core_json_snapshot(
+        self, artifact: ArtifactRef
+    ) -> tuple[CanonicalProfileRead, ArtifactManifest] | None:
+        """Read one exact owned Core JSON value and its verified manifest together.
+
+        Args:
+            artifact: Full selected artifact reference with its manifest profile.
+
+        Returns:
+            The selected value and manifest if the exact scoped filesystem owner
+            supports this operation. Otherwise callers can use their existing read path.
+
+        Raises:
+            ArtifactOwnershipError: Ownership or a pending transaction refuses admission.
+            ArtifactIntegrityError: The exact selected members fail integrity checks.
+            CanonicalProfileRefusalError: The declared profile or payload is invalid.
+        """
+        from .canonical_profile import _decode_core_json_snapshot
+
+        aid, profile, ref = _artifact_reference(artifact)
+        if (
+            ref is None
+            or profile is None
+            or ref.media_type != "application/json"
+            or _PUBLIC_READ_CAPTURE.get() is not None
+            or _GOVERNED_PUBLIC_READ.get() is not None
+            or _stock_filesystem_enforcement_refusal(self) is not None
+            or self._read_only
+            or not _has_stock_selected_json_readers(self)
+            or not _has_stock_selected_blob_view_readers(self._ownership_index)
+        ):
+            return None
+        tenant_id, cell_id = self._resolve_owner(required=False)
+        if tenant_id is None:
+            return None
+
+        index = self._ownership_index
+        with self._coordinator.artifact_lease(aid, exclusive=False):
+            index.require_no_pending_transaction(aid, manifest_profile_sha256=profile)
+            generation = index._require_blob_reader_and_view_owner(
+                aid,
+                profile,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                blob_operation="read",
+                view_operation="read_manifest",
+                include_generation_token=True,
+            )
+            blob_path, _ = self._paths(aid)
+            data, raw_manifest, manifest = self._read_selected_members_after_owner_admission(
+                aid, blob_path, manifest_ref=ref
+            )
+            read = _decode_core_json_snapshot(data, raw_manifest, manifest)
+            manifest_path = self._manifest_path_for_ref(aid, profile)
+            if self._read_cas_file_no_follow(manifest_path, member="manifest") != raw_manifest:
+                raise ArtifactIntegrityError("selected_core_json_manifest_changed_during_read")
+            index.require_no_pending_transaction(aid, manifest_profile_sha256=profile)
+            if index._current_generation_token() != generation:
+                raise ArtifactOwnershipError("selected_core_json_owner_generation_changed")
+        return read, manifest
 
     @_transactional_read()
     def get_manifest(self, artifact_id: ArtifactID | ArtifactRef | str) -> ArtifactManifest:
@@ -7031,6 +7093,19 @@ class FileSystemCAS:
         manifest_ref: ArtifactRef | None,
     ) -> bytes:
         """Read one exact selected view under its existing artifact lease."""
+        data, _, _ = self._read_selected_members_after_owner_admission(
+            artifact_id, blob_path, manifest_ref=manifest_ref
+        )
+        return data
+
+    def _read_selected_members_after_owner_admission(
+        self,
+        artifact_id: ArtifactID,
+        blob_path: Path,
+        *,
+        manifest_ref: ArtifactRef | None,
+    ) -> tuple[bytes, bytes, ArtifactManifest]:
+        """Read and bind the selected blob to the exact typed manifest bytes."""
         selector: ArtifactID | ArtifactRef = manifest_ref or artifact_id
         aid, profile_sha256, ref = _artifact_reference(selector)
         if profile_sha256 is None:
@@ -7053,7 +7128,7 @@ class FileSystemCAS:
         except ArtifactIntegrityError as exc:
             self._record_integrity_failure(reason=type(exc).__name__)
             raise
-        return data
+        return data, manifest_bytes, manifest
 
     @_transactional_read()
     def _load_verified_snapshot(
@@ -7107,13 +7182,45 @@ class FileSystemCAS:
 
 
 _FILESYSTEM_CAS_OWNER_TYPE = FileSystemCAS
-_FILESYSTEM_CAS_STOCK_PUT_JSON_METHOD = type.__getattribute__(
-    FileSystemCAS, "__dict__"
-)["put_json"]
+_FILESYSTEM_CAS_STOCK_PUT_JSON_METHOD = type.__getattribute__(FileSystemCAS, "__dict__")["put_json"]
 _FILESYSTEM_CAS_STOCK_WRITE_CHAIN = tuple(
     (name, type.__getattribute__(FileSystemCAS, "__dict__")[name])
     for name in ("put_bytes", "_put_blob_and_manifest_once")
 )
+_FILESYSTEM_CAS_SELECTED_JSON_READERS = tuple(
+    (name, vars(FileSystemCAS)[name])
+    for name in (
+        "get_bytes",
+        "get_manifest",
+        "get_raw_manifest_bytes",
+        "_read_raw_manifest_bytes",
+        "_require_blob_and_selected_view_owner",
+        "_require_manifest_view_owner",
+        "_read_verified_blob",
+        "_read_selected_blob_after_owner_admission",
+        "_resolve_owner",
+    )
+)
+_STOCK_MANIFEST_READ = _ManifestLifecycle.read
+
+
+def _has_stock_selected_json_readers(store: FileSystemCAS) -> bool:
+    """Preserve the scalar read path when an owner overrides its dispatch."""
+    class_members = vars(FileSystemCAS)
+    if (
+        FileSystemCAS.__getattribute__ is not object.__getattribute__
+        or "__getattr__" in class_members
+        or _ManifestLifecycle.__getattribute__ is not object.__getattribute__
+        or "__getattr__" in vars(_ManifestLifecycle)
+        or _ManifestLifecycle.read is not _STOCK_MANIFEST_READ
+        or "read" in vars(store._manifests)
+    ):
+        return False
+    instance_members = vars(store)
+    return all(
+        name not in instance_members and class_members.get(name) is original
+        for name, original in _FILESYSTEM_CAS_SELECTED_JSON_READERS
+    )
 
 
 class ReadOnlyFileSystemCAS(ArtifactReader):

@@ -157,6 +157,18 @@ existing P20 normative disposition and grants no approval or promotion
 authority. See the [Control Plane API reference](../reference/api/control.md)
 for the response contract.
 
+### Retained acquisition phase readback
+
+For a receipt with an exact manifest profile, the registered filesystem CAS
+guard reads the canonical JSON payload and selected manifest together. CAS
+checks the tenant, cell and profile before loading the receipt, then checks that
+the owner generation and manifest bytes still match. Runtime verifies the
+receipt against its durable producer event. A missing event or a refused CAS
+read prevents the phase from being returned as verified.
+
+The persisted SQLite/CAS phase check reduced complete owner-generation reads
+from 23 to 20, including the separate producer-event verification.
+
 ## 3. Inspect workers and the outbox
 
 If a job is stuck or not progressing, inspect the operational endpoints:

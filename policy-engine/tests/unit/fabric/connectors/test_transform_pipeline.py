@@ -84,6 +84,195 @@ def test_topological_sort_stable_for_independent_nodes() -> None:
         pipeline._stages[1].name,
         pipeline._stages[2].name,
     ]
+    assert all(not stage.dependencies for stage in compiled.stages)
+
+
+class _AffineTransform(DataTransform):
+    def __init__(self, name: str, *, scale: int = 1, offset: int = 0) -> None:
+        self._name = name
+        self._scale = scale
+        self._offset = offset
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def apply(
+        self,
+        data: pd.DataFrame,
+        context: TransformContext,
+    ) -> tuple[pd.DataFrame, TransformLineage, list[str]]:
+        del context
+        result = data.assign(value=data["value"] * self._scale + self._offset)
+        now = datetime.now(UTC)
+        lineage = TransformLineage(
+            stage_name=self.name,
+            started_at=now,
+            completed_at=now,
+            input_row_count=len(data),
+            output_row_count=len(result),
+            parameters={"scale": self._scale, "offset": self._offset},
+        )
+        return result, lineage, []
+
+
+def _affine_branch_pipeline(stage_count: int, *, fails: bool) -> TransformPipeline:
+    pipeline = (
+        TransformPipeline()
+        .add_stage(_AffineTransform("root", offset=1), name="root")
+        .add_stage(_AffineTransform("main", offset=2), name="main")
+    )
+    branch_names = ("branch_0", "branch_1")[:stage_count]
+
+    def build_branch(local: TransformPipeline) -> None:
+        for name, offset in zip(branch_names, (10, 100), strict=False):
+            local.add_stage(_AffineTransform(name, offset=offset), name=name)
+        if fails:
+            raise ValueError("branch callback failed")
+
+    if fails:
+        with pytest.raises(ValueError, match="branch callback failed"):
+            pipeline.branch(build_branch, depends_on=["root"])
+    else:
+        branch_tail = pipeline.branch(build_branch, depends_on=["root"])
+        assert branch_tail == ([branch_names[-1]] if branch_names else ["root"])
+    return pipeline.add_stage(_AffineTransform("resume", scale=2), name="resume")
+
+
+@pytest.mark.parametrize("stage_count", [0, 1, 2])
+@pytest.mark.parametrize("fails", [False, True])
+def test_branch_preserves_the_main_chain_and_registered_steps(
+    stage_count: int,
+    fails: bool,
+) -> None:
+    pipeline = _affine_branch_pipeline(stage_count, fails=fails)
+    branch_names = ("branch_0", "branch_1")[:stage_count]
+    result = pipeline.apply(pd.DataFrame({"value": [1]}))
+    assert result.data["value"].tolist() == [[8, 28, 128][stage_count]]
+    stages = {stage.name: stage for stage in pipeline.compile().stages}
+    assert set(stages) == {"root", "main", "resume", *branch_names}
+    assert stages["resume"].dependencies == ["main"]
+    assert stages["resume"].order_index == 2 + stage_count
+    for name, parent in zip(branch_names, ("root", "branch_0"), strict=False):
+        assert stages[name].dependencies == [parent]
+    assert [
+        stage.stage_name for stage in result.lineage.parent_lineages
+    ] == pipeline.compile().execution_order
+
+
+def test_ingestion_uses_recovered_transform_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from polisyos.fabric import ingestion
+    from polisyos.ir.connectors import DataVersion, FetchResult, VersionStrategy
+
+    monkeypatch.setitem(
+        ingestion._TRANSFORM_PIPELINE_REGISTRY,
+        "test-recovered-branch",
+        lambda: _affine_branch_pipeline(2, fails=True),
+    )
+    pipeline = ingestion._load_transform_pipeline("test-recovered-branch")
+    source = pd.DataFrame({"value": [1]})
+    now = datetime.now(UTC)
+    fetched = FetchResult(
+        data=source,
+        row_count=1,
+        schema_id="test.chain",
+        schema_version="1.0.0",
+        version=DataVersion(
+            strategy=VersionStrategy.TIMESTAMP,
+            value=now.isoformat(),
+            timestamp=now,
+        ),
+        fetched_at=now,
+        completeness=1.0,
+    )
+
+    transformed, graph, warnings, quarantined = ingestion._apply_transform_pipeline(
+        fetched,
+        pipeline,
+        connector_id="test-chain",
+        dataset_id="test.recovery",
+    )
+
+    assert transformed.data["value"].tolist() == [128]
+    assert source["value"].tolist() == [1]
+    assert transformed.row_count == 1
+    assert transformed.version == fetched.version
+    assert graph is not None
+    assert (warnings, quarantined) == ([], 0)
+
+
+def test_nested_branch_restores_its_parent_and_fork_returns_both_tails() -> None:
+    transform = ValidationTransform(rules=[])
+    pipeline = (
+        TransformPipeline().add_stage(transform, name="root").add_stage(transform, name="main")
+    )
+
+    def build_nested(local: TransformPipeline) -> None:
+        local.add_stage(transform, name="nested")
+        raise LookupError("nested callback failed")
+
+    def build_left(local: TransformPipeline) -> None:
+        local.add_stage(transform, name="left")
+        with pytest.raises(LookupError, match="nested callback failed"):
+            local.branch(build_nested, depends_on=["root"])
+        local.add_stage(transform, name="left_end")
+
+    def build_right(local: TransformPipeline) -> None:
+        local.add_stage(transform, name="right")
+
+    tails = pipeline.fork([build_left, build_right], depends_on=["root"])
+    assert tails == ["left_end", "right"]
+    pipeline.add_stage(transform, name="main_end").join(transform, name="merge", depends_on=tails)
+    stages = {stage.name: stage.dependencies for stage in pipeline.compile().stages}
+    assert stages == {
+        "root": [],
+        "main": ["root"],
+        "left": ["root"],
+        "nested": ["root"],
+        "right": ["root"],
+        "main_end": ["main"],
+        "left_end": ["left"],
+        "merge": ["left_end", "right"],
+    }
+
+
+def test_failed_fork_keeps_prior_stages_and_skips_later_builders() -> None:
+    transform = ValidationTransform(rules=[])
+    pipeline = (
+        TransformPipeline().add_stage(transform, name="root").add_stage(transform, name="main")
+    )
+
+    def build_first(local: TransformPipeline) -> None:
+        local.add_stage(transform, name="first")
+
+    def fail_next(local: TransformPipeline) -> None:
+        local.add_stage(transform, name="partial")
+        raise ValueError("fork callback failed")
+
+    def unreachable(_local: TransformPipeline) -> None:
+        pytest.fail("fork invoked a later builder after a callback failed")
+
+    with pytest.raises(ValueError, match="fork callback failed"):
+        pipeline.fork([build_first, fail_next, unreachable], depends_on=["root"])
+    pipeline.add_stage(transform, name="resume")
+    stages = {stage.name: stage.dependencies for stage in pipeline.compile().stages}
+    assert stages["first"] == stages["partial"] == ["root"]
+    assert stages["resume"] == ["main"]
+
+
+def test_rejected_stage_keeps_previous_build_state() -> None:
+    transform = ValidationTransform(rules=[])
+    pipeline = TransformPipeline().add_stage(transform, name="root")
+    compiled = pipeline.compile()
+
+    with pytest.raises(TransformError, match="Stage name 'root' already exists"):
+        pipeline.add_stage(transform, name="root")
+    with pytest.raises(TransformError, match="Dependency 'missing' not found"):
+        pipeline.add_stage(transform, name="rejected", depends_on=["missing"])
+
+    assert pipeline.compile() is compiled
+    assert pipeline.add_stage(transform, name="next") is pipeline
+    assert pipeline.compile().stages[-1].dependencies == ["root"]
 
 
 def test_compiled_pipeline_execute_uses_topological_execution_order() -> None:

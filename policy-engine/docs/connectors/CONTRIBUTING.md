@@ -92,6 +92,18 @@ For source families that support discovery or streaming, implement the matching
 protocol methods such as `list_datasets()`, `get_dataset_schema()`,
 `fetch_stream()`, or async fetch lease helpers.
 
+### Build ingestion transform graphs
+
+For a registered `TransformPipeline`, `branch()` returns the tail of a
+successful callback. `fork()` runs callbacks in the supplied order from the
+same starting stages. Supply `depends_on` to choose those stages explicitly.
+
+When a callback raises, the builder restores the original tail and keeps stages
+already registered by the callback. A raised callback stops the fork before
+later callbacks. With automatic chaining enabled, the next stage added by a
+caller that handles the exception follows the restored tail. With
+`auto_chain=False`, stages without explicit dependencies are independent.
+
 ## Safety Rules
 
 - Do not interpolate untrusted identifiers or literals into SQL, SPARQL, SoQL,

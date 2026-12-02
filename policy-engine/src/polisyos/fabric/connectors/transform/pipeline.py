@@ -20,6 +20,7 @@ from polisyos.core.pipeline import (
     DagPipeline as CoreDagPipeline,
 )
 from polisyos.core.pipeline import (
+    DuplicateStageError,
     PipelineCycleError,
     UnknownStageError,
 )
@@ -282,10 +283,8 @@ class TransformPipeline:
         metrics: MetricsRegistry | None = None,
     ) -> None:
         self._stages: list[TransformStage] = []
-        self._graph = CoreDagPipeline[TransformStage](auto_chain=False)
+        self._graph = CoreDagPipeline[TransformStage](auto_chain=auto_chain)
         self._compiled: CompiledPipeline | None = None
-        self._auto_chain = auto_chain
-        self._tail: list[str] = []
         self._tracer = tracer
         self._metrics = metrics
 
@@ -308,33 +307,18 @@ class TransformPipeline:
             Self for method chaining
         """
         stage_name = name or f"{transform.name}_{len(self._stages)}"
+        stage = TransformStage(name=stage_name, transform=transform)
+        try:
+            registered = self._graph.add_stage(stage, name=stage_name, depends_on=depends_on)
+        except DuplicateStageError as exc:
+            raise TransformError(f"Stage name '{stage_name}' already exists") from exc
+        except UnknownStageError as exc:
+            raise TransformError(str(exc)) from exc
 
-        if self._graph.has_node(stage_name):
-            raise TransformError(f"Stage name '{stage_name}' already exists")
-
-        if depends_on is None:
-            resolved_deps = list(self._tail) if self._auto_chain and self._tail else []
-        else:
-            resolved_deps = list(depends_on)
-
-        for dep in resolved_deps:
-            if not self._graph.has_node(dep):
-                raise TransformError(
-                    f"Dependency '{dep}' not found in pipeline. "
-                    f"Available stages: {self._graph.nodes()}"
-                )
-
-        stage = TransformStage(
-            name=stage_name,
-            transform=transform,
-            dependencies=resolved_deps,
-            order_index=len(self._stages),
-        )
+        stage.dependencies = list(registered.dependencies)
+        stage.order_index = registered.order_index
         self._stages.append(stage)
-        self._graph.add_stage(stage, name=stage_name, depends_on=stage.dependencies)
-
         self._compiled = None
-        self._tail = [stage_name]
         return self
 
     # ------------------------------------------------------------------
@@ -350,17 +334,11 @@ class TransformPipeline:
         """
         Create a branch from the current pipeline tail.
 
-        The builder is executed against this pipeline with the tail temporarily
-        set to the branch starting point. The branch tail is returned and the
-        original tail is restored.
+        The builder runs against this pipeline from the branch starting point.
+        On success, return the branch tail. The original tail is restored even
+        if the builder raises. Stages already registered by the builder remain.
         """
-        start = list(depends_on) if depends_on is not None else list(self._tail)
-        original_tail = list(self._tail)
-        self._tail = start
-        builder(self)
-        branch_tail = list(self._tail)
-        self._tail = original_tail
-        return branch_tail
+        return self._graph.branch(lambda _dag: builder(self), depends_on=depends_on)
 
     def fork(
         self,
@@ -369,10 +347,10 @@ class TransformPipeline:
         depends_on: Sequence[str] | None = None,
     ) -> list[str]:
         """Create multiple branches from the same starting point."""
-        tails: list[str] = []
-        for builder in builders:
-            tails.extend(self.branch(builder, depends_on=depends_on))
-        return tails
+        return self._graph.fork(
+            [lambda _dag, build=builder: build(self) for builder in builders],
+            depends_on=depends_on,
+        )
 
     def join(
         self,

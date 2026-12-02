@@ -19068,8 +19068,10 @@ def _source_plain_dataclass_abi_slots(
     return None if any(slot is _SOURCE_DERIVATION_FAILED for slot in slots) else slots
 
 
-def _source_plain_frozen_dataclass_params_match(params: object) -> bool:
-    """Check the bool options materialized by the sole frozen argument."""
+def _source_plain_dataclass_params_match(
+    params: object, *, frozen: bool, slots_enabled: bool
+) -> bool:
+    """Check native bool options before borrowing the dataclass transform proof."""
     owner = _dataclasses._DataclassParams
     if type(params) is not owner:
         return False
@@ -19079,10 +19081,10 @@ def _source_plain_frozen_dataclass_params_match(params: object) -> bool:
         "eq": True,
         "order": False,
         "unsafe_hash": False,
-        "frozen": True,
+        "frozen": frozen,
         "match_args": True,
         "kw_only": False,
-        "slots": False,
+        "slots": slots_enabled,
         "weakref_slot": False,
     }
     slots = _source_plain_dataclass_abi_slots(owner, tuple(expected))
@@ -19092,8 +19094,10 @@ def _source_plain_frozen_dataclass_params_match(params: object) -> bool:
     )
 
 
-def _source_plain_literal_dataclass_fields_match(fields: object) -> bool:
-    """Require native inert field metadata before borrowing the transform proof."""
+def _source_plain_literal_dataclass_fields_match(
+    fields: object, *, allowed_factories: tuple[object, ...] = ()
+) -> bool:
+    """Require native field metadata and passive defaults before borrowing the proof."""
     if type(fields) is not dict or not 0 < len(fields) <= 40:
         return False
     field_type = _dataclasses.Field
@@ -19138,7 +19142,10 @@ def _source_plain_literal_dataclass_fields_match(fields: object) -> bool:
             type(state["name"]) is str
             and state["name"] == key
             and type(state["type"]) is str
-            and state["default_factory"] is missing
+            and (
+                state["default_factory"] is missing
+                or any(state["default_factory"] is candidate for candidate in allowed_factories)
+            )
             and state["metadata"] is empty
             and state["repr"] is True
             and state["init"] is True
@@ -19177,7 +19184,7 @@ def _source_retained_plain_frozen_dataclass(
         fields = _passive_capture_lookup(namespace, "__dataclass_fields__")
         params = _passive_capture_lookup(namespace, "__dataclass_params__")
         if (
-            not _source_plain_frozen_dataclass_params_match(params)
+            not _source_plain_dataclass_params_match(params, frozen=True, slots_enabled=False)
             or not _source_plain_literal_dataclass_fields_match(fields)
             or any(
                 name in namespace
@@ -19821,14 +19828,15 @@ def _source_retained_qualified_threading_factory(
     )
 
 
-def _source_retained_dataclass_field_import_matches(
+def _source_retained_dataclass_call_import_matches(
     call: ast.Call,
     *,
     tree: ast.Module,
     module_name: str,
     recorded_imports: _N5LockedOptionalImports,
+    export: Literal["dataclass", "field"],
 ) -> bool:
-    """Bind a selected field call to its sole preceding stdlib import."""
+    """Bind a selected dataclass call to its sole preceding stdlib import."""
     if not isinstance(call.func, ast.Name):
         return False
     bindings = _module_scope_direct_binding_sites(tree, call.func.id)
@@ -19843,16 +19851,17 @@ def _source_retained_dataclass_field_import_matches(
         and statement.module == "dataclasses"
         and statement.level == 0
         and alias is not None
-        and alias.name == "field"
+        and alias.name == export
     ):
         return False
     try:
-        recorded_imports._initializer_edge(
+        _N5LockedOptionalImports._initializer_edge(
+            recorded_imports,
             module_name,
             "dataclasses",
             statement,
             alias,
-            expected_export=_dataclasses.field,
+            expected_export=_dataclasses.dataclass if export == "dataclass" else _dataclasses.field,
             exact_fromlist=True,
         )
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
@@ -19914,8 +19923,12 @@ def _source_retained_dataclass_constructor_matches(
                 call.func.id, tree=tree, module=module, module_name=module_name
             )
             is _dataclasses.field
-            and not _source_retained_dataclass_field_import_matches(
-                call, tree=tree, module_name=module_name, recorded_imports=recorded_imports
+            and not _source_retained_dataclass_call_import_matches(
+                call,
+                tree=tree,
+                module_name=module_name,
+                recorded_imports=recorded_imports,
+                export="field",
             )
         ):
             return False
@@ -20197,8 +20210,12 @@ def _source_dataclass_value(
                     not isinstance(keyword.value, (ast.Name, ast.Attribute))
                     or repo_root is None
                     or recorded_imports is None
-                    or not _source_retained_dataclass_field_import_matches(
-                        node, tree=tree, module_name=module_name, recorded_imports=recorded_imports
+                    or not _source_retained_dataclass_call_import_matches(
+                        node,
+                        tree=tree,
+                        module_name=module_name,
+                        recorded_imports=recorded_imports,
+                        export="field",
                     )
                 ):
                     return _SOURCE_DERIVATION_FAILED
@@ -21025,6 +21042,7 @@ def _source_python_dataclass_binding_supported_body(
     if resolved is None:
         return False
     decorator_name, options, ordering_name = resolved
+    slots_enabled = options.get("slots", False)
     source_module = sys.modules.get(module_name)
     if type(source_module) is not types.ModuleType:
         return False
@@ -21083,12 +21101,13 @@ def _source_python_dataclass_binding_supported_body(
     inherited_base: type | None = None
     inherited_edge: _InitializerImportEdge | None = None
     exception_base: type | None = None
+    configured_generic = False
     generic_outputs: frozenset[str] = frozenset()
     if statement.type_params:
         if (
             recorded_imports is None
             or ordering_name is not None
-            or options.get("slots", False)
+            or slots_enabled
             or not _source_dataclass_inline_type_parameters_match(
                 source_module,
                 transformed,
@@ -21131,6 +21150,7 @@ def _source_python_dataclass_binding_supported_body(
                 if not _source_native_class_bases_match(transformed, exception_base):
                     return False
             elif _source_dataclass_generic_base_matches(
+                repo_root,
                 source_module,
                 transformed,
                 relative,
@@ -21144,15 +21164,45 @@ def _source_python_dataclass_binding_supported_body(
                 return False
         elif isinstance(first_base, ast.Subscript):
             if (
-                options
+                options not in ({}, {"slots": True}, {"frozen": True})
                 or ordering_name is not None
                 or recorded_imports is None
                 or not _source_dataclass_generic_base_matches(
-                    source_module, transformed, relative, tree, statement, recorded_imports
+                    repo_root,
+                    source_module,
+                    transformed,
+                    relative,
+                    tree,
+                    statement,
+                    recorded_imports,
+                    require_current_host=bool(options),
                 )
             ):
                 return False
             generic_outputs = frozenset({"__orig_bases__", "__parameters__"})
+            configured_generic = bool(options)
+            if configured_generic:
+                decorator = statement.decorator_list[-1]
+                if (
+                    not isinstance(decorator, ast.Call)
+                    or not _source_retained_dataclass_call_import_matches(
+                        decorator,
+                        tree=tree,
+                        module_name=module_name,
+                        recorded_imports=recorded_imports,
+                        export="dataclass",
+                    )
+                    or not _source_plain_dataclass_params_match(
+                        transformed_namespace.get("__dataclass_params__"),
+                        frozen=options.get("frozen", False),
+                        slots_enabled=slots_enabled,
+                    )
+                    or not _source_plain_literal_dataclass_fields_match(
+                        transformed_namespace.get("__dataclass_fields__"),
+                        allowed_factories=(type([]),) if slots_enabled else (),
+                    )
+                ):
+                    return False
         else:
             inherited_base = _source_dataclass_fieldless_base(
                 repo_root, source_module, transformed, tree, statement
@@ -21245,6 +21295,22 @@ def _source_python_dataclass_binding_supported_body(
                     recorded_imports=recorded_imports,
                 )
                 if value is _SOURCE_DERIVATION_FAILED:
+                    return False
+                if (
+                    configured_generic
+                    and isinstance(value, _dataclasses.Field)
+                    and (
+                        not isinstance(expression, ast.Call)
+                        or recorded_imports is None
+                        or not _source_retained_dataclass_call_import_matches(
+                            expression,
+                            tree=tree,
+                            module_name=module_name,
+                            recorded_imports=recorded_imports,
+                            export="field",
+                        )
+                    )
+                ):
                     return False
                 source_defaults[member.target.id] = value
                 earlier_bindings.add(member.target.id)
@@ -21367,13 +21433,9 @@ def _source_python_dataclass_binding_supported_body(
             return False
     if options.get("weakref_slot") is True:
         return False
-    slots_enabled = options.get("slots", False)
     if slots_enabled:
         expected_slots = field_names if inherited_base is None else ()
-        if (
-            type(transformed_namespace.get("__slots__")) is not tuple
-            or tuple(transformed_namespace["__slots__"]) != expected_slots
-        ):
+        if not _exact_literal_equal(transformed_namespace.get("__slots__"), expected_slots):
             return False
     elif "__slots__" in transformed_namespace:
         return False
@@ -21526,7 +21588,7 @@ def _source_python_dataclass_binding_supported_body(
             return False
     elif not _source_dataclass_class_layout_matches(transformed, expected_class):
         return False
-    if exception_base is not None and any(
+    if (exception_base is not None or configured_generic) and any(
         type.__getattribute__(transformed, slot) != type.__getattribute__(expected_class, slot)
         for slot in ("__basicsize__", "__itemsize__", "__dictoffset__", "__weakrefoffset__")
     ):
@@ -21961,7 +22023,9 @@ def _source_retained_typing_import_matches(
             alias is not None
             and (alias.name == export and site in tree.body and site.lineno < before)
         ):
-            recorded._initializer_edge(module_name, "typing", site, alias, expected_export=expected)
+            _N5LockedOptionalImports._initializer_edge(
+                recorded, module_name, "typing", site, alias, expected_export=expected
+            )
             return True
         case _:
             return False
@@ -22059,8 +22123,8 @@ def _source_retained_legacy_typevar(
         ) is not _passive_capture_lookup(vars(typing), "TypeVar"):
             return _NO_EXECUTION_BINDING
         provider = _source_dataclass_native_generic_provider()
-        if provider is None or not recorded.retains_repository_source(
-            module, module_name, relative
+        if provider is None or not _N5LockedOptionalImports.retains_repository_source(
+            recorded, module, module_name, relative
         ):
             return _NO_EXECUTION_BINDING
         native_typing, _generic, typevar, _alias_type, _dictionary = provider
@@ -22113,6 +22177,7 @@ def _source_retained_legacy_typevar(
 
 
 def _source_dataclass_generic_base_matches(
+    repo_root: Path,
     module: types.ModuleType,
     actual: type,
     relative: Path,
@@ -22121,77 +22186,97 @@ def _source_dataclass_generic_base_matches(
     recorded: _N5LockedOptionalImports,
     *,
     exception_base: type | None = None,
+    require_current_host: bool = False,
 ) -> bool:
-    """Read one retained Generic[TypeVar] base without running the typing protocol."""
+    """Read the retained Generic base and ordered TypeVars without running typing."""
     generic_bases = statement.bases if exception_base is None else statement.bases[1:]
     match generic_bases:
-        case [ast.Subscript(value=ast.Name(id=origin), slice=ast.Name(id=parameter_name))]:
+        case [ast.Subscript(value=ast.Name(id=origin), slice=arguments)]:
             pass
         case _:
             return False
+    if exception_base is not None and not isinstance(arguments, ast.Name):
+        return False
+    nodes = arguments.elts if isinstance(arguments, ast.Tuple) else [arguments]
+    analysis = _active_integrity_analysis()
+    if (
+        not 1 <= len(nodes) <= 16
+        or analysis is None
+        or type(recorded) is not _N5LockedOptionalImports
+        or recorded.root != repo_root
+        or recorded.analysis is not analysis
+        or "retains_repository_source" in vars(recorded)
+        or "_initializer_edge" in vars(recorded)
+    ):
+        return False
     module_name = module.__name__
     try:
-        match _module_scope_direct_binding_sites(tree, parameter_name):
-            case (
-                (
-                    "assignment",
-                    ast.Assign(
-                        targets=[ast.Name()],
-                        value=ast.Call(
-                            func=ast.Name(id=constructor),
-                            args=[ast.Constant(value=str(literal))],
-                            keywords=keywords,
-                        ),
-                    ) as declaration,
-                    None,
-                ),
-            ) if (
-                declaration in tree.body
-                and declaration.lineno < statement.lineno
-                and literal == parameter_name
-            ):
-                pass
-            case _:
-                return False
+        if require_current_host or isinstance(arguments, ast.Tuple):
+            retained_source = _source_optional_repository_origin_matches(
+                repo_root,
+                module,
+                module_name,
+                relative,
+                analysis,
+                recorded_imports=recorded,
+                require_current_host=True,
+            )
+        else:
+            retained_source = _N5LockedOptionalImports.retains_repository_source(
+                recorded, module, module_name, relative
+            )
         provider = _source_dataclass_native_generic_provider()
         if (
             provider is None
-            or not recorded.retains_repository_source(module, module_name, relative)
+            or not retained_source
             or recorded.capture.completed_binding(module_name, statement.name) is not actual
         ):
             return False
-        native_typing, generic, typevar, alias_type, dictionary = provider
-        for local, export, before, expected in (
-            (origin, "Generic", statement.lineno, generic),
-            (constructor, "TypeVar", declaration.lineno, typevar),
+        _, generic, _, alias_type, dictionary = provider
+        if not _source_retained_typing_import_matches(
+            module_name, tree, origin, "Generic", statement.lineno, generic, recorded
         ):
-            if not _source_retained_typing_import_matches(
-                module_name, tree, local, export, before, expected, recorded
+            return False
+        parameter_names: set[str] = set()
+        parameters: list[object] = []
+        for node in nodes:
+            if not isinstance(node, ast.Name) or node.id in parameter_names:
+                return False
+            parameter_names.add(node.id)
+            sites = _module_scope_direct_binding_sites(tree, node.id)
+            if len(sites) != 1:
+                return False
+            kind, declaration, _ = sites[0]
+            if not (
+                kind == "assignment"
+                and isinstance(declaration, ast.Assign)
+                and isinstance(declaration.value, ast.Call)
+                and declaration.lineno < statement.lineno
             ):
                 return False
-
-        bound = _NO_EXECUTION_BINDING
-        if exception_base is not None:
-            match keywords:
-                case [ast.keyword(arg="bound", value=ast.Name(id=local))]:
-                    bound = _source_retained_abc_typevar_origin(
-                        module, tree, declaration, local, "Hashable", recorded
-                    )
-                case _:
+            keywords = declaration.value.keywords
+            if exception_base is None:
+                if keywords:
                     return False
-            if bound is _NO_EXECUTION_BINDING:
+            elif not (
+                len(keywords) == 1
+                and keywords[0].arg == "bound"
+                and isinstance(keywords[0].value, ast.Name)
+            ):
                 return False
-        elif keywords:
-            return False
-
-        parameter = recorded.capture.completed_binding(module_name, parameter_name)
-        if not _source_dataclass_typevar_matches(
-            parameter, typevar, parameter_name, module_name, native_typing, bound=bound
-        ):
-            return False
-
+            parameter = _source_retained_legacy_typevar(
+                repo_root, module, relative, tree, node.id, declaration, recorded
+            )
+            if parameter is _NO_EXECUTION_BINDING:
+                return False
+            parameters.append(parameter)
         return _source_dataclass_generic_layout_matches(
-            actual, generic, alias_type, dictionary, (parameter,), exception_base=exception_base
+            actual,
+            generic,
+            alias_type,
+            dictionary,
+            tuple(parameters),
+            exception_base=exception_base,
         )
     except (AttributeError, ConfidenceLedgerError, ImportError, OSError, TypeError, ValueError):
         return False

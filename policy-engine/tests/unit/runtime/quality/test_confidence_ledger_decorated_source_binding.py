@@ -3226,6 +3226,360 @@ def test_retained_linear_migration_dataclass_inline_parameters(
 
 
 @pytest.mark.integration
+def test_retained_frozen_generic_threshold_band_binds_public_scorer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind the live threshold owner through its normal public scoring route."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    from polisyos.core import evaluation
+    from polisyos.core.evaluation import scoring
+
+    selected = scoring.ThresholdBand
+    assert evaluation.ThresholdBand is selected
+    high = evaluation.ThresholdBand(0.85, "high")
+    mapper = evaluation.ThresholdMapper[str](
+        [high, evaluation.ThresholdBand(0.7, "medium")], default="low"
+    )
+    assert mapper.map(0.85) == "high" and mapper.map(0.849) == "medium"
+    assert mapper.map(0.699) == mapper.map(None) == "low"
+    with pytest.raises(FrozenInstanceError):
+        high.value = "changed"
+
+    root = ledger._loaded_policy_engine_root()
+    assert Path(__file__).resolve().is_relative_to(root / "tests")
+    modules = (scoring, evaluation)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    [edge] = [
+        event
+        for event in observed.events[(evaluation.__name__, scoring.__name__)]
+        if event.caller_code is capture.completed(evaluation.__name__).code
+        and "ThresholdBand" in event.requested_exports
+    ]
+    capture.assert_import_binding(
+        edge, importer_attribute="ThresholdBand", provider_export="ThresholdBand"
+    )
+    assert capture.completed_binding(scoring.__name__, "ThresholdBand") is selected
+    assert capture.completed_binding(scoring.__name__, "T") is scoring.T
+    assert "__slots__" not in vars(selected)
+
+    def route(
+        module: types.ModuleType,
+        recorded: ledger._N5LockedOptionalImports | None = observed,
+    ) -> tuple[str, str, str | None] | None:
+        return ledger._source_module_import_route(
+            root,
+            module.__name__,
+            "ThresholdBand",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded
+            ),
+        )
+
+    def project() -> str:
+        return ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )[0]
+
+    def unexpected_effect(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("source verification dispatched a replacement frozen class or host callback")
+
+    expected = ("symbol", scoring.__name__, "ThresholdBand")
+    refusal = r"decorated direct source binding is unresolved: .*\.ThresholdBand"
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        for module, basis in ((scoring, "source_expression"), (evaluation, "direct")):
+            candidate = ledger._source_module_import_route_candidate(
+                root,
+                module.__name__,
+                "ThresholdBand",
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+                discovery_only=True,
+            )
+            assert candidate.route == expected and candidate.binding_basis == basis
+            assert route(module) == expected
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(module, None)
+        first = project()
+
+        initializer = capture.completed(scoring.__name__).code
+        tree = analysis.source_tree(root / closure[0][1])
+        for provider, name in (("typing", "Generic"), ("dataclasses", "dataclass")):
+            [(kind, site, _)] = ledger._module_scope_direct_binding_sites(tree, name)
+            assert kind == "import_from" and isinstance(site, ast.ImportFrom)
+            requested = tuple(alias.name for alias in site.names)
+            key = (scoring.__name__, provider)
+            prior = observed.events[key]
+            [retained_import] = [
+                event
+                for event in prior
+                if event.caller_code is initializer
+                and site.lineno <= event.caller_line <= (site.end_lineno or site.lineno)
+                and event.requested_exports == requested
+            ]
+            capture._check_import_event_anchor(retained_import)
+            with monkeypatch.context() as mutation:
+                mutation.setitem(
+                    observed.events,
+                    key,
+                    tuple(event for event in prior if event is not retained_import),
+                )
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route(scoring)
+
+        foreign = typing.TypeVar("T")
+        with monkeypatch.context() as mutation:
+            mutation.setattr(selected, "__orig_bases__", (typing.Generic[foreign],))
+            mutation.setattr(selected, "__parameters__", (foreign,))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(evaluation)
+        for owner, name, value in (
+            (selected.__dataclass_params__, "frozen", False),
+            (selected, "__setattr__", unexpected_effect),
+            (observed, "member", unexpected_effect),
+        ):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(owner, name, value)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route(scoring)
+        assert route(evaluation) == expected and project() == first
+        assert capture.diagnostic().phase == "collecting"
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_slotted_generic_source_batch_owns_discovery_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read exact slotted generic ownership and exercise the collected batches."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    from polisyos.core import discovery
+    from polisyos.core.components import discovery as component_discovery
+    from polisyos.core.discovery import base, orchestrator
+    from tests.unit.core.test_discovery_base import _SourceFail, _SourceOk
+
+    selected = base.SourceBatch
+    assert discovery.SourceBatch is orchestrator.SourceBatch is selected
+    collector = discovery.BaseDiscovery[str, str](
+        sources=[_SourceOk(), _SourceFail()],
+        on_source_error=lambda _source, error: f"source-error:{error}",
+    )
+    batches, processed = collector.collect()
+    assert processed == 2 and all(type(batch) is selected for batch in batches)
+    assert [batch.items for batch in batches] == [["a", "b"], []]
+    assert [batch.errors for batch in batches] == [["warning-1"], ["source-error:boom"]]
+    fresh_batches, _ = collector.collect()
+    for original, fresh in zip(batches, fresh_batches, strict=True):
+        assert fresh is not original
+        assert fresh.items is not original.items and fresh.errors is not original.errors
+
+    group = component_discovery.DEFAULT_ENTRY_POINT_GROUPS[0]
+    observed_groups: list[str] = []
+
+    def no_entry_points(*, group: str) -> list[object]:
+        observed_groups.append(group)
+        return []
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(component_discovery, "list_entry_points", no_entry_points)
+        report = component_discovery.discover_components(
+            groups=(group,), include_legacy_group=False, include_dev_scan=False
+        )
+    assert observed_groups == [group] and report.sources_processed == 1
+    assert report.components == [] and report.errors == []
+
+    root = ledger._loaded_policy_engine_root()
+    assert Path(__file__).resolve().is_relative_to(root / "tests")
+    modules = (base, discovery, orchestrator)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    assert capture.completed_binding(base.__name__, "SourceBatch") is selected
+    parameters = tuple(capture.completed_binding(base.__name__, name) for name in ("T", "E"))
+    assert parameters[0] is base.T and parameters[1] is base.E
+    assert selected.__slots__ == ("source", "items", "errors")
+    for forwarding in (discovery, orchestrator):
+        [edge] = [
+            event
+            for event in observed.events[(forwarding.__name__, base.__name__)]
+            if event.caller_code is capture.completed(forwarding.__name__).code
+            and "SourceBatch" in event.requested_exports
+        ]
+        capture.assert_import_binding(
+            edge, importer_attribute="SourceBatch", provider_export="SourceBatch"
+        )
+
+    def project(recorded: ledger._N5LockedOptionalImports | None = observed) -> str:
+        return ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=recorded
+        )[0]
+
+    def direct_route() -> tuple[str, str, str | None] | None:
+        return ledger._source_module_import_route(
+            root,
+            base.__name__,
+            "SourceBatch",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=observed
+            ),
+        )
+
+    def unexpected_edge(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("source verification dispatched a replacement import reader")
+
+    refusal = r"decorated direct source binding is unresolved: .*\.SourceBatch"
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        first = project()
+        expected_route = ("symbol", base.__name__, "SourceBatch")
+        assert direct_route() == expected_route
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            project(recorded=None)
+
+        initializer = capture.completed(base.__name__).code
+        tree = analysis.source_tree(root / closure[0][1])
+        for provider, name in (("typing", "Generic"), ("dataclasses", "dataclass")):
+            [(kind, site, _)] = ledger._module_scope_direct_binding_sites(tree, name)
+            assert kind == "import_from" and isinstance(site, ast.ImportFrom)
+            assert site.module == provider and site.level == 0
+            requested = tuple(alias.name for alias in site.names)
+            key = (base.__name__, provider)
+            prior = observed.events[key]
+            [retained_import] = [
+                event
+                for event in prior
+                if event.caller_code is initializer
+                and site.lineno <= event.caller_line <= (site.end_lineno or site.lineno)
+                and event.requested_exports == requested
+            ]
+            capture._check_import_event_anchor(retained_import)
+            without_import = tuple(event for event in prior if event is not retained_import)
+            assert len(prior) == len(without_import) + 1
+            with monkeypatch.context() as mutation:
+                mutation.setitem(observed.events, key, without_import)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    direct_route()
+                mutation.setitem(vars(observed), "_initializer_edge", unexpected_edge)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    direct_route()
+            assert direct_route() == expected_route
+
+        foreign = typing.TypeVar("T")
+        for alias, live in (
+            (typing.Generic[base.E, base.T], (base.E, base.T)),
+            (typing.Generic[foreign, base.E], (foreign, base.E)),
+        ):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(selected, "__orig_bases__", (alias,))
+                mutation.setattr(selected, "__parameters__", live)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    project()
+
+        class SlotText(str):
+            def __eq__(self, _other: object) -> bool:
+                pytest.fail("source verification compared a non-native slot name")
+
+        for slots in (("source", "errors", "items"), (SlotText("source"), "items", "errors")):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(selected, "__slots__", slots)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    project()
+
+        def unexpected_factory() -> list[object]:
+            pytest.fail("source verification called a changed runtime factory")
+
+        [items_field] = [entry for entry in fields(selected) if entry.name == "items"]
+        with monkeypatch.context() as mutation:
+            mutation.setattr(items_field, "default_factory", unexpected_factory)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+        assert project() == first
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_stock_slotted_pipeline_generic_siblings() -> None:
+    """Exercise the other plain slotted Generic declarations through the real pipeline."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    from polisyos.core import pipeline
+    from polisyos.core.pipeline import base, dag
+
+    specification = pipeline.DagPipeline[str](auto_chain=False)
+    specification.add_stage("extract", name="extract")
+    specification.add_stage("load", name="load", depends_on=["extract"])
+    compiled = specification.compile()
+    run = compiled.run(initial_state=[], run_stage=lambda stage, state: [*state, stage.name])
+    assert type(compiled) is pipeline.CompiledDagPipeline
+    assert all(type(stage) is pipeline.DagStage for stage in compiled.stages)
+    assert type(run) is pipeline.PipelineRun
+    assert run.state == run.executed_stage_ids == ["extract", "load"]
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        for owner, name, parameter in (
+            (base, "PipelineRun", "StateT"),
+            (dag, "DagStage", "StageT"),
+            (dag, "CompiledDagPipeline", "StageT"),
+        ):
+            route = ledger._source_module_import_route(
+                root,
+                owner.__name__,
+                name,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=observed
+                ),
+            )
+            assert route == ("symbol", owner.__name__, name)
+            assert capture.completed_binding(owner.__name__, name) is vars(pipeline)[name]
+            assert capture.completed_binding(owner.__name__, parameter) is vars(owner)[parameter]
+            [edge] = [
+                event
+                for event in observed.events[(pipeline.__name__, owner.__name__)]
+                if event.caller_code is capture.completed(pipeline.__name__).code
+                and name in event.requested_exports
+            ]
+            capture.assert_import_binding(edge, importer_attribute=name, provider_export=name)
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
 def test_retained_agent_policy_artifact_generic_base(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

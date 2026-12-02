@@ -354,15 +354,15 @@ def _source_generic_typevar_candidates(
         if protocol:
             if exception_base or not imported(typing_names, origin, "Protocol", statement.lineno):
                 continue
-            items = (
-                generic_base.slice.elts
-                if isinstance(generic_base.slice, ast.Tuple)
-                else [generic_base.slice]
-            )
-        elif generic_name[0] == "Generic" and isinstance(generic_base.slice, ast.Name):
-            items = [generic_base.slice]
-        else:
+        elif generic_name[0] != "Generic" or (
+            exception_base and not isinstance(generic_base.slice, ast.Name)
+        ):
             continue
+        items = (
+            generic_base.slice.elts
+            if isinstance(generic_base.slice, ast.Tuple)
+            else [generic_base.slice]
+        )
         if not 1 <= len(items) <= 16:
             continue
         parameters: set[str] = set()

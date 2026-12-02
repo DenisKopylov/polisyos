@@ -133,8 +133,10 @@ def test_source_discovery_refuses_missing_corrupt_or_ambiguous_owner_basis(
         )
 
 
+@pytest.mark.parametrize("selected_target", [False, True])
 def test_complete_monitor_census_retains_review_without_independent_owner_action(
     tmp_path: Path,
+    selected_target: bool,
 ) -> None:
     module = _module()
     from polisyos.runtime.quality import epoch_validity_cascade as cascade
@@ -143,8 +145,13 @@ def test_complete_monitor_census_retains_review_without_independent_owner_action
         persist_governance_monitor_event,
     )
     from tests.unit.runtime.quality.test_epoch_transition_origin import _producer_fixture
+    from tests.unit.runtime.quality.test_epoch_validity_cascade import _selected_target_profiles
 
-    producer, _, _, fixture, _, kwargs = _producer_fixture(tmp_path)
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    left, right = _selected_target_profiles(store) if selected_target else (None, None)
+    producer, _, _, fixture, _, kwargs = _producer_fixture(
+        tmp_path, store=store, targets=(left,) if left is not None else None
+    )
     dependencies = producer._dependency_inventory.resolve_complete_epoch_dependencies(**kwargs)
     target = dependencies.target_refs[0]
     report_ref = fixture.store.put_bytes(
@@ -165,8 +172,15 @@ def test_complete_monitor_census_retains_review_without_independent_owner_action
             }
         ),
     )
+    if right is not None:
+        persist_governance_monitor_event(
+            fixture.store,
+            monitor.event.model_copy(
+                update={"event_id": "sibling-incident", "decision_packet_ref": right}
+            ),
+        )
     provider = module.CanonicalEpochPerturbationAdjudicationProvider(
-        artifacts=fixture.store,
+        artifacts=artifacts.FileSystemCAS(store.root),
         dependency_inventory=producer._dependency_inventory,
     )
     events = provider.resolve_monitor_advisories(

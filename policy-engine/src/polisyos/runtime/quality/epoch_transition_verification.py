@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.epoch_transition_inputs import EpochTransitionProductionBridge
     from polisyos.runtime.quality.epoch_transition_origin import FileEpochTransitionOriginOwner
+    from polisyos.runtime.quality.epoch_validity_cascade import TargetDispositionRow
 
 _PURPOSE = "decision_validity_epoch_transition"
 
@@ -178,16 +179,19 @@ class CanonicalEpochTransitionVerifier:
             target_refs=tuple(row.target_ref for row in transition.target_vector.rows),
             requested_query_context_ref=requested_query_context_ref,
         )
-        targets_by_id = {
-            str(row.target_ref.artifact_id): row for row in transition.target_vector.rows
-        }
+        targets_by_id: dict[str, list[TargetDispositionRow]] = {}
+        for row in transition.target_vector.rows:
+            targets_by_id.setdefault(str(row.target_ref.artifact_id), []).append(row)
         owners_by_key = {row.dependency_key: row for row in snapshot.snapshot.owner_rows}
         batch_targets = []
         for target in snapshot.snapshot.targets:
             owner = owners_by_key[target.dependency_key]
-            disposition = targets_by_id.get(owner.artifact_id)
-            if disposition is None:
+            # Historical Scientist owner rows have only the blob ID. They can
+            # establish a relation to one exact Runtime view when it is unique.
+            matches = targets_by_id.get(owner.artifact_id, [])
+            if len(matches) != 1:
                 raise ValueError("target_denominator_mismatch")
+            disposition = matches[0]
             batch_targets.append(
                 EpochValidityBatchTarget(
                     packet_ref=target.packet_ref,

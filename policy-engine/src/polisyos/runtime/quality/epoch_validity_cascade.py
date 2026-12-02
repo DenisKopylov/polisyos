@@ -47,6 +47,7 @@ ArtifactRef = artifacts.ArtifactRef
 ArtifactStore = artifacts.ArtifactStore
 ArtifactWriteOptions = artifacts.ArtifactWriteOptions
 Digest = core_contracts.chronology.Digest
+type _ArtifactRefKey = tuple[str, str, str, str]
 
 _MEDIA_TYPE = "application/vnd.polisyos.chronology+json"
 _RUNTIME_CONTEXT_CANON = canon.CanonSpec(forbid_floats=False)
@@ -740,8 +741,10 @@ class TargetDispositionVector(_StrictModel):
         return self
 
 
-def _artifact_ref_identity(ref: ArtifactRef) -> tuple[str, str, str]:
-    return str(ref.artifact_id), ref.kind, ref.media_type
+def _artifact_ref_identity(ref: ArtifactRef) -> _ArtifactRefKey:
+    artifact_id, kind, media_type, profile = artifacts.artifact_ref_identity_key(ref)
+    # A historical default selector sorts before every explicit profile digest.
+    return artifact_id, kind, media_type, profile if profile is not None else ""
 
 
 def _epoch_dependency_target_refs(
@@ -781,21 +784,19 @@ def resolve_owner_target_dispositions(
     target_refs = {
         _artifact_ref_identity(edge.target_ref): edge.target_ref for edge in dependency_graph.edges
     }
-    purposes_by_target: dict[tuple[str, str, str], set[str]] = {key: set() for key in target_refs}
-    nodes_by_purpose: dict[str, set[tuple[str, str, str]]] = {}
-    adjacency_by_purpose: dict[str, dict[tuple[str, str, str], set[tuple[str, str, str]]]] = {}
+    nodes_by_purpose: dict[str, set[_ArtifactRefKey]] = {}
+    adjacency_by_purpose: dict[str, dict[_ArtifactRefKey, set[_ArtifactRefKey]]] = {}
     for edge in dependency_graph.edges:
         source_key = _artifact_ref_identity(edge.source_ref)
         target_key = _artifact_ref_identity(edge.target_ref)
-        purposes_by_target[target_key].add(edge.authority_purpose)
         nodes_by_purpose.setdefault(edge.authority_purpose, set()).update((source_key, target_key))
         adjacency_by_purpose.setdefault(edge.authority_purpose, {}).setdefault(
             source_key, set()
         ).add(target_key)
-    events_by_target: dict[
-        tuple[str, str, str], dict[tuple[str, str, str], AdvisoryPerturbationEvent]
-    ] = {key: {} for key in target_refs}
-    events_by_identity: dict[tuple[str, str, str], AdvisoryPerturbationEvent] = {}
+    events_by_target: dict[_ArtifactRefKey, dict[_ArtifactRefKey, AdvisoryPerturbationEvent]] = {
+        key: {} for key in target_refs
+    }
+    events_by_identity: dict[_ArtifactRefKey, AdvisoryPerturbationEvent] = {}
     for event in advisory_events:
         event_key = _artifact_ref_identity(event.event_ref)
         previous_event = events_by_identity.get(event_key)
@@ -824,9 +825,9 @@ def resolve_owner_target_dispositions(
                 raise ValueError("advisory_event_identity_conflict")
             events_by_target[key][event_key] = event
     owners_by_target: dict[
-        tuple[str, str, str],
+        _ArtifactRefKey,
         dict[
-            tuple[tuple[str, str, str], tuple[str, str, str], str],
+            tuple[_ArtifactRefKey, _ArtifactRefKey, str],
             OwnerAdjudicatedTargetDisposition,
         ],
     ] = {key: {} for key in target_refs}

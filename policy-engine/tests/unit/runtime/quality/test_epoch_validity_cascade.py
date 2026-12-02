@@ -1087,6 +1087,151 @@ def test_exact_graph_propagates_to_descendants_and_stops_at_sibling() -> None:
         )
 
 
+def _selected_target_profiles(
+    store: artifacts.FileSystemCAS,
+) -> tuple[artifacts.ArtifactRef, artifacts.ArtifactRef]:
+    left, right = (
+        store.put_bytes(
+            b"same epoch dependency bytes",
+            artifacts.ArtifactWriteOptions(
+                kind="test.epoch_target",
+                media_type="application/octet-stream",
+                schema=artifacts.SchemaInfo(name="test.epoch_target", version=version),
+            ),
+            return_selected_profile=True,
+        )
+        for version in ("1", "2")
+    )
+    return left, right
+
+
+@pytest.mark.parametrize("reverse_edges", [False, True])
+@pytest.mark.parametrize("shared_source", [False, True])
+def test_epoch_cascade_isolates_same_blob_selected_profiles(
+    tmp_path: Path,
+    reverse_edges: bool,
+    shared_source: bool,
+) -> None:
+    writer = artifacts.FileSystemCAS(tmp_path / "cas")
+    left, right = _selected_target_profiles(writer)
+    refs = {
+        name: writer.put_bytes(
+            name.encode(),
+            artifacts.ArtifactWriteOptions(
+                kind="test.source", media_type="application/octet-stream"
+            ),
+            return_selected_profile=True,
+        )
+        for name in ("source", "other-source", "left-child", "right-child", "incident", "owner")
+    }
+    purpose = "decision_validity"
+    monitor = persist_governance_monitor_event(
+        writer,
+        GovernanceMonitorEvent.model_validate(
+            {
+                "event_id": "incident-at-selected-view",
+                "decision_packet_ref": left,
+                "event_type": "incident",
+                "severity": "warning",
+                "reason": "Observed incident at the selected view.",
+                "observed_epoch_ref": _digest("selected-view-epoch"),
+                "perturbation": {
+                    "source_class": "incident",
+                    "incident_report_ref": refs["incident"],
+                },
+            }
+        ),
+    )
+    advisory_ref = persist_advisory_perturbation_event(
+        store=writer, persisted_monitor_event=monitor
+    )
+
+    reader = artifacts.FileSystemCAS(writer.root)
+    assert reader.get_bytes(left) == reader.get_bytes(right) == b"same epoch dependency bytes"
+    assert left.artifact_id == right.artifact_id
+    assert None not in (left.manifest_profile_sha256, right.manifest_profile_sha256)
+    assert left.manifest_profile_sha256 != right.manifest_profile_sha256
+    assert reader.get_manifest(left) != reader.get_manifest(right)
+    assert reader.verify(left).ok and reader.verify(right).ok
+    event = resolve_advisory_perturbation_event(store=reader, ref=advisory_ref)
+    assert event.target_ref == left
+
+    edges = tuple(
+        EpochDependencyEdge(
+            source_ref=source,
+            target_ref=target,
+            relation="invalidates",
+            authority_purpose=purpose,
+        )
+        for source, target in (
+            (refs["source"], left),
+            (refs["source"] if shared_source else refs["other-source"], right),
+            (left, refs["left-child"]),
+            (right, refs["right-child"]),
+        )
+    )
+    if reverse_edges:
+        edges = edges[::-1]
+    graph = EpochDependencyGraph(
+        edges=edges,
+        denominator_ref=_semantic_hash("polisyos.epoch.dependency-graph.v1", {"edges": edges}),
+    )
+    owner = OwnerAdjudicatedTargetDisposition(
+        target_ref=left,
+        event_ref=event.event_ref,
+        disposition="invalidate",
+        owner_evidence_ref=refs["owner"],
+        owner_evidence_content_hash=str(refs["owner"].artifact_id),
+        authority_purpose=purpose,
+        predicate_class="independently_reconciled",
+    )
+    vector = resolve_owner_target_dispositions(
+        advisory_events=(event,), owner_dispositions=(owner,), dependency_graph=graph
+    )
+    rows = {artifacts.artifact_ref_identity_key(row.target_ref): row for row in vector.rows}
+    expected = (
+        (left, "invalidate", (event.event_ref,)),
+        (right, "unchanged", ()),
+        (refs["left-child"], "review_required", (event.event_ref,)),
+        (refs["right-child"], "unchanged", ()),
+    )
+    assert len(rows) == len(expected)
+    for target, disposition, events in expected:
+        row = rows[artifacts.artifact_ref_identity_key(target)]
+        assert (row.target_ref, row.disposition, row.advisory_event_refs) == (
+            target,
+            disposition,
+            events,
+        )
+    targets = tuple(row.target_ref for row in vector.rows)
+    denominator = EpochDependencyDenominatorReceipt(
+        denominator_ref=cascade.epoch_dependency_outer_denominator_ref(
+            certificate_bindings=(), dependency_graph=graph
+        ),
+        certificate_bindings=(),
+        dependency_graph=graph,
+        target_refs=targets,
+        predicate_class="independently_reconciled",
+    )
+    assert (
+        EpochDependencyDenominatorReceipt.model_validate_json(denominator.model_dump_json())
+        == denominator
+    )
+    with pytest.raises(ValueError, match="epoch_dependency_target_denominator_mismatch"):
+        EpochDependencyDenominatorReceipt.model_validate(
+            {
+                **denominator.model_dump(),
+                "target_refs": tuple(ref for ref in targets if ref != right),
+            }
+        )
+    with pytest.raises(ValueError, match="owner_disposition_event_not_in_advisory_denominator"):
+        resolve_owner_target_dispositions(
+            advisory_events=(event,),
+            owner_dispositions=(owner.model_copy(update={"target_ref": right}),),
+            dependency_graph=graph,
+        )
+
+
 def test_six_source_classes_remain_distinct_and_appeal_stays_instance_scoped() -> None:
     upstream = _ref("six-class-upstream")
     root = _ref("six-class-root")

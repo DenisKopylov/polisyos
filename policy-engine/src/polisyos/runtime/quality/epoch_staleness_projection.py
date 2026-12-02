@@ -60,6 +60,8 @@ from .epoch_validity_cascade import (
     EpochTransitionSigningNonReceipt,
     EpochValidityTransitionArtifact,
     TargetDispositionRow,
+    _artifact_ref_identity,
+    _ArtifactRefKey,
     _read_model,
 )
 from .open_world_risk import (
@@ -71,7 +73,7 @@ from .open_world_risk import (
 
 _RECOMPUTE_OWNER_MODULE = "polisyos.runtime.quality.derived_observations"
 _RECOMPUTE_OWNER_PATH = "src/polisyos/runtime/quality/derived_observations.py"
-_EpochDependencyKey = tuple[str, str, str, str, str, str, str, str]
+type _EpochDependencyKey = tuple[_ArtifactRefKey, _ArtifactRefKey, str, str]
 _NO_MANIFEST_INVENTORY = object()
 
 
@@ -215,12 +217,8 @@ def _dependency_key(
     authority_purpose: str,
 ) -> _EpochDependencyKey:
     return (
-        str(source_ref.artifact_id),
-        source_ref.kind,
-        source_ref.media_type,
-        str(target_ref.artifact_id),
-        target_ref.kind,
-        target_ref.media_type,
+        _artifact_ref_identity(source_ref),
+        _artifact_ref_identity(target_ref),
         relation,
         authority_purpose,
     )
@@ -353,7 +351,7 @@ class EpochInheritanceRecomputeProjectionReader:
             )
         transition_identities = {
             (
-                str(receipt.transition_artifact_ref.artifact_id),
+                _artifact_ref_identity(receipt.transition_artifact_ref),
                 receipt.transition_content_hash,
             )
             for receipt, _view, _transition in verified
@@ -535,17 +533,14 @@ def _open_world_risk_view(
 
 def _disposition_by_target(
     transition: EpochValidityTransitionArtifact,
-) -> dict[str, TargetDispositionRow]:
-    return {str(row.target_ref.artifact_id): row for row in transition.target_vector.rows}
+) -> dict[_ArtifactRefKey, TargetDispositionRow]:
+    return {_artifact_ref_identity(row.target_ref): row for row in transition.target_vector.rows}
 
 
 def _unique_refs(
     refs: Sequence[core_artifacts.ArtifactRef],
 ) -> tuple[core_artifacts.ArtifactRef, ...]:
-    by_id: dict[str, core_artifacts.ArtifactRef] = {}
-    for ref in refs:
-        by_id.setdefault(str(ref.artifact_id), ref)
-    return tuple(by_id.values())
+    return tuple({_artifact_ref_identity(ref): ref for ref in refs}.values())
 
 
 def _certificate_views(
@@ -554,7 +549,7 @@ def _certificate_views(
     dispositions = _disposition_by_target(transition)
     rows: list[EpochCertificateStalenessView] = []
     for binding in transition.certificate_bindings:
-        disposition = dispositions.get(str(binding.certificate_ref.artifact_id))
+        disposition = dispositions.get(_artifact_ref_identity(binding.certificate_ref))
         stale_reasons: tuple[str, ...] = (
             ("bound_epoch_differs_from_current",)
             if binding.epoch_ref != transition.current_epoch_ref
@@ -606,7 +601,7 @@ def _dependency_views(
     resolved_recomputes = recomputes or {}
     rows: list[EpochDependencyStalenessView] = []
     for edge in transition.dependency_graph.edges:
-        disposition = dispositions.get(str(edge.target_ref.artifact_id))
+        disposition = dispositions.get(_artifact_ref_identity(edge.target_ref))
         rows.append(
             EpochDependencyStalenessView(
                 source_ref=edge.source_ref,
@@ -684,31 +679,29 @@ def _perturbation_views(
     events: Sequence[PersistedGovernanceMonitorEvent],
     transition: EpochValidityTransitionArtifact | EpochTransitionSigningNonReceipt,
 ) -> tuple[EpochPerturbationView, ...]:
-    disposition_by_event: dict[str, TargetDispositionRow] = {}
+    targets_by_event: dict[_ArtifactRefKey, dict[_ArtifactRefKey, TargetDispositionRow]] = {}
     if isinstance(transition, EpochValidityTransitionArtifact):
         for row in transition.target_vector.rows:
             for ref in row.advisory_event_refs:
-                key = str(ref.artifact_id)
-                previous = disposition_by_event.get(key)
-                if previous is not None and previous != row:
-                    raise ValueError("one perturbation event cannot bind multiple target rows")
-                disposition_by_event[key] = row
+                targets_by_event.setdefault(_artifact_ref_identity(ref), {})[
+                    _artifact_ref_identity(row.target_ref)
+                ] = row
     rows: list[EpochPerturbationView] = []
     for persisted in events:
         event = persisted.event
         perturbation = event.perturbation
         if perturbation is None:
             continue
-        disposition = disposition_by_event.get(str(persisted.event_ref.artifact_id))
-        if disposition is not None and perturbation.source_class not in disposition.source_classes:
+        targets = targets_by_event.get(_artifact_ref_identity(persisted.event_ref), {})
+        if any(perturbation.source_class not in row.source_classes for row in targets.values()):
             raise ValueError("persisted monitor source class differs from transition vector")
+        # Each event keeps its observed target. Dependency rows expose all descendants.
+        disposition = targets.get(_artifact_ref_identity(event.decision_packet_ref))
         rows.append(
             EpochPerturbationView(
                 source_class=perturbation.source_class,
                 event_ref=persisted.event_ref,
-                target_ref=(
-                    disposition.target_ref if disposition is not None else event.decision_packet_ref
-                ),
+                target_ref=event.decision_packet_ref,
                 scope=(
                     "instance"
                     if isinstance(perturbation, AppealPerturbation)
@@ -751,7 +744,10 @@ def _validate_positive_inputs(
     ):
         raise ValueError("epoch dependency denominator differs from transition")
     source_count = len(
-        {str(edge.source_ref.artifact_id) for edge in dependency_denominator.dependency_graph.edges}
+        {
+            _artifact_ref_identity(edge.source_ref)
+            for edge in dependency_denominator.dependency_graph.edges
+        }
     )
     return EpochProjectionDenominatorView(
         predicate_provenance=dependency_denominator.predicate_class,

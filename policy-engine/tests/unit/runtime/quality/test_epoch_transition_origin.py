@@ -29,6 +29,8 @@ def _producer_fixture(
     store: artifacts.FileSystemCAS | None = None,
     trusted_signer: bool = True,
     with_chronology_projection: bool = False,
+    targets: tuple[artifacts.ArtifactRef, ...] | None = None,
+    incident_child_ref: artifacts.ArtifactRef | None = None,
 ):
     module = _module()
     from polisyos.runtime.quality import epoch_validity_cascade as cascade
@@ -44,19 +46,26 @@ def _producer_fixture(
         store=store,
         with_chronology_projection=with_chronology_projection,
     )
-    target = fixture.store.put_bytes(
-        b"isolated-test-target",
-        artifacts.ArtifactWriteOptions(
-            kind="test.epoch_target", media_type="application/octet-stream"
-        ),
-    )
-    edges = (
+    if targets is None:
+        targets = (
+            fixture.store.put_bytes(
+                b"isolated-test-target",
+                artifacts.ArtifactWriteOptions(
+                    kind="test.epoch_target", media_type="application/octet-stream"
+                ),
+            ),
+        )
+    coordinates = tuple((fixture.previous_ref, target) for target in targets)
+    if incident_child_ref is not None:
+        coordinates += ((targets[0], incident_child_ref),)
+    edges = tuple(
         cascade.EpochDependencyEdge(
-            source_ref=fixture.previous_ref,
+            source_ref=source,
             target_ref=target,
             relation="invalidates",
             authority_purpose=authority_purpose,
-        ),
+        )
+        for source, target in coordinates
     )
     graph = cascade.EpochDependencyGraph(
         edges=edges,
@@ -70,26 +79,55 @@ def _producer_fixture(
         ),
         certificate_bindings=(),
         dependency_graph=graph,
-        target_refs=(target,),
+        target_refs=tuple(
+            sorted(
+                (target for _, target in coordinates),
+                key=artifacts.artifact_ref_identity_key,
+            )
+        ),
         predicate_class="independently_reconciled",
     )
     events = ()
     owners = ()
     if disposition is not None:
-        event_ref = fixture.store.put_bytes(
-            b"isolated-advisory-event",
-            artifacts.ArtifactWriteOptions(
-                kind="test.monitor_event", media_type="application/octet-stream"
-            ),
-        )
-        owner_ref = fixture.store.put_bytes(
-            b"isolated-owner-result",
-            artifacts.ArtifactWriteOptions(
-                kind="test.owner_disposition", media_type="application/octet-stream"
-            ),
-        )
-        events = (
-            cascade.AdvisoryPerturbationEvent(
+        target = targets[0]
+        if incident_child_ref is not None:
+            from polisyos.scientist.governance.continuous.monitors import (
+                GovernanceMonitorEvent,
+                IncidentPerturbation,
+                persist_governance_monitor_event,
+            )
+
+            report_ref = fixture.store.put_bytes(
+                b"isolated incident report",
+                artifacts.ArtifactWriteOptions(
+                    kind="test.incident_report", media_type="application/octet-stream"
+                ),
+            )
+            monitor = persist_governance_monitor_event(
+                fixture.store,
+                GovernanceMonitorEvent(
+                    event_id="selected-profile-incident",
+                    decision_packet_ref=target,
+                    event_type="incident",
+                    severity="warning",
+                    reason="Incident on the selected profile.",
+                    observed_epoch_ref=fixture.previous.epoch_ref,
+                    perturbation=IncidentPerturbation(incident_report_ref=report_ref),
+                ),
+            )
+            cascade.persist_advisory_perturbation_event(
+                store=fixture.store, persisted_monitor_event=monitor
+            )
+            event = cascade.advisory_perturbation_from_monitor_event(monitor)
+        else:
+            event_ref = fixture.store.put_bytes(
+                b"isolated-advisory-event",
+                artifacts.ArtifactWriteOptions(
+                    kind="test.monitor_event", media_type="application/octet-stream"
+                ),
+            )
+            event = cascade.AdvisoryPerturbationEvent(
                 event_ref=event_ref,
                 target_ref=target,
                 source_class="incident",
@@ -97,12 +135,18 @@ def _producer_fixture(
                 event_kind="invalidate",
                 authority_purpose=authority_purpose,
                 observed_epoch_ref=fixture.previous.epoch_ref,
+            )
+        owner_ref = fixture.store.put_bytes(
+            b"isolated-owner-result",
+            artifacts.ArtifactWriteOptions(
+                kind="test.owner_disposition", media_type="application/octet-stream"
             ),
         )
+        events = (event,)
         owners = (
             cascade.OwnerAdjudicatedTargetDisposition(
                 target_ref=target,
-                event_ref=event_ref,
+                event_ref=event.event_ref,
                 disposition=disposition,
                 owner_evidence_ref=owner_ref,
                 owner_evidence_content_hash=str(owner_ref.artifact_id),

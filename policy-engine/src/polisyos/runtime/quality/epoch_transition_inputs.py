@@ -408,7 +408,7 @@ class CanonicalEpochPerturbationAdjudicationProvider:
             for edge in dependencies.dependency_graph.edges
             for ref in (edge.source_ref, edge.target_ref)
         }
-        events: dict[tuple[str, str, str], cascade.AdvisoryPerturbationEvent] = {}
+        events: dict[cascade._ArtifactRefKey, cascade.AdvisoryPerturbationEvent] = {}
         refs = _complete_artifact_refs(self._artifacts)
         for ref in refs:
             if ref.kind == GOVERNANCE_MONITOR_EVENT_KIND:

@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, FileSystemCAS
 from polisyos.core.contracts.decision_validity import (
     EpochValidityGateNonReceipt,
     EpochValidityN9Projection,
@@ -35,6 +35,7 @@ from polisyos.scientist.governance.continuous.monitors import (
     GovernanceMonitorEvent,
     IncidentPerturbation,
     persist_governance_monitor_event,
+    resolve_governance_monitor_event,
 )
 
 
@@ -127,6 +128,99 @@ def test_fake_completed_recompute_receipt_fails_closed() -> None:
             evidence_ref=_ref("fake-recompute", kind="derived.recompute_receipt"),
             evidence_content_hash=_digest("fake-recompute-bytes"),
         )
+
+
+def test_reopened_epoch_projection_retains_both_same_blob_profiles(tmp_path: Path) -> None:
+    from polisyos.core.artifacts.signed_evidence import FileSystemSignedArtifactEvidenceRepository
+    from polisyos.runtime.quality.epoch_denominator_reconciliation import _read_transition_exact
+    from polisyos.runtime.quality.epoch_transition_origin import FileEpochTransitionOriginOwner
+    from polisyos.runtime.quality.epoch_validity_cascade import (
+        PersistedEpochValidityTransition,
+        _read_model,
+    )
+    from tests.unit.runtime.quality.test_epoch_transition_origin import _producer_fixture
+    from tests.unit.runtime.quality.test_epoch_validity_cascade import _selected_target_profiles
+
+    store = FileSystemCAS(tmp_path / "cas")
+    left, right = _selected_target_profiles(store)
+    child = store.put_bytes(
+        b"child of the selected epoch profile",
+        ArtifactWriteOptions(kind="test.epoch_target", media_type="application/octet-stream"),
+        return_selected_profile=True,
+    )
+    producer, _, profiles, _, _, kwargs = _producer_fixture(
+        tmp_path,
+        store=store,
+        targets=(left, right),
+        incident_child_ref=child,
+        disposition="invalidate",
+    )
+    outcome = producer.produce_and_persist(**kwargs)
+    assert isinstance(outcome, PersistedEpochValidityTransition)
+
+    reader = FileSystemCAS(store.root)
+    transition, raw = _read_transition_exact(store=reader, ref=outcome.transition_artifact_ref)
+    assert "sha256:" + hashlib.sha256(raw).hexdigest() == str(
+        outcome.transition_artifact_ref.artifact_id
+    )
+    origins = FileEpochTransitionOriginOwner(
+        root=tmp_path / "origins",
+        artifacts=reader,
+        signed_artifacts=FileSystemSignedArtifactEvidenceRepository(reader),
+        signing_profiles=profiles,
+    )
+    origin = origins.resolve_admitted_origin_for_transition(
+        transition_artifact_ref=outcome.transition_artifact_ref,
+        authority_purpose=kwargs["authority_purpose"],
+        requested_query_context_ref=kwargs["requested_query_context_ref"],
+    )
+    denominator = _read_model(
+        store=reader,
+        ref=origin.dependency_receipt_ref,
+        model=EpochDependencyDenominatorReceipt,
+        kind="polisyos.epoch.transition_dependency_receipt",
+    )
+    affected = next(row for row in transition.target_vector.rows if row.target_ref == left)
+    (event_ref,) = affected.advisory_event_refs
+    monitor = resolve_governance_monitor_event(reader, event_ref)
+    assert monitor.event.decision_packet_ref == left
+    query_ref = transition.requested_query_context_ref
+    projection = compile_epoch_staleness_projection(
+        run_id="selected-epoch-profile",
+        decision_packet_ref=None,
+        temporal_scope=TemporalScope(),
+        requested_query_context_ref=query_ref,
+        owner_as_of=None,
+        observed_at=datetime(2026, 8, 27, 12, 0, tzinfo=UTC),
+        epoch_gate=EpochValidityGateNonReceipt(
+            status="not_established",
+            code="policy_admission_missing",
+            subject_ref=_ref("selected-subject", kind="chronology.epoch_validity_subject"),
+            requested_query_context_ref=query_ref,
+        ),
+        transition=transition,
+        dependency_denominator=denominator,
+        monitor_events=(monitor,),
+        fixture_only=True,
+    )
+    assert projection.denominator.target_count == 3
+    assert [(row.target_ref, row.disposition) for row in projection.dependencies] == [
+        (left, "invalidate"),
+        (right, "unchanged"),
+        (child, "review_required"),
+    ]
+    assert projection.dependencies[0].owner_evidence_refs
+    assert projection.dependencies[0].advisory_event_refs == (event_ref,)
+    assert not projection.dependencies[1].advisory_event_refs
+    assert projection.dependencies[2].advisory_event_refs == (event_ref,)
+    assert not projection.dependencies[2].owner_evidence_refs
+    assert projection.lineage[0].trigger_event_refs == (event_ref,)
+    (incident,) = projection.perturbations
+    assert (incident.event_ref, incident.target_ref, incident.adjudicated_disposition) == (
+        event_ref,
+        left,
+        "invalidate",
+    )
 
 
 def test_epoch_change_propagates_to_certificate_dependency_class_and_boundary(tmp_path) -> None:

@@ -7,6 +7,78 @@ import pytest
 from polisyos.core import artifacts, canon
 
 
+@pytest.mark.parametrize("profile_count", [1, 2])
+def test_canonical_verifier_requires_one_runtime_view_per_legacy_scientist_owner(
+    tmp_path: Path, profile_count: int
+) -> None:
+    from polisyos.core.artifacts.signed_evidence import FileSystemSignedArtifactEvidenceRepository
+    from polisyos.core.contracts import DecisionValidityStatus
+    from polisyos.runtime.quality.epoch_transition_origin import FileEpochTransitionOriginOwner
+    from polisyos.runtime.quality.epoch_transition_verification import (
+        CanonicalEpochTransitionVerifier,
+    )
+    from polisyos.runtime.quality.epoch_validity_cascade import PersistedEpochValidityTransition
+    from polisyos.scientist.validation.decision_validity import DecisionValidityService
+    from tests.unit.runtime.quality.test_epoch_transition_origin import _producer_fixture
+    from tests.unit.runtime.quality.test_epoch_validity_cascade import _selected_target_profiles
+    from tests.unit.scientist.validation.test_decision_validity_service import (
+        _register_reconciliation_packet,
+    )
+
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    targets = _selected_target_profiles(store)[:profile_count]
+    purpose = "decision_validity_epoch_transition"
+    producer, _, profiles, _, _, kwargs = _producer_fixture(
+        tmp_path, store=store, targets=targets, authority_purpose=purpose, disposition="invalidate"
+    )
+    result = producer.produce_and_persist(**kwargs)
+    assert isinstance(result, PersistedEpochValidityTransition)
+    packet_ref = _register_reconciliation_packet(
+        DecisionValidityService(store),
+        store,
+        dependency_key="epoch::selected",
+        dependency_artifact_id=str(targets[0].artifact_id),
+        lineage_key="lineage-selected",
+    )
+
+    reader = artifacts.FileSystemCAS(store.root)
+    origins = FileEpochTransitionOriginOwner(
+        root=tmp_path / "origins",
+        artifacts=reader,
+        signed_artifacts=FileSystemSignedArtifactEvidenceRepository(reader),
+        signing_profiles=profiles,
+    )
+    owner = DecisionValidityService(reader)
+    verifier = CanonicalEpochTransitionVerifier(
+        store=reader, origins=origins, decision_validity_owner=owner
+    )
+    verify = {
+        "transition_artifact_ref": result.transition_artifact_ref,
+        "requested_query_context_ref": kwargs["requested_query_context_ref"],
+        "expected_authority_purpose": purpose,
+    }
+    if profile_count == 2:
+        with pytest.raises(ValueError, match=r"^target_denominator_mismatch$"):
+            verifier.verify(**verify)
+        selected_manifest = reader._manifest_path_for_ref(
+            targets[1].artifact_id, targets[1].manifest_profile_sha256
+        )
+        selected_manifest.write_bytes(b"{")
+        with pytest.raises(ValueError, match=r"^dependency_denominator_unresolved$"):
+            verifier.verify(**verify)
+        selected_manifest.unlink()
+        with pytest.raises(ValueError, match=r"^dependency_denominator_unresolved$"):
+            verifier.verify(**verify)
+        assert reader.get_bytes(targets[0]) == b"same epoch dependency bytes"
+        assert owner.read_current_projection(packet_ref).status == DecisionValidityStatus.ACTIVE
+        assert not owner.enumerate_completed_epoch_batch_evidence()
+    else:
+        receipt = verifier.verify(**verify)
+        assert [(row.packet_ref, row.status) for row in receipt.targets] == [
+            (packet_ref, DecisionValidityStatus.STALE)
+        ]
+
+
 def _reader_fixture(tmp_path: Path):
     from polisyos.runtime.quality.epoch_transition_verification import (
         ProducingEpochDenominatorReconciliationReader,

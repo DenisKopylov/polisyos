@@ -72,6 +72,13 @@ also reconciles the selected target. `persist_captured_schema_contract` and
 schema bound by the measurement root. Source currentness remains unestablished
 when consuming these retained observations as candidate model inputs.
 
+`FabricFetchCustodyError` is the public typed refusal from the retained fetch
+reader. Consumers can distinguish `catalog_fetch_plan_changed` from an invalid
+retained snapshot using its `code`. Runtime's selected FileTabular reader also
+checks the canonical producer event and receipt completeness, including paging
+and row totals, before returning the retained observation. This read uses the
+stored receipt and payload without another supplier request.
+
 Current N9 measurement admission uses
 `MeasurementRootProducer.produce_from_fabric_fetch` with an explicit design
 problem and a source requirement derived through the existing catalog owner.

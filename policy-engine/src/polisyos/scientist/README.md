@@ -55,6 +55,13 @@ governance, and publishes replayable decision artifacts across the `ir`,
 - `builtin_nodes()` and `discover_scientist_nodes()` in [`nodes/__init__.py`](nodes/__init__.py): builtin node inventory and explicit `polisyos.scientist_nodes` component discovery
 - Publishing helpers in [`publishing/`](publishing/): canonical decision-grade export surface; legacy `publisher` imports are compatibility shims
 
+Runtime uses the first-party lazy advisory-memory bindings to select an
+explicitly requested lesson and reopen its evidence. The Scientist memory owner
+checks the active run, exact scope and retained source. Runtime owns the decision
+to include the lesson in the first N4 request and records that application before
+use. A withdrawn or unavailable lesson leaves the original candidate request
+available. Advisory memory carries no evidence or publication authority.
+
 ## Internal Layout
 
 - [`api.py`](api.py) and [`__init__.py`](__init__.py) own the stable root

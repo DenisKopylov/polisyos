@@ -48,6 +48,13 @@ classes without exposing those internal classes. This is a type-shape predicate:
 it does not validate root/configuration relations, access enforcement,
 provenance, or authority. Consumers must establish those properties separately.
 
+`FileSystemCAS.has_scoped_read_owner` checks stock filesystem access enforcement
+for the tenant and cell selected by the caller. Reopen the selected artifact
+through the verified read path after this store-level check.
+`OwnershipIndexPublicationIndeterminateError` reports an uncertain ownership
+publication outcome. The payload may already be stored. Reconcile the owner
+before assuming the write succeeded or retrying it.
+
 ### Atomic local byte replacement
 
 `write_bytes_atomic(path, data, durable_parent=False)` delegates to the existing

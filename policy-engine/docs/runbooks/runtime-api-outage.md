@@ -108,6 +108,30 @@ Start a single incident timeline immediately:
    registration with the current registry-fragment contract before considering
    the component for use again.
 
+### Advisory memory triage
+
+1. Read the job and run timeline with the authenticated operator for the same
+   tenant and cell. Record the job ID, Core run ID, attempt, requested opt-in,
+   and compiled result reference. Confirm the persisted submission has the
+   opt-in and the worker held the current attempt before checking selection.
+2. Look for `ADVISORY_MEMORY_PRE_USE_COMMITTED` in phase
+   `runtime.control.n4.advisory_memory`. If present, retain the request, lesson,
+   and influence references with their manifest-profile selectors. Use the
+   same-scope custody reader to compare the influence's
+   `n4_prepared_input_sha256` with the recorded N4 draft request digest. The
+   generic content route returns `403 artifact_tenant_unscoped` for the private
+   influence artifact.
+3. If the event is absent, check the selected registry profile and the lesson's
+   scope, current index entry, and expiry. A withdrawal before the final
+   lease-bound check leaves the original draft input and no pre-use event.
+   A preliminary CAS write can still exist. Reopen the completed job through a
+   fresh API instance to verify the persisted result.
+
+The selected and withdrawn cases in
+`test_n4_advisory_memory_retention_served.py` verified both outcomes with a
+controlled source and fresh result reads with zero extra N4 drafts. See
+[advisory memory admission and custody](../reference/security-compliance.md#advisory-memory-admission-and-custody).
+
 ## Rollback / Mitigation
 
 - Restore the last known-good deployment or release candidate;

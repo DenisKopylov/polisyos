@@ -196,6 +196,29 @@ uv run pytest -q \
   tests/property/runtime/http/test_access_invariants_properties.py
 ```
 
+### Advisory memory admission and custody
+
+An authenticated and authorized caller opts in for one natural-language run
+with `memory_use_intent: advisory_run_memory.v1`. Runtime checks the current
+job attempt and worker lease against the persisted submission. The selected
+request reference must match the job's creation event and Core run input.
+Scientist resolves the current lesson through the server-selected registry for
+the job's tenant and cell. The scoped CAS reader verifies the exact artifact
+and manifest-profile references for the request and lesson.
+
+Before the first uncached Generic N4 draft uses a lesson, Runtime reads back
+the selected influence artifact and rechecks the current job, registry
+profile, lesson index, and expiry under the Core transition lease. The pre-use
+event binds the prepared-input digest to that request and lesson. Missing,
+expired, out-of-scope, or withdrawn guidance leaves the original draft input
+in use while the job still owns its lease. This influence is advisory-only
+and carries no evidence slots.
+
+The controlled Runtime integration test covers admission and withdrawal after
+influence readback. A deployment that retains authentic N4 lessons requires
+its own authorized publisher and eligible source. See the
+[Runtime API triage steps](../runbooks/runtime-api-outage.md#advisory-memory-triage).
+
 ## Audit Retention and Export
 
 Runtime audit trails live under:

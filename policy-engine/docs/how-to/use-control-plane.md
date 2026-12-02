@@ -87,6 +87,26 @@ The response provides:
 Use `run_id` for run-facing debug APIs and `job_id` for durable control-job
 state.
 
+Natural-language launches use `POST /api/v1/control/runs/nl` and require an
+`Idempotency-Key`. A request may pass a retained `data_source.data_snapshot_ref`.
+Runtime validates the stored `DataSnapshot`; only a snapshot whose typed
+`source_lineage` is `MeasurementRootDataSnapshotLineage` selects the retained
+measurement-root path. That path binds the exact snapshot to the admitted job,
+then verifies the selected stored measurement-root payload and fetch receipt,
+source selection and row completeness against the current Catalog/profile
+before using its retained rows. It does not substitute another snapshot or
+refetch the external source. Missing, mismatched or incomplete source evidence
+is refused once this lineage selects the path; other snapshot lineages do not
+select it.
+
+An NL request may also set `memory_use_intent` to
+`"advisory_run_memory.v1"` as an explicit opt-in. The route requires an
+authenticated user with `runs.launch`; Runtime selects any applicable memory
+from its scoped current registry and binds it to the authorized request. It can
+inform an eligible initial N4 draft only after the source and profile checks
+pass. Omission or `null` requests no memory. Applied guidance is advisory, not
+current claim evidence or decision authority.
+
 ## 2. Poll durable job state
 
 Check the job immediately after launch rather than infer its state from logs:
@@ -102,6 +122,35 @@ Focus on:
 - `kind`
 - `progress`
 - `started_at` / `finished_at`
+
+### Optional natural-language candidate readback
+
+For a completed NL job, an authorized `GET /api/v1/control/jobs/{job_id}` may
+include `progress.candidate_normative_applicability_publication`. Runtime
+reopens the selected compiled recursive-generation artifact and N4 source on
+each read, checks their job/run/tenant/cell/profile binding, and recomputes the
+candidate projection. A successful read includes
+`progress.candidate_normative_applicability_projection` and
+`progress.candidate_normative_applicability_projection_artifact_ref`. A later
+GET, including after a Runtime restart, uses the durable job record and
+retained CAS artifacts rather than worker memory. The projection is returned
+only to an authenticated reader with `RUNS_VIEW` in the job's bound tenant and
+cell.
+
+If the pointer is absent, the original owner cannot be established, or the
+reader is outside that scope, the private candidate fields are omitted. If an
+authorized same-scope read finds a present pointer but cannot reopen or
+revalidate its selected source, the publication is `unavailable` with a
+`reason_code` and no projection or artifact ref; removing the selected source
+has this outcome, while removing the pointer leaves the optional field absent.
+The outbox does not expose this private family. The projection itself is marked
+`authority_purpose: candidate_only`, with status, legal applicability and
+currentness all `not_established`. If no Lex knowledge graph is selected,
+`retrieval_status: missing_store` means no Lex search was established, not
+that a completed search found no matches. This readback is separate from the
+existing P20 normative disposition and grants no approval or promotion
+authority. See the [Control Plane API reference](../reference/api/control.md)
+for the response contract.
 
 ## 3. Inspect workers and the outbox
 

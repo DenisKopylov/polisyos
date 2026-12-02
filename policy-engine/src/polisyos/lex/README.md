@@ -41,6 +41,13 @@ typed runtime/evaluation contracts.
 
 Full reference: [docs/reference/lex/](../../../docs/reference/lex/index.md)
 
+The lazy facade `build_runtime_normative_applicability_report` adapts the
+selected Runtime recommendation and query context for Lex's applicability
+builder. The report carries source availability and the selected or applied
+norms supported by that context. Runtime may expose it as an optional candidate
+diagnostic under the authenticated job scope. Legal competence, currentness,
+and publication approval each require their own evidence and decision.
+
 ## Internal Layout
 
 - `__init__.py` owns the runtime-only public facade.

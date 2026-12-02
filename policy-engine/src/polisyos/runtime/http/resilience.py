@@ -76,6 +76,18 @@ _CAS_ERROR_LABELS: tuple[tuple[type[BaseException], _RuntimeCasGuardFailureKind,
     (RuntimeDependencyUnavailableError, "dependency_unavailable", "runtime_dependency_unavailable"),
     (RuntimeDependencyTimeoutError, "timeout", "runtime_dependency_timeout"),
 )
+_CAS_WRITE_PHASE_LABELS = frozenset(
+    {
+        "json_canonicalization",
+        "content_hash_and_owner_check",
+        "artifact_lease_wait",
+        "manifest_and_intent_prepare",
+        "transaction_stage_and_sync",
+        "publication_and_directory_sync",
+        "ownership_claim_and_commit",
+        "write_finalize",
+    }
+)
 
 
 @dataclass
@@ -83,6 +95,7 @@ class _BlockingAttempt:
     unavailable: bool = False
     started_at: float | None = None
     completion: _BlockingCompletion | None = None
+    write_observation: object | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -121,11 +134,108 @@ def _safe_guard_timeout_seconds(value: object) -> float | None:
 
 
 def _runtime_cas_operation_label(func: object) -> str:
-    """Label only a read method identified by the defining Core owner."""
-    from polisyos.core.artifacts.store import _filesystem_cas_read_method_name
+    """Label only a method identified by the defining Core owner."""
+    from polisyos.core.artifacts.store import (
+        _filesystem_cas_read_method_name,
+        _filesystem_cas_write_method_name,
+    )
 
+    if _filesystem_cas_write_method_name(func) == "put_json":
+        return "cas_put_json"
     method = _filesystem_cas_read_method_name(func, _CAS_OPERATION_METHOD_LABELS)
     return _CAS_OPERATION_METHOD_LABELS[method] if method is not None else "not_established"
+
+
+def _runtime_cas_write_phase_details(observer: object | None) -> dict[str, object] | None:
+    """Return only fixed, bounded phase timing details from the stock CAS writer."""
+    with suppress(Exception):
+        from polisyos.core.artifacts.store import _filesystem_cas_write_phase_snapshot
+
+        observed = _filesystem_cas_write_phase_snapshot(observer)
+        if type(observed) is not dict:
+            return None
+        active_phase = observed.get("active_phase")
+        if active_phase is not None and (
+            type(active_phase) is not str or active_phase not in _CAS_WRITE_PHASE_LABELS
+        ):
+            return None
+        active_elapsed = observed.get("active_elapsed_seconds")
+        if (
+            type(active_elapsed) not in (int, float)
+            or not math.isfinite(active_elapsed)
+            or active_elapsed < 0
+            or active_elapsed > 86_400
+        ):
+            active_elapsed = None
+        completed = observed.get("completed_phases")
+        if type(completed) is not tuple or len(completed) > 8:
+            return None
+        safe_completed: list[tuple[str, float]] = []
+        for item in completed:
+            if type(item) is not tuple or len(item) != 2:
+                return None
+            phase, elapsed = item
+            if (
+                type(phase) is not str
+                or phase not in _CAS_WRITE_PHASE_LABELS
+                or type(elapsed) not in (int, float)
+                or not math.isfinite(elapsed)
+                or elapsed < 0
+                or elapsed > 86_400
+            ):
+                return None
+            safe_completed.append((phase, round(float(elapsed), 3)))
+        failed_phase = observed.get("failed_phase")
+        if failed_phase is not None and (
+            type(failed_phase) is not str or failed_phase not in _CAS_WRITE_PHASE_LABELS
+        ):
+            return None
+        failed_elapsed = observed.get("failed_elapsed_seconds")
+        if (
+            type(failed_elapsed) not in (int, float)
+            or not math.isfinite(failed_elapsed)
+            or failed_elapsed < 0
+            or failed_elapsed > 86_400
+        ):
+            failed_elapsed = None
+        state = observed.get("state")
+        if type(state) is not str or state not in {
+            "not_started",
+            "active",
+            "finished",
+            "failed",
+        }:
+            return None
+        if state == "active" and active_phase is None:
+            return None
+        if state != "active" and (active_phase is not None or active_elapsed is not None):
+            return None
+        if state == "failed" and failed_phase is None and failed_elapsed is not None:
+            return None
+        if state != "failed" and (failed_phase is not None or failed_elapsed is not None):
+            return None
+        phase_label = (
+            active_phase
+            if state == "active"
+            else failed_phase or "not_established"
+            if state == "failed"
+            else "write_finished"
+            if state == "finished"
+            else "not_started"
+        )
+        return {
+            "write_phase_status": state,
+            "write_phase": phase_label,
+            "write_phase_elapsed_seconds": (
+                round(float(active_elapsed), 3)
+                if state == "active" and active_elapsed is not None
+                else round(float(failed_elapsed), 3)
+                if state == "failed" and failed_elapsed is not None
+                else None
+            ),
+            "write_completed_phases": tuple(safe_completed),
+        }
+    return None
 
 
 def _runtime_cas_error_details(
@@ -147,6 +257,7 @@ def _log_runtime_cas_guard_failure(
     *,
     error: BaseException | None = None,
     timed_out: bool = False,
+    write_observation: object | None = None,
 ) -> None:
     """Log bounded CAS guard evidence without asserting a breaker count."""
     # Keep every diagnostic step best-effort and leave dependency/breaker behavior authoritative.
@@ -172,6 +283,11 @@ def _log_runtime_cas_guard_failure(
             "policy_timeout_seconds": policy_timeout,
             "error_kind": error_label,
         }
+        write_phase_details = (
+            _runtime_cas_write_phase_details(write_observation) if timed_out else None
+        )
+        if write_phase_details is not None:
+            fields.update(write_phase_details)
         parts = [
             "runtime_dependency_guard_failure_observed",
             "dependency=content_addressed_storage",
@@ -180,6 +296,22 @@ def _log_runtime_cas_guard_failure(
             f"policy_timeout_seconds={policy_timeout}",
             f"error_kind={error_label}",
         ]
+        if write_phase_details is not None:
+            completed_parts = ",".join(
+                f"{phase}:{elapsed:.3f}"
+                for phase, elapsed in cast(
+                    "tuple[tuple[str, float], ...]",
+                    write_phase_details["write_completed_phases"],
+                )
+            )
+            parts.extend(
+                (
+                    f"write_phase_status={write_phase_details['write_phase_status']}",
+                    f"write_phase={write_phase_details['write_phase']}",
+                    f"write_phase_elapsed_seconds={write_phase_details['write_phase_elapsed_seconds']}",
+                    f"write_completed_phases={completed_parts or 'none'}",
+                )
+            )
         logger.bind(**fields).warning(" ".join(parts))
 
 
@@ -433,26 +565,64 @@ def _run_blocking_snapshot[T](
             detail=f"{snapshot.dependency_name} circuit breaker is open",
         )
     try:
-        context = contextvars.copy_context()
-        attempt = _BlockingAttempt()
+        write_observation: object | None = None
+        context: contextvars.Context | None = None
+        if snapshot.dependency_name == "content_addressed_storage":
+            with suppress(Exception):
+                from polisyos.core.artifacts.store import (
+                    _filesystem_cas_write_phase_observer,
+                )
+
+                write_observation = _filesystem_cas_write_phase_observer(func)
+        if write_observation is not None:
+            try:
+                from polisyos.core.artifacts.store import (
+                    _filesystem_cas_write_observation_scope,
+                )
+
+                with _filesystem_cas_write_observation_scope(func, write_observation):
+                    context = contextvars.copy_context()
+            except Exception:
+                write_observation = None
+        if context is None:
+            context = contextvars.copy_context()
+        attempt = _BlockingAttempt(write_observation=write_observation)
+
+        def finish_write_observation(*, failed: bool) -> None:
+            if attempt.write_observation is None:
+                return
+            with suppress(Exception):
+                from polisyos.core.artifacts.store import (
+                    _filesystem_cas_write_phase_finalize,
+                )
+
+                _filesystem_cas_write_phase_finalize(
+                    attempt.write_observation,
+                    failed=failed,
+                )
 
         def _invoke() -> T:
             with attempt.lock:
                 attempt.started_at = time.monotonic()
             snapshot.execution.attempt = attempt
+
             try:
                 value = func(*args, **kwargs)
             except BaseException as error:
+                completed_at = time.monotonic()
                 with attempt.lock:
                     attempt.completion = _BlockingCompletion(
-                        completed_at=time.monotonic(), error=error
+                        completed_at=completed_at, error=error
                     )
+                finish_write_observation(failed=True)
                 raise
             else:
+                completed_at = time.monotonic()
                 with attempt.lock:
                     attempt.completion = _BlockingCompletion(
-                        completed_at=time.monotonic(), value=value
+                        completed_at=completed_at, value=value
                     )
+                finish_write_observation(failed=False)
                 return value
             finally:
                 snapshot.execution.attempt = None
@@ -507,6 +677,8 @@ def _run_blocking_snapshot[T](
         with attempt.lock:
             started_at = attempt.started_at
             observed_completion = attempt.completion
+        if observed_completion is not None:
+            finish_write_observation(failed=observed_completion.error is not None)
         if cancelled:
             disposition = "cancelled_before_start"
         elif observed_completion is not None:
@@ -535,7 +707,15 @@ def _run_blocking_snapshot[T](
             "caller": _safe_guard_caller(),
         }
         snapshot.breaker.record_failure(lease)
-        _log_runtime_cas_guard_failure(snapshot, func, timed_out=True)
+        if attempt.write_observation is None:
+            _log_runtime_cas_guard_failure(snapshot, func, timed_out=True)
+        else:
+            _log_runtime_cas_guard_failure(
+                snapshot,
+                func,
+                timed_out=True,
+                write_observation=attempt.write_observation,
+            )
         raise _BlockingDependencyWaitTimeoutError(
             snapshot.dependency_name, diagnostic=diagnostic
         ) from wait_timeout

@@ -276,6 +276,124 @@ _PUBLIC_READ_OPERATION: ContextVar[str | None] = ContextVar(
     "polisyos_public_read_operation", default=None
 )
 
+_CAS_WRITE_PHASES = (
+    "json_canonicalization",
+    "content_hash_and_owner_check",
+    "artifact_lease_wait",
+    "manifest_and_intent_prepare",
+    "transaction_stage_and_sync",
+    "publication_and_directory_sync",
+    "ownership_claim_and_commit",
+    "write_finalize",
+)
+_CAS_WRITE_PHASE_SET = frozenset(_CAS_WRITE_PHASES)
+
+
+class _CASWritePhaseObservation:
+    """Bounded request-local timings for the stock filesystem JSON writer."""
+
+    __slots__ = (
+        "_active_phase",
+        "_active_started_at",
+        "_completed",
+        "_failed_elapsed_seconds",
+        "_failed_phase",
+        "_lock",
+        "_state",
+    )
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._active_phase: str | None = None
+        self._active_started_at: float | None = None
+        self._completed: list[tuple[str, float]] = []
+        self._failed_phase: str | None = None
+        self._failed_elapsed_seconds: float | None = None
+        self._state: Literal["not_started", "active", "finished", "failed"] = "not_started"
+
+    @staticmethod
+    def _elapsed(started_at: float | None, ended_at: float) -> float | None:
+        if type(started_at) not in (int, float):
+            return None
+        return round(min(max(0.0, ended_at - started_at), 86_400.0), 3)
+
+    def _complete_active(self, ended_at: float) -> None:
+        phase = self._active_phase
+        elapsed = self._elapsed(self._active_started_at, ended_at)
+        if phase in _CAS_WRITE_PHASE_SET and elapsed is not None and len(self._completed) < 8:
+            self._completed.append((phase, elapsed))
+        self._active_phase = None
+        self._active_started_at = None
+
+    def mark(self, phase: str) -> None:
+        if type(phase) is not str or phase not in _CAS_WRITE_PHASE_SET:
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._complete_active(now)
+            self._active_phase = phase
+            self._active_started_at = now
+            self._state = "active"
+
+    def finish(self, *, failed: bool = False) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if self._state not in {"not_started", "active"}:
+                return
+            if failed:
+                self._failed_phase = self._active_phase
+                self._failed_elapsed_seconds = self._elapsed(self._active_started_at, now)
+                self._active_phase = None
+                self._active_started_at = None
+                self._state = "failed"
+                return
+            self._complete_active(now)
+            self._state = "finished"
+
+    def snapshot(self) -> dict[str, object]:
+        now = time.monotonic()
+        with self._lock:
+            active_phase = self._active_phase
+            state = self._state
+            failed_phase = self._failed_phase
+            failed_elapsed = self._failed_elapsed_seconds
+            active_elapsed = (
+                self._elapsed(self._active_started_at, now) if active_phase is not None else None
+            )
+            completed = tuple(self._completed[:8])
+        return {
+            "active_phase": active_phase if active_phase in _CAS_WRITE_PHASE_SET else None,
+            "active_elapsed_seconds": active_elapsed,
+            "failed_phase": failed_phase if failed_phase in _CAS_WRITE_PHASE_SET else None,
+            "failed_elapsed_seconds": failed_elapsed,
+            "completed_phases": completed,
+            "state": state,
+        }
+
+
+_CAS_WRITE_PHASE_OBSERVER: ContextVar[_CASWritePhaseObservation | None] = ContextVar(
+    "polisyos_cas_write_phase_observer", default=None
+)
+
+
+def _cas_write_phase(phase: str) -> None:
+    """Advance the private bounded observer when one is active."""
+    observer = _CAS_WRITE_PHASE_OBSERVER.get()
+    if observer is not None:
+        try:
+            observer.mark(phase)
+        except Exception:
+            return
+
+
+def _filesystem_cas_write_phase_finalize(observer: object | None, *, failed: bool) -> None:
+    """Finalize one guarded writer observation without changing its outcome."""
+    if type(observer) is _CASWritePhaseObservation and type(failed) is bool:
+        try:
+            observer.finish(failed=failed)
+        except Exception:
+            return
+
 
 def _canonical_artifact_id_sequence(
     artifact_ids: Iterable[ArtifactID],
@@ -993,6 +1111,63 @@ def _filesystem_cas_read_method_name(reader: object, names: Iterable[str]) -> st
         return None
     namespace = type.__getattribute__(FileSystemCAS, "__dict__")
     return next((name for name in names if namespace.get(name) is target), None)
+
+
+def _filesystem_cas_write_method_name(writer: object) -> str | None:
+    """Identify only an unmodified bound write method on the stock filesystem CAS."""
+    if type(writer) is not MethodType:
+        return None
+    owner = MethodType.__getattribute__(writer, "__self__")
+    if type(owner) is not _FILESYSTEM_CAS_OWNER_TYPE:
+        return None
+    target = MethodType.__getattribute__(writer, "__func__")
+    class_namespace = type.__getattribute__(_FILESYSTEM_CAS_OWNER_TYPE, "__dict__")
+    instance_namespace = object.__getattribute__(owner, "__dict__")
+    if (
+        "put_json" in instance_namespace
+        or target is not _FILESYSTEM_CAS_STOCK_PUT_JSON_METHOD
+        or any(
+            name in instance_namespace or class_namespace.get(name) is not stock_method
+            for name, stock_method in _FILESYSTEM_CAS_STOCK_WRITE_CHAIN
+        )
+    ):
+        return None
+    return "put_json"
+
+
+def _filesystem_cas_write_phase_observer(writer: object) -> object | None:
+    """Create a private phase observer only for the exact stock JSON writer."""
+    if _filesystem_cas_write_method_name(writer) != "put_json":
+        return None
+    return _CASWritePhaseObservation()
+
+
+@contextmanager
+def _filesystem_cas_write_observation_scope(
+    writer: object, observer: object | None
+) -> Iterator[None]:
+    """Bind one observer only while the exact stock JSON write context is copied."""
+    if (
+        _filesystem_cas_write_method_name(writer) != "put_json"
+        or type(observer) is not _CASWritePhaseObservation
+    ):
+        yield
+        return
+    token = _CAS_WRITE_PHASE_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _CAS_WRITE_PHASE_OBSERVER.reset(token)
+
+
+def _filesystem_cas_write_phase_snapshot(observer: object | None) -> dict[str, object] | None:
+    """Return bounded fixed-label timings from one stock writer observation."""
+    if type(observer) is not _CASWritePhaseObservation:
+        return None
+    try:
+        return observer.snapshot()
+    except Exception:
+        return None
 
 
 def _filesystem_cas_ambient_read_scope(
@@ -3752,7 +3927,9 @@ class FileSystemCAS:
             )
             return raw, ArtifactManifest.model_validate_json(raw)
 
+        _cas_write_phase("artifact_lease_wait")
         with self._coordinator.artifact_lease(aid, exclusive=True) as lease:
+            _cas_write_phase("manifest_and_intent_prepare")
             if _json_write_admission is not None:
                 # This first bounded cohort does not qualify recovery. Refuse
                 # before reading/cleaning/resuming an intent, including a
@@ -4002,6 +4179,7 @@ class FileSystemCAS:
                     path,
                     member=path.relative_to(self.root).as_posix(),
                 )
+            _cas_write_phase("transaction_stage_and_sync")
             self._ownership_index.write_transaction_intent(aid, intent, lease=lease)
 
             try:
@@ -4028,6 +4206,7 @@ class FileSystemCAS:
                     if view_stage_rel is not None
                     else None
                 )
+                _cas_write_phase("publication_and_directory_sync")
                 self._publish_transaction_member(
                     blob_stage,
                     blob_path,
@@ -4044,6 +4223,7 @@ class FileSystemCAS:
                     view_path,
                     expected_sha256=str(intent_views[-1]["manifest_sha256"]),
                 )
+                _cas_write_phase("ownership_claim_and_commit")
                 self._record_transaction_claims(aid, intent, lease=lease)
                 if not self._ownership_index._intent_completion_is_recomputed(intent):
                     raise ArtifactIntegrityError(
@@ -4084,6 +4264,7 @@ class FileSystemCAS:
         inside this write's artifact lease; no later default-view read is used to infer it.
         """
         _validate_return_selected_profile(return_selected_profile)
+        _cas_write_phase("content_hash_and_owner_check")
         sha = content_hash(data)
         aid = ArtifactID.model_validate("sha256:" + sha)
         self._require_input_owners(opts)
@@ -4102,6 +4283,7 @@ class FileSystemCAS:
                 sha=sha,
                 return_selected_profile=return_selected_profile,
             )
+            _cas_write_phase("write_finalize")
             ref = ArtifactRef(
                 artifact_id=aid,
                 kind=opts.kind,
@@ -4138,6 +4320,7 @@ class FileSystemCAS:
                 sha=sha,
                 return_selected_profile=return_selected_profile,
             )
+            _cas_write_phase("write_finalize")
 
             duration = time.perf_counter() - start
 
@@ -4210,6 +4393,7 @@ class FileSystemCAS:
         return_selected_profile: bool = False,
     ) -> ArtifactRef:
         """Canonicalize JSON and optionally return the exact profile from this write."""
+        _cas_write_phase("json_canonicalization")
         _validate_return_selected_profile(return_selected_profile)
         canon_spec = _admit_canon_spec(
             canon_spec, CanonSpec, violation_type=CanonViolation, artifact_writer=True
@@ -4231,9 +4415,12 @@ class FileSystemCAS:
             authority=getattr(opts, "authority", None),
             warnings=getattr(opts, "warnings", None),
         )
-        if return_selected_profile:
-            return self.put_bytes(data, opts2, return_selected_profile=True)
-        return self.put_bytes(data, opts2)
+        result = (
+            self.put_bytes(data, opts2, return_selected_profile=True)
+            if return_selected_profile
+            else self.put_bytes(data, opts2)
+        )
+        return result
 
     @_transactional_read()
     def verify(self, artifact_id: ArtifactID | ArtifactRef | str) -> VerificationReport:
@@ -6917,6 +7104,16 @@ class FileSystemCAS:
             actual_sha256_hex=actual_sha256_hex,
             byte_size=len(data),
         )
+
+
+_FILESYSTEM_CAS_OWNER_TYPE = FileSystemCAS
+_FILESYSTEM_CAS_STOCK_PUT_JSON_METHOD = type.__getattribute__(
+    FileSystemCAS, "__dict__"
+)["put_json"]
+_FILESYSTEM_CAS_STOCK_WRITE_CHAIN = tuple(
+    (name, type.__getattribute__(FileSystemCAS, "__dict__")[name])
+    for name in ("put_bytes", "_put_blob_and_manifest_once")
+)
 
 
 class ReadOnlyFileSystemCAS(ArtifactReader):

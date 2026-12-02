@@ -99,6 +99,13 @@ Start a single incident timeline immediately:
    timed-out mutation, use the operation's idempotency identity and inspect the
    durable job, receipt, and event before sending another request. See the
    [CAS or OPA outage runbook](cas-opa-outage.md) for dependency triage.
+   For a stock CAS JSON write, inspect `write_phase_status` and `write_phase`
+   on `runtime_dependency_guard_failure_observed`. `not_started` means no
+   write phase has been observed. For an active phase, compare its elapsed
+   time with the recorded completed phases and the executor queue wait.
+   `failed` preserves the last observed phase and `finished` records the
+   writer returning. Establish durability from the job, receipt, and event
+   readback above.
 7. For a rejected natural-language launch with a job ID, read its persisted
    progress and its linked admission attempt. The preflight failure and report
    reference identify the failed phase. The attempt's typed producer observation

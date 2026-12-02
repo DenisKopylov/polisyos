@@ -1071,6 +1071,228 @@ def test_runtime_cas_guard_logs_bounded_failures_and_ignores_missing_artifact(tm
     assert finished.is_set()
 
 
+@pytest.mark.parametrize("late_failure", [False, True])
+def test_runtime_cas_guard_logs_stock_json_write_phase_on_timeout(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, late_failure: bool
+) -> None:
+    from io import StringIO
+
+    from loguru import logger as loguru_logger
+
+    from polisyos.core.artifacts import store as store_module
+    from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+    from polisyos.core.canon.canon_json import CanonSpec
+
+    output = StringIO()
+    captured_records: list[dict[str, Any]] = []
+
+    def capture(message: Any) -> None:
+        output.write(str(message))
+        captured_records.append(dict(message.record))
+
+    sink_id = loguru_logger.add(capture, level="WARNING", format="{message}")
+    entered = threading.Event()
+    release = threading.Event()
+    completed = threading.Event()
+
+    class ControlledWriterExecutor(ThreadPoolExecutor):
+        def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> Future[Any]:
+            future = super().submit(fn, *args, **kwargs)
+            if not entered.wait(timeout=2):
+                release.set()
+                raise RuntimeError("controlled writer did not reach the phase latch")
+            if late_failure:
+                actual_result = future.result
+
+                def deliver_late_failure(timeout: float | None = None) -> Any:
+                    try:
+                        return actual_result(timeout=timeout)
+                    except TimeoutError:
+                        release.set()
+                        return actual_result(timeout=3)
+
+                future.result = deliver_late_failure  # type: ignore[method-assign]
+            return future
+
+    executor = ControlledWriterExecutor(max_workers=1, thread_name_prefix="cas-write-phase-test")
+    breaker = CircuitBreaker(
+        circuit_id="test-runtime-cas-write-phase",
+        config=CircuitBreakerConfig(failure_threshold=2, min_throughput=1),
+    )
+    guard = BlockingDependencyGuard(
+        dependency_name="content_addressed_storage",
+        timeout_seconds=0.1,
+        breaker=breaker,
+        executor=executor,
+    )
+    store = FileSystemCAS(tmp_path / "write-phase-cas")
+    original_canonicalize = store_module.to_canonical_bytes
+
+    def delayed_canonicalize(obj: object, canon_spec: CanonSpec | None = None) -> bytes:
+        entered.set()
+        try:
+            if not release.wait(timeout=5):
+                raise RuntimeError("controlled CAS phase wait expired")
+            if late_failure:
+                raise RuntimeError("controlled late CAS failure")
+            return original_canonicalize(obj, canon_spec)
+        finally:
+            completed.set()
+
+    monkeypatch.setattr(store_module, "to_canonical_bytes", delayed_canonicalize)
+    try:
+        with pytest.raises(RuntimeDependencyTimeoutError) as caught:
+            guard.run(
+                store.put_json,
+                {"payload": "diagnostic-payload-must-not-appear"},
+                PutOptions(kind="test.cas_write_phase", media_type="application/json"),
+            )
+        assert entered.wait(timeout=1)
+        assert caught.value.code == "content_addressed_storage_timeout"
+
+        events = [
+            record
+            for record in captured_records
+            if record["extra"].get("event") == "runtime_dependency_guard_failure_observed"
+        ]
+        assert len(events) == 1
+        event = events[0]["extra"]
+        assert event["failure_kind"] == "timeout"
+        assert event["operation_label"] == "cas_put_json"
+        assert event["policy_timeout_seconds"] == 0.1
+        assert event["write_phase"] == "json_canonicalization"
+        assert event["write_phase_status"] == ("failed" if late_failure else "active")
+        assert event["write_phase_elapsed_seconds"] >= 0.08
+        assert event["write_completed_phases"] == ()
+        assert len(breaker._failure_timestamps) == 1
+        assert breaker.is_closed()
+
+        message_text = output.getvalue()
+        assert "write_phase=json_canonicalization" in message_text
+        assert "write_phase_elapsed_seconds=" in message_text
+        assert "diagnostic-payload-must-not-appear" not in message_text
+        assert str(tmp_path) not in message_text
+    finally:
+        release.set()
+        guard.close()
+        executor.shutdown(wait=True, cancel_futures=True)
+        loguru_logger.remove(sink_id)
+    assert completed.is_set()
+
+
+def test_runtime_cas_guard_logs_stock_json_writer_cancelled_before_start(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from io import StringIO
+    from types import MethodType
+
+    from loguru import logger as loguru_logger
+
+    from polisyos.core.artifacts import store as store_module
+    from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+
+    output = StringIO()
+    captured_records: list[dict[str, Any]] = []
+
+    def capture(message: Any) -> None:
+        output.write(str(message))
+        captured_records.append(dict(message.record))
+
+    sink_id = loguru_logger.add(capture, level="WARNING", format="{message}")
+    executor = _ObservedThreadPool()
+    breaker = CircuitBreaker(
+        circuit_id="test-runtime-cas-write-queued",
+        config=CircuitBreakerConfig(failure_threshold=2, min_throughput=1),
+    )
+    guard = BlockingDependencyGuard(
+        dependency_name="content_addressed_storage",
+        timeout_seconds=0.15,
+        breaker=breaker,
+        executor=executor,
+    )
+    store = FileSystemCAS(tmp_path / "queued-write-cas")
+    assert store_module._filesystem_cas_write_phase_observer(store.put_json) is not None
+    assert store_module._filesystem_cas_write_phase_observer(store.put_bytes) is None
+
+    def replacement_put_json(self: FileSystemCAS, *args: Any, **kwargs: Any) -> None:
+        del self, args, kwargs
+
+    with monkeypatch.context() as replacement:
+        replacement.setattr(FileSystemCAS, "put_json", replacement_put_json)
+        assert store_module._filesystem_cas_write_phase_observer(store.put_json) is None
+    assert store_module._filesystem_cas_write_phase_observer(store.put_json) is not None
+
+    with monkeypatch.context() as replacement:
+        replacement.setattr(
+            store,
+            "put_json",
+            MethodType(replacement_put_json, store),
+        )
+        assert store_module._filesystem_cas_write_phase_observer(store.put_json) is None
+    assert store_module._filesystem_cas_write_phase_observer(store.put_json) is None
+    delattr(store, "put_json")
+    assert store_module._filesystem_cas_write_phase_observer(store.put_json) is not None
+    for downstream_method in ("put_bytes", "_put_blob_and_manifest_once"):
+        with monkeypatch.context() as replacement:
+            replacement.setattr(FileSystemCAS, downstream_method, replacement_put_json)
+            assert store_module._filesystem_cas_write_phase_observer(store.put_json) is None
+        assert store_module._filesystem_cas_write_phase_observer(store.put_json) is not None
+
+        with monkeypatch.context() as replacement:
+            replacement.setattr(
+                store,
+                downstream_method,
+                MethodType(replacement_put_json, store),
+            )
+            assert store_module._filesystem_cas_write_phase_observer(store.put_json) is None
+        assert store_module._filesystem_cas_write_phase_observer(store.put_json) is None
+        delattr(store, downstream_method)
+        assert store_module._filesystem_cas_write_phase_observer(store.put_json) is not None
+
+    occupant_started = threading.Event()
+    release_occupant = threading.Event()
+
+    def occupy_worker() -> None:
+        occupant_started.set()
+        release_occupant.wait(timeout=5)
+
+    try:
+        executor.submit(occupy_worker)
+        assert occupant_started.wait(timeout=2)
+        executor.capture = True
+        with pytest.raises(RuntimeDependencyTimeoutError) as caught:
+            guard.run(
+                store.put_json,
+                {"payload": "queued-write-must-not-run"},
+                PutOptions(kind="test.cas_write_queued", media_type="application/json"),
+            )
+        assert caught.value.code == "content_addressed_storage_timeout"
+        assert executor.submitted.wait(timeout=1)
+        assert executor.captured_future is not None and executor.captured_future.cancelled()
+
+        events = [
+            record
+            for record in captured_records
+            if record["extra"].get("event") == "runtime_dependency_guard_failure_observed"
+        ]
+        assert len(events) == 1
+        event = events[0]["extra"]
+        assert event["operation_label"] == "cas_put_json"
+        assert event["write_phase_status"] == "not_started"
+        assert event["write_phase"] == "not_started"
+        assert event["write_phase_elapsed_seconds"] is None
+        assert event["write_completed_phases"] == ()
+        assert len(breaker._failure_timestamps) == 1
+        assert breaker.is_closed()
+        assert "queued-write-must-not-run" not in output.getvalue()
+        assert str(tmp_path) not in output.getvalue()
+    finally:
+        release_occupant.set()
+        guard.close()
+        executor.shutdown(wait=True, cancel_futures=True)
+        loguru_logger.remove(sink_id)
+
+
 @pytest.mark.parametrize(
     ("dependency_name", "expects_cas_event"),
     [("content_addressed_storage", True), ("control_plane_store", False)],

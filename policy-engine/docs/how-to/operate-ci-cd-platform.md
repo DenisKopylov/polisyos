@@ -181,6 +181,12 @@ Neither case is a pass. Workflow and platform questions belong with the
 `owner` / `approval_owner` in `architecture/generated_artifacts.toml`. Do not
 turn an ignored local report into a claim about a prior CI run.
 
+A registered `polisyos-tools` command interrupted with Ctrl+C during execution
+returns exit code `130`. Capture stderr with `--output-format json` or
+`--output-format junit` to retain the interruption report. `--timing-log PATH`
+records `interrupted` and the exit code. Check for partial output and recorded
+effects before retrying.
+
 ## 5. Release, Build, and Security Surfaces
 
 The repo-declared release/build/security surfaces are:

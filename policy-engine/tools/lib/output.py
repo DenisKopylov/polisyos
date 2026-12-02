@@ -126,7 +126,7 @@ def _format_junit(result: ToolResult) -> str:
 
     failure_levels = {"error", "failed"}
     summary_tag = None
-    if result.status == "failed" and not any(
+    if result.status in {"failed", "interrupted"} and not any(
         message.level in failure_levels for message in result.messages
     ):
         summary_tag = "failure"
@@ -140,7 +140,10 @@ def _format_junit(result: ToolResult) -> str:
         testcase = ET.SubElement(testsuite, "testcase", {"name": result.summary or result.tool})
         if summary_tag is not None:
             summary = result.summary or result.status
-            outcome = ET.SubElement(testcase, summary_tag, {"message": summary})
+            attributes = {"message": summary}
+            if result.status == "interrupted":
+                attributes["type"] = "interrupted"
+            outcome = ET.SubElement(testcase, summary_tag, attributes)
             outcome.text = summary
     for idx, message in enumerate(result.messages, start=1):
         testcase = ET.SubElement(

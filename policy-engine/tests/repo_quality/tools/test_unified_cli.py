@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import ast
+import errno
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
+import time
 import tomllib
 from contextlib import contextmanager
 from importlib.metadata import distribution
@@ -195,10 +199,98 @@ def test_registered_tool_interrupt_preserves_exit_state_and_normal_control(
         raise KeyboardInterrupt("test cancellation")
 
     monkeypatch.setattr(unified_cli, "invoke_tool_main", interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        run_tool()
+    assert run_tool() == 130
     assert timing_state["status"] == "interrupted"
     assert timing_state["exit_code"] == 130
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires a POSIX named pipe")
+@pytest.mark.parametrize("output_format", ["text", "json", "junit"])
+def test_registered_cli_sigint_preserves_operator_receipt(
+    tmp_path: Path, output_format: str
+) -> None:
+    policy = tmp_path / "waiting-policy.toml"
+    os.mkfifo(policy)
+    timing_log = tmp_path / "timing.jsonl"
+    receipt = tmp_path / f"interrupted.{output_format}"
+    command = [
+        sys.executable,
+        "-B",
+        "-m",
+        "tools.cli",
+        "lint",
+        "lint-imports",
+        "--output-format",
+        output_format,
+        "--timing-log",
+        str(timing_log),
+        "--policy",
+        str(policy),
+    ]
+
+    with (
+        receipt.open("w", encoding="utf-8") as captured,
+        subprocess.Popen(  # noqa: S603 - trusted repository CLI with disposable input.
+            command,
+            cwd=REPO_ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=captured,
+            encoding="utf-8",
+        ) as process,
+    ):
+        try:
+            # A writer can connect only after the registered command reaches the policy read.
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    writer = os.open(policy, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError as exc:
+                    if exc.errno != errno.ENXIO:
+                        raise
+                    assert process.poll() is None, receipt.read_text(encoding="utf-8")
+                    assert time.monotonic() < deadline, "tool did not open its policy"
+                    time.sleep(0.02)
+                else:
+                    break
+
+            try:
+                process.send_signal(signal.SIGINT)
+                stdout, _ = process.communicate(timeout=10)
+            finally:
+                os.close(writer)
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+    outcome = receipt.read_text(encoding="utf-8")
+    assert process.returncode == 130, outcome
+    assert stdout == ""
+    if output_format == "json":
+        report = json.loads(outcome)
+        assert report["tool"] == "lint.lint-imports"
+        assert report["status"] == "interrupted"
+        assert report["exit_code"] == 130
+        summary = report["summary"]
+    elif output_format == "junit":
+        junit = fromstring(outcome)
+        assert junit.attrib["name"] == "lint.lint-imports"
+        assert junit.attrib["tests"] == junit.attrib["failures"] == "1"
+        assert junit.attrib["skipped"] == "0"
+        (failure,) = junit.findall("./testcase/failure")
+        assert failure.attrib["type"] == "interrupted"
+        summary = failure.attrib["message"]
+        assert failure.text == summary
+    else:
+        header, summary = outcome.splitlines()
+        assert header == "lint.lint-imports: interrupted"
+
+    assert "Check for partial output and recorded effects before retrying." in summary
+    (record,) = read_timing_records(timing_log)
+    assert record.tool == "lint.lint-imports"
+    assert record.status == "interrupted"
+    assert record.exit_code == 130
+    assert record.output_format == output_format
 
 
 def test_registry_discovers_zoned_package_entry_points() -> None:

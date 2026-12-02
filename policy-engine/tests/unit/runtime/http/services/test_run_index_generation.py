@@ -3,8 +3,12 @@ from __future__ import annotations
 import os
 import shutil
 import threading
+import time
+from asyncio import CancelledError
 from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +16,7 @@ from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, PutOptions, Sche
 from polisyos.core.artifacts.manifest import ProducerInfo
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.runtime.http.services import run_index
 from polisyos.runtime.http.services.run_index import RunIndexService
 
 TENANT_ID = "tenant-run-index"
@@ -213,3 +218,146 @@ def test_forced_refresh_cannot_publish_an_older_run_generation(tmp_path: Path, m
     refreshed = index.get_run(run_id)
     assert refreshed.sort_mtime_ns == trace_path.stat().st_mtime_ns
     assert index.get_artifact_tenant(artifact_id) == TENANT_ID
+
+
+def test_ttl_and_force_refresh_publish_complete_owner_population(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(
+        run_index,
+        "time",
+        SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter),
+    )
+    store, root, registry_ref = _store_and_registry(tmp_path)
+    old_id, old_artifact = _persist_owned_run(store, root, registry_ref, marker="ttl-old")
+    index = RunIndexService(store=store, core_runs_root=root, refresh_ttl_seconds=2.0)
+
+    summaries, page = index.list_runs(tenant_id=TENANT_ID)
+    assert [summary.run_id for summary in summaries] == [old_id]
+    assert page.total == 1
+    assert index.get_artifact_tenant(old_artifact) == TENANT_ID
+
+    new_id, new_artifact = _persist_owned_run(store, root, registry_ref, marker="ttl-new")
+    now = 101.0
+    summaries, page = index.list_runs(tenant_id=TENANT_ID)
+    assert [summary.run_id for summary in summaries] == [old_id]
+    assert page.total == 1
+    assert index.get_artifact_tenant(new_artifact) is None
+
+    now = 102.0
+    summaries, page = index.list_runs(tenant_id=TENANT_ID)
+    assert {summary.run_id for summary in summaries} == {old_id, new_id}
+    assert page.total == 2
+    assert index.get_artifact_tenant(new_artifact) == TENANT_ID
+
+    (root / old_id).rename(tmp_path / "detached-ttl-run")
+    now = 103.0
+    assert index.get_artifact_tenant(old_artifact) == TENANT_ID
+    index.refresh(force=True)
+
+    summaries, page = index.list_runs(tenant_id=TENANT_ID)
+    assert [summary.run_id for summary in summaries] == [new_id]
+    assert page.total == 1
+    with pytest.raises(KeyError, match=old_id):
+        index.get_run(old_id)
+    assert index.get_artifact_tenants(old_artifact) == frozenset()
+    assert index.get_artifact_tenant(new_artifact) == TENANT_ID
+
+
+@pytest.mark.parametrize(
+    "interruption", [RuntimeError, CancelledError], ids=["failed", "cancelled"]
+)
+def test_interrupted_builder_keeps_last_good_generation_for_queued_contender(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: type[BaseException],
+) -> None:
+    store, root, registry_ref = _store_and_registry(tmp_path)
+    stable_id, stable_artifact = _persist_owned_run(store, root, registry_ref, marker="stable")
+    removed_id, removed_artifact = _persist_owned_run(store, root, registry_ref, marker="removed")
+    index = RunIndexService(store=store, core_runs_root=root, refresh_ttl_seconds=600)
+    index.refresh(force=True)
+    last_good = index._snapshot
+    transient_id, transient_artifact = _persist_owned_run(
+        store, root, registry_ref, marker="transient"
+    )
+
+    original_rebuild = index._refresh_index_incremental
+    attempts = count()
+    candidate_built = threading.Event()
+    release_candidate = threading.Event()
+    contender_called = threading.Event()
+    contender_building = threading.Event()
+    release_contender = threading.Event()
+
+    def controlled_rebuild() -> run_index._RunIndexSnapshot:
+        if next(attempts) == 0:
+            candidate = original_rebuild()
+            assert set(candidate.entries_by_id) == {stable_id, removed_id, transient_id}
+            assert candidate.artifact_tenants[transient_artifact] == frozenset({TENANT_ID})
+            candidate_built.set()
+            if not release_candidate.wait(timeout=10):
+                raise TimeoutError("run_index_test_candidate_not_released")
+            raise interruption("run_index_test_aborted_builder")
+
+        contender_building.set()
+        if not release_contender.wait(timeout=10):
+            raise TimeoutError("run_index_test_contender_not_released")
+        return original_rebuild()
+
+    def refresh_contender() -> None:
+        contender_called.set()
+        index.refresh(force=True)
+
+    monkeypatch.setattr(index, "_refresh_index_incremental", controlled_rebuild)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(index.refresh, force=True)
+        try:
+            assert candidate_built.wait(timeout=10)
+            (root / removed_id).rename(tmp_path / "detached-previous-run")
+            (root / transient_id).rename(tmp_path / "detached-unpublished-run")
+            final_id, final_artifact = _persist_owned_run(
+                store, root, registry_ref, marker="replacement"
+            )
+            contender = pool.submit(refresh_contender)
+            assert contender_called.wait(timeout=10)
+            release_candidate.set()
+
+            with pytest.raises(interruption, match="run_index_test_aborted_builder"):
+                leader.result(timeout=10)
+            assert contender_building.wait(timeout=10)
+            assert index._snapshot is last_good
+            assert set(last_good.entries_by_id) == {stable_id, removed_id}
+            assert last_good.artifact_tenants[removed_artifact] == frozenset({TENANT_ID})
+            assert transient_artifact not in last_good.artifact_tenants
+        finally:
+            release_candidate.set()
+            release_contender.set()
+        contender.result(timeout=10)
+
+    fresh_store = FileSystemCAS(tmp_path / "cas", tenant_id=TENANT_ID, cell_id=CELL_ID)
+    fresh = RunIndexService(store=fresh_store, core_runs_root=root, refresh_ttl_seconds=600)
+    warm_summaries, warm_page = index.list_runs(tenant_id=TENANT_ID)
+    fresh_summaries, fresh_page = fresh.list_runs(tenant_id=TENANT_ID)
+    assert warm_summaries == fresh_summaries
+    assert {summary.run_id for summary in warm_summaries} == {stable_id, final_id}
+    assert warm_page == fresh_page
+    assert warm_page.total == 2
+
+    for reader in (index, fresh):
+        assert reader.get_artifact_tenant(stable_artifact) == TENANT_ID
+        assert reader.get_artifact_tenant(final_artifact) == TENANT_ID
+        selected = reader.get_run(final_id)
+        assert selected.details.tenant_id == TENANT_ID
+        assert [str(ref.artifact_id) for ref in selected.details.root_artifacts] == [final_artifact]
+        assert selected.trace_path is not None
+        assert selected.sort_mtime_ns == selected.trace_path.stat().st_mtime_ns
+        for stale_id, stale_artifact in (
+            (removed_id, removed_artifact),
+            (transient_id, transient_artifact),
+        ):
+            with pytest.raises(KeyError, match=stale_id):
+                reader.get_run(stale_id)
+            assert reader.get_artifact_tenants(stale_artifact) == frozenset()

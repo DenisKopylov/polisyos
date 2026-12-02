@@ -377,6 +377,90 @@ export function buildDecisionPacketDocument(
     return null;
   }
 
+  const selected = packet.causalReport;
+  const basis = selected?.selectedBasis;
+  if (packet.candidateCausalOnly && selected && basis) {
+    const t = i18n?.t;
+    const number = (value: number) =>
+      formatNumber(value, { maximumSignificantDigits: 5 }, i18n?.locale);
+    const title =
+      t?.("pages.runs.causal.candidateReport.title") ??
+      "Selected causal report";
+    const unavailable = t?.("common.unavailable") ?? "Unavailable";
+    const estimate =
+      selected.pointEstimate === null
+        ? unavailable
+        : number(selected.pointEstimate);
+    const status = selected.status ? formatEnum(selected.status) : null;
+    const measurement = basis.measurement;
+    const interval = basis.interval;
+    const level =
+      interval?.level != null
+        ? formatPercent(interval.level, undefined, i18n?.locale)
+        : null;
+    const intervalTitle = level
+      ? (t?.("pages.runs.causal.candidateReport.confidenceInterval", {
+          level,
+        }) ?? `Reported ${level} confidence interval`)
+      : "Reported interval";
+    const bounds = interval
+      ? `${number(interval.lower)} – ${number(interval.upper)}`
+      : unavailable;
+    return {
+      title,
+      sections: [
+        {
+          id: "candidate_causal_result",
+          title,
+          sectionType: "evidence",
+          paragraphs: [],
+          highlights: [
+            t?.("pages.runs.causal.candidateReport.candidateOnly") ??
+              "Descriptive candidate view. Causal identification remains unestablished.",
+            `${t?.("pages.runs.causal.candidateReport.estimate") ?? "Point estimate"} · ${estimate}`,
+            status
+              ? `${t?.("pages.runs.causal.candidateReport.status") ?? "Report status"} · ${status}`
+              : null,
+            selected.statusReason,
+            `${t?.("pages.runs.causal.candidateReport.method") ?? "Method"} · ${formatEnum(basis.method)}`,
+            `${t?.("pages.runs.causal.candidateReport.inferenceMethod") ?? "Inference method"} · ${formatEnum(basis.inferenceMethod)}`,
+            `${intervalTitle} · ${bounds}`,
+            ...(measurement
+              ? [
+                  `${t?.("runStress.unit") ?? "Unit"} · ${measurement.unitId}`,
+                  `${t?.("pages.runs.causal.candidateReport.reportedScale") ?? "Reported source scale"} · ${measurement.scaleToUnit}`,
+                  measurement.populationRef
+                    ? `${t?.("pages.runs.causal.candidateReport.measurementPopulation") ?? "Declared measurement population"} · ${measurement.populationRef}`
+                    : null,
+                  measurement.nullEffect !== null
+                    ? `${t?.("pages.runs.causal.candidateReport.nullEffect") ?? "Statistical null effect"} · ${number(measurement.nullEffect)}`
+                    : null,
+                ]
+              : [
+                  t?.("pages.runs.causal.candidateReport.unitNotEstablished") ??
+                    "Outcome unit not established.",
+                ]),
+            `${t?.("pages.runs.causal.candidateReport.treated") ?? "Treated units"} · ${number(basis.treated)}`,
+            `${t?.("pages.runs.causal.candidateReport.controls") ?? "Control units"} · ${number(basis.controls)}`,
+            `${t?.("pages.runs.causal.candidateReport.prePeriods") ?? "Pre-treatment periods"} · ${number(basis.prePeriods)}`,
+            `${t?.("pages.runs.causal.candidateReport.postPeriods") ?? "Post-treatment periods"} · ${number(basis.postPeriods)}`,
+            t?.("pages.runs.causal.candidateReport.timeNotEstablished") ??
+              "Active temporal scope not established.",
+            `${t?.("pages.runs.causal.candidateReport.sourceReport") ?? "Source causal report"} · ${basis.report.artifact_id} · ${basis.report.manifest_profile_sha256}`,
+            `${t?.("pages.runs.causal.candidateReport.methodResult") ?? "Method result and profile"} · ${basis.methodResult.artifact_id} · ${basis.methodResult.manifest_profile_sha256}`,
+            `${t?.("pages.runs.causal.candidateReport.observationalSource") ?? "Observational source and profile"} · ${basis.observation.artifact_id} · ${basis.observation.manifest_profile_sha256}`,
+            ...selected.limitations,
+            selected.diagnosticsAvailable
+              ? null
+              : (t?.(
+                  "pages.artifacts.decisionCard.causalReportDiagnosticsUnavailable",
+                ) ?? "Report diagnostics unavailable"),
+          ].filter(isDefined),
+        },
+      ],
+    };
+  }
+
   const outline = parseOutline(record);
   const policyAnswer = asRecord(record.policy_answer);
   const legalVerification = asRecord(record.legal_verification);

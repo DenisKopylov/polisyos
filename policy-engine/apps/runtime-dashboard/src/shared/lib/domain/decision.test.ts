@@ -451,7 +451,7 @@ describe("decision domain", () => {
     });
   });
 
-  it("distinguishes an unavailable report from missing and explicitly empty diagnostics", () => {
+  it("preserves the selected report when diagnostics are absent or empty", () => {
     const packet = { governance: { verdict: "review" } };
     const causal = {
       status: "input_invalid",
@@ -474,7 +474,7 @@ describe("decision domain", () => {
         ...packet,
         causal: { ...causal, diagnostics: [] },
       })?.causalReport?.diagnosticsAvailable,
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it("preserves opaque owner verdict labels without guessing a decision grade", () => {

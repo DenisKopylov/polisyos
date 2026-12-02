@@ -7,6 +7,7 @@ import {
   asString,
   toDisplayLabel,
 } from "../parsing";
+import { coreArtifactRefSchema } from "./evidence";
 import {
   type MetricValidationComparisonRow,
   type MetricValidationFamilyAdjustment,
@@ -94,12 +95,46 @@ export type DecisionDistributional = DistributionalTotals & {
   breakdowns: DecisionDistributionalBreakdown[];
 };
 
+type SelectedCausalArtifact = {
+  artifact_id: string;
+  kind: string;
+  media_type: string;
+  manifest_profile_sha256: string;
+};
+
+type SelectedCausalMeasurement = {
+  representation: SelectedCausalArtifact;
+  semanticDefinition: SelectedCausalArtifact;
+  unitId: string;
+  scaleToUnit: string;
+  populationRef: string | null;
+  timeSupport: string | null;
+  temporalGranularity: string | null;
+  nullEffect: number | null;
+  nullRejected: boolean | null;
+};
+
+type SelectedCausalBasis = {
+  report: SelectedCausalArtifact;
+  methodResult: SelectedCausalArtifact;
+  observation: SelectedCausalArtifact;
+  method: string;
+  inferenceMethod: string;
+  treated: number;
+  controls: number;
+  prePeriods: number;
+  postPeriods: number;
+  interval?: ReportedInterval;
+  measurement?: SelectedCausalMeasurement;
+};
+
 export type DecisionCausalReport = {
   status: string | null;
   statusReason: string | null;
   pointEstimate: number | null;
   diagnosticsAvailable: boolean;
   limitations: string[];
+  selectedBasis?: SelectedCausalBasis;
 };
 
 export type DecisionReportedInterval = {
@@ -109,6 +144,7 @@ export type DecisionReportedInterval = {
 
 export type DecisionCardViewModel = {
   runId: string;
+  candidateCausalOnly?: true;
   generatedAt: string | null;
   /** Opaque producer verdict; presentation must go through the DS5 swap point. */
   verdict: string | null;
@@ -802,19 +838,30 @@ export function parseDecisionCardPayload(
     "simulation_results" in record ||
     "governance" in record ||
     "feedback" in record;
+  const causalReport = parseDecisionCausalReport(
+    record.causal,
+    record.causal_projection_status === "reconciled",
+  );
   if (!hasCardShape && !hasPacketShape) {
-    return null;
+    if (!causalReport?.selectedBasis) {
+      return null;
+    }
+    return {
+      ...parseDecisionPacketRecord(record),
+      candidateCausalOnly: true,
+      causalReport,
+    };
   }
 
   const model = hasCardShape
     ? parseDecisionCardRecord(record)
     : parseDecisionPacketRecord(record);
-  const causalReport = parseDecisionCausalReport(record.causal);
   return causalReport ? { ...model, causalReport } : model;
 }
 
 function parseDecisionCausalReport(
   value: unknown,
+  reconciled: boolean,
 ): DecisionCausalReport | undefined {
   const report = asRecord(value);
   if (!report) {
@@ -843,7 +890,130 @@ function parseDecisionCausalReport(
         : null,
     diagnosticsAvailable:
       Array.isArray(report.diagnostics) &&
+      diagnostics.length > 0 &&
       diagnostics.every((diagnostic) => diagnostic !== null),
     limitations: [...limitations],
+    selectedBasis: reconciled ? parseSelectedCausalBasis(report) : undefined,
+  };
+}
+
+function readSelectedCausalArtifact(
+  value: unknown,
+): SelectedCausalArtifact | null {
+  const parsed = coreArtifactRefSchema.safeParse(value);
+  return parsed.success && parsed.data.manifest_profile_sha256
+    ? {
+        ...parsed.data,
+        manifest_profile_sha256: parsed.data.manifest_profile_sha256,
+      }
+    : null;
+}
+
+function causalCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
+function parseSelectedCausalMeasurement(
+  value: unknown,
+): SelectedCausalMeasurement | undefined {
+  const raw = asRecord(value);
+  if (!raw) return undefined;
+  const representation = readSelectedCausalArtifact(raw.representation_ref);
+  const semanticDefinition = readSelectedCausalArtifact(
+    raw.semantic_definition_ref,
+  );
+  const unitId = asString(raw.unit_id);
+  const scaleToUnit = asString(raw.scale_to_unit);
+  if (
+    representation?.kind !== "catalog.variable_representation" ||
+    semanticDefinition?.kind !== "catalog.variable_semantic_definition" ||
+    !unitId ||
+    !scaleToUnit ||
+    !/^\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?$/.test(scaleToUnit) ||
+    !/[1-9]/.test(scaleToUnit.split(/[Ee]/, 1)[0] ?? "")
+  ) {
+    return undefined;
+  }
+  const nullEffect =
+    typeof raw.null_effect === "number" && Number.isFinite(raw.null_effect)
+      ? raw.null_effect
+      : null;
+  return {
+    representation,
+    semanticDefinition,
+    unitId,
+    scaleToUnit,
+    populationRef: asString(raw.population_ref),
+    timeSupport: asString(raw.time_support),
+    temporalGranularity: asString(raw.temporal_granularity),
+    nullEffect,
+    nullRejected:
+      nullEffect !== null && typeof raw.null_rejected === "boolean"
+        ? raw.null_rejected
+        : null,
+  };
+}
+
+function parseSelectedCausalBasis(
+  payload: Record<string, unknown>,
+): SelectedCausalBasis | undefined {
+  const report = readSelectedCausalArtifact({
+    artifact_id: payload.report_ref,
+    kind: "ir.causal_effect_report",
+    media_type: "application/json",
+    manifest_profile_sha256: payload.report_manifest_profile_sha256,
+  });
+  const methodResult = readSelectedCausalArtifact(payload.method_result_ref);
+  const observation = readSelectedCausalArtifact(
+    payload.observational_source_ref,
+  );
+  const method = asString(payload.method);
+  const inferenceMethod = asString(payload.inference_method);
+  const treated = causalCount(payload.n_treated);
+  const controls = causalCount(payload.n_control);
+  const prePeriods = causalCount(payload.pre_periods);
+  const postPeriods = causalCount(payload.post_periods);
+  if (
+    !report ||
+    methodResult?.kind !== "scientist.method_result.causal.inference.did" ||
+    !observation ||
+    method !== "difference_in_differences" ||
+    !inferenceMethod ||
+    treated === null ||
+    controls === null ||
+    prePeriods === null ||
+    postPeriods === null
+  ) {
+    return undefined;
+  }
+  const bounds = asArray(payload.confidence_interval);
+  const interval =
+    bounds.length === 2 && bounds.every((bound) => typeof bound === "number")
+      ? parseReportedInterval({
+          lower: bounds[0],
+          upper: bounds[1],
+          point: payload.point_estimate,
+          confidence_level: payload.confidence_level,
+          interval_semantics: "confidence_interval",
+          inference_method: inferenceMethod,
+        })
+      : undefined;
+  return {
+    report,
+    methodResult,
+    observation,
+    method,
+    inferenceMethod,
+    treated,
+    controls,
+    prePeriods,
+    postPeriods,
+    interval,
+    measurement:
+      payload.measurement_status === "source_declared"
+        ? parseSelectedCausalMeasurement(payload.outcome_representation)
+        : undefined,
   };
 }

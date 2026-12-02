@@ -103,6 +103,7 @@ const COUNT_MESSAGE_ALLOWLIST = new Map<string, string>([
 
 const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
   ["above", "Number of finite estimates above the supplied reference."],
+  ["scale", "Source-declared numeric scale factor."],
   [
     "atOrBelow",
     "Number of finite estimates at or below the supplied reference.",
@@ -441,6 +442,9 @@ const ACTIVE_LOCALE_KEY_SET_SHA256 =
   "8aff2ffc484308c2790e81e293f06b06d34f02703b5e35aaf83749ddc242b4f1";
 const BASE_ACTIVE_LOCALE_LEAF_COUNT = 3376;
 const E02_CLOSEOUT_LOCALE_KEYS = new Set([
+  "commandPalette.draftsUnavailable",
+  "commandPalette.noSavedDrafts",
+  "commandPalette.savedDrafts",
   "common.admissionRecovery.openRun",
   "pages.runs.predictiveCalibration.intentAccepted",
   "shared.ui.apiErrorAlert.access.next",
@@ -467,6 +471,8 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "panels.reviewCollaboration.waiting",
   "pages.artifacts.bureaucratic.asOfNotEstablished",
   "pages.artifacts.bureaucratic.confidenceInterval",
+  "pages.artifacts.bureaucratic.noTemporalScopeSelected",
+  "pages.artifacts.bureaucratic.selectedTemporalScope",
   "pages.artifacts.bureaucratic.documentStatus.archived",
   "pages.artifacts.bureaucratic.documentStatus.draft",
   "pages.artifacts.bureaucratic.documentStatus.signed_external",
@@ -496,6 +502,33 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "pages.artifacts.bureaucratic.sourceLinkUnavailable",
   "pages.artifacts.bureaucratic.sources",
   "pages.artifacts.bureaucratic.validityUnestablished",
+  "pages.composer.invalidFields",
+  "pages.runs.causal.candidateReport.candidateOnly",
+  "pages.runs.causal.candidateReport.confidenceInterval",
+  "pages.runs.causal.candidateReport.controls",
+  "pages.runs.causal.candidateReport.estimate",
+  "pages.runs.causal.candidateReport.inferenceMethod",
+  "pages.runs.causal.candidateReport.limitations",
+  "pages.runs.causal.candidateReport.measurementPopulation",
+  "pages.runs.causal.candidateReport.method",
+  "pages.runs.causal.candidateReport.methodResult",
+  "pages.runs.causal.candidateReport.nullEffect",
+  "pages.runs.causal.candidateReport.observationalSource",
+  "pages.runs.causal.candidateReport.postPeriods",
+  "pages.runs.causal.candidateReport.prePeriods",
+  "pages.runs.causal.candidateReport.reportedScale",
+  "pages.runs.causal.candidateReport.selectedPacket",
+  "pages.runs.causal.candidateReport.sourceReport",
+  "pages.runs.causal.candidateReport.sourceDeclaredUnit",
+  "pages.runs.causal.candidateReport.representation",
+  "pages.runs.causal.candidateReport.semanticDefinition",
+  "pages.runs.causal.candidateReport.sourceCurrentnessNotEstablished",
+  "pages.runs.causal.candidateReport.status",
+  "pages.runs.causal.candidateReport.statusReason",
+  "pages.runs.causal.candidateReport.timeNotEstablished",
+  "pages.runs.causal.candidateReport.title",
+  "pages.runs.causal.candidateReport.treated",
+  "pages.runs.causal.candidateReport.unitNotEstablished",
   "pages.artifacts.decisionCard.causalReportDiagnosticsUnavailable",
   "pages.artifacts.decisionCard.causalReportEstimate",
   "pages.artifacts.decisionCard.causalReportEstimateUnavailable",
@@ -525,6 +558,11 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "shell.header.workspaceAccessChecking",
   "shell.header.workspaceAccessUnverified",
   "shell.header.workspaceSessionRequired",
+  "shell.header.help",
+  "shell.header.roleNotReported",
+  "shell.header.roleUnverified",
+  "shell.header.searchWork",
+  "shell.header.verifiedRoles",
   "shell.liveUpdates.connected",
   "shell.liveUpdates.degradedPolling",
   "shell.liveUpdates.statusChanged",
@@ -553,14 +591,18 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "panels.dataIntelligence.previewInsufficientCoverage",
   "panels.dataIntelligence.previewReturnedError",
   "panels.governance.legalExecution",
+  "panels.dataIntelligence.resolvedMetricCandidates",
+  "panels.dataIntelligence.useMetricCandidate",
   "panels.governance.legalFindingVerification",
   "panels.governance.legalReportReference",
   "panels.governance.verificationNotEstablished",
   "shared.a11y.contrastEnforcer.coverage",
   "shared.a11y.contrastEnforcer.truncation",
+  "labels.runStatuses.ok",
+  "labels.runStatuses.partial",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "8000a1b024baee638a4292b8e7e4216c8fe0e90b678d103ddc1da3fb4152129b";
+  "2b7d985e7460f0c5fe20a624a872622846c27becf473d99510bfd03448c3d35f";
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
@@ -782,6 +824,9 @@ const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
   "pages.artifacts.bureaucratic.confidenceInterval#{level}",
   "pages.artifacts.bureaucratic.confidenceInterval#{lower}",
   "pages.artifacts.bureaucratic.confidenceInterval#{upper}",
+  "pages.runs.causal.candidateReport.confidenceInterval#{level}",
+  "pages.runs.causal.candidateReport.sourceDeclaredUnit#{scale}",
+  "pages.runs.causal.candidateReport.sourceDeclaredUnit#{unit}",
   "pages.artifacts.bureaucratic.htmlValidationStatus#{ast}",
   "pages.artifacts.bureaucratic.htmlValidationStatus#{parity}",
   "pages.artifacts.decisionCard.causalReportEstimate#{value}",
@@ -803,6 +848,7 @@ const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
   "panels.dataIntelligence.previewActualSource#{dataset}",
   "panels.dataIntelligence.previewAttemptedSource#{connector}",
   "panels.dataIntelligence.previewAttemptedSource#{dataset}",
+  "panels.dataIntelligence.useMetricCandidate#{metric}",
   "shared.a11y.contrastEnforcer.missingExemptionReason#{attribute}",
   "shared.a11y.contrastEnforcer.truncation#{shown}",
   "shared.a11y.contrastEnforcer.truncation#{total}",
@@ -1217,6 +1263,10 @@ NUMERIC_INVARIANT_USE_DECLARATIONS.set(
 
 const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
   [
+    "pages.runs.causal.candidateReport.sourceDeclaredUnit#{scale}",
+    "The candidate view renders the validated source-declared scale factor as a numeric value without converting or inferring a unit.",
+  ],
+  [
     "pages.artifacts.bureaucratic.confidenceInterval#{level}",
     "The export renders the 80 or 95 percent interval level with its percentage sign and fixed label.",
   ],
@@ -1303,6 +1353,14 @@ const NUMERIC_AGREEMENT_COHORT_DECLARATIONS = new Map<
   string,
   NumericUseDeclaration
 >([
+  [
+    "pages.runs.causal.candidateReport.confidenceInterval#{level}",
+    {
+      classification: "invariant",
+      reason:
+        "Reported confidence level is a numeric label, not a counted noun.",
+    },
+  ],
   [
     "causal.pipeline.stageProgress#{total}",
     {
@@ -1627,7 +1685,7 @@ for (const [identity, classification, reason] of [
 }
 
 const NUMERIC_AGREEMENT_COHORT_KEY_SET_SHA256 =
-  "f5210e1010f4de31ee850c775c66afc9cedb654c51afe00f7b908155ff2fab57";
+  "050280d9b23b938ff7ff7304b574c8bb2e1495380cc5692436e7bf11844de61f";
 
 function mergeNumericUseDeclarations(
   ...declarationSets: ReadonlyMap<string, NumericUseDeclaration>[]
@@ -1652,7 +1710,7 @@ const QUANTITATIVE_USE_DECLARATIONS = mergeNumericUseDeclarations(
 );
 
 const QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256 =
-  "5a513b0134d31dbc46359be8aeb696c50fc6c309ada74d01b4e05cc9357485d7";
+  "df529e4776999101e58076cd5aaa9ca36930dba47e596565d417ba1665c83153";
 
 const LEGACY_CONTINUITY_RU_KEY_COUNT = 2485;
 const LEGACY_CONTINUITY_RU_KEY_SET_SHA256 =
@@ -2097,6 +2155,10 @@ function parseNumericUseIdentity(
 }
 
 const NON_NUMERIC_VARIABLE_USE_DECLARATIONS = new Map<string, string>([
+  [
+    "pages.runs.causal.candidateReport.sourceDeclaredUnit#{unit}",
+    "The candidate view renders the exact source-declared outcome unit as display text.",
+  ],
   [
     "pages.artifacts.distributionalHistogram.priceBase#{value}",
     "DistributionalHistogramPreview passes the schema-validated price-base label as display text.",
@@ -3406,9 +3468,9 @@ describe("locale catalogs", () => {
         .map(([identity]) => identity.slice(0, identity.lastIndexOf("#{"))),
     );
 
-    expect(paths.size).toBe(28);
-    expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(47);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(99);
+    expect(paths.size).toBe(29);
+    expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(48);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(100);
     expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(139);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
@@ -3420,8 +3482,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(238);
-    expect(new Set(declaredVariableNames).size).toBe(238);
+    expect(declaredVariableNames).toHaveLength(239);
+    expect(new Set(declaredVariableNames).size).toBe(239);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
@@ -3481,8 +3543,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(197);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(244);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(198);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(246);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3536,9 +3598,9 @@ describe("locale catalogs", () => {
         .update(baseAdjudicatedNumericUseKeys.join("\n"))
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
-    expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 36 });
-    expect(allClassifications).toEqual({ pluralized: 11, invariant: 233 });
-    expect(labelGuidedPaths.size).toBe(21);
+    expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 37 });
+    expect(allClassifications).toEqual({ pluralized: 11, invariant: 235 });
+    expect(labelGuidedPaths.size).toBe(22);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);
       expect(

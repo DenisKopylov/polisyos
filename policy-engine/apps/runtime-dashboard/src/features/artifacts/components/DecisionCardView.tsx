@@ -48,7 +48,7 @@ import {
   getReportedInterval,
 } from "@/shared/lib/domain/simulation";
 import { useGlobalShortcut } from "@/shared/lib/hooks/useKeyboardShortcuts";
-import { toDisplayLabel } from "@/shared/lib/parsing";
+import { asRecord, toDisplayLabel } from "@/shared/lib/parsing";
 import {
   formatDate,
   formatDuration,
@@ -193,6 +193,18 @@ export default function DecisionCardView({
   }, [card?.distributional?.breakdowns, selectedBreakdown]);
 
   if (!card) {
+    if (asRecord(payload)?.causal_projection_status === "not_established") {
+      return (
+        <section
+          aria-label={t("pages.artifacts.decisionCard.causalReportTitle")}
+          className="border-line bg-panel rounded-xl border p-4"
+        >
+          <p>
+            {t("pages.artifacts.decisionCard.causalReportEstimateUnavailable")}
+          </p>
+        </section>
+      );
+    }
     return (
       <div className="bg-canvas/30 border-line rounded-xl border border-dashed p-4">
         <h3 className="mb-1 text-lg font-semibold">
@@ -225,9 +237,12 @@ export default function DecisionCardView({
           triggerPrint({
             contentSelector: `#${printTargetId}`,
             includeTimestamp: true,
-            title: t("pages.artifacts.decisionCard.printTitle", {
-              runId: card.runId,
-            }),
+            title:
+              card.candidateCausalOnly && readingDocument
+                ? readingDocument.title
+                : t("pages.artifacts.decisionCard.printTitle", {
+                    runId: card.runId,
+                  }),
           })
         }
       >
@@ -254,6 +269,32 @@ export default function DecisionCardView({
         {actions}
         {timeSemantics}
         <MonographLayout document={readingDocument} />
+      </div>
+    );
+  }
+
+  if (card.candidateCausalOnly && readingDocument) {
+    return (
+      <div
+        id={printTargetId}
+        className="space-y-3"
+        data-testid="decision-packet-print-target"
+      >
+        {actions}
+        {timeSemantics}
+        <section
+          aria-label={readingDocument.title}
+          className="border-line bg-panel rounded-xl border p-4"
+        >
+          <h3 className="mb-2 text-base font-semibold">
+            {readingDocument.title}
+          </h3>
+          <ul className="space-y-2 text-sm break-words">
+            {readingDocument.sections[0]?.highlights?.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </section>
       </div>
     );
   }

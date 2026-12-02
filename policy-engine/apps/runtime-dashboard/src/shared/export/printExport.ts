@@ -37,50 +37,71 @@ export function triggerPrint(options?: PrintOptions): void {
   trackExportTriggered("pdf");
 
   const originalTitle = document.title;
+  const meta = options?.includeTimestamp
+    ? document.createElement("meta")
+    : null;
+  const hidden: {
+    element: HTMLElement | SVGElement;
+    display: string;
+    priority: string;
+    hadStyle: boolean;
+  }[] = [];
 
-  if (options?.title) {
-    document.title = options.title;
-  }
-
-  if (options?.includeTimestamp) {
-    const timestamp = formatDate(Date.now());
-    const meta = document.createElement("meta");
-    meta.name = "print-timestamp";
-    meta.content = timestamp;
-    document.head.appendChild(meta);
-  }
-
-  options?.onBeforePrint?.();
-
-  // If a content selector is specified, temporarily hide everything else
-  let hiddenElements: HTMLElement[] = [];
-  if (options?.contentSelector) {
-    const content = document.querySelector(options.contentSelector);
-    if (content) {
-      hiddenElements = Array.from(document.body.children).filter(
-        (el): el is HTMLElement =>
-          el instanceof HTMLElement && !el.contains(content) && el !== content,
-      );
-      hiddenElements.forEach((el) => {
-        el.dataset.printHidden = el.style.display;
-        el.style.display = "none";
-      });
+  try {
+    if (options?.title) {
+      document.title = options.title;
     }
+
+    if (meta) {
+      meta.name = "print-timestamp";
+      meta.content = formatDate(Date.now());
+      document.head.appendChild(meta);
+    }
+
+    options?.onBeforePrint?.();
+
+    const content = options?.contentSelector
+      ? document.querySelector(options.contentSelector)
+      : null;
+    if (content && document.body.contains(content)) {
+      // Keep the selected subtree and its ancestors in the existing print layout.
+      for (
+        let branch: Element | null = content;
+        branch && branch !== document.body;
+        branch = branch.parentElement
+      ) {
+        for (const sibling of branch.parentElement?.children ?? []) {
+          if (
+            sibling === branch ||
+            !(sibling instanceof HTMLElement || sibling instanceof SVGElement)
+          ) {
+            continue;
+          }
+          hidden.push({
+            element: sibling,
+            display: sibling.style.getPropertyValue("display"),
+            priority: sibling.style.getPropertyPriority("display"),
+            hadStyle: sibling.hasAttribute("style"),
+          });
+          sibling.style.setProperty("display", "none", "important");
+        }
+      }
+    }
+
+    window.print();
+  } finally {
+    for (const { element, display, priority, hadStyle } of hidden) {
+      element.style.setProperty("display", display, priority);
+      if (!hadStyle && element.style.length === 0) {
+        element.removeAttribute("style");
+      }
+    }
+    meta?.remove();
+    if (options?.title) {
+      document.title = originalTitle;
+    }
+    options?.onAfterPrint?.();
   }
-
-  window.print();
-
-  // Restore hidden elements
-  hiddenElements.forEach((el) => {
-    el.style.display = el.dataset.printHidden ?? "";
-    delete el.dataset.printHidden;
-  });
-
-  if (options?.title) {
-    document.title = originalTitle;
-  }
-
-  options?.onAfterPrint?.();
 }
 
 /**

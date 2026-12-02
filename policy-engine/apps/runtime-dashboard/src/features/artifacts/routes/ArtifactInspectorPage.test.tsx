@@ -109,7 +109,8 @@ const {
   useArtifactSchemaMock: vi.fn(),
 }));
 
-vi.mock("@/api/hooks/useArtifactContent", () => ({
+vi.mock("@/api/hooks/useArtifactContent", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/hooks/useArtifactContent")>()),
   useArtifactContent: (...args: unknown[]) => useArtifactContentMock(...args),
 }));
 
@@ -883,6 +884,85 @@ describe("ArtifactInspectorPage", () => {
       DEFAULT_PROFILE,
     );
   });
+
+  it.each([
+    { fresh: true, resolvedProfile: DEFAULT_PROFILE },
+    { fresh: false, resolvedProfile: "common.unavailable" },
+  ])(
+    "uses the same exact selected candidate when the raw manifest refuses and freshness is $fresh",
+    async ({ fresh, resolvedProfile }) => {
+      const candidate = {
+        artifact_id: `sha256:${"e".repeat(64)}`,
+        manifest_profile_sha256: DEFAULT_PROFILE,
+        kind: "scientist.decision_packet",
+        media_type: "application/json",
+      };
+      const projection = {
+        causal_projection_status: "reconciled",
+        causal: { point_estimate: 7 },
+      };
+      useArtifactManifestMock.mockReturnValue({
+        data: undefined,
+        error: {
+          status: 409,
+          code: "authority_surface_admission_blocked",
+          detail: "Raw view authority is unavailable",
+        },
+        isError: true,
+        isFetching: false,
+        isLoading: false,
+      });
+      useArtifactContentMock.mockReturnValue({
+        data: {
+          artifact: {
+            ...candidate,
+            mode: "json",
+            canon_read_status: "declared_bytes_conformant",
+            max_bytes: 65536,
+            size_bytes: 1024,
+            truncated: false,
+            preview: null,
+            decision_packet_preview: projection,
+          },
+        },
+        isFetchedAfterMount: fresh,
+        isError: false,
+        isFetching: false,
+        isLoading: false,
+      });
+      await renderArtifactPage(
+        `/artifacts/${candidate.artifact_id}?tab=content&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(candidate))}`,
+      );
+      expect(useArtifactContentMock).toHaveBeenCalledWith(
+        candidate,
+        expect.objectContaining({ candidateCausalPreview: "fallback" }),
+      );
+      const manifestErrorLabel = "pages.artifacts.loadManifestError";
+      const visibleState = fresh
+        ? await screen.findByTestId("artifact-viewer")
+        : screen.getByText(manifestErrorLabel);
+      const selectedViewerCalls = expect.arrayContaining([
+        [
+          expect.objectContaining({
+            preview: projection,
+            kind: "scientist.decision_packet",
+          }),
+        ],
+      ]);
+      const expectedViewerCalls = fresh ? selectedViewerCalls : [];
+
+      expect(visibleState).toBeVisible();
+      expect(Boolean(screen.queryByTestId("artifact-viewer"))).toBe(fresh);
+      expect(Boolean(screen.queryByText(manifestErrorLabel))).toBe(!fresh);
+      expect(
+        screen.queryByTestId("bureaucratic-artifact-view"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
+        resolvedProfile,
+      );
+      expect(renderArtifactViewerMock.mock.calls).toEqual(expectedViewerCalls);
+    },
+  );
 
   it.each([404, 403])(
     "keeps readable manifest metadata when selected content returns %s",

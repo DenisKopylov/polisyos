@@ -2,7 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 
-import { useArtifactContent } from "@/api/hooks/useArtifactContent";
+import {
+  isCandidateCausalArtifactView,
+  isExactDecisionPacketRef,
+  useArtifactContent,
+} from "@/api/hooks/useArtifactContent";
 import { useArtifactLineage } from "@/api/hooks/useArtifactLineage";
 import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
 import {
@@ -10,6 +14,7 @@ import {
   useArtifactReadScope,
 } from "@/api/hooks/useArtifactReadScope";
 import { useArtifactSchema } from "@/api/hooks/useArtifactSchema";
+import { isRuntimeApiRequestError } from "@/api/http";
 import { queryKeys } from "@/api/queryKeys";
 import { artifactInspectorIntakeSchema } from "@/api/validators";
 import { useAuthz } from "@/app/authz/AuthzProvider";
@@ -138,9 +143,11 @@ export default function ArtifactInspector() {
       ? undefined
       : queryArtifact,
   );
+  const selectedDecisionPacket = isExactDecisionPacketRef(expectedRef);
   const contentQuery = useArtifactContent(queryArtifact, {
     enabled: activeTab === "content" && selectedHistogramRef === null,
     maxBytes: previewLimit,
+    ...(selectedDecisionPacket && { candidateCausalPreview: "fallback" }),
   });
   const schemaQuery = useArtifactSchema(queryArtifact, activeTab === "schema");
   const lineageQuery = useArtifactLineage(
@@ -305,17 +312,37 @@ export default function ArtifactInspector() {
       !manifestQuery.isFetching &&
       !manifestQuery.isError),
   );
+  const candidateCausalContent = isCandidateCausalArtifactView(contentResponse);
+  const manifestAuthorityMissing =
+    isRuntimeApiRequestError(manifestQuery.error) &&
+    manifestQuery.error.status === 409 &&
+    manifestQuery.error.code === "authority_surface_admission_blocked";
+  const candidateCausalFresh = Boolean(
+    selectedDecisionPacket &&
+    readScope &&
+    contentQuery.isFetchedAfterMount &&
+    !contentQuery.isError &&
+    !contentQuery.isFetching &&
+    !contentQuery.isPaused &&
+    !contentQuery.isPlaceholderData &&
+    !manifestQuery.isFetching &&
+    (manifestAuthorityMissing ||
+      (manifestReferenceMatches && contentIntakeMatches)),
+  );
   const contentReferenceMatches = Boolean(
     !invalidReferenceSelection &&
     expectedRef &&
     contentResponse &&
     artifactRefMatchesResolvedView(expectedRef, contentResponse) &&
-    manifestResponse &&
-    sameResolvedArtifactView(manifestResponse, contentResponse) &&
-    contentIntakeMatches &&
-    freshManifestForHistogram,
+    (candidateCausalContent
+      ? candidateCausalFresh
+      : manifestResponse &&
+        sameResolvedArtifactView(manifestResponse, contentResponse) &&
+        contentIntakeMatches &&
+        freshManifestForHistogram),
   );
   const content = contentReferenceMatches ? contentResponse : undefined;
+  const selectedCandidateView = Boolean(content && candidateCausalContent);
   const freshHistogram =
     selectedHistogramRef &&
     histogramScopeKey &&
@@ -404,8 +431,9 @@ export default function ArtifactInspector() {
           data-testid="artifact-resolved-profile"
         >
           {t("pages.artifacts.resolvedManifestProfile")}:{" "}
-          {manifest
-            ? (manifest.manifest_profile_sha256 ??
+          {manifest || selectedCandidateView
+            ? (manifest?.manifest_profile_sha256 ??
+              content?.manifest_profile_sha256 ??
               t("pages.artifacts.profileUnqualified"))
             : t(
                 manifestQuery.isLoading
@@ -431,7 +459,7 @@ export default function ArtifactInspector() {
             {t("pages.artifacts.loadingManifest")}
           </p>
         ) : null}
-        {manifestQuery.isError ? (
+        {manifestQuery.isError && !selectedCandidateView ? (
           <ApiErrorAlert
             title={t("pages.artifacts.loadManifestError")}
             error={manifestQuery.error}
@@ -715,8 +743,9 @@ export default function ArtifactInspector() {
                   onViewChange: selectView,
                 })}
 
-                {content.kind === "scientist.decision_packet" ||
-                content.kind === "decision_packet" ? (
+                {!selectedCandidateView &&
+                (content.kind === "scientist.decision_packet" ||
+                  content.kind === "decision_packet") ? (
                   <BureaucraticArtifactView
                     artifactRef={expectedRef ?? { artifact_id: artifactId }}
                   />

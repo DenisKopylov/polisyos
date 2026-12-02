@@ -1585,7 +1585,14 @@
     color: black !important;
   }
 
+  .atlas-shell-frame {
+    inline-size: auto;
+    margin: 0;
+    padding: 0;
+  }
+
   .atlas-shell {
+    overflow: visible;
     border: none;
     border-radius: 0;
     background: white;
@@ -1614,7 +1621,7 @@
   }
 
   .app-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     min-block-size: auto;
   }
 

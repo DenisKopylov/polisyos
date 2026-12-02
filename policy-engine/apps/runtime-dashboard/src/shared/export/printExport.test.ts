@@ -1,6 +1,84 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { exportElementAsImage } from "./printExport";
+import { exportElementAsImage, triggerPrint } from "./printExport";
+
+describe("triggerPrint", () => {
+  it.each([false, true])(
+    "isolates the selected subtree and restores the page when print throws: %s",
+    (throws) => {
+      const root = document.createElement("div");
+      root.innerHTML = `
+        <nav style="display: grid !important" data-print-hidden="true">Shell navigation</nav>
+        <main>
+          <header>Artifact Inspector metadata</header>
+          <article id="print-selected">Selected causal report</article>
+        </main>`;
+      const outside = document.createElement("aside");
+      document.body.append(root, outside);
+      const nav = root.querySelector("nav")!;
+      const header = root.querySelector("header")!;
+      const target = root.querySelector("article")!;
+      const originalTitle = document.title;
+      const printError = new Error("print dialog failed");
+      const afterPrint = vi.fn();
+      const print = vi.spyOn(window, "print").mockImplementation(() => {
+        for (const sibling of [nav, header, outside]) {
+          expect(sibling.style.getPropertyValue("display")).toBe("none");
+          expect(sibling.style.getPropertyPriority("display")).toBe(
+            "important",
+          );
+        }
+        expect(target.textContent).toBe("Selected causal report");
+        expect(target.style.display).toBe("");
+        expect(root.style.display).toBe("");
+        expect(document.title).toBe("Selected causal report");
+        expect(
+          document.querySelector('meta[name="print-timestamp"]'),
+        ).not.toBeNull();
+        if (throws) throw printError;
+      });
+
+      try {
+        const printSelected = () =>
+          triggerPrint({
+            contentSelector: "#print-selected",
+            includeTimestamp: true,
+            title: "Selected causal report",
+            onAfterPrint: afterPrint,
+          });
+        const printFailures: unknown[] = [];
+        try {
+          printSelected();
+        } catch (cause) {
+          printFailures.push(cause);
+        }
+        expect(printFailures).toHaveLength(throws ? 1 : 0);
+        expect(printFailures[0]).toBe(throws ? printError : undefined);
+
+        expect(print).toHaveBeenCalledTimes(1);
+        expect(nav.style.getPropertyValue("display")).toBe("grid");
+        expect(nav.style.getPropertyPriority("display")).toBe("important");
+        expect(nav.dataset.printHidden).toBe("true");
+        expect(header.hasAttribute("style")).toBe(false);
+        expect(outside.hasAttribute("style")).toBe(false);
+        expect(document.title).toBe(originalTitle);
+        expect(
+          document.querySelector('meta[name="print-timestamp"]'),
+        ).toBeNull();
+        expect(afterPrint).toHaveBeenCalledTimes(1);
+      } finally {
+        print.mockRestore();
+        for (const meta of document.querySelectorAll(
+          'meta[name="print-timestamp"]',
+        ))
+          meta.remove();
+        document.title = originalTitle;
+        root.remove();
+        outside.remove();
+      }
+    },
+  );
+});
 
 describe("exportElementAsImage", () => {
   beforeEach(() => {

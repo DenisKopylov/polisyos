@@ -8,22 +8,58 @@ import {
   artifactRefForRequest,
   artifactRefMatchesResolvedView,
   ArtifactViewMismatchError,
+  coreArtifactRefSchema,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError, isRuntimeApiRequestError } from "../http";
 import { queryKeys } from "../queryKeys";
-import { artifactContentSchema } from "../validators";
+import {
+  artifactContentSchema,
+  type ArtifactContentPayload,
+} from "../validators";
 import {
   readInArtifactScope,
   scopedArtifactReadKey,
   useArtifactReadScope,
 } from "./useArtifactReadScope";
 
+type CandidateCausalPreviewMode = "only" | "fallback";
+
+export function isExactDecisionPacketRef(ref?: EvidenceArtifactRef) {
+  return (
+    ref?.kind === "scientist.decision_packet" &&
+    ref.media_type === "application/json" &&
+    Boolean(ref.manifest_profile_sha256) &&
+    coreArtifactRefSchema.safeParse(ref).success
+  );
+}
+
+export function isCandidateCausalArtifactView(
+  view: ArtifactContentPayload["artifact"] | undefined,
+) {
+  const sidecar = view?.decision_packet_preview;
+  const status = sidecar?.causal_projection_status;
+  const causal = sidecar?.causal;
+  const coherentProjection =
+    status === "reconciled"
+      ? causal !== null && typeof causal === "object" && !Array.isArray(causal)
+      : (status === "not_established" || status === "absent") &&
+        causal === null;
+  return Boolean(
+    view?.kind === "scientist.decision_packet" &&
+    view.preview === null &&
+    view.canon_read_status === "declared_bytes_conformant" &&
+    !view.truncated &&
+    coherentProjection,
+  );
+}
+
 async function fetchArtifactContent(
   expectedRef: EvidenceArtifactRef,
   maxBytes: number | null,
   signal: AbortSignal,
+  candidate: boolean,
 ) {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/artifacts/{artifact_id}/content",
@@ -31,6 +67,7 @@ async function fetchArtifactContent(
       params: {
         query: {
           max_bytes: maxBytes ?? undefined,
+          ...(candidate ? { candidate_causal_preview: true } : {}),
           manifest_profile_sha256:
             expectedRef.manifest_profile_sha256 ?? undefined,
         },
@@ -52,7 +89,10 @@ async function fetchArtifactContent(
   }
 
   const parsed = artifactContentSchema.parse(data);
-  if (!artifactRefMatchesResolvedView(expectedRef, parsed.artifact)) {
+  if (
+    !artifactRefMatchesResolvedView(expectedRef, parsed.artifact) ||
+    (candidate && !isCandidateCausalArtifactView(parsed.artifact))
+  ) {
     throw new ArtifactViewMismatchError("content");
   }
   return parsed;
@@ -74,26 +114,52 @@ type UseArtifactContentOptions = {
   enabled?: boolean;
   maxBytes?: number | null;
   manifestProfileSha256?: string | null;
+  candidateCausalPreview?: CandidateCausalPreviewMode;
 };
 
 function artifactContentQueryOptions(
   expectedRef: EvidenceArtifactRef | undefined,
   maxBytes: number | null,
   scope: ReturnType<typeof useArtifactReadScope>,
+  candidateMode?: CandidateCausalPreviewMode,
 ) {
   if (!expectedRef) {
     throw new Error("Artifact content query requires an artifact reference");
   }
+  const contentKey = queryKeys.artifactContent(expectedRef, maxBytes);
   return queryOptions({
     queryKey: scopedArtifactReadKey(
-      queryKeys.artifactContent(expectedRef, maxBytes),
+      candidateMode ? [...contentKey, { candidateMode }] : contentKey,
       scope,
     ),
+    ...(candidateMode && { staleTime: 0, refetchOnMount: "always" as const }),
     queryFn: async ({ client, queryKey, signal }) => {
-      try {
-        return await readInArtifactScope(scope, () =>
-          fetchArtifactContent(expectedRef, maxBytes, signal),
+      const request = (candidate: boolean) =>
+        readInArtifactScope(scope, () =>
+          fetchArtifactContent(expectedRef, maxBytes, signal, candidate),
         );
+      try {
+        if (candidateMode === "only") {
+          if (!isExactDecisionPacketRef(expectedRef)) {
+            throw new ArtifactViewMismatchError("content");
+          }
+          return await request(true);
+        }
+        try {
+          return await request(false);
+        } catch (error) {
+          if (
+            candidateMode !== "fallback" ||
+            !isExactDecisionPacketRef(expectedRef) ||
+            !isRuntimeApiRequestError(error) ||
+            error.status !== 409 ||
+            error.code !== "authority_surface_admission_blocked"
+          ) {
+            throw error;
+          }
+          signal.throwIfAborted();
+          return await request(true);
+        }
       } catch (error) {
         if (!signal.aborted && isTerminalArtifactReadError(error)) {
           const entry = client.getQueryCache().find({ queryKey, exact: true });
@@ -118,13 +184,19 @@ export function useArtifactContent(
     enabled = true,
     maxBytes = null,
     manifestProfileSha256,
+    candidateCausalPreview,
   }: UseArtifactContentOptions = {},
 ) {
   const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   const queryRef = expectedRef ?? { artifact_id: "unknown" };
   const scope = useArtifactReadScope();
   return useQuery({
-    ...artifactContentQueryOptions(queryRef, maxBytes, scope),
+    ...artifactContentQueryOptions(
+      queryRef,
+      maxBytes,
+      scope,
+      candidateCausalPreview,
+    ),
     enabled: scope !== null && Boolean(expectedRef) && enabled,
   });
 }
@@ -134,11 +206,17 @@ export function useSuspenseArtifactContent(
   {
     maxBytes = null,
     manifestProfileSha256,
+    candidateCausalPreview,
   }: Omit<UseArtifactContentOptions, "enabled"> = {},
 ) {
   const scope = useArtifactReadScope();
   const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   return useSuspenseQuery(
-    artifactContentQueryOptions(expectedRef, maxBytes, scope),
+    artifactContentQueryOptions(
+      expectedRef,
+      maxBytes,
+      scope,
+      candidateCausalPreview,
+    ),
   );
 }

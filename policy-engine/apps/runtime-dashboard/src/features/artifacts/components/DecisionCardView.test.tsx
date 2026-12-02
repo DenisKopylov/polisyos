@@ -549,6 +549,141 @@ describe("DecisionCardView", () => {
     },
   );
 
+  it.each([
+    { scope: "historical 3", point: 3, measured: false },
+    { scope: "historical 7", point: 7, measured: false },
+    { scope: "prospective grams", point: -993, measured: true },
+  ])(
+    "keeps the selected candidate basis in the card and alternate report for $scope",
+    ({ point, measured }) => {
+      const kind = "scientist.decision_packet";
+      const limitation =
+        "Non-rejection cannot establish untreated potential-outcome parallel trends.";
+      const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
+      const causal = {
+        report_ref: digest("1"),
+        report_manifest_profile_sha256: digest("2"),
+        method_result_ref: {
+          artifact_id: digest("3"),
+          kind: "scientist.method_result.causal.inference.did",
+          media_type: "application/json",
+          manifest_profile_sha256: digest("4"),
+        },
+        observational_source_ref: {
+          artifact_id: digest("5"),
+          kind: "ir.observational_data",
+          media_type: "application/json",
+          manifest_profile_sha256: digest("6"),
+        },
+        status: "success",
+        point_estimate: point,
+        method: "difference_in_differences",
+        inference_method: "asymptotic",
+        confidence_interval: [point - 2, point + 2],
+        confidence_level: 0.95,
+        n_treated: 8,
+        n_control: 4,
+        pre_periods: 6,
+        post_periods: 6,
+        diagnostics: [
+          { details: { identification_authority: false, limitation } },
+        ],
+        measurement_status: measured ? "source_declared" : "not_established",
+        outcome_representation: measured
+          ? {
+              representation_ref: {
+                artifact_id: digest("7"),
+                manifest_profile_sha256: digest("8"),
+                kind: "catalog.variable_representation",
+                media_type: "application/json",
+              },
+              semantic_definition_ref: {
+                artifact_id: digest("9"),
+                manifest_profile_sha256: digest("a"),
+                kind: "catalog.variable_semantic_definition",
+                media_type: "application/json",
+              },
+              unit_id: "g",
+              scale_to_unit: "1",
+              population_ref: "fixture.n06.panel_members",
+              time_support: "period_average",
+              temporal_granularity: "step",
+              null_effect: -1000,
+              null_rejected: false,
+            }
+          : null,
+      };
+      const payload = resolveArtifactPreviewPayload({
+        kind,
+        preview: null,
+        decision_packet_preview: {
+          causal,
+          causal_projection_status: "reconciled",
+        },
+      });
+      const result = renderWithProviders(
+        <DecisionCardView artifactKind={kind} payload={payload} />,
+      );
+      const measurementLabels = measured
+        ? [
+            "Unit · g",
+            "Reported source scale · 1",
+            /statistical null effect.*-1,000/i,
+            /fixture.n06.panel_members/,
+          ]
+        : [/outcome unit not established/i];
+      const assertSelectedResult = () => {
+        expect(screen.getByText(`Point estimate · ${point}`)).toBeVisible();
+        expect(screen.getByText(limitation)).toBeVisible();
+        for (const label of measurementLabels) {
+          expect(screen.getByText(label)).toBeVisible();
+        }
+        expect(
+          screen.getByText(/method.*difference in differences/i),
+        ).toBeVisible();
+        expect(screen.getByText(/inference.*asymptotic/i)).toBeVisible();
+        expect(screen.getByText("Treated units · 8")).toBeVisible();
+        expect(screen.getByText("Control units · 4")).toBeVisible();
+        expect(screen.getByText("Pre-treatment periods · 6")).toBeVisible();
+        expect(screen.getByText("Post-treatment periods · 6")).toBeVisible();
+        expect(
+          screen.getByText(new RegExp(`95%.*${point - 2} – ${point + 2}`)),
+        ).toBeVisible();
+        expect(screen.getByText(new RegExp(digest("2")))).toBeVisible();
+        expect(screen.getByText(new RegExp(digest("6")))).toBeVisible();
+        expect(
+          screen.queryByRole("heading", { name: /recommendation/i }),
+        ).toBeNull();
+      };
+      assertSelectedResult();
+
+      result.rerender(
+        <DecisionCardView
+          artifactKind={kind}
+          payload={payload}
+          viewMode="reading"
+        />,
+      );
+      assertSelectedResult();
+
+      result.rerender(
+        <DecisionCardView
+          artifactKind={kind}
+          payload={resolveArtifactPreviewPayload({
+            kind,
+            preview: null,
+            decision_packet_preview: {
+              causal: null,
+              causal_projection_status: "not_established",
+            },
+          })}
+        />,
+      );
+      expect(screen.queryByText(`Point estimate · ${point}`)).toBeNull();
+      expect(screen.getByText("Point estimate unavailable")).toBeVisible();
+    },
+  );
+
   it.each(["no_sidecar", "unbound_sidecar", "refused_sidecar"] as const)(
     "does not supply unverified causal values from %s",
     (source) => {

@@ -3,12 +3,13 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
+import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { queryKeys } from "@/api/queryKeys";
 import type { components } from "@/api/types";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import ArtifactsTab from "@/features/runs/routes/tabs/ArtifactsTab";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
-import { createAppRenderHarness } from "@/test/render";
+import { createAppRenderHarness, renderWithProviders } from "@/test/render";
 
 const contentGet = vi.hoisted(() => vi.fn());
 
@@ -109,6 +110,25 @@ function renderArtifactTab() {
   return queryClient;
 }
 
+const causalPacket = { ...selectedRef, kind: "scientist.decision_packet" };
+
+function CandidateReadProbe({ mode }: { mode: "only" | "fallback" }) {
+  const query = useArtifactContent(causalPacket, {
+    candidateCausalPreview: mode,
+  });
+  const status =
+    query.data?.artifact.decision_packet_preview?.causal_projection_status;
+  return (
+    <span>
+      {query.isError
+        ? "Candidate read refused"
+        : typeof status === "string"
+          ? status
+          : null}
+    </span>
+  );
+}
+
 describe("artifact content read authority", () => {
   beforeEach(() => {
     contentGet.mockReset();
@@ -118,6 +138,110 @@ describe("artifact content read authority", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each(["only", "fallback"] as const)(
+    "requests the exact candidate in %s mode without accepting raw preview",
+    async (mode) => {
+      if (mode === "fallback") {
+        contentGet.mockResolvedValueOnce(
+          contentError(409, "authority_surface_admission_blocked"),
+        );
+      }
+      const response = contentSuccess();
+      contentGet.mockResolvedValueOnce({
+        ...response,
+        data: {
+          ...response.data,
+          artifact: {
+            ...response.data.artifact,
+            ...causalPacket,
+            canon_read_status: "declared_bytes_conformant",
+            preview: null,
+            decision_packet_preview: {
+              causal_projection_status: "not_established",
+              causal: null,
+            },
+          },
+        },
+      });
+      renderWithProviders(<CandidateReadProbe mode={mode} />);
+      expect(await screen.findByText("not_established")).toBeVisible();
+      expect(contentGet).toHaveBeenCalledTimes(mode === "only" ? 1 : 2);
+      expect(contentGet).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          params: {
+            path: { artifact_id: causalPacket.artifact_id },
+            query: expect.objectContaining({
+              manifest_profile_sha256: causalPacket.manifest_profile_sha256,
+              candidate_causal_preview: true,
+            }),
+          },
+        }),
+      );
+    },
+  );
+
+  it("withholds raw content from an otherwise matching candidate response", async () => {
+    const response = contentSuccess();
+    contentGet.mockResolvedValueOnce({
+      ...response,
+      data: {
+        ...response.data,
+        artifact: {
+          ...response.data.artifact,
+          ...causalPacket,
+          canon_read_status: "declared_bytes_conformant",
+          decision_packet_preview: { causal_projection_status: "reconciled" },
+        },
+      },
+    });
+    renderWithProviders(<CandidateReadProbe mode="only" />);
+    expect(await screen.findByText("Candidate read refused")).toBeVisible();
+    expect(contentGet).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { causal_projection_status: "reconciled", causal: null },
+    { causal_projection_status: "reconciled", causal: [] },
+    {
+      causal_projection_status: "not_established",
+      causal: { point_estimate: 7 },
+    },
+    {
+      causal_projection_status: "legacy_default",
+      causal: { point_estimate: 7 },
+    },
+  ])(
+    "refuses an incompatible candidate sidecar $causal_projection_status",
+    async (sidecar) => {
+      const response = contentSuccess();
+      contentGet.mockResolvedValueOnce({
+        ...response,
+        data: {
+          ...response.data,
+          artifact: {
+            ...response.data.artifact,
+            ...causalPacket,
+            canon_read_status: "declared_bytes_conformant",
+            preview: null,
+            decision_packet_preview: sidecar,
+          },
+        },
+      });
+      renderWithProviders(<CandidateReadProbe mode="only" />);
+      expect(await screen.findByText("Candidate read refused")).toBeVisible();
+      expect(contentGet).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps an ordinary tenant denial as a refusal in fallback mode", async () => {
+    contentGet.mockResolvedValueOnce(
+      contentError(403, "artifact_tenant_mismatch"),
+    );
+    renderWithProviders(<CandidateReadProbe mode="fallback" />);
+    expect(await screen.findByText("Candidate read refused")).toBeVisible();
+    expect(contentGet).toHaveBeenCalledTimes(1);
   });
 
   it.each([

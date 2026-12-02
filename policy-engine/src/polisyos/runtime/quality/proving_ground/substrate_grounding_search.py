@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -24,6 +24,7 @@ from polisyos.core.contracts import SearchCandidate, SearchLedger
 from polisyos.data_forge import read_api as data_forge_read_api
 from polisyos.data_forge.read_api.catalog import (
     GENERATION_SELECTOR_FILENAME,
+    _embedding_generation_input_paths,
     embedding_generation_manifest,
     resolve_embedding_generation,
 )
@@ -51,13 +52,13 @@ from polisyos.runtime.quality.capability_index import (
 )
 from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
-    CONCEPT_ALIAS_GRAPH_PATH,
     Layer3GXDataHomeBlockedError,
     build_g1_request_dicts_from_data_home,
     load_layer3_gx_concept_alias_graph,
     load_layer3_gx_data_home,
     read_layer3_gx_construct_bundle_id,
     read_layer3_gx_pinned_case_id,
+    selected_layer3_gx_data_home_artifact_paths,
 )
 from polisyos.runtime.quality.proving_ground.pre_adapter_grounding_inventory import (
     AdapterAdmissionRecord,
@@ -74,6 +75,7 @@ from polisyos.runtime.quality.proving_ground.status_decision_reducers import (
 )
 
 if TYPE_CHECKING:
+    from polisyos.data_forge.read_api.catalog import CatalogContentIdentity
     from polisyos.runtime.quality.capability_authority import CapabilityBindingResult
     from polisyos.runtime.quality.capability_resolver import (
         RequirementToCapabilityQuery,
@@ -166,6 +168,7 @@ class _L1DcatSearchMeasurement:
     query_hash: str
     row_count: int
     corpus_snapshot_hash: str
+    source_generation: str
     exact_bindings: tuple[Any, ...]
     dataset_candidate_refs: tuple[str, ...]
     query_trace_ref: str
@@ -210,6 +213,8 @@ class _G1QueryExpansion:
     unverified_alias_refs: tuple[str, ...]
     can_support_positive_recall: bool
     issue_codes: tuple[str, ...]
+    alias_snapshot_hash: str
+    embedding_snapshot_hash: str
     generation_evidence_refs: tuple[str, ...] = ()
 
 
@@ -843,7 +848,10 @@ def build_substrate_grounding_search_adapter(
                 "reason": None if selected_refs else "l1_dcat_no_metric_binding",
             },
             index_freshness={
-                "status": "pass" if (root / L1_DCAT_PATH).exists() else "fail",
+                "status": "pass"
+                if measurement.measurement_provenance == "l1_dcat_query"
+                else "fail",
+                "source_generation": measurement.source_generation,
                 "index_freshness_refs": ["g1-index-freshness:l1-dcat"],
                 "generation_evidence_refs": list(measurement.generation_evidence_refs),
             },
@@ -1039,8 +1047,15 @@ def validate_g1_search_recall_freshness(
         issue_codes.append("layer3_gx_concept_alias_unresolved_blocks_positive_recall")
     if not query_trace_refs:
         issue_codes.append("layer3_g1_search_recall_not_measured")
-    catalog_path = root / L1_DCAT_PATH
-    freshness_status: G1_SEARCH_STATUS = "pass" if catalog_path.exists() else "fail"
+    ledgers_current = all(
+        ledger.measurement_provenance == "l1_dcat_query"
+        and ledger.corpus_snapshot_hash == seed.corpus_snapshot_hash
+        and ledger.index_freshness.get("source_generation") == seed.source_generation
+        for ledger in ledgers
+    )
+    freshness_status: G1_SEARCH_STATUS = (
+        "pass" if seed.measurement_provenance == "l1_dcat_query" and ledgers_current else "fail"
+    )
     if freshness_status != "pass":
         issue_codes.append("layer3_g1_stale_index_blocks_domain_ceiling")
     recall_status: G1_SEARCH_STATUS = (
@@ -1075,6 +1090,7 @@ def validate_g1_search_recall_freshness(
                 "seed_construct": seed.construct,
                 "query_hash": seed.query_hash,
                 "corpus_snapshot_hash": seed.corpus_snapshot_hash,
+                "source_generation": seed.source_generation,
                 "search_recall_status": recall_status,
                 "index_freshness_status": freshness_status,
                 "alias_graph_status": seed.alias_graph_status,
@@ -1198,7 +1214,8 @@ def build_g1_dcat_free_growth_mutation_report(
             "reason": "mutation_test_not_production_corpus",
         },
         index_freshness={
-            "status": "pass" if (root / L1_DCAT_PATH).exists() else "fail",
+            "status": "pass" if measurement.measurement_provenance == "l1_dcat_query" else "fail",
+            "source_generation": measurement.source_generation,
             "temp_store_only": True,
         },
         query_expansion_traces=(
@@ -1233,6 +1250,7 @@ def build_g1_dcat_free_growth_mutation_report(
             {
                 "report_id": "layer3-g1-dcat-free-growth-mutation-report",
                 "construct_ref": construct_ref,
+                "source_generation": measurement.source_generation,
                 "candidate_refs": selected_refs,
                 "corpus_kind": "temp_store",
                 "production_readiness_status": "bounded_surrogate",
@@ -1665,82 +1683,107 @@ def _l1_metric_binding_count(repo_root: Path) -> int:
     return int(value[0]) if value else 0
 
 
-def _semantic_search_state(
-    repo_root: Path,
-) -> tuple[G1_SEMANTIC_SEARCH_STATUS, tuple[str, ...]]:
-    index_dir = Path(repo_root) / L1_DCAT_INDEX_DIR
-    legacy_refs = (
-        f"duckdb://{L1_DCAT_INDEX_DIR}/ds_dataset_index.hnsw",
-        f"duckdb://{L1_DCAT_INDEX_DIR}/ds_dataset_embeddings.npz",
-    )
-    generation = resolve_embedding_generation(
+@dataclass(frozen=True)
+class _G1EmbeddingSnapshot:
+    status: G1_SEMANTIC_SEARCH_STATUS
+    index_refs: tuple[str, ...]
+    evidence_refs: tuple[str, ...]
+    snapshot_hash: str
+
+
+type _SourceFileRevision = tuple[Path, tuple[int, int, int, int, int] | None]
+
+
+def _source_file_revision(path: Path) -> _SourceFileRevision:
+    # Local filesystem revisions select cached values. Only the verified inputs
+    # themselves supply the content identity recorded in a search ledger.
+    resolved = path.resolve()
+    try:
+        stat = resolved.stat()
+    except FileNotFoundError:
+        return resolved, None
+    return resolved, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _embedding_paths(index_dir: Path) -> tuple[Path, ...]:
+    return _embedding_generation_input_paths(
         index_dir,
         legacy_embeddings_path=index_dir / "ds_dataset_embeddings.npz",
         legacy_index_path=index_dir / "ds_dataset_index.hnsw",
     )
-    search_refs, _ = _embedding_reference_sets(
-        repo_root=Path(repo_root),
-        index_dir=index_dir,
-        legacy_refs=legacy_refs,
+
+
+def _embedding_search_snapshot(repo_root: Path) -> _G1EmbeddingSnapshot:
+    root = Path(repo_root)
+    index_dir = root / L1_DCAT_INDEX_DIR
+    revision = tuple(_source_file_revision(path) for path in _embedding_paths(index_dir))
+    return _embedding_search_snapshot_cached(root, index_dir, revision)
+
+
+@lru_cache(maxsize=8)
+def _embedding_search_snapshot_cached(
+    repo_root: Path, index_dir: Path, _revision: tuple[_SourceFileRevision, ...]
+) -> _G1EmbeddingSnapshot:
+    selector = index_dir / GENERATION_SELECTOR_FILENAME
+    legacy_index = index_dir / "ds_dataset_index.hnsw"
+    legacy_embeddings = index_dir / "ds_dataset_embeddings.npz"
+    legacy_refs = tuple(
+        _duckdb_path_ref(path, repo_root) for path in (legacy_index, legacy_embeddings)
     )
-    if (
-        generation is not None
-        and generation.status != "empty_generation"
-        and generation.index_path is not None
-    ):
-        return "enabled", search_refs
-    return "disabled_missing_index", search_refs
-
-
-def _embedding_reference_sets(
-    *,
-    repo_root: Path,
-    index_dir: Path,
-    legacy_refs: tuple[str, ...],
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Return actual search refs separately from generation evidence refs.
-
-    A selected generation contributes HNSW search refs only when it is a
-    complete generation and both search members are present in its validated
-    manifest.  Selector, inventory, IDs, basis, and other member refs remain
-    provenance evidence, never a claim that those sidecars were searched.
-    Without a selector, the established legacy flat pair remains the search
-    and evidence representation.
-    """
-
     try:
         manifest = embedding_generation_manifest(
-            index_dir,
-            legacy_embeddings_path=index_dir / "ds_dataset_embeddings.npz",
-            legacy_index_path=index_dir / "ds_dataset_index.hnsw",
+            index_dir, legacy_embeddings_path=legacy_embeddings, legacy_index_path=legacy_index
         )
-    except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
-        manifest = None
-    if manifest is not None:
-        metadata, artifact_paths = manifest
-        if metadata.get("status") == "legacy":
-            return legacy_refs, legacy_refs
-        evidence_refs = tuple(_duckdb_path_ref(path, repo_root) for path in artifact_paths)
-        if metadata.get("status") != "complete":
-            return (), evidence_refs
-        member_refs = {
-            path.name: _duckdb_path_ref(path, repo_root)
-            for path in artifact_paths
-            if path.name in {"index.hnsw", "embeddings.npz"}
-        }
-        search_refs = tuple(
-            ref
-            for name in ("index.hnsw", "embeddings.npz")
-            if (ref := member_refs.get(name)) is not None
-        )
-        if len(search_refs) != 2:
-            return (), evidence_refs
-        return search_refs, evidence_refs
+        if manifest is not None:
+            metadata, artifact_paths = manifest
+            status = metadata["status"]
+            if status == "legacy":
+                content = tuple(_file_sha256(path) for path in (legacy_index, legacy_embeddings))
+                return _G1EmbeddingSnapshot(
+                    "enabled", legacy_refs, legacy_refs, _stable_hash(("legacy", content))
+                )
 
-    selector_path = index_dir / GENERATION_SELECTOR_FILENAME
-    if selector_path.exists():
-        return (), (_duckdb_path_ref(selector_path, repo_root),)
-    return legacy_refs, legacy_refs
+            # The admitted selector binds the inventory's digest, which the kernel
+            # reconciles against every selected member's actual bytes.
+            evidence_refs = tuple(_duckdb_path_ref(path, repo_root) for path in artifact_paths)
+            member_refs = {
+                path.name: _duckdb_path_ref(path, repo_root)
+                for path in artifact_paths
+                if path.name in {"index.hnsw", "embeddings.npz"}
+            }
+            content = _stable_hash((status, _file_sha256(selector)))
+            if status == "complete" and member_refs.keys() == {"index.hnsw", "embeddings.npz"}:
+                refs = (member_refs["index.hnsw"], member_refs["embeddings.npz"])
+                return _G1EmbeddingSnapshot("enabled", refs, evidence_refs, content)
+            return _G1EmbeddingSnapshot("disabled_missing_index", (), evidence_refs, content)
+    except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
+        pass
+
+    if selector.exists() or selector.is_symlink():
+        return _G1EmbeddingSnapshot(
+            "disabled_missing_index",
+            (),
+            (_duckdb_path_ref(selector, repo_root),),
+            _stable_hash("selected_generation_unavailable"),
+        )
+    return _G1EmbeddingSnapshot(
+        "disabled_missing_index",
+        legacy_refs,
+        legacy_refs,
+        _stable_hash("legacy_generation_unavailable"),
+    )
+
+
+def _semantic_search_state(
+    repo_root: Path,
+) -> tuple[G1_SEMANTIC_SEARCH_STATUS, tuple[str, ...]]:
+    snapshot = _embedding_search_snapshot(repo_root)
+    return snapshot.status, snapshot.index_refs
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _duckdb_path_ref(path: Path, repo_root: Path) -> str:
@@ -1763,18 +1806,9 @@ def _l1_query_ref(repo_root: Path, construct: str) -> str:
 def _query_expansion_for_construct(repo_root: Path, construct: str) -> _G1QueryExpansion:
     root = Path(repo_root)
     graph = load_layer3_gx_concept_alias_graph(root)
-    semantic_status, hnsw_refs = _semantic_search_state(root)
-    index_dir = root / L1_DCAT_INDEX_DIR
-    legacy_refs = (
-        f"duckdb://{L1_DCAT_INDEX_DIR}/ds_dataset_index.hnsw",
-        f"duckdb://{L1_DCAT_INDEX_DIR}/ds_dataset_embeddings.npz",
-    )
-    _, generation_evidence_refs = _embedding_reference_sets(
-        repo_root=root,
-        index_dir=index_dir,
-        legacy_refs=legacy_refs,
-    )
-    alias_graph_ref = f"repo://{CONCEPT_ALIAS_GRAPH_PATH.as_posix()}"
+    embedding = _embedding_search_snapshot(root)
+    alias_path = selected_layer3_gx_data_home_artifact_paths(root)["layer3_gx_concept_alias_graph"]
+    alias_graph_ref = f"repo://{alias_path.as_posix()}"
     normalized = _dcat_metric_key(construct)
     lexical = _l1_query_text(construct)
     issue_codes: list[str] = list(graph.issue_codes)
@@ -1862,8 +1896,8 @@ def _query_expansion_for_construct(repo_root: Path, construct: str) -> _G1QueryE
         query_terms=tuple(terms),
         alias_graph_ref=alias_graph_ref,
         alias_graph_status=graph_status,
-        semantic_search_status=semantic_status,
-        hnsw_index_refs=hnsw_refs,
+        semantic_search_status=embedding.status,
+        hnsw_index_refs=embedding.index_refs,
         source_layer_refs=source_layer_refs,
         alias_terms=alias_terms,
         metric_ids=metric_ids,
@@ -1872,87 +1906,63 @@ def _query_expansion_for_construct(repo_root: Path, construct: str) -> _G1QueryE
         unverified_alias_refs=unverified_refs,
         can_support_positive_recall=bool(resolved_refs) and graph_status == "ready",
         issue_codes=tuple(dict.fromkeys(issue_codes)),
-        generation_evidence_refs=generation_evidence_refs,
+        alias_snapshot_hash=_stable_hash(graph.model_dump(mode="json")),
+        embedding_snapshot_hash=embedding.snapshot_hash,
+        generation_evidence_refs=embedding.evidence_refs,
     )
+
+
+def _search_input_revisions(root: Path) -> tuple[_SourceFileRevision, ...]:
+    catalog = root / L1_DCAT_PATH
+    overlay = data_forge_read_api.catalog.default_acquisition_overlay_path(root)
+    selected = selected_layer3_gx_data_home_artifact_paths(root)
+    paths = (
+        catalog,
+        catalog.with_name(catalog.name + ".wal"),
+        overlay,
+        overlay.with_name(overlay.name + ".wal"),
+        root / selected["layer3_gx_concept_alias_graph"],
+        *_embedding_paths(root / L1_DCAT_INDEX_DIR),
+    )
+    return tuple(_source_file_revision(path) for path in paths)
+
+
+class _L1DcatMeasurementUnavailableError(Exception):
+    """Carry a typed unavailable measurement without memoizing a transient failure."""
+
+    def __init__(self, measurement: _L1DcatSearchMeasurement) -> None:
+        super().__init__(measurement.search_frontier_ref)
+        self.measurement = measurement
 
 
 def _search_l1_dcat(repo_root: Path, construct: str) -> _L1DcatSearchMeasurement:
-    return _search_l1_dcat_cached(str(Path(repo_root).resolve()), construct)
+    root = Path(repo_root).resolve()
+    revision = _search_input_revisions(root)
+    try:
+        measurement = _search_l1_dcat_cached(root, construct, revision)
+    except _L1DcatMeasurementUnavailableError as exc:
+        return exc.measurement
+    if revision != _search_input_revisions(root):
+        expansion = _query_expansion_for_construct(root, construct)
+        return _unavailable_l1_measurement(expansion, reason="source_changed")
+    return measurement
 
 
 @lru_cache(maxsize=32)
-def _search_l1_dcat_cached(repo_root: str, construct: str) -> _L1DcatSearchMeasurement:
-    root = Path(repo_root)
+def _search_l1_dcat_cached(
+    root: Path, construct: str, _revision: tuple[_SourceFileRevision, ...]
+) -> _L1DcatSearchMeasurement:
     catalog_path = root / L1_DCAT_PATH
     expansion = _query_expansion_for_construct(root, construct)
-    query_text = expansion.query_text
-    query_hash = _query_hash(query_text)
-    row_count = _l1_metric_binding_count(root)
-    corpus_snapshot_hash = _l1_dcat_corpus_snapshot_hash(row_count)
-    searched_index_refs = (
-        L1_DCAT_REF,
-        *expansion.hnsw_index_refs,
-    )
-    index_version_refs = (
-        f"{L1_DCAT_REF}?metric_id={_dcat_metric_key(construct)}"
-        f"&query_hash={query_hash}&row_count={row_count}",
-    )
-    if not catalog_path.exists():
-        return _L1DcatSearchMeasurement(
-            construct=construct,
-            query_text=query_text,
-            query_hash=query_hash,
-            row_count=0,
-            corpus_snapshot_hash=corpus_snapshot_hash,
-            exact_bindings=(),
-            dataset_candidate_refs=(),
-            query_trace_ref=f"g1-query-trace:l1-dcat:{query_hash}",
-            search_frontier_ref=f"g1-search-frontier:l1-dcat:{query_hash}:missing",
-            searched_index_refs=searched_index_refs,
-            index_version_refs=index_version_refs,
-            measurement_provenance="not_measured",
-            query_terms=expansion.query_terms,
-            query_expansion_trace_refs=(
-                f"construct:{construct}",
-                f"query-hash:{query_hash}",
-                *((expansion.alias_graph_ref,) if expansion.alias_graph_ref else ()),
-            ),
-            alias_graph_ref=expansion.alias_graph_ref,
-            alias_graph_status=expansion.alias_graph_status,
-            semantic_search_status=expansion.semantic_search_status,
-            hnsw_index_refs=expansion.hnsw_index_refs,
-            source_layer_refs=expansion.source_layer_refs,
-            alias_terms=expansion.alias_terms,
-            metric_ids=expansion.metric_ids,
-            variable_names=expansion.variable_names,
-            resolved_corpus_row_refs=expansion.resolved_corpus_row_refs,
-            unverified_alias_refs=expansion.unverified_alias_refs,
-            can_support_positive_recall=False,
-            match_mode_candidate_refs=_expansion_candidate_refs(expansion, query_hash),
-            generation_evidence_refs=expansion.generation_evidence_refs,
-            issue_codes=tuple(
-                dict.fromkeys(
-                    (
-                        *expansion.issue_codes,
-                        "layer3_g1_search_recall_not_measured",
-                    )
-                )
-            ),
-        )
-    store: Any | None = None
-    graph: Any | None = None
+    unavailable = _unavailable_l1_measurement(expansion, reason="missing")
+    if not catalog_path.is_file():
+        return unavailable
+    store = None
     try:
         catalog_read_api = data_forge_read_api.catalog
         overlay_path = catalog_read_api.default_acquisition_overlay_path(root)
         store = catalog_read_api.DatasetCatalogStore(
-            catalog_path,
-            root / L1_DCAT_INDEX_DIR,
-            overlay_path=overlay_path,
-        )
-        graph = catalog_read_api.DatasetCatalogGraph(
-            catalog_path,
-            root / L1_DCAT_INDEX_DIR,
-            overlay_path=overlay_path,
+            catalog_path, root / L1_DCAT_INDEX_DIR, overlay_path=overlay_path
         )
         bindings_by_mode: dict[str, list[Any]] = {
             "exact": [],
@@ -1960,16 +1970,30 @@ def _search_l1_dcat_cached(repo_root: str, construct: str) -> _L1DcatSearchMeasu
             "lexical": [],
             "semantic": [],
         }
-        for term in expansion.query_terms:
-            match_mode = term["match_mode"]
-            if match_mode not in {"exact", "alias", "lexical"}:
-                continue
-            term_text = term["term"]
-            store_bindings = tuple(store.search_metric_bindings(term_text, top_k=8))
-            bindings_by_mode[match_mode].extend(store_bindings)
-            if expansion.semantic_search_status == "enabled":
-                graph_bindings = tuple(graph.search_metric_bindings(term_text, top_k=8))
-                bindings_by_mode["semantic"].extend(graph_bindings)
+        bindings_by_term: dict[str, tuple[Any, ...]] = {}
+        with store.read_session() as connection:
+            count = connection.execute("select count(*) from ds_metric_bindings").fetchone()
+            if count is None:
+                raise RuntimeError("L1 Catalog did not return a binding count.")
+            row_count = int(count[0])
+            corpus_snapshot_hash = _l1_dcat_corpus_snapshot_hash(store.read_source_identity)
+            for term in expansion.query_terms:
+                match_mode = term["match_mode"]
+                if match_mode not in {"exact", "alias", "lexical"}:
+                    continue
+                term_text = term["term"]
+                if term_text not in bindings_by_term:
+                    bindings_by_term[term_text] = tuple(
+                        store.search_metric_bindings(term_text, top_k=8)
+                    )
+                matches = bindings_by_term[term_text]
+                bindings_by_mode[match_mode].extend(matches)
+                # The Catalog Graph's metric-binding route delegates this same SQL
+                # lookup. Preserve the legacy classification without a duplicate
+                # Catalog open and duplicate scan of the same source generation.
+                if expansion.semantic_search_status == "enabled":
+                    bindings_by_mode["semantic"].extend(matches)
+
         exact_bindings = _dedupe_metric_bindings(
             tuple(binding for bindings in bindings_by_mode.values() for binding in bindings)
         )
@@ -1980,19 +2004,13 @@ def _search_l1_dcat_cached(repo_root: str, construct: str) -> _L1DcatSearchMeasu
                 if binding.catalog_dataset_id
             )
         )
-        resolved_refs = _binding_candidate_refs(exact_bindings)
-        unresolved_alias_refs = expansion.unverified_alias_refs
-        mode_candidate_refs = _measured_candidate_refs(
-            expansion=expansion,
-            query_hash=query_hash,
-            bindings_by_mode=bindings_by_mode,
-        )
-        return _L1DcatSearchMeasurement(
-            construct=construct,
-            query_text=query_text,
-            query_hash=query_hash,
+        query_hash = unavailable.query_hash
+        source_generation = _l1_search_generation(expansion, corpus_snapshot_hash)
+        return replace(
+            unavailable,
             row_count=row_count,
             corpus_snapshot_hash=corpus_snapshot_hash,
+            source_generation=source_generation,
             exact_bindings=exact_bindings,
             dataset_candidate_refs=dataset_candidates,
             query_trace_ref=f"g1-query-trace:l1-dcat:{query_hash}",
@@ -2000,78 +2018,88 @@ def _search_l1_dcat_cached(repo_root: str, construct: str) -> _L1DcatSearchMeasu
                 f"g1-search-frontier:l1-dcat:{query_hash}:"
                 f"exact={len(exact_bindings)}:text={len(dataset_candidates)}"
             ),
-            searched_index_refs=searched_index_refs,
-            index_version_refs=index_version_refs,
+            index_version_refs=_l1_index_version_refs(expansion, source_generation, row_count),
             measurement_provenance="l1_dcat_query",
-            query_terms=expansion.query_terms,
-            query_expansion_trace_refs=(
-                f"construct:{construct}",
-                f"query-hash:{query_hash}",
-                expansion.alias_graph_ref,
-            ),
-            alias_graph_ref=expansion.alias_graph_ref,
-            alias_graph_status=expansion.alias_graph_status,
-            semantic_search_status=expansion.semantic_search_status,
-            hnsw_index_refs=expansion.hnsw_index_refs,
-            source_layer_refs=expansion.source_layer_refs,
-            alias_terms=expansion.alias_terms,
-            metric_ids=expansion.metric_ids,
-            variable_names=expansion.variable_names,
-            resolved_corpus_row_refs=expansion.resolved_corpus_row_refs,
-            unverified_alias_refs=unresolved_alias_refs,
-            can_support_positive_recall=bool(resolved_refs)
+            can_support_positive_recall=bool(_binding_candidate_refs(exact_bindings))
             and expansion.can_support_positive_recall,
-            match_mode_candidate_refs=mode_candidate_refs,
-            generation_evidence_refs=expansion.generation_evidence_refs,
+            match_mode_candidate_refs=_measured_candidate_refs(
+                expansion=expansion, query_hash=query_hash, bindings_by_mode=bindings_by_mode
+            ),
             issue_codes=expansion.issue_codes,
         )
-    except Exception:
-        return _L1DcatSearchMeasurement(
-            construct=construct,
-            query_text=query_text,
-            query_hash=query_hash,
-            row_count=row_count,
-            corpus_snapshot_hash=corpus_snapshot_hash,
-            exact_bindings=(),
-            dataset_candidate_refs=(),
-            query_trace_ref=f"g1-query-trace:l1-dcat:{query_hash}:error",
-            search_frontier_ref=f"g1-search-frontier:l1-dcat:{query_hash}:error",
-            searched_index_refs=searched_index_refs,
-            index_version_refs=index_version_refs,
-            measurement_provenance="not_measured",
-            query_terms=expansion.query_terms,
-            query_expansion_trace_refs=(
-                f"construct:{construct}",
-                f"query-hash:{query_hash}",
-                expansion.alias_graph_ref,
-            ),
-            alias_graph_ref=expansion.alias_graph_ref,
-            alias_graph_status=expansion.alias_graph_status,
-            semantic_search_status=expansion.semantic_search_status,
-            hnsw_index_refs=expansion.hnsw_index_refs,
-            source_layer_refs=expansion.source_layer_refs,
-            alias_terms=expansion.alias_terms,
-            metric_ids=expansion.metric_ids,
-            variable_names=expansion.variable_names,
-            resolved_corpus_row_refs=expansion.resolved_corpus_row_refs,
-            unverified_alias_refs=expansion.unverified_alias_refs,
-            can_support_positive_recall=False,
-            match_mode_candidate_refs=_expansion_candidate_refs(expansion, query_hash),
-            generation_evidence_refs=expansion.generation_evidence_refs,
-            issue_codes=tuple(
-                dict.fromkeys(
-                    (
-                        *expansion.issue_codes,
-                        "layer3_g1_search_recall_not_measured",
-                    )
-                )
-            ),
-        )
+    except Exception as exc:
+        raise _L1DcatMeasurementUnavailableError(
+            _unavailable_l1_measurement(expansion, reason="error")
+        ) from exc
     finally:
-        if graph is not None:
-            graph.close()
         if store is not None:
             store.close()
+
+
+def _unavailable_l1_measurement(
+    expansion: _G1QueryExpansion, *, reason: str
+) -> _L1DcatSearchMeasurement:
+    construct = expansion.construct_ref
+    query_hash = _query_hash(expansion.query_text)
+    corpus_snapshot_hash = _l1_dcat_corpus_snapshot_hash(None)
+    source_generation = _l1_search_generation(expansion, corpus_snapshot_hash)
+    return _L1DcatSearchMeasurement(
+        construct=construct,
+        query_text=expansion.query_text,
+        query_hash=query_hash,
+        row_count=0,
+        corpus_snapshot_hash=corpus_snapshot_hash,
+        source_generation=source_generation,
+        exact_bindings=(),
+        dataset_candidate_refs=(),
+        query_trace_ref=f"g1-query-trace:l1-dcat:{query_hash}:{reason}",
+        search_frontier_ref=f"g1-search-frontier:l1-dcat:{query_hash}:{reason}",
+        searched_index_refs=(L1_DCAT_REF, *expansion.hnsw_index_refs),
+        index_version_refs=_l1_index_version_refs(expansion, source_generation, 0),
+        measurement_provenance="not_measured",
+        query_terms=expansion.query_terms,
+        query_expansion_trace_refs=(
+            f"construct:{construct}",
+            f"query-hash:{query_hash}",
+            expansion.alias_graph_ref,
+        ),
+        alias_graph_ref=expansion.alias_graph_ref,
+        alias_graph_status=expansion.alias_graph_status,
+        semantic_search_status=expansion.semantic_search_status,
+        hnsw_index_refs=expansion.hnsw_index_refs,
+        source_layer_refs=expansion.source_layer_refs,
+        alias_terms=expansion.alias_terms,
+        metric_ids=expansion.metric_ids,
+        variable_names=expansion.variable_names,
+        resolved_corpus_row_refs=expansion.resolved_corpus_row_refs,
+        unverified_alias_refs=expansion.unverified_alias_refs,
+        match_mode_candidate_refs=_expansion_candidate_refs(expansion, query_hash),
+        generation_evidence_refs=expansion.generation_evidence_refs,
+        issue_codes=tuple(
+            dict.fromkeys((*expansion.issue_codes, "layer3_g1_search_recall_not_measured"))
+        ),
+    )
+
+
+def _l1_search_generation(expansion: _G1QueryExpansion, corpus_snapshot_hash: str) -> str:
+    return _stable_hash(
+        (
+            corpus_snapshot_hash,
+            expansion.alias_graph_ref,
+            expansion.alias_snapshot_hash,
+            expansion.embedding_snapshot_hash,
+        )
+    )
+
+
+def _l1_index_version_refs(
+    expansion: _G1QueryExpansion, source_generation: str, row_count: int
+) -> tuple[str, ...]:
+    return (
+        f"{L1_DCAT_REF}?metric_id={_dcat_metric_key(expansion.construct_ref)}"
+        f"&query_hash={_query_hash(expansion.query_text)}&row_count={row_count}"
+        f"&search_version={source_generation}",
+    )
 
 
 def _expansion_candidate_refs(
@@ -2216,6 +2244,7 @@ def _g1_search_replay_expected_hash(
             "construct_ref": request.construct_ref,
             "query_hash": measurement.query_hash,
             "corpus_snapshot_hash": measurement.corpus_snapshot_hash,
+            "index_version_refs": measurement.index_version_refs,
             "selected_candidate_refs": tuple(selected_candidate_refs),
             "no_hit_candidate_refs": tuple(no_hit_candidate_refs),
             "alias_graph_status": measurement.alias_graph_status,
@@ -2226,12 +2255,16 @@ def _g1_search_replay_expected_hash(
     )
 
 
-def _l1_dcat_corpus_snapshot_hash(row_count: int) -> str:
+def _l1_dcat_corpus_snapshot_hash(
+    identity: tuple[CatalogContentIdentity, str | None, CatalogContentIdentity | None] | None,
+) -> str:
+    baseline, overlay_path, overlay = identity or (None, None, None)
     return _stable_hash(
         {
-            "corpus_ref": L1_DCAT_REF,
             "corpus_path": L1_DCAT_PATH.as_posix(),
-            "row_count": row_count,
+            "checkpointed_baseline": baseline.model_dump(mode="json") if baseline else None,
+            "configured_overlay": overlay_path,
+            "checkpointed_overlay": overlay.model_dump(mode="json") if overlay else None,
         }
     )
 

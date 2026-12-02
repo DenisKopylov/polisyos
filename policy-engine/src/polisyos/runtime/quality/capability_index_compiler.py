@@ -64,7 +64,7 @@ from polisyos.runtime.quality.capability_white_space import (
     build_capability_white_space_report as build_grouped_capability_white_space_report,
 )
 
-CAPABILITY_INDEX_COMPILER_VERSION = "policyos.capability_index_compiler.v1"
+CAPABILITY_INDEX_COMPILER_VERSION = "policyos.capability_index_compiler.v2"
 CAPABILITY_INDEX_RELEASE_REF = "policyos-capability-index-v1"
 CAPABILITY_INDEX_DUCKDB = "capability_index_v1.duckdb"
 CAPABILITY_INDEX_MANIFEST = "capability_index_v1.manifest.json"
@@ -74,6 +74,7 @@ CAPABILITY_INDEX_DCAT = "capability_index_v1.dcat.jsonld"
 CAPABILITY_INDEX_PROV = "capability_index_v1.prov.ttl"
 CAPABILITY_WHITE_SPACE_REPORT = "capability_white_space_report_v1.json"
 CAPABILITY_CONFLICT_REPORT = "capability_conflict_report_v1.json"
+_FIXTURE_SELECTION_SNAPSHOT_AT = "2026-05-25T00:00:00Z"
 _DATETIME_JSON_ADAPTER: TypeAdapter[datetime] = TypeAdapter(datetime)
 
 PHASE1_ARTIFACT_PROFILE_SCHEMA_VERSION = "policyos.capability_index.phase1_artifact_profile.v1"
@@ -94,6 +95,12 @@ CAPABILITY_INDEX_SIGNED_SIZE_FILENAMES = (
     CAPABILITY_INDEX_PROV,
     CAPABILITY_INDEX_SHA256,
     CAPABILITY_WHITE_SPACE_REPORT,
+)
+_CAPABILITY_PROJECTION_FILENAMES = (
+    CAPABILITY_INDEX_DCAT,
+    CAPABILITY_INDEX_PROV,
+    CAPABILITY_WHITE_SPACE_REPORT,
+    CAPABILITY_CONFLICT_REPORT,
 )
 FULL_MODE_CAPABILITY_FLOORS: dict[str, int] = {
     "fabric_data": 1,
@@ -168,6 +175,13 @@ class CapabilityIndexBuildResult:
 
 
 @dataclass(frozen=True)
+class _PreviousCapabilityRelease:
+    capabilities: tuple[EvidenceCapability, ...]
+    summary_content: dict[str, Any]
+    table_row_counts: dict[str, int]
+
+
+@dataclass(frozen=True)
 class ParquetProfile:
     """Metadata-only Parquet profile used to avoid full panel scans."""
 
@@ -216,32 +230,69 @@ def compile_capability_index(
     production_data_root = config.production_data_root.resolve()
     output_dir = config.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    generated_at = config.generated_at or datetime.now(UTC).replace(microsecond=0).isoformat()
-    release_snapshot_at = _release_snapshot_at(generated_at)
-    input_fingerprints = discover_input_fingerprints(production_data_root)
-    previous_manifest = (
-        _load_json(config.previous_manifest_path) if config.previous_manifest_path else None
+    generated_at = config.generated_at or (
+        _FIXTURE_SELECTION_SNAPSHOT_AT
+        if config.mode == "fixture"
+        else datetime.now(UTC).replace(microsecond=0).isoformat()
     )
-    incremental = _incremental_state(previous_manifest, input_fingerprints)
+    previous_manifest = (
+        _load_json(config.previous_manifest_path)
+        if config.mode == "incremental" and config.previous_manifest_path
+        else None
+    )
+    input_paths = _compiler_input_paths(production_data_root)
+    input_revisions = _compiler_input_revisions(input_paths)
+    input_fingerprints = _fingerprint_compiler_inputs(production_data_root, input_paths)
+    release_snapshot_at = _release_snapshot_at(generated_at)
+    compiler_input_basis = {
+        "production_data_root_name": production_data_root.name,
+        "max_l1_capabilities": config.max_l1_capabilities,
+        "max_scholar_capabilities": config.max_scholar_capabilities,
+        "max_lex_capabilities": config.max_lex_capabilities,
+        "inject_same_construct_conflict": config.inject_same_construct_conflict,
+        "selection_snapshot_at": release_snapshot_at.isoformat(),
+    }
+    if (
+        config.generated_at is None
+        and previous_manifest is not None
+        and _complete_previous_compiler_inputs(previous_manifest, compiler_input_basis)
+        and previous_manifest["input_fingerprints"]["l3_lex_kg"] == input_fingerprints["l3_lex_kg"]
+    ):
+        selection_at = previous_manifest["compiler_input_basis"]["selection_snapshot_at"]
+        compiler_input_basis["selection_snapshot_at"] = selection_at
+        release_snapshot_at = _release_snapshot_at(selection_at)
+    incremental = _incremental_state(previous_manifest, input_fingerprints, compiler_input_basis)
+    previous_release = None
+    if incremental["rebuild_strategy"] == "changed_input_dependency_closure":
+        previous_release = _load_previous_release(
+            config.previous_manifest_path,
+            previous_manifest,
+            read_capabilities=bool(incremental["changed_input_labels"]),
+        )
+        if previous_release is None:
+            release_snapshot_at = _release_snapshot_at(generated_at)
+            compiler_input_basis["selection_snapshot_at"] = release_snapshot_at.isoformat()
+            incremental = _incremental_state(None, input_fingerprints, compiler_input_basis)
 
     if (
-        config.mode == "incremental"
-        and previous_manifest
+        previous_release is not None
+        and previous_manifest is not None
         and not incremental["changed_input_labels"]
     ):
+        _require_current_compiler_inputs(production_data_root, input_paths, input_revisions)
         return _copy_previous_incremental_outputs(
             config=config,
             output_dir=output_dir,
-            generated_at=generated_at,
             input_fingerprints=input_fingerprints,
+            compiler_input_basis=compiler_input_basis,
             previous_manifest=previous_manifest,
+            previous_release=previous_release,
             started=started,
         )
 
     rebuilt_labels = tuple(INPUT_GROUPS)
-    if config.mode == "incremental" and previous_manifest:
+    if previous_release is not None:
         rebuilt_labels = _incremental_rebuild_labels(incremental["changed_input_labels"])
-        previous_capabilities = _load_previous_capabilities(config.previous_manifest_path)
         rebuilt_capabilities = _compile_capabilities_for_input_labels(
             config,
             production_data_root,
@@ -249,7 +300,7 @@ def compile_capability_index(
             release_snapshot_at=release_snapshot_at,
         )
         capabilities = _merge_incremental_capabilities(
-            previous_capabilities=previous_capabilities,
+            previous_capabilities=previous_release.capabilities,
             rebuilt_capabilities=rebuilt_capabilities,
             rebuilt_input_labels=rebuilt_labels,
         )
@@ -274,9 +325,6 @@ def compile_capability_index(
     incremental = {
         **incremental,
         "rebuilt_input_labels": list(rebuilt_labels),
-        "rebuild_strategy": "changed_input_dependency_closure"
-        if config.mode == "incremental"
-        else "full_input_scan",
     }
 
     if config.inject_same_construct_conflict:
@@ -314,6 +362,7 @@ def compile_capability_index(
             "adr_ref": "ADR-0174",
             "pattern_refs": ["P01", "P02", "P03", "P05", "P10", "P15"],
             "incremental": incremental,
+            "compiler_input_binding": _sha256_json((compiler_input_basis, input_fingerprints)),
             "legal_source_relation_refusal": (
                 legal_relation_refusal.to_payload() if legal_relation_refusal else None
             ),
@@ -330,14 +379,35 @@ def compile_capability_index(
         },
     )
 
+    _require_current_compiler_inputs(production_data_root, input_paths, input_revisions)
+    _write_json(output_dir / CAPABILITY_CONFLICT_REPORT, build_conflict_report(conflicts))
+    _write_json(
+        output_dir / CAPABILITY_WHITE_SPACE_REPORT,
+        build_white_space_report(white_space, acquisition_strategies),
+    )
+    _write_json(output_dir / CAPABILITY_INDEX_DCAT, build_dcat_projection(capability_index))
+    (output_dir / CAPABILITY_INDEX_PROV).write_text(
+        build_prov_projection(capability_index), encoding="utf-8"
+    )
+    capability_floors = _capability_floor_report(capability_index.capabilities)
+    summary_content = _capability_summary_content(capability_index, capability_floors)
+    capability_index = capability_index.model_copy(
+        update={
+            "metadata": {
+                **capability_index.metadata,
+                "release_output_basis": {
+                    "generated_at": generated_at,
+                    "projection_sha256": _projection_fingerprints(output_dir),
+                    "summary_content": summary_content,
+                },
+            }
+        }
+    )
     primary_duckdb_path = output_dir / CAPABILITY_INDEX_DUCKDB
     table_row_counts = write_capability_index_duckdb(capability_index, primary_duckdb_path)
     logical_digest = compute_logical_duckdb_digest(primary_duckdb_path)
     sha256_path = output_dir / CAPABILITY_INDEX_SHA256
-    sha256_path.write_text(
-        f"{logical_digest}  {CAPABILITY_INDEX_DUCKDB}.logical\n",
-        encoding="utf-8",
-    )
+    sha256_path.write_text(_logical_digest_receipt(logical_digest), encoding="utf-8")
 
     elapsed = time.perf_counter() - started
     performance_budget = _performance_budget(config.mode, elapsed)
@@ -347,32 +417,22 @@ def compile_capability_index(
             f"{performance_budget['budget_seconds']}s budget for {config.mode}"
         )
 
-    conflict_report = build_conflict_report(conflicts)
-    white_space_report = build_white_space_report(white_space, acquisition_strategies)
-    dcat_projection = build_dcat_projection(capability_index)
-    prov_projection = build_prov_projection(capability_index)
-    _write_json(output_dir / CAPABILITY_CONFLICT_REPORT, conflict_report)
-    _write_json(output_dir / CAPABILITY_WHITE_SPACE_REPORT, white_space_report)
-    _write_json(output_dir / CAPABILITY_INDEX_DCAT, dcat_projection)
-    (output_dir / CAPABILITY_INDEX_PROV).write_text(prov_projection, encoding="utf-8")
-
     artifact_size_profile = _artifact_size_profile(
         output_dir,
         filenames=CAPABILITY_INDEX_SIGNED_SIZE_FILENAMES,
     )
-    capability_floors = _capability_floor_report(capability_index.capabilities)
-    summary = build_summary(
-        capability_index=capability_index,
-        table_row_counts=table_row_counts,
-        artifact_size_profile=artifact_size_profile,
-        performance_budget=performance_budget,
-        capability_floors=capability_floors,
-        incremental=incremental,
-    )
+    summary = {
+        **summary_content,
+        "duckdb_table_row_counts": table_row_counts,
+        "artifact_size_profile": artifact_size_profile,
+        "performance_budget": performance_budget,
+        "incremental": incremental,
+    }
     manifest = build_manifest(
         config=config,
         generated_at=generated_at,
         input_fingerprints=input_fingerprints,
+        compiler_input_basis=compiler_input_basis,
         logical_digest=logical_digest,
         table_row_counts=table_row_counts,
         artifact_size_profile=artifact_size_profile,
@@ -438,15 +498,13 @@ def _compile_legal_norm_candidate_snapshot(
             incompleteness_reasons=("legal_candidate_source_count_unavailable",),
         )
 
-    selected_path_ref = _relative_path(path, production_data_root)
-    if selected_path_ref not in profile_paths:
-        raise ValueError("selected Legal source member is outside the compiler L3 profile")
-
-    with path.open("rb") as source_file:
-        source_digest = hashlib.sha256()
-        for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
-            source_digest.update(chunk)
-    source_release_ref = f"{path.name}@sha256:{source_digest.hexdigest()}"
+    selected_path_ref = path.relative_to(production_data_root).as_posix()
+    selected_asset = next(
+        (asset for asset in source_profile_assets if asset.path == selected_path_ref), None
+    )
+    if selected_asset is None or selected_asset.hash_status != "sha256":
+        raise ValueError("selected Legal source member needs a content-bound compiler profile")
+    source_release_ref = f"{path.name}@sha256:{selected_asset.fingerprint}"
 
     with duckdb.connect(str(path), read_only=True) as connection:
         tables = set(_show_tables(connection))
@@ -454,7 +512,7 @@ def _compile_legal_norm_candidate_snapshot(
             return _build_legal_candidate_snapshot(
                 compiler_release_ref=compiler_release_ref,
                 source_release_ref=source_release_ref,
-                source_path_ref=_relative_path(path, production_data_root),
+                source_path_ref=selected_path_ref,
                 source_root_ref=source_root_ref,
                 source_profile_digest=source_profile_digest,
                 source_profile_assets=source_profile_assets,
@@ -729,7 +787,7 @@ def _compile_legal_norm_candidate_snapshot(
     return _build_legal_candidate_snapshot(
         compiler_release_ref=compiler_release_ref,
         source_release_ref=source_release_ref,
-        source_path_ref=_relative_path(path, production_data_root),
+        source_path_ref=selected_path_ref,
         source_root_ref=source_root_ref,
         source_profile_digest=source_profile_digest,
         source_profile_assets=source_profile_assets,
@@ -1126,17 +1184,76 @@ def _incremental_rebuild_labels(changed_input_labels: Sequence[str]) -> tuple[st
     return tuple(sorted(rebuilt))
 
 
-def _load_previous_capabilities(
+def _load_previous_release(
     previous_manifest_path: Path | None,
-) -> tuple[EvidenceCapability, ...]:
-    if previous_manifest_path is None:
-        return ()
-    duckdb_path = previous_manifest_path.resolve().parent / CAPABILITY_INDEX_DUCKDB
-    with duckdb.connect(str(duckdb_path), read_only=True) as con:
-        rows = con.execute(
-            "SELECT capability_json FROM capabilities ORDER BY capability_id"
-        ).fetchall()
-    return tuple(EvidenceCapability.model_validate_json(row[0]) for row in rows)
+    previous_manifest: Mapping[str, Any] | None,
+    *,
+    read_capabilities: bool,
+) -> _PreviousCapabilityRelease | None:
+    if previous_manifest_path is None or previous_manifest is None:
+        return None
+    previous_dir = previous_manifest_path.resolve().parent
+    if not all((previous_dir / name).is_file() for name in CAPABILITY_INDEX_OUTPUT_FILENAMES):
+        return None
+    outputs = previous_manifest.get("outputs")
+    signature = previous_manifest.get("signature")
+    if not isinstance(outputs, dict) or not isinstance(signature, dict):
+        return None
+    duckdb_path = previous_dir / CAPABILITY_INDEX_DUCKDB
+    try:
+        with duckdb.connect(str(duckdb_path), read_only=True) as con:
+            con.execute("BEGIN TRANSACTION")
+            logical_digest = _logical_duckdb_digest(con)
+            previous_metadata = {
+                key: json.loads(value)
+                for key, value in con.execute(
+                    "SELECT key, value_json FROM index_metadata "
+                    "WHERE key IN "
+                    "('compiler_input_binding', 'mode', 'compiler_version', 'release_output_basis')"
+                ).fetchall()
+            }
+            expected_binding = _sha256_json(
+                (previous_manifest["compiler_input_basis"], previous_manifest["input_fingerprints"])
+            )
+            if (
+                outputs.get("primary_duckdb") != duckdb_path.name
+                or outputs.get("logical_duckdb_sha256") != logical_digest
+                or signature.get("digest") != logical_digest
+                or previous_metadata.get("compiler_input_binding") != expected_binding
+                or previous_metadata.get("mode") != previous_manifest.get("mode")
+                or previous_metadata.get("compiler_version")
+                != previous_manifest["compiler_version"]
+                or not isinstance(previous_manifest.get("generated_at"), str)
+            ):
+                return None
+            output_basis = previous_metadata.get("release_output_basis")
+            if (
+                not isinstance(output_basis, dict)
+                or output_basis.get("generated_at") != previous_manifest["generated_at"]
+                or not isinstance(output_basis.get("summary_content"), dict)
+                or output_basis.get("projection_sha256") != _projection_fingerprints(previous_dir)
+                or (previous_dir / CAPABILITY_INDEX_SHA256).read_text(encoding="utf-8")
+                != _logical_digest_receipt(logical_digest)
+            ):
+                return None
+            counts = _duckdb_table_counts(con)
+            rows = (
+                con.execute(
+                    "SELECT capability_json FROM capabilities ORDER BY capability_id"
+                ).fetchall()
+                if read_capabilities
+                else ()
+            )
+        capabilities = tuple(EvidenceCapability.model_validate_json(row[0]) for row in rows)
+    except (OSError, ValueError, duckdb.Error):
+        return None
+    if any(
+        not (groups := _capability_input_groups(capability))
+        or not groups <= INPUT_GROUP_TO_SOURCE_LAYER.keys()
+        for capability in capabilities
+    ):
+        return None
+    return _PreviousCapabilityRelease(capabilities, output_basis["summary_content"], counts)
 
 
 def _merge_incremental_capabilities(
@@ -1155,12 +1272,11 @@ def _merge_incremental_capabilities(
 
 
 def _capability_input_groups(capability: EvidenceCapability) -> set[str]:
-    groups = capability.metadata.get("input_groups") or ()
-    if isinstance(groups, str):
-        return {groups}
-    if isinstance(groups, Sequence):
-        return {str(group) for group in groups}
-    return {
+    declared = capability.metadata.get("input_groups") or ()
+    if isinstance(declared, str):
+        declared = (declared,)
+    groups = {str(group) for group in declared} if isinstance(declared, Sequence) else set()
+    return groups | {
         SOURCE_LAYER_TO_INPUT_GROUP[asset.source_layer]
         for asset in capability.source_assets
         if asset.source_layer in SOURCE_LAYER_TO_INPUT_GROUP
@@ -1194,7 +1310,11 @@ def discover_input_fingerprints(production_data_root: Path) -> dict[str, Any]:
     """Return deterministic per-layer fingerprints for incremental rebuilds."""
 
     root = production_data_root.resolve()
-    grouped_paths: dict[str, list[Path]] = {
+    return _fingerprint_compiler_inputs(root, _compiler_input_paths(root))
+
+
+def _compiler_input_paths(root: Path) -> dict[str, tuple[Path, ...]]:
+    grouped_paths = {
         "l1_dataset_catalog": list(root.glob("**/dataset_catalog.duckdb")),
         "l2_scholar_kg": list(root.glob("**/scholar_knowledge.duckdb")),
         "l3_lex_kg": list(root.glob("**/lex_knowledge_graph.duckdb")),
@@ -1217,9 +1337,15 @@ def discover_input_fingerprints(production_data_root: Path) -> dict[str, Any]:
             for path in root.glob(f"**/{name}")
         ],
     }
+    return {label: tuple(sorted(set(paths))) for label, paths in grouped_paths.items()}
+
+
+def _fingerprint_compiler_inputs(
+    root: Path, grouped_paths: Mapping[str, Sequence[Path]]
+) -> dict[str, Any]:
     fingerprints: dict[str, Any] = {}
     for label, paths in sorted(grouped_paths.items()):
-        entries = [_fingerprint_path(path, root) for path in sorted(set(paths))]
+        entries = [_fingerprint_path(path, root) for path in paths]
         fingerprints[label] = {
             "source_layer": INPUT_GROUP_TO_SOURCE_LAYER[label],
             "asset_count": len(entries),
@@ -2802,6 +2928,12 @@ def write_capability_index_duckdb(
             ("release_ref", _json_dumps(capability_index.release_ref)),
             ("mode", _json_dumps(capability_index.mode)),
         ]
+        input_binding = capability_index.metadata.get("compiler_input_binding")
+        if isinstance(input_binding, str):
+            metadata_rows.append(("compiler_input_binding", _json_dumps(input_binding)))
+        output_basis = capability_index.metadata.get("release_output_basis")
+        if isinstance(output_basis, Mapping):
+            metadata_rows.append(("release_output_basis", _json_dumps(output_basis)))
         legal_relation_refusal = capability_index.metadata.get("legal_source_relation_refusal")
         if isinstance(legal_relation_refusal, Mapping):
             metadata_rows.append(
@@ -2825,12 +2957,42 @@ def compute_logical_duckdb_digest(path: Path) -> str:
     """Return a deterministic digest over DuckDB table content, not file bytes."""
 
     with duckdb.connect(str(path), read_only=True) as con:
-        payload: dict[str, Any] = {}
-        for table in sorted(_show_tables(con)):
-            rows = con.execute(f"SELECT * FROM {table} ORDER BY ALL").fetchall()
-            columns = [description[0] for description in con.description]
-            payload[table] = [dict(zip(columns, row, strict=True)) for row in rows]
-    return _sha256_json(payload)
+        return _logical_duckdb_digest(con)
+
+
+def _logical_duckdb_digest(con: duckdb.DuckDBPyConnection) -> str:
+    # Stream the existing canonical JSON representation and retain every
+    # historical release digest while bounding the verifier's working set.
+    digest = hashlib.sha256(b"{")
+    for table_index, table in enumerate(sorted(_show_tables(con))):
+        if table_index:
+            digest.update(b",")
+        digest.update(_json_dumps(table).encode("utf-8"))
+        digest.update(b":[")
+        cursor = con.execute(f"SELECT * FROM {table} ORDER BY ALL")
+        columns = [description[0] for description in con.description]
+        first_row = True
+        while batch := cursor.fetchmany(256):
+            for row in batch:
+                if not first_row:
+                    digest.update(b",")
+                first_row = False
+                digest.update(_json_dumps(dict(zip(columns, row, strict=True))).encode("utf-8"))
+        digest.update(b"]")
+    digest.update(b"}")
+    return digest.hexdigest()
+
+
+def _logical_digest_receipt(digest: str) -> str:
+    return f"{digest}  {CAPABILITY_INDEX_DUCKDB}.logical\n"
+
+
+def _projection_fingerprints(output_dir: Path) -> dict[str, str]:
+    hashes = {}
+    for name in _CAPABILITY_PROJECTION_FILENAMES:
+        with (output_dir / name).open("rb") as stream:
+            hashes[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return hashes
 
 
 def build_summary(
@@ -2844,6 +3006,18 @@ def build_summary(
 ) -> dict[str, Any]:
     """Build the human-readable summary/export payload."""
 
+    return {
+        **_capability_summary_content(capability_index, capability_floors),
+        "duckdb_table_row_counts": dict(sorted(table_row_counts.items())),
+        "artifact_size_profile": dict(sorted(artifact_size_profile.items())),
+        "performance_budget": dict(performance_budget),
+        "incremental": dict(incremental),
+    }
+
+
+def _capability_summary_content(
+    capability_index: CapabilityIndex, capability_floors: Mapping[str, Any]
+) -> dict[str, Any]:
     modality_counts: Counter[str] = Counter()
     evidence_mode_counts: Counter[str] = Counter()
     source_layer_counts: Counter[str] = Counter()
@@ -2868,10 +3042,6 @@ def build_summary(
         "evidence_mode_counts": dict(sorted(evidence_mode_counts.items())),
         "source_layer_counts": dict(sorted(source_layer_counts.items())),
         "capability_floors": capability_floors,
-        "duckdb_table_row_counts": dict(sorted(table_row_counts.items())),
-        "artifact_size_profile": dict(sorted(artifact_size_profile.items())),
-        "performance_budget": dict(performance_budget),
-        "incremental": dict(incremental),
     }
     legal_relation_refusal = capability_index.metadata.get("legal_source_relation_refusal")
     if isinstance(legal_relation_refusal, Mapping):
@@ -2884,6 +3054,7 @@ def build_manifest(
     config: CapabilityIndexCompilerConfig,
     generated_at: str,
     input_fingerprints: Mapping[str, Any],
+    compiler_input_basis: Mapping[str, Any],
     logical_digest: str,
     table_row_counts: Mapping[str, int],
     artifact_size_profile: Mapping[str, int],
@@ -2903,6 +3074,7 @@ def build_manifest(
             "schema_version": CAPABILITY_INDEX_SCHEMA_VERSION,
         },
         "input_fingerprints": input_fingerprints,
+        "compiler_input_basis": compiler_input_basis,
         "outputs": {
             "primary_duckdb": CAPABILITY_INDEX_DUCKDB,
             "logical_duckdb_sha256": logical_digest,
@@ -3051,9 +3223,10 @@ def _copy_previous_incremental_outputs(
     *,
     config: CapabilityIndexCompilerConfig,
     output_dir: Path,
-    generated_at: str,
     input_fingerprints: Mapping[str, Any],
+    compiler_input_basis: Mapping[str, Any],
     previous_manifest: Mapping[str, Any],
+    previous_release: _PreviousCapabilityRelease,
     started: float,
 ) -> CapabilityIndexBuildResult:
     previous_dir = Path(config.previous_manifest_path).resolve().parent  # type: ignore[arg-type]
@@ -3062,12 +3235,11 @@ def _copy_previous_incremental_outputs(
         target = output_dir / filename
         if filename in {CAPABILITY_INDEX_MANIFEST, CAPABILITY_INDEX_SUMMARY}:
             continue
-        if source.exists():
+        if source != target:
             shutil.copy2(source, target)
     elapsed = time.perf_counter() - started
     performance_budget = _performance_budget("incremental", elapsed)
-    previous_summary = _load_json(previous_dir / CAPABILITY_INDEX_SUMMARY)
-    table_row_counts = previous_summary["duckdb_table_row_counts"]
+    table_row_counts = previous_release.table_row_counts
     artifact_size_profile = _artifact_size_profile(
         output_dir,
         filenames=CAPABILITY_INDEX_SIGNED_SIZE_FILENAMES,
@@ -3085,21 +3257,28 @@ def _copy_previous_incremental_outputs(
         "rebuild_strategy": "reuse_previous_outputs",
         "reused_previous_index": True,
     }
-    summary = dict(previous_summary)
-    summary["mode"] = "incremental"
-    summary["performance_budget"] = performance_budget
-    summary["incremental"] = incremental
-    summary["artifact_size_profile"] = artifact_size_profile
+    summary = {
+        **previous_release.summary_content,
+        "mode": "incremental",
+        "duckdb_table_row_counts": table_row_counts,
+        "artifact_size_profile": artifact_size_profile,
+        "performance_budget": performance_budget,
+        "incremental": incremental,
+    }
     logical_digest = str(previous_manifest["outputs"]["logical_duckdb_sha256"])
     manifest = build_manifest(
         config=config,
-        generated_at=generated_at,
+        generated_at=previous_manifest["generated_at"],
         input_fingerprints=input_fingerprints,
+        compiler_input_basis=compiler_input_basis,
         logical_digest=logical_digest,
         table_row_counts=table_row_counts,
         artifact_size_profile=artifact_size_profile,
         incremental=incremental,
     )
+    # The copied DuckDB retains its producing release mode and clock. The new
+    # summary and incremental block describe this request's reuse decision.
+    manifest["mode"] = previous_manifest["mode"]
     _write_json(output_dir / CAPABILITY_INDEX_SUMMARY, summary)
     _write_json(output_dir / CAPABILITY_INDEX_MANIFEST, manifest)
     return CapabilityIndexBuildResult(
@@ -3120,8 +3299,11 @@ def _copy_previous_incremental_outputs(
 def _incremental_state(
     previous_manifest: Mapping[str, Any] | None,
     input_fingerprints: Mapping[str, Any],
+    compiler_input_basis: Mapping[str, Any],
 ) -> dict[str, Any]:
-    if not previous_manifest:
+    if previous_manifest is None or not _complete_previous_compiler_inputs(
+        previous_manifest, compiler_input_basis
+    ):
         return {
             "previous_manifest_ref": None,
             "changed_input_labels": sorted(input_fingerprints),
@@ -3130,12 +3312,17 @@ def _incremental_state(
             "rebuild_strategy": "full_input_scan",
             "reused_previous_index": False,
         }
-    previous = previous_manifest.get("input_fingerprints") or {}
-    changed = [
+    previous = previous_manifest["input_fingerprints"]
+    changed = sorted(
         label
-        for label, fingerprint in sorted(input_fingerprints.items())
-        if previous.get(label, {}).get("group_digest") != fingerprint.get("group_digest")
-    ]
+        for label, fingerprint in input_fingerprints.items()
+        if previous[label]["group_digest"] != fingerprint["group_digest"]
+        or (
+            label == "l3_lex_kg"
+            and previous_manifest["compiler_input_basis"]["selection_snapshot_at"]
+            != compiler_input_basis["selection_snapshot_at"]
+        )
+    )
     return {
         "previous_manifest_ref": previous_manifest.get("outputs", {}).get("manifest"),
         "changed_input_labels": changed,
@@ -3144,6 +3331,49 @@ def _incremental_state(
         "rebuild_strategy": "changed_input_dependency_closure",
         "reused_previous_index": False,
     }
+
+
+def _complete_previous_compiler_inputs(
+    manifest: Mapping[str, Any] | None, current_basis: Mapping[str, Any]
+) -> bool:
+    if not manifest or manifest.get("compiler_version") != CAPABILITY_INDEX_COMPILER_VERSION:
+        return False
+    if not isinstance(manifest.get("outputs"), dict) or not isinstance(
+        manifest.get("signature"), dict
+    ):
+        return False
+    previous_basis = manifest.get("compiler_input_basis")
+    if not isinstance(previous_basis, dict) or set(previous_basis) != set(current_basis):
+        return False
+    if not isinstance(previous_basis.get("selection_snapshot_at"), str) or any(
+        previous_basis[key] != value
+        for key, value in current_basis.items()
+        if key != "selection_snapshot_at"
+    ):
+        return False
+    try:
+        _release_snapshot_at(previous_basis["selection_snapshot_at"])
+    except ValueError:
+        return False
+    groups = manifest.get("input_fingerprints")
+    if not isinstance(groups, dict) or set(groups) != set(INPUT_GROUPS):
+        return False
+    for label, group in groups.items():
+        if (
+            not isinstance(group, dict)
+            or group.get("source_layer") != INPUT_GROUP_TO_SOURCE_LAYER[label]
+        ):
+            return False
+        assets = group.get("assets")
+        if not isinstance(assets, list) or group.get("asset_count") != len(assets):
+            return False
+        if any(
+            not isinstance(asset, dict) or asset.get("hash_status") != "sha256" for asset in assets
+        ):
+            return False
+        if group.get("group_digest") != _sha256_json(assets):
+            return False
+    return True
 
 
 def _build_firm_fundamentals_capability(
@@ -3351,50 +3581,53 @@ def _source_asset_from_parquet(profile: ParquetProfile, *, role: str) -> Capabil
     )
 
 
+def _compiler_input_revisions(
+    grouped_paths: Mapping[str, Sequence[Path]],
+) -> dict[Path, tuple[int, int, int, int, int]]:
+    revisions = {}
+    for paths in grouped_paths.values():
+        for path in paths:
+            stat = path.stat()
+            revisions[path] = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            )
+            if path.suffix == ".duckdb":
+                wal = path.with_name(path.name + ".wal")
+                if wal.exists() or wal.is_symlink():
+                    raise ValueError(f"Compiler source needs a checkpoint: {path}")
+    return revisions
+
+
+def _require_current_compiler_inputs(
+    root: Path,
+    paths: Mapping[str, Sequence[Path]],
+    revisions: Mapping[Path, tuple[int, int, int, int, int]],
+) -> None:
+    if _compiler_input_paths(root) != paths or _compiler_input_revisions(paths) != revisions:
+        raise ValueError("Capability Index source inputs changed during compilation.")
+
+
 def _fingerprint_path(path: Path, root: Path) -> dict[str, Any]:
-    relative = _relative_path(path, root)
-    stat = path.stat()
     if path.suffix == ".duckdb":
-        digest = _duckdb_schema_count_digest(path)
-        hash_status = "logical_schema_count_hash"
-    elif path.suffix == ".parquet":
-        digest = _parquet_metadata_digest(path)
-        hash_status = "parquet_metadata_hash"
-    elif path.suffix == ".json":
-        digest = _sha256_json(_load_json(path))
-        hash_status = "canonical_json_hash"
+        from polisyos.data_forge.read_api.catalog import DatasetCatalogStore
+
+        baseline, _, _ = DatasetCatalogStore.identify_read_sources(path)
+        digest = baseline.content_sha256.removeprefix("sha256:")
+        size = baseline.byte_size
     else:
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        hash_status = "sha256"
+        with path.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        size = path.stat().st_size
     return {
-        "path": relative,
-        "size_bytes": stat.st_size,
+        "path": path.relative_to(root).as_posix(),
+        "size_bytes": size,
         "fingerprint": digest,
-        "hash_status": hash_status,
+        "hash_status": "sha256",
     }
-
-
-def _duckdb_schema_count_digest(path: Path) -> str:
-    with duckdb.connect(str(path), read_only=True) as con:
-        payload = {}
-        for table in sorted(_show_tables(con)):
-            columns = [row[1] for row in con.execute(f"PRAGMA table_info('{table}')").fetchall()]
-            count_row = con.execute(f"SELECT count(*) FROM {table}").fetchone()
-            if count_row is None:
-                raise RuntimeError(f"DuckDB count query returned no row for {table}.")
-            count = count_row[0]
-            payload[table] = {"columns": columns, "row_count": int(count)}
-    return _sha256_json(payload)
-
-
-def _parquet_metadata_digest(path: Path) -> str:
-    parquet = pq.ParquetFile(path)
-    payload = {
-        "row_count": parquet.metadata.num_rows,
-        "row_group_count": parquet.metadata.num_row_groups,
-        "fields": parquet.schema.names,
-    }
-    return _sha256_json(payload)
 
 
 def _create_fixture_dataset_catalog(root: Path) -> None:

@@ -41,6 +41,7 @@ LAYER3_G2_W12D_GATE_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g2_fore
 SKG_QUERY_API_ROUTE = "polisyos.data_forge.read_api.academic.SKGQuery"
 CANONICAL_L2_ROUTE = "scholar_knowledge.duckdb"
 FOUNDRY_METHOD_REGISTRY_ROUTE = "polisyos.foundry.methods.selection.registry.MethodRegistry"
+_FOUNDRY_METHOD_REF_PREFIX = "foundry-method://"
 FOUNDRY_METHOD_QUALITY_ROUTE = (
     "polisyos.foundry.validation.method_quality.build_foundry_method_report"
 )
@@ -475,13 +476,15 @@ class Layer3G2SearchRecallFreshnessReport(_G2Model):
 
 
 class Layer3G2FreeGrowthReport(_G2Model):
-    """Free-growth fixture report for SKG edge and method discovery."""
+    """Free-growth observations of an SKG edge and a runnable method candidate."""
 
     report_id: str = "layer3-g2-free-growth-report"
     status: Literal["pass", "fail"]
     free_growth_fixture_count: int = Field(ge=0)
     discovered_skg_edge_ref: str | None = None
     discovered_method_ref: str | None = None
+    discovered_method_abi_digest: str | None = None
+    method_truthfulness_status: Literal["registry_candidate_only"] | None = None
     issue_codes: tuple[str, ...] = Field(default=())
 
 
@@ -1552,7 +1555,7 @@ def build_g2_search_recall_freshness(
 
 
 def build_g2_free_growth_report(repo_root: Path) -> Layer3G2FreeGrowthReport:
-    """Discover a newly-added SKG edge and method fixture without code changes."""
+    """Discover an SKG edge and resolve a configured Foundry method candidate."""
 
     root = Path(repo_root).resolve()
     db_path = _resolve_path(root, ACADEMIC_SKG_DB_PATH)
@@ -1564,6 +1567,7 @@ def build_g2_free_growth_report(repo_root: Path) -> Layer3G2FreeGrowthReport:
     )
     discovered_edge_ref: str | None = None
     discovered_method_ref: str | None = None
+    method_abi_digest: str | None = None
     issue_codes: list[str] = []
     try:
         con = duckdb.connect(str(db_path), read_only=True)
@@ -1572,12 +1576,13 @@ def build_g2_free_growth_report(repo_root: Path) -> Layer3G2FreeGrowthReport:
                 request_pair,
                 ("agriculture.fertilizer_use", "agriculture.food_nutritional_quality"),
             ):
+                # Edge IDs give the presence diagnostic a stable order across confidence revisions.
                 row = con.execute(
                     """
                     SELECT edge_id
                     FROM ac_skg_edges
                     WHERE src = ? AND dst = ?
-                    ORDER BY confidence DESC, edge_id ASC
+                    ORDER BY edge_id ASC
                     LIMIT 1
                     """,
                     [cause, effect],
@@ -1592,8 +1597,11 @@ def build_g2_free_growth_report(repo_root: Path) -> Layer3G2FreeGrowthReport:
 
     payload = _read_json(method_path)
     for method in _sequence(payload.get("methods", ())):
-        method_ref = str(_mapping(method).get("method_ref", "")).strip()
-        if method_ref:
+        method_ref = _mapping(method).get("method_ref")
+        if not isinstance(method_ref, str) or not method_ref.startswith(_FOUNDRY_METHOD_REF_PREFIX):
+            continue
+        method_abi_digest = _resolve_g2_free_growth_method_abi(method_ref)
+        if method_abi_digest is not None:
             discovered_method_ref = method_ref
             break
 
@@ -1605,8 +1613,38 @@ def build_g2_free_growth_report(repo_root: Path) -> Layer3G2FreeGrowthReport:
         free_growth_fixture_count=fixture_count,
         discovered_skg_edge_ref=discovered_edge_ref,
         discovered_method_ref=discovered_method_ref,
+        discovered_method_abi_digest=method_abi_digest,
+        method_truthfulness_status="registry_candidate_only" if discovered_method_ref else None,
         issue_codes=tuple(issue_codes),
     )
+
+
+def _resolve_g2_free_growth_method_abi(method_ref: str) -> str | None:
+    from polisyos.foundry.methods import (
+        FoundryMethodError,
+        UnboundFoundryDiscoveryInputError,
+        resolve_selected_method,
+    )
+    from polisyos.foundry.methods.base import check_protocol_compliance
+
+    fqn = method_ref.removeprefix(_FOUNDRY_METHOD_REF_PREFIX)
+    try:
+        method = resolve_selected_method(fqn)
+    except (
+        FoundryMethodError,
+        UnboundFoundryDiscoveryInputError,
+        ImportError,
+        TypeError,
+        ValueError,
+    ):
+        return None
+    if (
+        check_protocol_compliance(method)
+        or method.signature.fqn != fqn
+        or not callable(method.pure_step)
+    ):
+        return None
+    return method.signature.abi_digest()
 
 
 def build_g2_search_engineering_quality_report(
@@ -1804,6 +1842,7 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
     readiness_issue_codes = tuple(
         dict.fromkeys(
             (
+                *free_growth.issue_codes,
                 *(code for binding in forecast_support_bindings for code in binding.issue_codes),
                 *calibration.issue_codes,
             )
@@ -1935,7 +1974,6 @@ def validate_g2_adapter_conformance(
 ) -> Layer3G2ConformanceReport:
     """Run the final G2 conformance battery over a runtime bundle."""
 
-    _ = repo_root
     payload = _dump_model(bundle)
     issues: list[Layer3G2ValidationIssue] = []
     _validate_l2_route_and_traces(payload, issues)
@@ -1949,7 +1987,7 @@ def validate_g2_adapter_conformance(
     _validate_task5_calibration_transport_downgrades(payload, issues)
     _validate_task6_consumer_bridge_and_handoffs(payload, issues)
     _validate_missing_later_task_bindings(payload, issues)
-    _validate_g2_conformance_acceptance_gates(payload, issues)
+    _validate_g2_conformance_acceptance_gates(repo_root, payload, issues)
     issues = _deduplicate_g2_validation_issues(issues)
     issue_codes = tuple(dict.fromkeys(issue.code for issue in issues))
     status: Literal["pass", "fail"] = "fail" if issue_codes else "pass"
@@ -1967,6 +2005,7 @@ def validate_g2_adapter_conformance(
 
 
 def _validate_g2_conformance_acceptance_gates(
+    repo_root: Path,
     payload: Mapping[str, Any],
     issues: list[Layer3G2ValidationIssue],
 ) -> None:
@@ -2025,7 +2064,7 @@ def _validate_g2_conformance_acceptance_gates(
         "G2 requires replayable SKG query traces for consumed search results.",
     )
     _g2_validate_l2_coverage_acceptance(coverage, ledgers, traces, issues)
-    _g2_validate_search_quality_acceptance(recall, quality, free_growth, issues)
+    _g2_validate_search_quality_acceptance(repo_root, recall, quality, free_growth, issues)
     _g2_validate_domain_ceiling_acceptance(recall, quality, gate, issues)
     _g2_validate_foundry_acceptance(
         foundry_coverage,
@@ -2186,6 +2225,7 @@ def _g2_is_unreplayable_no_hit(ledger: Mapping[str, Any]) -> bool:
 
 
 def _g2_validate_search_quality_acceptance(
+    repo_root: Path,
     recall: Mapping[str, Any],
     quality: Mapping[str, Any],
     free_growth: Mapping[str, Any],
@@ -2213,19 +2253,26 @@ def _g2_validate_search_quality_acceptance(
         "$.search_engineering_quality.status",
         "G2 search must be bounded, indexed, deterministic, and replayable.",
     )
-    _g2_fail_unless(
-        issues,
-        free_growth.get("status") == "pass",
-        "layer3_g2_free_growth_fixture_failed",
-        "$.free_growth_report.status",
-        "G2 free-growth SKG/method fixture must pass.",
+    fixture_count = free_growth.get("free_growth_fixture_count")
+    both_fixtures_reported = type(fixture_count) is int and fixture_count == 2
+    free_growth_reproduced = (
+        free_growth.get("status") == "pass"
+        and both_fixtures_reported
+        and free_growth == build_g2_free_growth_report(repo_root).model_dump(mode="json")
     )
     _g2_fail_unless(
         issues,
-        int(free_growth.get("free_growth_fixture_count") or 0) >= 2,
+        free_growth_reproduced,
+        "layer3_g2_free_growth_fixture_failed",
+        "$.free_growth_report.status",
+        "G2 free-growth SKG edge and method candidate must resolve on replay.",
+    )
+    _g2_fail_unless(
+        issues,
+        both_fixtures_reported,
         "layer3_g2_mechanism_generality_single_request",
         "$.free_growth_report.free_growth_fixture_count",
-        "G2 must demonstrate more than a single request-shaped hardcode path.",
+        "G2 free-growth discovery must include both fixture resources.",
     )
 
 
@@ -5049,7 +5096,7 @@ def _registry_entry_payload(entry: object) -> dict[str, object]:
     metadata = entry.metadata
     method_fqn = str(signature.fqn)
     return {
-        "method_ref": f"foundry-method://{method_fqn}",
+        "method_ref": f"{_FOUNDRY_METHOD_REF_PREFIX}{method_fqn}",
         "method_fqn": method_fqn,
         "namespace": str(signature.namespace),
         "name": str(signature.name),

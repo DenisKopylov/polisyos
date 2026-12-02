@@ -566,6 +566,35 @@ def embedding_generation_manifest(
     return metadata, tuple(dict.fromkeys(artifact_paths))
 
 
+def _embedding_generation_input_paths(
+    index_dir: Path, *, legacy_embeddings_path: Path, legacy_index_path: Path
+) -> tuple[Path, ...]:
+    """Locate selected inputs for invalidation without admitting their contents."""
+    selector_path = index_dir / GENERATION_SELECTOR_FILENAME
+    if not selector_path.exists() and not selector_path.is_symlink():
+        return selector_path, legacy_embeddings_path, legacy_index_path
+
+    paths = [selector_path]
+    try:
+        inventory_ref = _read_json_object(selector_path).get("inventory")
+        if not isinstance(inventory_ref, str) or Path(inventory_ref).is_absolute():
+            return tuple(paths)
+        inventory_path = _safe_child(index_dir, inventory_ref)
+        paths.append(inventory_path)
+        files = _read_json_object(inventory_path).get("files")
+        if isinstance(files, Mapping):
+            for record in files.values():
+                raw_path = record.get("path") if isinstance(record, Mapping) else None
+                if isinstance(raw_path, str) and not Path(raw_path).is_absolute():
+                    try:
+                        paths.append(_safe_child(inventory_path.parent, raw_path))
+                    except (RuntimeError, ValueError):
+                        continue
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return tuple(dict.fromkeys(paths))
+
+
 def _normalize_rows(rows: Sequence[tuple[object, str]]) -> list[tuple[str, str]]:
     normalized: list[tuple[str, str]] = []
     seen: set[str] = set()

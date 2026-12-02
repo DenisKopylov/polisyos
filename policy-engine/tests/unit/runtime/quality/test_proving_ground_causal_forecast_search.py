@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
@@ -409,10 +411,10 @@ def _patch_skg_paths(
     )
 
 
-def _write_method_registry_fixture(tmp_path: Path) -> Path:
+def _write_method_registry_fixture(tmp_path: Path, method_ref: object) -> Path:
     path = tmp_path / "foundry_method_registry_fixture.json"
     path.write_text(
-        json.dumps({"methods": [{"method_ref": "method://fixture.synthetic-causal-forecast"}]}),
+        json.dumps({"methods": [{"method_ref": method_ref}]}),
         encoding="utf-8",
     )
     return path
@@ -2151,21 +2153,141 @@ def test_g2_free_growth_discovers_added_skg_edge_and_method_fixture(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
+    from polisyos.foundry.methods import (
+        ComplexityClass,
+        FidelityLevel,
+        FoundryMethodBase,
+        MethodMetadata,
+        MethodSignature,
+        registry_scope,
+    )
+
+    class LevelForecast(FoundryMethodBase):
+        signature = MethodSignature(
+            name="level",
+            namespace="forecasting.fixture",
+            version="1.0.0",
+            input_slots=frozenset(),
+            output_slots=frozenset(),
+            parameters=(),
+            fidelity=FidelityLevel.LOW,
+            complexity=ComplexityClass.O_N,
+        )
+        metadata = MethodMetadata(description="Level forecast fixture")
+
+        @staticmethod
+        def pure_step(state: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
+            return state + 1.0
+
+    class TrendForecast(LevelForecast):
+        signature = replace(LevelForecast.signature, name="trend")
+
+        @staticmethod
+        def pure_step(state: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
+            return state * 2.0
+
     db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
     _write_g2_data_home_fixture(tmp_path)
-    method_path = _write_method_registry_fixture(tmp_path)
+    g2 = _g2()
+    _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
+    monkeypatch.setattr(
+        g2, "G2_FREE_GROWTH_METHOD_REGISTRY_PATH", Path("foundry_method_registry_fixture.json")
+    )
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute(
+            """
+            INSERT INTO ac_skg_edges
+            SELECT * REPLACE ('edge-2' AS edge_id, 0.95 AS confidence)
+            FROM ac_skg_edges WHERE edge_id = 'edge-1'
+            """
+        )
+
+    for method, expected in ((LevelForecast, [2.0, 4.0]), (TrendForecast, [2.0, 6.0])):
+        method_ref = f"foundry-method://{method.signature.fqn}"
+        _write_method_registry_fixture(tmp_path, method_ref)
+        with registry_scope() as registry:
+            registered_fqn = registry.register(method)
+            report = _dump(g2.build_g2_free_growth_report(tmp_path))
+            result = registry.get(registered_fqn).pure_step(np.array([1.0, 3.0]), {})
+            np.testing.assert_array_equal(result, expected)
+
+        assert report["status"] == "pass"
+        assert report["free_growth_fixture_count"] == 2
+        assert report["discovered_skg_edge_ref"] == "skg-edge://edge-1"
+        assert report["discovered_method_ref"] == method_ref
+        assert report["discovered_method_abi_digest"] == method.signature.abi_digest()
+        assert report["method_truthfulness_status"] == "registry_candidate_only"
+
+        # A fresh consumer resolves the report against its own registry and the original SKG.
+        persisted_path = tmp_path / "free_growth_report.json"
+        persisted_path.write_text(
+            json.dumps({"rule_version": G2_RULE_VERSION, "free_growth_report": report}),
+            encoding="utf-8",
+        )
+        with duckdb.connect(str(db_path)) as connection:
+            connection.execute("UPDATE ac_skg_edges SET confidence = 1.0 - confidence")
+        with registry_scope() as registry:
+            registry.register(method)
+            persisted = json.loads(persisted_path.read_text(encoding="utf-8"))
+            conformance = g2.validate_g2_adapter_conformance(tmp_path, persisted)
+            assert "layer3_g2_free_growth_fixture_failed" not in conformance.issue_codes
+            assert "layer3_g2_forecast_support_missing" in conformance.issue_codes
+
+            removed_report_path = tmp_path / "without_free_growth_report.json"
+            without_report = dict(persisted)
+            del without_report["free_growth_report"]
+            removed_report_path.write_text(json.dumps(without_report), encoding="utf-8")
+            conformance = g2.validate_g2_adapter_conformance(
+                tmp_path, json.loads(removed_report_path.read_text(encoding="utf-8"))
+            )
+            assert "layer3_g2_free_growth_fixture_failed" in conformance.issue_codes
+
+            class NonExecutable:
+                signature = method.signature
+                metadata = method.metadata
+
+            registry.register(NonExecutable, override=True)
+            assert registry.get_entry(registered_fqn) is not None
+            conformance = g2.validate_g2_adapter_conformance(tmp_path, persisted)
+            assert "layer3_g2_free_growth_fixture_failed" in conformance.issue_codes
+            assert registry.unregister(registered_fqn)
+            conformance = g2.validate_g2_adapter_conformance(tmp_path, persisted)
+            assert "layer3_g2_free_growth_fixture_failed" in conformance.issue_codes
+            assert g2.build_g2_free_growth_report(tmp_path).discovered_method_ref is None
+
+
+@pytest.mark.parametrize(
+    "method_ref",
+    [
+        142,
+        "method://fixture.synthetic-causal-forecast",
+        "foundry-method://forecasting.missing@1.0.0",
+    ],
+)
+def test_g2_free_growth_rejects_unresolvable_method_declarations(
+    tmp_path: Path,
+    monkeypatch: Any,
+    method_ref: object,
+) -> None:
+    from polisyos.foundry.methods import registry_scope
+
+    db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
+    _write_g2_data_home_fixture(tmp_path)
+    method_path = _write_method_registry_fixture(tmp_path, method_ref)
     g2 = _g2()
     _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
     monkeypatch.setattr(
         g2, "G2_FREE_GROWTH_METHOD_REGISTRY_PATH", method_path.relative_to(tmp_path)
     )
 
-    report = _dump(g2.build_g2_free_growth_report(tmp_path))
+    with registry_scope():
+        report = _dump(g2.build_g2_free_growth_report(tmp_path))
 
-    assert report["status"] == "pass"
-    assert report["free_growth_fixture_count"] == 2
+    assert report["status"] == "fail"
+    assert report["free_growth_fixture_count"] == 1
     assert report["discovered_skg_edge_ref"] == "skg-edge://edge-1"
-    assert report["discovered_method_ref"] == "method://fixture.synthetic-causal-forecast"
+    assert report["discovered_method_ref"] is None
+    assert "layer3_g2_free_growth_fixture_failed" in report["issue_codes"]
 
 
 def test_g2_free_growth_fails_when_fixture_edge_or_method_is_missing(

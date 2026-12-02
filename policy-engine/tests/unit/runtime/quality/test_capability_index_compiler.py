@@ -442,7 +442,7 @@ def test_incremental_l7_change_rebuilds_only_l7_assets(
             output_dir=tmp_path / "second",
             mode="incremental",
             previous_manifest_path=first.manifest_path,
-            generated_at="2026-05-25T00:01:00Z",
+            generated_at="2026-05-25T00:00:00Z",
         )
     )
 
@@ -461,6 +461,175 @@ def test_incremental_l7_change_rebuilds_only_l7_assets(
             ).fetchone()[0]
             == 1
         )
+
+
+def test_incremental_detects_same_size_native_release_content(tmp_path: Path) -> None:
+    from polisyos.runtime.quality.capability_discovery import load_capability_index_release
+
+    input_root = create_capability_index_fixture_inputs(tmp_path / "production_data")
+    catalog = next(input_root.rglob("dataset_catalog.duckdb"))
+    with duckdb.connect(str(catalog)) as con:
+        con.execute("UPDATE ds_datasets SET license = 'test_license_a'")
+
+    def rewrite_catalog(path: Path, license_value: str) -> None:
+        with duckdb.connect(str(path)) as con:
+            source = str(catalog).replace("'", "''")
+            con.execute(f"ATTACH '{source}' AS original (READ_ONLY)")
+            tables = con.execute("SHOW TABLES FROM original").fetchall()
+            for (table,) in tables:
+                if table == "ds_datasets":
+                    con.execute(
+                        "CREATE TABLE ds_datasets AS "
+                        "SELECT * REPLACE (? AS license) FROM original.ds_datasets",
+                        [license_value],
+                    )
+                else:
+                    con.execute(f"CREATE TABLE {table} AS SELECT * FROM original.{table}")
+            con.execute("CHECKPOINT")
+
+    def build(output: str, previous: Path | None = None) -> compiler.CapabilityIndexBuildResult:
+        return compile_capability_index(
+            CapabilityIndexCompilerConfig(
+                production_data_root=input_root,
+                output_dir=tmp_path / output,
+                mode="fixture" if previous is None else "incremental",
+                previous_manifest_path=previous,
+                generated_at="2026-05-25T00:00:00Z",
+            )
+        )
+
+    before = tmp_path / "native-before.duckdb"
+    after = tmp_path / "native-after.duckdb"
+    rewrite_catalog(before, "test_license_a")
+    rewrite_catalog(after, "test_license_b")
+    before.replace(catalog)
+    old_size = catalog.stat().st_size
+    first = build("first")
+    unchanged = build("unchanged", first.manifest_path)
+    assert unchanged.summary["incremental"]["reused_previous_index"] is True
+    unchanged_release = load_capability_index_release(unchanged.primary_duckdb_path)
+    assert unchanged_release.generated_at == first.capability_index.generated_at
+    assert tuple(item.model_dump(mode="json") for item in unchanged_release.capabilities) == tuple(
+        item.model_dump(mode="json") for item in first.capability_index.capabilities
+    )
+
+    after.replace(catalog)
+    assert catalog.stat().st_size == old_size
+    changed = build("changed", unchanged.manifest_path)
+    assert changed.summary["incremental"]["changed_input_labels"] == ["l1_dataset_catalog"]
+    assert changed.summary["incremental"]["rebuilt_input_labels"] == ["l1_dataset_catalog"]
+
+    fresh = load_capability_index_release(changed.primary_duckdb_path)
+    original = load_capability_index_release(first.primary_duckdb_path)
+    assert {item.rights_envelope.license for item in fresh.capabilities} >= {"test_license_b"}
+    assert {item.rights_envelope.license for item in original.capabilities} >= {"test_license_a"}
+
+    catalog.unlink()
+    removed = build("removed", changed.manifest_path)
+    assert removed.summary["incremental"]["changed_input_labels"] == ["l1_dataset_catalog"]
+    fresh = load_capability_index_release(removed.primary_duckdb_path)
+    assert all(
+        asset.source_layer != "L1"
+        for capability in fresh.capabilities
+        for asset in capability.source_assets
+    )
+
+
+def test_incremental_parquet_content_and_incomplete_previous_basis(tmp_path: Path) -> None:
+    input_root = tmp_path / "production_data"
+    parquet = (
+        input_root
+        / "ukraine_server_support_fixture/normalized_corpus/normalized"
+        / "population/observations.parquet"
+    )
+    parquet.parent.mkdir(parents=True)
+
+    def write_parquet(value: int) -> tuple[int, int, int, list[str]]:
+        pq.write_table(pa.table({"population": [value]}), parquet, compression=None)
+        reader = pq.ParquetFile(parquet)
+        return (
+            parquet.stat().st_size,
+            reader.metadata.num_rows,
+            reader.metadata.num_row_groups,
+            reader.schema.names,
+        )
+
+    def build(output: str, previous: Path | None = None) -> compiler.CapabilityIndexBuildResult:
+        return compile_capability_index(
+            CapabilityIndexCompilerConfig(
+                production_data_root=input_root,
+                output_dir=tmp_path / output,
+                mode="fixture" if previous is None else "incremental",
+                previous_manifest_path=previous,
+                generated_at="2026-05-25T00:00:00Z",
+            )
+        )
+
+    profile = write_parquet(100)
+    first = build("first")
+    assert write_parquet(900) == profile
+    changed = build("changed", first.manifest_path)
+    assert changed.summary["incremental"]["changed_input_labels"] == ["l4_ukraine_panels"]
+    assert set(changed.summary["incremental"]["rebuilt_input_labels"]) == set(
+        compiler.INTERDEPENDENT_PANEL_GROUPS
+    )
+
+    manifest = json.loads(changed.manifest_path.read_bytes())
+    del manifest["input_fingerprints"]["l1_dataset_catalog"]
+    changed.manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    recovered = build("recovered", changed.manifest_path)
+    assert recovered.summary["incremental"]["rebuild_strategy"] == "full_input_scan"
+    assert set(recovered.manifest["input_fingerprints"]) == set(compiler.INPUT_GROUPS)
+
+
+def test_incremental_reuse_reconciles_previous_issued_release(tmp_path: Path) -> None:
+    from polisyos.runtime.quality.capability_discovery import (
+        CapabilityProviderUnavailableError,
+        load_capability_index_release,
+    )
+
+    input_root = tmp_path / "production_data"
+    input_root.mkdir()
+    generated_at = "2026-05-25T00:00:00Z"
+
+    def build(output: str, previous: Path | None = None) -> compiler.CapabilityIndexBuildResult:
+        return compile_capability_index(
+            CapabilityIndexCompilerConfig(
+                production_data_root=input_root,
+                output_dir=tmp_path / output,
+                mode="fixture" if previous is None else "incremental",
+                previous_manifest_path=previous,
+                generated_at=generated_at,
+            )
+        )
+
+    first = build("first")
+    first.summary_path.write_text(
+        '{"capability_count":9999,"duckdb_table_row_counts":{"capabilities":9999}}',
+        encoding="utf-8",
+    )
+    reused = build("reused", first.manifest_path)
+    assert reused.summary["incremental"]["reused_previous_index"] is True
+    assert reused.summary["capability_count"] == 0
+    assert reused.manifest["duckdb_table_row_counts"]["capabilities"] == 0
+
+    projections = reused.dcat_path.read_bytes()
+    reused.dcat_path.write_bytes(b"changed projection")
+    recovered = build("recovered", reused.manifest_path)
+    assert recovered.summary["incremental"]["rebuild_strategy"] == "full_input_scan"
+    assert recovered.dcat_path.read_bytes() == projections
+
+    payload = json.loads(recovered.manifest_path.read_bytes())
+    for wrong_time in ("malformed-time", "2025-08-11T00:00:00Z"):
+        payload["generated_at"] = wrong_time
+        recovered.manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(
+            CapabilityProviderUnavailableError, match="capability_index_release_invalid"
+        ):
+            load_capability_index_release(recovered.primary_duckdb_path)
+    rebuilt = build("clock-reconciled", recovered.manifest_path)
+    assert rebuilt.summary["incremental"]["rebuild_strategy"] == "full_input_scan"
+    assert load_capability_index_release(rebuilt.primary_duckdb_path).generated_at == generated_at
 
 
 def test_simulation_only_cannot_satisfy_production_authority() -> None:

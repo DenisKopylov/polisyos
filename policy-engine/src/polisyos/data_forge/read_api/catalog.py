@@ -1217,3 +1217,18 @@ def _current_catalog_publish_receipt(
     )
 
     return current_catalog_publish_receipt(database_path, run_profile=run_profile)
+
+
+def _embedding_generation_input_paths(
+    index_dir: Path, *, legacy_embeddings_path: Path, legacy_index_path: Path
+) -> tuple[Path, ...]:
+    """Return the kernel's selected index input locators for read-side invalidation."""
+    from polisyos.data_forge.kernel.embeddings import (
+        _embedding_generation_input_paths as select_input_paths,
+    )
+
+    return select_input_paths(
+        index_dir,
+        legacy_embeddings_path=legacy_embeddings_path,
+        legacy_index_path=legacy_index_path,
+    )

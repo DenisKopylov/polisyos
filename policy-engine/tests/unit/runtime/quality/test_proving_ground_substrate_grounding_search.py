@@ -407,9 +407,14 @@ def test_task7_g1_ledger_records_alias_graph_expansion_and_match_modes() -> None
         "semantic",
         "relational",
     }
-    assert plan["alias_graph_ref"].endswith(
-        "architecture/policy_design_case/layer3_gx_concept_alias_graph.json"
+    from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+        selected_layer3_gx_data_home_artifact_paths,
     )
+
+    alias_graph = selected_layer3_gx_data_home_artifact_paths(REPO_ROOT)[
+        "layer3_gx_concept_alias_graph"
+    ]
+    assert plan["alias_graph_ref"] == f"repo://{alias_graph.as_posix()}"
     assert plan["alias_graph_status"] in {"ready", "limited", "missing"}
     assert plan["semantic_search_status"] in {"enabled", "disabled_missing_index"}
     assert ledger["query_expansion_traces"]
@@ -500,27 +505,14 @@ def test_g1_complete_selected_generation_separates_search_and_evidence(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    """A complete selected generation exposes two search members only."""
+    """Validate the selected native index, then refuse altered member bytes."""
 
     from polisyos.data_forge.kernel import embeddings as embedding_kernel
 
-    def _fake_build_embedding_index(
-        *,
-        rows: Any,
-        embeddings_path: Path,
-        index_path: Path,
-        **_: Any,
-    ) -> tuple[int, int]:
-        identifiers = [str(identifier) for identifier, _ in rows]
-        np.savez(
-            str(embeddings_path),
-            ids=np.asarray(identifiers, dtype=object),
-            vectors=np.ones((len(identifiers), 2), dtype=np.float32),
-        )
-        index_path.write_bytes(b"fixture-hnsw")
-        return len(identifiers), 2
+    class FixtureEncoder:
+        def encode(self, texts: list[str], **_: Any) -> np.ndarray:
+            return np.tile(np.asarray([1.0, 0.0], dtype=np.float32), (len(texts), 1))
 
-    monkeypatch.setattr(embedding_kernel, "build_embedding_index", _fake_build_embedding_index)
     g1 = _g1()
     _write_minimal_dcat_metric_binding(tmp_path)
     index_dir = tmp_path / "production_data/test_dcat"
@@ -530,6 +522,7 @@ def test_g1_complete_selected_generation_separates_search_and_evidence(
         embedding_model="fixture-model",
         embedding_device="cpu",
         embedding_dimension=2,
+        encoder=FixtureEncoder(),
         legacy_embeddings_path=index_dir / "ds_dataset_embeddings.npz",
         legacy_index_path=index_dir / "ds_dataset_index.hnsw",
     )
@@ -558,6 +551,20 @@ def test_g1_complete_selected_generation_separates_search_and_evidence(
         not ref.endswith(("inventory.json", "ids.json", "basis.json", "embedding_generation.json"))
         for ref in searched_refs[1:]
     )
+
+    base_measurement = g1._search_l1_dcat(tmp_path, "firm_survival")
+    assert g1._search_l1_dcat(tmp_path, "firm_survival") is base_measurement
+    index_ref = next(ref for ref in searched_refs if ref.endswith("/index.hnsw"))
+    native_index = tmp_path / index_ref.removeprefix("duckdb://")
+    original = native_index.read_bytes()
+    native_index.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    refused = g1._search_l1_dcat(tmp_path, "firm_survival")
+    assert refused.hnsw_index_refs == ()
+    assert refused.index_version_refs != base_measurement.index_version_refs
+    assert refused.corpus_snapshot_hash == base_measurement.corpus_snapshot_hash
+
+    native_index.write_bytes(original)
+    assert g1._search_l1_dcat(tmp_path, "firm_survival") == base_measurement
 
 
 def test_g1_malformed_selected_generation_has_no_search_refs(
@@ -700,6 +707,13 @@ def test_task7_data_owned_alias_mutation_finds_candidates_without_code_change(
     )
     assert measurement.can_support_positive_recall is False
     assert measurement.unverified_alias_refs == ("gx-concept-alias:rural_finance_barrier",)
+
+    graph["graph_rows"][0]["aliases"] = ["unrelated candidate"]
+    _write_json(tmp_path / gx_home.CONCEPT_ALIAS_GRAPH_PATH, graph)
+    changed = g1._search_l1_dcat(tmp_path, "rural_finance_barrier")
+    assert changed.exact_bindings == ()
+    assert changed.corpus_snapshot_hash == measurement.corpus_snapshot_hash
+    assert changed.index_version_refs != measurement.index_version_refs
 
 
 def test_g1_validator_rejects_decorative_search_replay_key() -> None:
@@ -1060,6 +1074,69 @@ def test_task6_g1_temp_dcat_metric_insertion_changes_candidates_without_authorit
     assert ledger["selected_candidate_refs"] == payload["candidate_refs"]
     assert ledger["authoritative_for"] == []
     assert "search_hit_as_authority" in ledger["may_not_use_for"]
+
+
+def test_g1_warm_catalog_reopens_changed_native_generation(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    g1 = _g1()
+    relative_catalog = Path("production_data/test_dcat/dataset_catalog.duckdb")
+    monkeypatch.setattr(g1, "L1_DCAT_PATH", relative_catalog)
+    monkeypatch.setattr(g1, "L1_DCAT_INDEX_DIR", relative_catalog.parent)
+    catalog = tmp_path / relative_catalog
+
+    def search() -> Any:
+        return g1._search_l1_dcat(tmp_path, "solar_credit_gap")
+
+    missing = search()
+    assert missing.measurement_provenance == "not_measured"
+    _write_minimal_dcat_metric_binding(tmp_path)
+    original = search()
+    assert original.row_count == 1
+    assert original.exact_bindings[0].title == "Solar credit liquidity fixture"
+    assert search() is original
+
+    receipt = tmp_path / "original-search.json"
+    receipt.write_text(
+        g1.build_g1_dcat_free_growth_mutation_report(
+            tmp_path, construct_ref="solar_credit_gap"
+        ).search_ledger.model_dump_json(),
+        encoding="utf-8",
+    )
+    stored = g1.Layer3G1GroundingSearchLedger.model_validate_json(receipt.read_text())
+    assert (
+        g1.validate_g1_search_recall_freshness(tmp_path, [stored]).index_freshness_status == "pass"
+    )
+
+    with duckdb.connect(str(catalog)) as con:
+        con.execute("UPDATE ds_datasets SET title = 'Revised credit liquidity data'")
+        assert catalog.with_name(catalog.name + ".wal").is_file()
+        blocked = g1.build_g1_dcat_free_growth_mutation_report(
+            tmp_path, construct_ref="solar_credit_gap"
+        )
+        assert blocked.search_ledger.index_freshness["status"] == "fail"
+        con.execute("CHECKPOINT")
+    changed = search()
+    assert changed.row_count == original.row_count
+    assert changed.exact_bindings[0].title == "Revised credit liquidity data"
+    assert changed.corpus_snapshot_hash != original.corpus_snapshot_hash
+    assert changed.index_version_refs != original.index_version_refs
+    stale = g1.validate_g1_search_recall_freshness(tmp_path, [stored])
+    assert stale.index_freshness_status == "fail"
+    assert stale.corpus_snapshot_hash == changed.corpus_snapshot_hash
+    assert g1.Layer3G1GroundingSearchLedger.model_validate_json(receipt.read_text()) == stored
+
+    g1._search_l1_dcat_cached.cache_clear()
+    assert search() == changed
+    with duckdb.connect(str(catalog)) as con:
+        con.execute("DELETE FROM ds_metric_bindings")
+        con.execute("CHECKPOINT")
+    removed = search()
+    assert removed.row_count == 0
+    assert removed.exact_bindings == ()
+    assert removed.corpus_snapshot_hash != changed.corpus_snapshot_hash
+    assert removed.corpus_snapshot_hash != missing.corpus_snapshot_hash
 
 
 def test_task6_g1_canonical_overlay_seed_is_recall_only_not_grounding(

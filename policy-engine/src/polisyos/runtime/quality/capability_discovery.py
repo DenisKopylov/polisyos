@@ -51,9 +51,10 @@ from polisyos.runtime.quality.capability_index import (
     ScientistCapabilityOwnerTruth,
 )
 from polisyos.runtime.quality.capability_index_compiler import (
+    CAPABILITY_INDEX_COMPILER_VERSION,
     CAPABILITY_INDEX_MANIFEST,
+    _logical_duckdb_digest,
     build_capability_discovery_snapshot,
-    compute_logical_duckdb_digest,
 )
 
 if TYPE_CHECKING:
@@ -1634,13 +1635,13 @@ def load_capability_index_release(path: str | Path) -> CapabilityIndex:
             raise ValueError("CapabilityIndex manifest bindings are malformed")
         if outputs.get("primary_duckdb") != release_path.name:
             raise ValueError("CapabilityIndex manifest does not bind the configured DuckDB")
-        logical_digest = compute_logical_duckdb_digest(release_path)
-        if signature.get("digest") != logical_digest:
-            raise ValueError("CapabilityIndex logical digest does not match its manifest")
-
         import duckdb
 
         with duckdb.connect(str(release_path), read_only=True) as connection:
+            connection.execute("BEGIN TRANSACTION")
+            logical_digest = _logical_duckdb_digest(connection)
+            if signature.get("digest") != logical_digest:
+                raise ValueError("CapabilityIndex logical digest does not match its manifest")
             capabilities = tuple(
                 EvidenceCapability.model_validate_json(row[0])
                 for row in connection.execute(
@@ -1678,6 +1679,15 @@ def load_capability_index_release(path: str | Path) -> CapabilityIndex:
             raise ValueError("CapabilityIndex manifest and store compiler versions differ")
         if manifest.get("mode") != metadata.get("mode"):
             raise ValueError("CapabilityIndex manifest and store modes differ")
+        output_basis = metadata.get("release_output_basis")
+        if (
+            output_basis is not None
+            or metadata.get("compiler_version") == CAPABILITY_INDEX_COMPILER_VERSION
+        ) and (
+            not isinstance(output_basis, dict)
+            or output_basis.get("generated_at") != manifest.get("generated_at")
+        ):
+            raise ValueError("CapabilityIndex manifest and store release times differ")
         return CapabilityIndex(
             schema_version=metadata["schema_version"],
             compiler_version=metadata["compiler_version"],

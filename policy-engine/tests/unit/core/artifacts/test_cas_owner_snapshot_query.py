@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
@@ -286,6 +287,121 @@ def test_selected_json_snapshot_refuses_uncommitted_exact_publication(
     assert getattr(refusal.value, "code", None) == "artifact_transaction_pending"
     assert _selected_json(writer) == ref
     assert fresh.read_selected_core_json_snapshot(ref) == _read_receipt_separately(fresh, ref)
+
+
+def test_selected_json_snapshot_recovers_selected_view_in_fresh_processes(tmp_path: Path) -> None:
+    """An interrupted publication preserves the old view and recovers the pinned new view."""
+    root = tmp_path / "cas"
+    owner = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+    previous = _selected_json(owner, kind="test.historical_owner_receipt")
+    index = owner._ownership_index
+    previous_generation = index._load_snapshot()
+    previous_path = previous_generation.generation_path
+    assert previous_path is not None
+    previous_generation_bytes = previous_path.read_bytes()
+    previous_manifest = owner._manifest_path_for_ref(
+        previous.artifact_id, previous.manifest_profile_sha256
+    )
+    previous_manifest_bytes = previous_manifest.read_bytes()
+    exit_after_pending = 37
+    kind = "test.owner_receipt"
+
+    program = textwrap.dedent(
+        """\
+        import json
+        import os
+        import sys
+        from pathlib import Path
+
+        from polisyos.core.artifacts import ArtifactRef, artifact_ref_for_manifest
+        from polisyos.core.artifacts.ownership import ArtifactOwnershipError
+        from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+
+        root, mode, kind, exit_after_pending, *selectors = sys.argv[1:]
+        owner = FileSystemCAS(Path(root)).for_tenant("tenant-a", cell_id="cell-a")
+        if mode == "interrupt":
+            def interrupt_owner_write(*args, **kwargs):
+                os._exit(int(exit_after_pending))
+
+            owner._ownership_index._write_payload = interrupt_owner_write
+
+        if mode in {"interrupt", "recover"}:
+            ref = owner.put_json(
+                {"selected": 7},
+                PutOptions(kind=kind, media_type="application/json"),
+                return_selected_profile=True,
+            )
+            print(ref.model_dump_json())
+        else:
+            reads = []
+            for selector in selectors:
+                ref = ArtifactRef.model_validate_json(selector)
+                try:
+                    snapshot = owner.read_selected_core_json_snapshot(ref)
+                except ArtifactOwnershipError as exc:
+                    reads.append({"refusal": exc.code})
+                else:
+                    assert snapshot is not None
+                    payload, manifest = snapshot
+                    assert artifact_ref_for_manifest(manifest) == ref
+                    reads.append({"value": payload.value, "ref": ref.model_dump(mode="json")})
+            print(json.dumps(reads))
+        """
+    )
+
+    def run(mode: str, *refs: ArtifactRef) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                program,
+                str(root),
+                mode,
+                kind,
+                str(exit_after_pending),
+                *(ref.model_dump_json() for ref in refs),
+            ],
+            check=mode != "interrupt",
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    interrupted = run("interrupt")
+    assert interrupted.returncode == exit_after_pending, interrupted.stderr
+    intent = index._read_transaction_intent(previous.artifact_id)
+    assert intent is not None and intent["status"] == "pending"
+    assert intent["owner"] == {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    (profile,) = intent["affected"]["manifest_profiles"]
+    assert profile != previous.manifest_profile_sha256
+    selected_manifest = owner._manifest_path_for_ref(previous.artifact_id, profile)
+    selected_manifest_bytes = selected_manifest.read_bytes()
+    selected = artifact_ref_for_manifest(
+        ArtifactManifest.model_validate_json(selected_manifest_bytes)
+    )
+    assert selected.artifact_id == previous.artifact_id
+    assert selected.kind == kind
+    assert selected.manifest_profile_sha256 == profile
+    assert index._current_generation_token() == previous_generation.generation_sha256
+
+    def expected_read(ref: ArtifactRef) -> dict[str, object]:
+        return {"value": {"selected": 7}, "ref": ref.model_dump(mode="json")}
+
+    assert json.loads(run("read", previous, selected).stdout) == [
+        expected_read(previous),
+        {"refusal": "artifact_transaction_pending"},
+    ]
+    assert ArtifactRef.model_validate_json(run("recover").stdout) == selected
+    assert index._read_transaction_intent(previous.artifact_id) is None
+    assert json.loads(run("read", previous, selected).stdout) == [
+        expected_read(previous),
+        expected_read(selected),
+    ]
+    assert index._current_generation_token() != previous_generation.generation_sha256
+    assert index.evidence()["ownership_index_pre_v3_history_status"] == "no_pre_v3_pair"
+    assert previous_path.read_bytes() == previous_generation_bytes
+    assert previous_manifest.read_bytes() == previous_manifest_bytes
+    assert selected_manifest.read_bytes() == selected_manifest_bytes
 
 
 def test_selected_json_snapshot_leaves_public_revocation_at_existing_owner(tmp_path: Path) -> None:

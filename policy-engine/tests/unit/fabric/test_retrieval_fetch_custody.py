@@ -744,10 +744,13 @@ def test_persisted_fetch_carries_complete_payload_and_actual_catalog(real_fetch_
     assert resolved.payload_ref == executed.metric.payload_ref == executed.payload_ref
 
 
+@pytest.mark.parametrize("replace_after_open", [False, True], ids=["stable", "open-file"])
 def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_after_open: bool
+) -> None:
+    from polisyos.common.async_tools import run_coro_sync
     from polisyos.core import canon
+    from polisyos.fabric.connectors.sources._file_common import read_location_bytes
     from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
     from polisyos.fabric.retrieval.custody import FabricFetchCustodyError, read_captured_fetch
     from polisyos.fabric.retrieval.service import (
@@ -767,12 +770,23 @@ def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(
             FileTabularConnector, config=ConnectionConfig(url=str(owner.csv_path)), override=True
         )
         real_fetch = FileTabularConnector.fetch
+        real_health_check = FileTabularConnector.health_check
+        health_checks: list[str] = []
+        replacement_bytes = b"row_id,value\nreplacement,99.5\n"
 
         async def record_fetch(connector, handle, request):
             owner.requests.append(request)
             return await real_fetch(connector, handle, request)
 
+        async def record_health_check(connector, handle):
+            health_checks.append(handle.config.url)
+            if replace_after_open and len(health_checks) == 1:
+                owner.csv_path.rename(tmp_path / "selected-file.csv")
+                owner.csv_path.write_bytes(replacement_bytes)
+            return await real_health_check(connector, handle)
+
         monkeypatch.setattr(FileTabularConnector, "fetch", record_fetch)
+        monkeypatch.setattr(FileTabularConnector, "health_check", record_health_check)
         service = RetrievalService(
             curated_dir=tmp_path,
             artifact_store=runtime_store,
@@ -834,6 +848,7 @@ def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(
         )
 
         assert callback_order == ["preflight", "postflight"]
+        assert health_checks == [str(owner.csv_path)]
         assert len(owner.requests) == 2
         assert outcome.previews[0].used_plan == plan
         assert not outcome.previews[0].fallback_used
@@ -862,6 +877,83 @@ def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(
         foreign_store = FileSystemCAS(cas_root).for_tenant("other-tenant", cell_id="capture-cell")
         assert not foreign_store.has(metric.fetch_receipt_ref)
         assert len(owner.requests) == 2
+        if replace_after_open:
+            ordinary_read, _ = run_coro_sync(
+                read_location_bytes(ConnectionConfig(url=str(owner.csv_path)))
+            )
+            assert ordinary_read == replacement_bytes
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        ("approved_root", "fabric_fetch_capture_local_root_changed"),
+        ("selected_file", "fabric_fetch_capture_local_path_changed"),
+        ("byte_limit", "exceeds safe byte limit"),
+    ],
+)
+def test_bounded_file_open_refuses_before_pool_or_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, refusal: str
+) -> None:
+    from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
+    from polisyos.fabric.retrieval.service import FetchCapturePreflightView
+
+    approved_root = tmp_path / "approved"
+    selected_file = approved_root / "nested" / "selected.csv"
+    with build_recorded_file_fetch_owner(
+        tmp_path / "owner",
+        canonicalize_catalog_source=True,
+        catalog_source_locator=selected_file,
+        catalog_connector_params={"url": str(selected_file)},
+        with_catalog_profile=True,
+    ) as owner:
+        registry = owner.providers.registry
+        registry.register(
+            FileTabularConnector, config=ConnectionConfig(url=str(selected_file)), override=True
+        )
+        connection_calls: list[object] = []
+
+        async def unexpected_connection(*args, **kwargs):
+            connection_calls.append((args, kwargs))
+            raise AssertionError("refused bounded file reached the pool")
+
+        monkeypatch.setattr(registry, "get_connection", unexpected_connection)
+        service = RetrievalService(
+            curated_dir=tmp_path,
+            artifact_store=owner.store,
+            dataset_catalog=owner.graph,
+            providers=owner.providers,
+        )
+        plan = _recorded_file_bound_plan(owner)
+        original_bytes = selected_file.read_bytes()
+        if change == "byte_limit":
+            profile = owner.providers.profiles.get(plan.profile_id)
+            assert profile is not None
+            owner.providers.profiles.register(
+                profile.model_copy(update={"headers": {"X-File-MaxBytes": "8"}}), override=True
+            )
+
+        def preflight(view: FetchCapturePreflightView) -> None:
+            service.require_bounded_capture_route(view, approved_root=approved_root)
+            if change == "approved_root":
+                approved_root.rename(tmp_path / "previous-approved")
+                selected_file.parent.mkdir(parents=True)
+                selected_file.write_bytes(original_bytes)
+            elif change == "selected_file":
+                selected_file.rename(selected_file.with_suffix(".previous.csv"))
+                selected_file.write_bytes(original_bytes)
+
+        def unexpected_postflight(_view: object) -> None:
+            raise AssertionError("refused bounded file reached postflight")
+
+        with pytest.raises(ValueError, match=refusal):
+            service.execute_persisted_fetch_capture(
+                [plan], preflight=preflight, postflight=unexpected_postflight
+            )
+
+        assert connection_calls == []
+        assert owner.requests == []
+        assert owner.store.iter_artifact_ids() == []
 
 
 @pytest.mark.parametrize(

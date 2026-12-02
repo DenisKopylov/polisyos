@@ -10,6 +10,7 @@ import threading
 import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
     from polisyos.fabric.connectors.components import ConnectorComponent
     from polisyos.fabric.connectors.profiles import SourceProfileRegistry
     from polisyos.fabric.connectors.registry import ConnectorRegistry
+    from polisyos.fabric.connectors.sources._file_common import _BoundedLocalFileSelection
 
     from .executor import _FetchExecutionBinding
 
@@ -161,7 +163,7 @@ class _CapturePreflightScope:
     registration: _ConnectorRegistrationBinding
     component: ConnectorComponent | None
     policy: _LocalCapturePolicy | None
-    require_exact_registered_class: bool = False
+    local_file: _BoundedLocalFileSelection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1522,6 +1524,7 @@ class RetrievalService:
         if not view.target_distribution_id:
             raise ValueError("fabric_fetch_capture_target_not_local_tabular")
 
+        approved_root = approved_root.resolve(strict=True)
         actual_path = _resolve_local_fabric_capture_path(
             view.effective_locator, approved_root=approved_root, allow_relative=False
         )
@@ -1537,7 +1540,16 @@ class RetrievalService:
             catalog_path = _resolve_local_fabric_capture_path(locator, approved_root=approved_root)
             if catalog_path != actual_path:
                 raise ValueError("fabric_fetch_capture_catalog_config_mismatch")
-        scope.require_exact_registered_class = True
+        from polisyos.fabric.connectors.sources._file_common import _capture_bounded_local_file
+
+        local_file = _capture_bounded_local_file(
+            approved_root=approved_root,
+            resolved_file=actual_path,
+            config_fingerprint=view.effective_config_fingerprint,
+        )
+        if scope.local_file is not None and scope.local_file != local_file:
+            raise ValueError("fabric_fetch_capture_local_path_changed")
+        scope.local_file = local_file
 
     def execute_persisted_fetch_capture(
         self,
@@ -1694,18 +1706,30 @@ class RetrievalService:
             self._capture_preflight_scope.reset(preflight_token)
         if preflight_result is not None:
             raise ValueError("fabric_fetch_capture_preflight_must_return_none")
-        if preflight_scope.require_exact_registered_class:
+        selected_file = preflight_scope.local_file
+        if selected_file is not None:
             execution_binding = replace(execution_binding, require_exact_registered_class=True)
         validate_captured_owner_state()
         deferred_promotions: list[tuple[FetchPlan, float]] = []
         promotion_token = self._capture_deferred_promotions.set(deferred_promotions)
         try:
-            outcome = self.execute_fetch_plans(
-                [checked.model_copy(deep=True)],
-                persist_payload=True,
-                allow_fallback=False,
-                execution_binding=execution_binding,
-            )
+            with ExitStack() as transport:
+                if selected_file is not None:
+                    from polisyos.fabric.connectors.sources._file_common import (
+                        _bind_bounded_local_file_read,
+                    )
+
+                    transport.enter_context(
+                        _bind_bounded_local_file_read(
+                            selected_file, execution_binding.connection_config
+                        )
+                    )
+                outcome = self.execute_fetch_plans(
+                    [checked.model_copy(deep=True)],
+                    persist_payload=True,
+                    allow_fallback=False,
+                    execution_binding=execution_binding,
+                )
         finally:
             self._capture_deferred_promotions.reset(promotion_token)
         if (

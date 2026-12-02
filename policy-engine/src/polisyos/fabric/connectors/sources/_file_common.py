@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import io
+import os
+import stat
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
@@ -19,8 +24,9 @@ from polisyos.fabric.connectors.http_limits import read_bounded_response_body
 from polisyos.ir.connectors import DataVersion, VersionStrategy
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
     from contextlib import AbstractContextManager
+    from typing import BinaryIO
 
 
 class _RemoteBinaryReader(Protocol):
@@ -52,6 +58,52 @@ def _remote_size_bytes(value: object) -> int:
 
 
 _DEFAULT_MAX_LOCATION_BYTES = 50 * 1024 * 1024
+_DEFAULT_HEADER_PREFIXES = ("X-File-",)
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundedLocalFileSelection:
+    root: Path = field(repr=False)
+    relative_path: Path = field(repr=False)
+    root_identity: tuple[int, int]
+    file_identity: tuple[int, int]
+    config_fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundedLocalFileRead:
+    stream: BinaryIO = field(repr=False)
+    config_fingerprint: str
+
+
+_BOUNDED_LOCAL_FILE_READ: ContextVar[_BoundedLocalFileRead | None] = ContextVar(
+    "fabric_bounded_local_file_read", default=None
+)
+
+
+def _capture_bounded_local_file(
+    *,
+    approved_root: Path,
+    resolved_file: Path,
+    config_fingerprint: str,
+) -> _BoundedLocalFileSelection:
+    """Bind identities at the approved root and resolved local file."""
+    try:
+        root_stat = approved_root.stat(follow_symlinks=False)
+        file_stat = resolved_file.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise ValueError("fabric_fetch_capture_local_path_unreadable") from exc
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise ValueError("fabric_fetch_capture_local_root_changed")
+    if not stat.S_ISREG(file_stat.st_mode):
+        raise ValueError("fabric_fetch_capture_local_path_not_file")
+    return _BoundedLocalFileSelection(
+        root=approved_root,
+        relative_path=resolved_file.relative_to(approved_root),
+        root_identity=(root_stat.st_dev, root_stat.st_ino),
+        file_identity=(file_stat.st_dev, file_stat.st_ino),
+        config_fingerprint=config_fingerprint,
+    )
 
 
 def _strip_internal_headers(
@@ -119,8 +171,69 @@ def _ensure_byte_limit(size: int, *, max_bytes: int, location: str) -> None:
         raise ValueError(f"Data source {location!r} exceeds safe byte limit ({size} > {max_bytes})")
 
 
+@contextmanager
+def _bind_bounded_local_file_read(
+    selection: _BoundedLocalFileSelection, config: ConnectionConfig
+) -> Iterator[None]:
+    """Open the selected regular file under its approved root for one capture."""
+    if config.cache_scope_fingerprint != selection.config_fingerprint:
+        raise ValueError("fabric_fetch_capture_local_config_changed")
+    url = str(config.url)
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"", "file"} or parsed.netloc:
+        raise ValueError("fabric_fetch_capture_nonlocal_locator")
+    directory_only = getattr(os, "O_DIRECTORY", 0)
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    nonblocking = getattr(os, "O_NONBLOCK", 0)
+    if not (directory_only and no_follow and nonblocking and os.open in os.supports_dir_fd):
+        raise ValueError("fabric_fetch_capture_local_open_unavailable")
+    directory_flags = os.O_RDONLY | directory_only | no_follow
+    with ExitStack() as opened:
+        try:
+            directory = os.open(selection.root, directory_flags)
+            opened.callback(os.close, directory)
+            root_stat = os.fstat(directory)
+            if (root_stat.st_dev, root_stat.st_ino) != selection.root_identity:
+                raise ValueError("fabric_fetch_capture_local_root_changed")
+            if (
+                _safe_local_path(url, scheme=scheme).resolve(strict=True)
+                != selection.root / selection.relative_path
+            ):
+                raise ValueError("fabric_fetch_capture_local_path_changed")
+            for part in selection.relative_path.parts[:-1]:
+                directory = os.open(part, directory_flags, dir_fd=directory)
+                opened.callback(os.close, directory)
+            descriptor = os.open(
+                selection.relative_path.name,
+                os.O_RDONLY | no_follow | nonblocking,
+                dir_fd=directory,
+            )
+            opened.callback(os.close, descriptor)
+            file_stat = os.fstat(descriptor)
+        except OSError as exc:
+            raise ValueError("fabric_fetch_capture_local_path_unreadable") from exc
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise ValueError("fabric_fetch_capture_local_path_not_file")
+        if (file_stat.st_dev, file_stat.st_ino) != selection.file_identity:
+            raise ValueError("fabric_fetch_capture_local_path_changed")
+        _ensure_byte_limit(
+            file_stat.st_size,
+            max_bytes=_configured_max_bytes(config, prefixes=_DEFAULT_HEADER_PREFIXES),
+            location=url,
+        )
+        stream = opened.enter_context(os.fdopen(descriptor, "rb", closefd=False))
+        token = _BOUNDED_LOCAL_FILE_READ.set(
+            _BoundedLocalFileRead(stream=stream, config_fingerprint=selection.config_fingerprint)
+        )
+        try:
+            yield
+        finally:
+            _BOUNDED_LOCAL_FILE_READ.reset(token)
+
+
 async def read_location_bytes(
-    config: ConnectionConfig, *, prefixes: tuple[str, ...] = ("X-File-",)
+    config: ConnectionConfig, *, prefixes: tuple[str, ...] = _DEFAULT_HEADER_PREFIXES
 ) -> tuple[bytes, dict[str, str]]:
     """Read bytes from file/http(s) locations without eager heavy imports."""
 
@@ -128,15 +241,26 @@ async def read_location_bytes(
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     max_bytes = _configured_max_bytes(config, prefixes=prefixes)
-    if scheme in {"", "file"}:
-        path = _safe_local_path(url, scheme=scheme)
-        stat = path.stat()
-        _ensure_byte_limit(stat.st_size, max_bytes=max_bytes, location=url)
-        data = path.read_bytes()
-        _ensure_byte_limit(len(data), max_bytes=max_bytes, location=url)
+    bounded = _BOUNDED_LOCAL_FILE_READ.get()
+    if bounded is not None or scheme in {"", "file"}:
+        if bounded is None:
+            path = _safe_local_path(url, scheme=scheme)
+            file_stat = path.stat()
+            _ensure_byte_limit(file_stat.st_size, max_bytes=max_bytes, location=url)
+            data = path.read_bytes()
+            _ensure_byte_limit(len(data), max_bytes=max_bytes, location=url)
+        else:
+            if config.cache_scope_fingerprint != bounded.config_fingerprint:
+                raise ValueError("fabric_fetch_capture_local_config_changed")
+            file_stat = os.fstat(bounded.stream.fileno())
+            _ensure_byte_limit(file_stat.st_size, max_bytes=max_bytes, location=url)
+            bounded.stream.seek(0)
+            data = bounded.stream.read(file_stat.st_size + 1)
+            if len(data) != file_stat.st_size:
+                raise ValueError("fabric_fetch_capture_local_file_size_changed")
         return data, {
             "Last-Modified": datetime.fromtimestamp(
-                stat.st_mtime,
+                file_stat.st_mtime,
                 tz=UTC,
             ).isoformat(),
         }

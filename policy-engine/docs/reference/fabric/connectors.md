@@ -93,9 +93,11 @@ connection use. The bounded capture pool has its own purpose.
 
 The captured result records Catalog selection and returned-byte custody. A
 measurement that requires live source agreement needs its own currentness
-check. The local capture profile checks the resolved path before transport.
-It relies on the approved filesystem tree remaining under the same owner
-through the connector read.
+check. Before the pool opens a connection, bounded local capture checks the
+approved root and opens the selected regular file relative to it. Health,
+preview and full fetch use that descriptor and enforce the read limit.
+The descriptor pins file identity through these reads. Source agreement also
+depends on the content version if the same file can be written in place.
 
 ### GeoJSON output identity and validation
 

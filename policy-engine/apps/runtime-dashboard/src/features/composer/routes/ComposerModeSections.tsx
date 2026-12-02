@@ -1181,7 +1181,7 @@ function useComposerDraftPersistence<
   );
   const [conflict, setConflict] = useState<DraftConflict | null>(null);
   const [saveStatus, setSaveStatus] = useState<
-    "pending" | "saved" | "failed" | null
+    "scheduled" | "pending" | "saved" | "failed" | null
   >(null);
   const owner = useRef<{
     scope: AuthorityLocalScope;
@@ -1268,7 +1268,7 @@ function useComposerDraftPersistence<
 
     function schedule() {
       stopTimer();
-      setSaveStatus("pending");
+      setSaveStatus("scheduled");
       timer = window.setTimeout(() => {
         timer = null;
         persist();
@@ -1531,12 +1531,14 @@ function useComposerDraftPersistence<
     activeDraft,
     conflict,
     conflictPending: conflict !== null && saveStatus === "pending",
+    isSavingDraft: saveStatus === "pending" && conflict === null,
     applyDraftChoices: (choices: readonly DraftChoice[]) =>
       currentOwner()?.apply(choices),
     dismissDraftConflict: () => currentOwner()?.dismiss(),
     discardDraft: () => currentOwner()?.discard(false),
     hasUnsavedEdits:
       conflict !== null ||
+      saveStatus === "scheduled" ||
       saveStatus === "pending" ||
       saveStatus === "failed" ||
       (saveStatus === null && isDirty),
@@ -1593,6 +1595,7 @@ export function WorkflowComposerSection({
     discardDraft,
     dismissDraftConflict,
     hasUnsavedEdits,
+    isSavingDraft,
     resetForm,
     saveFailed,
   } = useComposerDraftPersistence({
@@ -1683,13 +1686,15 @@ export function WorkflowComposerSection({
           actions={
             <>
               <Badge kind={hasUnsavedEdits ? "warn" : "ok"}>
-                {hasUnsavedEdits
-                  ? t("pages.composer.unsavedChanges")
-                  : t(
-                      activeDraft
-                        ? "pages.composer.draftSaved"
-                        : "pages.composer.savedState",
-                    )}
+                {isSavingDraft
+                  ? t("pages.composer.draftSaving")
+                  : hasUnsavedEdits
+                    ? t("pages.composer.unsavedChanges")
+                    : t(
+                        activeDraft
+                          ? "pages.composer.draftSaved"
+                          : "pages.composer.savedState",
+                      )}
               </Badge>
               <Button type="button" onClick={resetForm} variant="ghost">
                 {t("pages.composer.reset")}
@@ -2092,6 +2097,7 @@ export function NaturalLanguageComposerSection({
     discardDraft,
     dismissDraftConflict,
     hasUnsavedEdits,
+    isSavingDraft,
     resetForm,
     saveFailed,
   } = useComposerDraftPersistence({
@@ -2215,13 +2221,15 @@ export function NaturalLanguageComposerSection({
           actions={
             <>
               <Badge kind={hasUnsavedEdits ? "warn" : "ok"}>
-                {hasUnsavedEdits
-                  ? t("pages.composer.unsavedChanges")
-                  : t(
-                      activeDraft
-                        ? "pages.composer.draftSaved"
-                        : "pages.composer.savedState",
-                    )}
+                {isSavingDraft
+                  ? t("pages.composer.draftSaving")
+                  : hasUnsavedEdits
+                    ? t("pages.composer.unsavedChanges")
+                    : t(
+                        activeDraft
+                          ? "pages.composer.draftSaved"
+                          : "pages.composer.savedState",
+                      )}
               </Badge>
               <Button type="button" onClick={resetForm} variant="ghost">
                 {t("pages.composer.reset")}

@@ -412,6 +412,7 @@
       "operatorBriefPlaceholder": "Summarize the scenario, expected policy delta, and what should be reviewed first.",
       "reset": "Reset form",
       "unsavedChanges": "Unsaved changes",
+      "draftSaving": "Saving draft…",
       "savedState": "Defaults in sync",
       "draftSaved": "Draft saved on this device",
       "draftSaveFailed": "Draft save failed. Your latest edits remain in this tab. Editing again retries autosave.",

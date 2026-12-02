@@ -569,6 +569,7 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "panels.agentPipeline.observedStepDuration",
   "panels.agentPipeline.providerLatency",
   "pages.composer.artifactIdInvalid",
+  "pages.composer.draftSaving",
   "pages.composer.draftSaved",
   "pages.composer.draftSaveFailed",
   "pages.composer.draftConflictTitle",

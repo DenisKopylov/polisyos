@@ -1146,11 +1146,17 @@ describe("LaunchRunPage", () => {
     );
 
     expect(useComposerDraftStore.getState().drafts).toEqual({});
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
+    ).not.toBeInTheDocument();
     await act(async () => {
       save.resolve(true);
       await Promise.resolve();
     });
     expect(useComposerDraftStore.getState().drafts).toEqual({});
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
+    ).not.toBeInTheDocument();
   });
 
   it("does not report a failed composer write as restored local state", async () => {
@@ -1162,10 +1168,69 @@ describe("LaunchRunPage", () => {
     expect(
       await screen.findByText("pages.composer.draftSaveFailed"),
     ).toHaveAttribute("role", "status");
+    expect(screen.getByText("pages.composer.unsavedChanges")).toBeVisible();
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
+    ).not.toBeInTheDocument();
 
     expect(useComposerDraftStore.getState().drafts).toEqual({});
     expect(
       screen.queryByText("pages.composer.restoredDraftTitle"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows saving only while the current draft write is pending", async () => {
+    const firstWrite = deferred<boolean>();
+    const latestWrite = deferred<boolean>();
+    saveComposerDraftMock
+      .mockReturnValueOnce(firstWrite.promise)
+      .mockReturnValueOnce(latestWrite.promise);
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+
+    const brief = screen.getByTestId("composer-nl-brief");
+    await user.type(brief, "First draft revision");
+
+    expect(screen.getByText("pages.composer.unsavedChanges")).toBeVisible();
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
+    ).not.toBeInTheDocument();
+    expect(saveComposerDraftChangesMock).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(saveComposerDraftChangesMock).toHaveBeenCalledTimes(1),
+    );
+    const saving = screen.getByText("pages.composer.draftSaving");
+    expect(saving).toBeVisible();
+    expect(saving).not.toHaveAttribute("role", "status");
+    expect(
+      screen.queryByText("pages.composer.unsavedChanges"),
+    ).not.toBeInTheDocument();
+
+    await user.type(brief, " with newer edits");
+    expect(screen.getByText("pages.composer.unsavedChanges")).toBeVisible();
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      firstWrite.resolve(true);
+      await firstWrite.promise;
+    });
+
+    await waitFor(() =>
+      expect(saveComposerDraftChangesMock).toHaveBeenCalledTimes(2),
+    );
+    expect(screen.getByText("pages.composer.draftSaving")).toBeVisible();
+
+    await act(async () => {
+      latestWrite.resolve(true);
+      await latestWrite.promise;
+    });
+
+    expect(await screen.findByText("pages.composer.draftSaved")).toBeVisible();
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
     ).not.toBeInTheDocument();
   });
 
@@ -1352,6 +1417,9 @@ describe("LaunchRunPage", () => {
       }),
     ).toHaveFocus();
     expect(screen.getByTestId("composer-nl-form")).toHaveAttribute("inert");
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
+    ).not.toBeInTheDocument();
     expect(apply).toBeDisabled();
     expect(bytes()).toBe(firstBytes);
     expect(put).toHaveBeenCalledTimes(2);
@@ -1465,6 +1533,9 @@ describe("LaunchRunPage", () => {
     });
     await user.click(screen.getByRole("button", { name: "Refresh identity" }));
     await waitFor(() => expect(brief).toHaveValue("Current session"));
+    expect(
+      screen.queryByText("pages.composer.draftSaving"),
+    ).not.toBeInTheDocument();
 
     await act(async () => {
       pending.resolve({

@@ -191,12 +191,17 @@ def test_live_producer_binding_requires_the_current_call_scope(tmp_path: Path) -
     )
     with pytest.raises(ValueError, match="producer_run_binding_not_live"):
         owner.require_live_producer_run_binding(binding)
+    with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+        owner.current_control_job_attempt_for(binding)
 
     with owner.producer_run_binding_scope(binding):
         owner.require_live_producer_run_binding(binding)
+        assert owner.current_control_job_attempt_for(binding) is None
         foreign = binding.model_copy(update={"control_job_id": "foreign"})
         with pytest.raises(ValueError, match="producer_run_binding_not_live"):
             owner.require_live_producer_run_binding(foreign)
+        with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+            owner.current_control_job_attempt_for(foreign)
         with ThreadPoolExecutor(max_workers=1) as worker:
             unrelated_call = worker.submit(owner.require_live_producer_run_binding, binding)
             with pytest.raises(ValueError, match="producer_run_binding_not_live"):
@@ -204,6 +209,22 @@ def test_live_producer_binding_requires_the_current_call_scope(tmp_path: Path) -
 
     with pytest.raises(ValueError, match="producer_run_binding_not_live"):
         owner.require_live_producer_run_binding(binding)
+
+
+def test_current_control_attempt_is_read_only_and_scope_bound(tmp_path: Path) -> None:
+    owner = BudgetMiddleware(_budget(), ledger=FileBudgetLedger(tmp_path / "budget.json"))
+    binding = BudgetLedgerProducerRunBinding(
+        run_id="run",
+        tenant_id="tenant",
+        cell_id="cell",
+        profile_id="profile",
+        control_job_id="job",
+    )
+    with owner.producer_run_binding_scope(binding, control_job_attempt=3):
+        assert owner.current_control_job_attempt_for(binding) == 3
+    with owner.producer_run_binding_scope(binding, pre_admission_attempt_id="a" * 32):
+        assert owner.current_control_job_attempt_for(binding) is None
+    assert owner.snapshot_safe().compute_reservations == {}
 
 
 @pytest.mark.parametrize("replacement_attempt", [1, 2])

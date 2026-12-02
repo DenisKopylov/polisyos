@@ -15484,8 +15484,19 @@ class ControlPlaneService(
             "producer_cost_projection_status",
             "producer_cost_projection_limitation_code",
             "producer_cost_basis",
+            "methodjob_compute_cost_events",
+            "methodjob_compute_cost_projection_status",
+            "methodjob_compute_cost_projection_limitation_code",
+            "methodjob_compute_cost_authority_purpose",
+            "methodjob_compute_cost_may_not_use_for",
+            "methodjob_compute_cost_basis",
+            "methodjob_compute_cost_ledger_id",
+            "methodjob_compute_cost_ledger_revision",
+            "methodjob_compute_cost_as_of",
+            "methodjob_compute_cost_total_usd",
         ):
             progress.pop(field, None)
+        binding: BudgetLedgerProducerRunBinding | None = None
         try:
             scope = self._control_store.historical_completed_job_execution_scope(
                 job_id=record.job_id, expected_run_id=str(record.run_id or "")
@@ -15587,7 +15598,171 @@ class ControlPlaneService(
             progress["cost_events"] = events
             progress["producer_cost_projection_status"] = "reconciled"
             progress["producer_cost_basis"] = "core_trace_producer_intents"
+        if binding is None:
+            progress.update(
+                self._unestablished_methodjob_compute_cost_projection(
+                    "control_job_run_binding_not_established"
+                )
+            )
+        else:
+            progress.update(
+                self._current_methodjob_compute_cost_projection(
+                    record=record,
+                    run_binding=binding,
+                )
+            )
         return replace(record, progress=progress)
+
+    def _unestablished_methodjob_compute_cost_projection(self, limitation: str) -> dict[str, Any]:
+        """Return an explicit incomplete candidate compute-cost projection."""
+        return {
+            "methodjob_compute_cost_projection_status": "not_established",
+            "methodjob_compute_cost_projection_limitation_code": limitation,
+            "methodjob_compute_cost_authority_purpose": "candidate_only_compute_accounting",
+            "methodjob_compute_cost_may_not_use_for": [
+                "provider_invoice",
+                "method_selection",
+                "policy_decision",
+            ],
+        }
+
+    def _current_methodjob_compute_cost_projection(
+        self,
+        *,
+        record: ControlJobRecord,
+        run_binding: BudgetLedgerProducerRunBinding,
+    ) -> dict[str, Any]:
+        """Reconcile selected compute receipts to one exact completed Control attempt."""
+        from polisyos.core.artifacts import FileSystemCAS
+        from polisyos.scientist.methods.autotune.paid_methodjob import (
+            PaidMethodJobExecutor,
+            PaidMethodJobUnresolvedError,
+        )
+
+        owner = self._llm_producer_settlement_store
+        if owner is None:
+            return self._unestablished_methodjob_compute_cost_projection(
+                "compute_ledger_unavailable"
+            )
+        if record.state != "completed" or type(record.attempt) is not int or record.attempt < 1:
+            return self._unestablished_methodjob_compute_cost_projection(
+                "control_job_attempt_not_current"
+            )
+        try:
+            before = owner.snapshot_safe()
+            matching = tuple(
+                sorted(
+                    (
+                        item
+                        for item in before.compute_reservations.values()
+                        if item.key == f"nl-run:{run_binding.run_id}"
+                    ),
+                    key=lambda item: item.event_id,
+                )
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return self._unestablished_methodjob_compute_cost_projection(
+                "compute_ledger_snapshot_unavailable"
+            )
+        if before.ledger_id is None:
+            return self._unestablished_methodjob_compute_cost_projection(
+                "compute_ledger_identity_not_established"
+            )
+        if not matching:
+            return self._unestablished_methodjob_compute_cost_projection(
+                "compute_reservations_missing"
+            )
+        if any(item.revision > before.revision for item in matching):
+            return self._unestablished_methodjob_compute_cost_projection(
+                "compute_reservation_revision_invalid"
+            )
+        # The ledger key is run-scoped and can contain other attempts. Keep every
+        # reservation in the posture: unresolved, legacy-unbound, or other-attempt
+        # rows remain not_established until an exact attempt can be independently read.
+        # Do not infer the CAS location from core-runs layout; deployments may separate them.
+        cas_root = self._cas_root
+
+        def fresh_store_factory() -> FileSystemCAS:
+            return FileSystemCAS(
+                cas_root,
+                tenant_id=run_binding.tenant_id,
+                cell_id=run_binding.cell_id,
+                ownership_enforced=True,
+            )
+
+        events: list[dict[str, Any]] = []
+        total = Decimal(0)
+        try:
+            for item in matching:
+                if item.status != "settled" or item.actual_amount is None:
+                    raise PaidMethodJobUnresolvedError("methodjob_compute_outcome_unresolved")
+                receipt = PaidMethodJobExecutor.read_receipt_for_control_attempt(
+                    item,
+                    store=fresh_store_factory(),
+                    fresh_store_factory=fresh_store_factory,
+                    producer_settlement_store=owner,
+                    run_binding=run_binding,
+                    control_job_attempt=record.attempt,
+                )
+                if item.selected_receipt_ref is None:
+                    raise PaidMethodJobUnresolvedError(
+                        "methodjob_compute_selected_receipt_missing"
+                    )
+                amount = item.actual_amount
+                total += amount
+                events.append(
+                    {
+                        "event_id": item.event_id,
+                        "request_digest": item.request_digest,
+                        "settlement_digest": item.settlement_digest,
+                        "control_job_attempt": receipt.control_job_attempt,
+                        "run_id": run_binding.run_id,
+                        "control_job_id": run_binding.control_job_id,
+                        "reservation_revision": item.revision,
+                        "status": item.status,
+                        "amount_usd": str(amount),
+                        "method_fqn": receipt.method_fqn,
+                        "method_version": receipt.method_version,
+                        "tariff_id": receipt.tariff_id,
+                        "authority_purpose": "candidate_only_compute_accounting",
+                        "receipt_ref": item.selected_receipt_ref.model_dump(mode="json"),
+                    }
+                )
+            after = owner.snapshot_safe()
+        except PaidMethodJobUnresolvedError as exc:
+            code = str(exc) or "compute_receipt_not_established"
+            if code.endswith("control_attempt_binding_unavailable"):
+                limitation = "compute_attempt_binding_unavailable"
+            elif code.endswith("control_attempt_binding_mismatch"):
+                limitation = "compute_scope_or_attempt_mismatch"
+            elif code.endswith("outcome_unresolved"):
+                limitation = "compute_outcome_unresolved"
+            else:
+                limitation = "compute_receipt_not_established"
+            return self._unestablished_methodjob_compute_cost_projection(limitation)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return self._unestablished_methodjob_compute_cost_projection(
+                "compute_receipt_read_failed"
+            )
+        if before.ledger_id != after.ledger_id or before.revision != after.revision:
+            return self._unestablished_methodjob_compute_cost_projection(
+                "compute_ledger_changed_during_read"
+            )
+        return {
+            "methodjob_compute_cost_projection_status": "reconciled",
+            "methodjob_compute_cost_events": events,
+            "methodjob_compute_cost_basis": "selected_settled_methodjob_receipts",
+            "methodjob_compute_cost_authority_purpose": "candidate_only_compute_accounting",
+            "methodjob_compute_cost_may_not_use_for": [
+                "provider_invoice",
+                "method_selection",
+                "policy_decision",
+            ],
+            "methodjob_compute_cost_ledger_id": before.ledger_id,
+            "methodjob_compute_cost_ledger_revision": before.revision,
+            "methodjob_compute_cost_as_of": before.updated_at.isoformat(),
+            "methodjob_compute_cost_total_usd": str(total),
+        }
 
     def cancel_job(
         self,

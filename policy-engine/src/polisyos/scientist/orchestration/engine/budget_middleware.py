@@ -577,6 +577,23 @@ class BudgetMiddleware:
         if self._live_producer_attempt_scope(run_binding) is None:
             raise ValueError("producer_run_binding_not_live")
 
+    def current_control_job_attempt_for(
+        self, run_binding: BudgetLedgerProducerRunBinding
+    ) -> int | None:
+        """Read the exact live Control attempt, if this producer scope has one.
+
+        A pre-admission scope is deliberately not converted into a Control job
+        attempt. A missing attempt remains unknown to downstream accounting.
+        """
+        if type(run_binding) is not BudgetLedgerProducerRunBinding:
+            raise TypeError("producer_run_binding_must_be_typed")
+        scope = self._live_producer_attempt_scope(run_binding)
+        if scope is None:
+            raise ValueError("producer_run_binding_not_live")
+        if scope.pre_admission_attempt_id is not None:
+            return None
+        return scope.control_job_attempt
+
     @contextmanager
     def _hold_live_producer_run_binding(
         self, run_binding: BudgetLedgerProducerRunBinding

@@ -8,7 +8,12 @@ from typing import Any, ClassVar
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactWriteOptions, ProducerInfo, SchemaInfo
+from polisyos.core.artifacts import (
+    ArtifactWriteOptions,
+    ProducerInfo,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
@@ -25,6 +30,7 @@ from polisyos.foundry.methods import (
 )
 from polisyos.scientist.compute.job_spec import JobKey, JobResult, JobSpec
 from polisyos.scientist.methods.autotune.paid_methodjob import (
+    MethodJobComputeReceipt,
     PaidMethodJobExecutor,
     PaidMethodJobUnresolvedError,
     persist_local_methodjob_tariff,
@@ -197,7 +203,7 @@ def test_paid_methodjob_settles_once_and_fresh_reader_reuses_exact_cas_refs(
         return written
 
     monkeypatch.setattr(ledger, "_persist_snapshot", write_then_lose_settlement_ack)
-    with owner.producer_run_binding_scope(binding):
+    with owner.producer_run_binding_scope(binding, control_job_attempt=3):
         outcome = make_executor().run_once(**inputs, run_job=execute_once)
 
     assert lost_settlement_ack
@@ -232,6 +238,25 @@ def test_paid_methodjob_settles_once_and_fresh_reader_reuses_exact_cas_refs(
     accounting_receipt = fresh_executor.read_settled_receipt(outcome.reservation)
     assert accounting_receipt.event_id == outcome.reservation.event_id
     assert accounting_receipt.method_result_ref == outcome.job_result.method_result_ref
+    assert accounting_receipt.control_job_attempt == 3
+    attempt_bound_receipt = PaidMethodJobExecutor.read_receipt_for_control_attempt(
+        outcome.reservation,
+        store=FileSystemCAS(inputs["cas_root"]),
+        fresh_store_factory=lambda: FileSystemCAS(inputs["cas_root"]),
+        producer_settlement_store=reopened_owner,
+        run_binding=binding,
+        control_job_attempt=3,
+    )
+    assert attempt_bound_receipt == accounting_receipt
+    with pytest.raises(PaidMethodJobUnresolvedError, match="attempt_binding_mismatch"):
+        PaidMethodJobExecutor.read_receipt_for_control_attempt(
+            outcome.reservation,
+            store=FileSystemCAS(inputs["cas_root"]),
+            fresh_store_factory=lambda: FileSystemCAS(inputs["cas_root"]),
+            producer_settlement_store=reopened_owner,
+            run_binding=binding,
+            control_job_attempt=4,
+        )
     assert fresh_executor.uses_budget_owner(reopened_owner)
     assert not fresh_executor.uses_budget_owner(owner)
     replay = fresh_executor.read_settled(
@@ -243,6 +268,82 @@ def test_paid_methodjob_settles_once_and_fresh_reader_reuses_exact_cas_refs(
     assert replay.job_result.method_result_ref == outcome.job_result.method_result_ref
     assert replay.job_result.method_evidence_ref == outcome.job_result.method_evidence_ref
     assert physical_calls == 1
+
+    legacy_receipt = MethodJobComputeReceipt.model_validate(
+        accounting_receipt.model_dump(
+            mode="python",
+            exclude={"schema_version", "control_job_attempt"},
+        ),
+        strict=True,
+    )
+    legacy_store = FileSystemCAS(inputs["cas_root"])
+    legacy_input_refs = [
+        input_ref_from_artifact_ref(legacy_receipt.tariff_ref, role="tariff"),
+        *(
+            input_ref_from_artifact_ref(ref, role=f"subject_{name}")
+            for name, ref in sorted(legacy_receipt.subject_refs.items())
+        ),
+        input_ref_from_artifact_ref(legacy_receipt.method_result_ref, role="method_result"),
+        input_ref_from_artifact_ref(legacy_receipt.method_evidence_ref, role="method_evidence"),
+    ]
+    legacy_ref = _selected(
+        legacy_store.put_json(
+            legacy_receipt,
+            ArtifactWriteOptions(
+                kind="scientist.autotune.methodjob_compute_receipt",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.scientist.methods.autotune.MethodJobComputeReceipt",
+                    version="1.0",
+                ),
+                producer=ProducerInfo(
+                    component="polisyos.scientist.methods.autotune.paid_methodjob",
+                    version="1.0",
+                ),
+                inputs=legacy_input_refs,
+            ),
+            canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=True),
+            return_selected_profile=True,
+        )
+    )
+    legacy_record = outcome.reservation.model_copy(
+        update={
+            "selected_receipt_ref": legacy_ref,
+            "settlement_digest": fingerprint(
+                legacy_receipt.model_dump(mode="json", exclude_none=True),
+                canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=True),
+            ),
+        }
+    )
+    original_resolve_compute = reopened_ledger.resolve_compute
+    monkeypatch.setattr(
+        reopened_ledger,
+        "resolve_compute",
+        lambda event_id: (
+            legacy_record
+            if event_id == legacy_record.event_id
+            else original_resolve_compute(event_id)
+        ),
+    )
+    legacy_read = make_executor(
+        selected_store=legacy_store,
+        selected_ledger=reopened_ledger,
+        selected_owner=reopened_owner,
+    ).read_settled_receipt(legacy_record)
+    assert type(legacy_read) is MethodJobComputeReceipt
+    assert legacy_read.event_id == outcome.reservation.event_id
+    with pytest.raises(
+        PaidMethodJobUnresolvedError,
+        match="control_attempt_binding_unavailable",
+    ):
+        PaidMethodJobExecutor.read_receipt_for_control_attempt(
+            legacy_record,
+            store=legacy_store,
+            fresh_store_factory=lambda: FileSystemCAS(inputs["cas_root"]),
+            producer_settlement_store=reopened_owner,
+            run_binding=binding,
+            control_job_attempt=3,
+        )
 
     snapshot = reopened_ledger.snapshot()
     assert snapshot.state.spent[f"nl-run:{binding.run_id}"] == Decimal("0.125")

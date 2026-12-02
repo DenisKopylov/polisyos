@@ -414,15 +414,20 @@ class HorizonPolicySpec(BaseModel):
         return self
 
 
+_FORECASTING_UNCERTAINTY_BUNDLE_OUTPUT_CONTRACT_DECLARATION: OutputContractDeclaration = (
+    value_uncertainty_output_contract(
+        "ir.forecasting_uncertainty_bundle.v1",
+        projection_kind=ValueUncertaintyProjectionKind.FORECASTING,
+    )
+)
+
+
 class ForecastingUncertaintyBundle(BaseModel):
     """Forecasting-specific specialization of PolicyOS uncertainty artifacts."""
 
     contract_id: ClassVar[str] = "ir.forecasting_uncertainty_bundle.v1"
     output_contract_declaration: ClassVar[OutputContractDeclaration] = (
-        value_uncertainty_output_contract(
-            contract_id,
-            projection_kind=ValueUncertaintyProjectionKind.FORECASTING,
-        )
+        _FORECASTING_UNCERTAINTY_BUNDLE_OUTPUT_CONTRACT_DECLARATION
     )
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -780,15 +785,20 @@ class ForecastingUncertaintyBundle(BaseModel):
         )
 
 
+_FORECASTING_UNCERTAINTY_BUNDLE_V2_OUTPUT_CONTRACT_DECLARATION: OutputContractDeclaration = (
+    value_uncertainty_output_contract(
+        "ir.forecasting_uncertainty_bundle.v2",
+        projection_kind=ValueUncertaintyProjectionKind.FORECASTING,
+    )
+)
+
+
 class ForecastingUncertaintyBundleV2(ForecastingUncertaintyBundle):
     """Forecasting uncertainty bundle with reconciliation certification metadata."""
 
     contract_id: ClassVar[str] = "ir.forecasting_uncertainty_bundle.v2"
     output_contract_declaration: ClassVar[OutputContractDeclaration] = (
-        value_uncertainty_output_contract(
-            contract_id,
-            projection_kind=ValueUncertaintyProjectionKind.FORECASTING,
-        )
+        _FORECASTING_UNCERTAINTY_BUNDLE_V2_OUTPUT_CONTRACT_DECLARATION
     )
 
     schema_version: str = Field(default="2.0", pattern=r"^\d+\.\d+$")

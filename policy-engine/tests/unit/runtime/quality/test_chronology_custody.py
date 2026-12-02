@@ -51,6 +51,54 @@ def test_production_provider_reports_both_unappointed_roles() -> None:
     assert result.retention.status == "not_established"
 
 
+def test_empty_registry_lazily_reuses_exact_provenance_ref(tmp_path: Path) -> None:
+    """Every empty-registry reader returns the same complete, typed provenance ref."""
+    from polisyos.runtime.quality import chronology_custody
+    from polisyos.runtime.quality.chronology_custody import EmptyEpochAnchorAuthorityRegistry
+    from tests._helpers.chronology_qualification import AppointedAnchorFixture
+
+    provenance_factory = chronology_custody._empty_epoch_anchor_authority_registry_provenance
+    provenance_factory.cache_clear()
+    try:
+        registry = EmptyEpochAnchorAuthorityRegistry()
+        assert provenance_factory.cache_info().currsize == 0
+
+        fixture = AppointedAnchorFixture(tmp_path)
+        outcomes = (
+            registry.resolve_acceptance_authority(appointment=fixture.acceptance_appointment),
+            registry.resolve_holder(appointment=fixture.holder_appointment),
+            registry.resolve_acceptance_verifier(appointment=fixture.acceptance_appointment),
+            registry.resolve_acceptance_lineage(appointment=fixture.acceptance_appointment),
+            registry.resolve_holder_verifier(appointment=fixture.holder_appointment),
+        )
+
+        expected_id = "sha256:543885cbea5a66840d83f4776c83793c0b8bde69087550391dfcd3b03e085ae3"
+        expected_wire = {
+            "artifact_id": expected_id,
+            "kind": "chronology.anchor_authority_registry",
+            "media_type": "application/octet-stream",
+        }
+        references = [outcome.resolver_provenance_ref for outcome in outcomes]
+        assert provenance_factory.cache_info().currsize == 1
+        assert all(outcome.status == "not_established" for outcome in outcomes)
+        assert all(outcome.predicate_class == "not_established" for outcome in outcomes)
+        assert all(reference is references[0] for reference in references)
+        assert references[0].artifact_id.root == expected_id
+        assert references[0].kind == "chronology.anchor_authority_registry"
+        assert references[0].media_type == "application/octet-stream"
+        assert references[0].manifest_profile_sha256 is None
+        assert references[0].model_dump(mode="json") == expected_wire
+
+        second_registry_ref = (
+            EmptyEpochAnchorAuthorityRegistry()
+            .resolve_acceptance_authority(appointment=fixture.acceptance_appointment)
+            .resolver_provenance_ref
+        )
+        assert second_registry_ref is references[0]
+    finally:
+        provenance_factory.cache_clear()
+
+
 def test_production_composition_has_one_noninjectable_service_constructor() -> None:
     """A caller-supplied resolver must have no production route into the gate."""
     product_root = Path(__file__).parents[4] / "src" / "polisyos"
@@ -224,10 +272,20 @@ def test_holder_only_readback_preserves_verified_half_as_limited(tmp_path: Path)
     )
 
     fixture = AppointedAnchorFixture(tmp_path)
-    _, _, challenge, _ = fixture.build_retention()
+    _, readback, challenge, _ = fixture.build_retention()
     result = build_appointed_anchor_service(fixture, acceptance=False).evaluate_retained_challenge(
         challenge_record_ref=challenge.challenge_record_ref
     )
     assert result.status == "limited"
     assert result.acceptance.status == "not_established"
     assert result.retention.status == "verified"
+    assert result.retention.value.readback_receipt_record_ref == readback.receipt_record_ref
+    assert (
+        result.retention.value.readback_receipt_record_raw_bytes_hash
+        == readback.receipt_record_raw_bytes_hash
+    )
+    assert result.retention.value.challenge_record_ref == challenge.challenge_record_ref
+    assert (
+        readback.signed_statement_evidence.persisted.evidence_record_ref
+        in result.retention.value.signed_evidence_record_refs
+    )

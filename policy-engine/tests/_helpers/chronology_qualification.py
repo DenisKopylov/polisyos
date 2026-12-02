@@ -121,6 +121,12 @@ class AppointedAnchorFixture:
     )
     retained_package: contract.AnchorRetentionPackage | None = field(init=False, default=None)
     custody_receipt: contract.AnchorCustodyReceipt | None = field(init=False, default=None)
+    retained_readback_challenge: contract.PersistedAnchorReadbackChallenge | None = field(
+        init=False, default=None
+    )
+    retained_readback_receipt: contract.AnchorReadbackReceipt | None = field(
+        init=False, default=None
+    )
 
     def __post_init__(self) -> None:
         self.store = FileSystemCAS(self.root / "cas")
@@ -660,6 +666,8 @@ class AppointedAnchorFixture:
         )
         package = build_retention_package(graph)
         self.retained_package = package
+        self.retained_readback_challenge = None
+        self.retained_readback_receipt = None
         custody_statement = contract.AnchorCustodyReceiptStatement(
             family="epoch",
             proof_domain="epoch",
@@ -780,6 +788,8 @@ class AppointedAnchorFixture:
         )
         if not isinstance(verified, contract.VerifiedAnchorRetention):
             raise AssertionError(f"fixture retention failed: {verified}")
+        self.retained_readback_challenge = challenge
+        self.retained_readback_receipt = readback
         return custody, readback, challenge, verified
 
     def retain_package(
@@ -838,6 +848,8 @@ class AppointedAnchorFixture:
         )
         self.retained_package = package
         self.custody_receipt = receipt
+        self.retained_readback_challenge = None
+        self.retained_readback_receipt = None
         return receipt
 
     def readback_challenge(
@@ -879,6 +891,14 @@ class AppointedAnchorFixture:
             requested_query_context_ref=statement.requested_query_context_ref,
         )
         statement_bytes = canonical_statement_bytes(readback_statement)
+        if (
+            self.retained_readback_challenge == challenge
+            and self.retained_readback_receipt is not None
+            and self.retained_readback_receipt.statement_bytes == statement_bytes
+            and self.retained_readback_receipt.package_bytes == self.retained_package.package_bytes
+            and self.retained_readback_receipt.retention_receipt is self.custody_receipt
+        ):
+            return self.retained_readback_receipt
         signed = self._issue(statement_bytes, kind="fixture.readback_receipt")
         evidence_record = contract.SignedArtifactEvidenceRecord.model_validate(
             json.loads(contract._split_framed_records(signed.persisted.record_bytes)[0])

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Literal
 
 from polisyos.core import artifacts as core_artifacts
@@ -38,6 +39,15 @@ def _ref(label: str, *, kind: str) -> ArtifactRef:
         artifact_id=ArtifactID.model_validate(_digest(label)),
         kind=kind,
         media_type=_MEDIA_TYPE,
+    )
+
+
+@lru_cache(maxsize=1)
+def _empty_epoch_anchor_authority_registry_provenance() -> ArtifactRef:
+    """Build the empty registry provenance on first use and reuse its exact ref."""
+    return _ref(
+        "production-empty-epoch-anchor-authority-registry-v1",
+        kind="chronology.anchor_authority_registry",
     )
 
 
@@ -109,11 +119,6 @@ class NoEpochAnchorAppointmentResolver:
 class EmptyEpochAnchorAuthorityRegistry:
     """Production registry with no acceptance/holder/verifier appointments."""
 
-    _provenance = _ref(
-        "production-empty-epoch-anchor-authority-registry-v1",
-        kind="chronology.anchor_authority_registry",
-    )
-
     @staticmethod
     def _query_ref(payload: bytes) -> contract.Digest:
         return f"sha256:{hashlib.sha256(payload).hexdigest()}"
@@ -132,7 +137,7 @@ class EmptyEpochAnchorAuthorityRegistry:
             appointment_evidence_ref=(
                 appointment.signed_appointment_evidence.persisted.evidence_record_ref
             ),
-            resolver_provenance_ref=self._provenance,
+            resolver_provenance_ref=_empty_epoch_anchor_authority_registry_provenance(),
             predicate_class="not_established",
         )
 
@@ -150,7 +155,7 @@ class EmptyEpochAnchorAuthorityRegistry:
             appointment_evidence_ref=(
                 appointment.signed_appointment_evidence.persisted.evidence_record_ref
             ),
-            resolver_provenance_ref=self._provenance,
+            resolver_provenance_ref=_empty_epoch_anchor_authority_registry_provenance(),
             predicate_class="not_established",
         )
 

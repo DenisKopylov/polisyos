@@ -433,6 +433,20 @@ owner = "team-docs"
 allowed_reason = "Tracked Python witnesses accompany research and verification receipts; ignored scratch is outside the tracked denominator."
 product_import_policy = "src/polisyos product code must not import docs."
 
+[[non_product_python_root]]
+path = "dev-oracles"
+policy = "development_oracle_profile_only"
+owner = "team-quality"
+allowed_reason = "Independently pinned development-only comparison profiles; their scripts are not product imports and their numerical results do not establish production authority."
+product_import_policy = "src/polisyos product code must not import dev-oracles."
+
+[[non_product_python_root]]
+path = "workers"
+policy = "external_worker_profile_only"
+owner = "team-runtime"
+allowed_reason = "Separately pinned worker programs are launched only through the configured isolated subprocess boundary and are not product import surfaces."
+product_import_policy = "src/polisyos product code must not import workers."
+
 [[contract]]
 path = "dev-oracles"
 status = "active"

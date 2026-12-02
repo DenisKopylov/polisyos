@@ -546,9 +546,72 @@ def gate_cache_dir(inventory: dict[str, Any]) -> list[dict[str, Any]]:
     return findings
 
 
-def gate_build_output(inventory: dict[str, Any]) -> list[dict[str, Any]]:
+def _committed_release_input_roots(
+    repo_root: Path, tracked_paths: set[Path] | None
+) -> set[str]:
+    """Read exact active roots whose contract admits committed release inputs."""
+    payload = _load_toml(
+        repo_root / "architecture" / "policies" / "directory_contracts.toml",
+        tracked_paths,
+    )
+    rows = payload.get("contract", [])
+    if not isinstance(rows, list):
+        return set()
+
+    contracts_by_root: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        root = row.get("path")
+        if (
+            type(root) is not str
+            or not root
+            or root in {".", ".."}
+            or "/" in root
+            or "\\" in root
+        ):
+            continue
+        contracts_by_root.setdefault(root, []).append(row)
+
+    return {
+        root
+        for root, matches in contracts_by_root.items()
+        if len(matches) == 1
+        and matches[0].get("status") == "active"
+        and matches[0].get("topology_commit_policy") == "committed_with_lifecycle"
+        and isinstance(matches[0].get("allowed_file_kinds"), list)
+        and "release_input" in matches[0]["allowed_file_kinds"]
+    }
+
+
+def gate_build_output(
+    repo_root: Path,
+    inventory: dict[str, Any],
+    tracked_paths: set[Path] | None,
+) -> list[dict[str, Any]]:
+    """Report output roots unless an exact product-root contract classifies them as source."""
     findings: list[dict[str, Any]] = []
+    committed_release_roots = _committed_release_input_roots(repo_root, tracked_paths)
+    try:
+        git_root = _git_root(repo_root.resolve()).resolve()
+        product_root_prefix = repo_root.resolve().relative_to(git_root).as_posix()
+    except ValueError:
+        product_root_prefix = ""
+    if product_root_prefix == ".":
+        product_root_prefix = ""
+
     for entry in inventory["build_outputs"]:
+        root_name = entry.get("name")
+        expected_product_path = "/".join(
+            part for part in (product_root_prefix, root_name) if isinstance(part, str) and part
+        )
+        if (
+            entry.get("scope") == "product_root"
+            and isinstance(root_name, str)
+            and root_name in committed_release_roots
+            and entry.get("path") == expected_product_path
+        ):
+            continue
         if entry["path"] not in {"policy-engine/_build", "_build"} and not (
             entry["path"].startswith("policy-engine/_build/") or "/_build/" in entry["path"]
         ):
@@ -570,7 +633,9 @@ GATE_FUNCTIONS = {
     "name_collision": _gate_name_collision_findings,
     "pyproject_size": lambda repo_root, inventory, tracked_paths: gate_pyproject_size(inventory),
     "cache_dir": lambda repo_root, inventory, tracked_paths: gate_cache_dir(inventory),
-    "build_output": lambda repo_root, inventory, tracked_paths: gate_build_output(inventory),
+    "build_output": lambda repo_root, inventory, tracked_paths: gate_build_output(
+        repo_root, inventory, tracked_paths
+    ),
 }
 
 GATE_ALIASES = {

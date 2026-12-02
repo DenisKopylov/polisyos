@@ -5,6 +5,10 @@ import tomllib
 from datetime import date
 from pathlib import Path
 
+import pytest
+
+from tools.quality.validation import repository_structure_phase0 as structure
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PHASE7_GATES = {
     "empty_namespace_gate",
@@ -25,6 +29,137 @@ PHASE7_GATES = {
 def _read_toml(path: str) -> dict:
     with (REPO_ROOT / path).open("rb") as stream:
         return tomllib.load(stream)
+
+
+def test_build_output_gate_uses_exact_committed_release_root_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use exact root contracts; the nested row is a supplied predicate control."""
+    contract = tmp_path / "architecture" / "policies" / "directory_contracts.toml"
+    contract.parent.mkdir(parents=True)
+    contract.write_text(
+        """
+[[contract]]
+path = "release"
+status = "active"
+topology_commit_policy = "committed_with_lifecycle"
+allowed_file_kinds = ["release_input", "documentation"]
+
+[[contract]]
+path = "release-fragments"
+status = "active"
+topology_commit_policy = "committed_with_lifecycle"
+allowed_file_kinds = ["release_input", "documentation"]
+""",
+        encoding="utf-8",
+    )
+    inventory = {
+        "build_outputs": [
+            {
+                "name": "release",
+                "scope": "product_root",
+                "path": "release",
+                "ignored": False,
+            },
+            {
+                "name": "release-fragments",
+                "scope": "product_root",
+                "path": "release-fragments",
+                "ignored": False,
+            },
+            # The stock collector emits root/frontend candidates; this injected descendant
+            # only proves that the classifier does not grant prefix-based admission.
+            {
+                "name": "release",
+                "scope": "product_root",
+                "path": "release/archive",
+                "ignored": False,
+            },
+            {
+                "name": "output",
+                "scope": "product_root",
+                "path": "output",
+                "ignored": False,
+            },
+            {
+                "name": "release",
+                "scope": "workspace_root",
+                "path": "release",
+                "ignored": False,
+            },
+        ]
+    }
+    monkeypatch.setattr(structure, "_git_root", lambda _path: tmp_path)
+
+    findings = structure.gate_build_output(tmp_path, inventory, None)
+
+    assert [item["path"] for item in findings] == [
+        "release/archive",
+        "output",
+        "release",
+    ]
+
+
+def test_build_output_gate_keeps_missing_root_contracts_fail_closed(tmp_path: Path) -> None:
+    """A missing root rule leaves the candidate output visible to the gate."""
+    inventory = {
+        "build_outputs": [
+            {
+                "name": "release",
+                "scope": "product_root",
+                "path": "release",
+                "ignored": False,
+            },
+            {
+                "name": "release-fragments",
+                "scope": "product_root",
+                "path": "release-fragments",
+                "ignored": False,
+            },
+        ]
+    }
+
+    findings = structure.gate_build_output(tmp_path, inventory, None)
+
+    assert [item["path"] for item in findings] == ["release", "release-fragments"]
+
+
+def test_build_output_gate_ignores_an_existing_but_untracked_root_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A station-only contract cannot suppress a finding for a tracked output root."""
+    contract = tmp_path / "architecture" / "policies" / "directory_contracts.toml"
+    contract.parent.mkdir(parents=True)
+    contract.write_text(
+        """
+[[contract]]
+path = "release"
+status = "active"
+topology_commit_policy = "committed_with_lifecycle"
+allowed_file_kinds = ["release_input", "documentation"]
+""",
+        encoding="utf-8",
+    )
+    tracked_paths = {tmp_path, tmp_path / "architecture", contract.parent}
+    assert contract.is_file()
+    assert contract.absolute() not in tracked_paths
+    inventory = {
+        "build_outputs": [
+            {
+                "name": "release",
+                "scope": "product_root",
+                "path": "release",
+                "ignored": False,
+            }
+        ]
+    }
+    monkeypatch.setattr(structure, "_git_root", lambda _path: tmp_path)
+
+    findings = structure.gate_build_output(tmp_path, inventory, tracked_paths)
+
+    assert [item["path"] for item in findings] == ["release"]
 
 
 def test_phase7_structure_gate_registry_is_fail_closed() -> None:

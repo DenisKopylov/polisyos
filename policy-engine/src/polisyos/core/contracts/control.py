@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..artifacts.ids import ArtifactID as _ArtifactID
 from ..artifacts.manifest import ArtifactRef
 from .decision_validity import (
     DecisionDependencyEvent,
@@ -1262,8 +1263,6 @@ class IngestRequest(BaseModel):
             raise ValueError("Either datasets or fetch_plans must be provided")
         selected = self.replay_selected_ref
         if selected is not None:
-            from ..artifacts.ids import ArtifactID
-
             if (
                 selected.kind != "fabric.record_session"
                 or selected.media_type != "application/json"
@@ -1272,7 +1271,7 @@ class IngestRequest(BaseModel):
                 raise ValueError("replay_selected_ref_requires_record_session_profile")
             if (
                 self.replay_ref is not None
-                and ArtifactID.model_validate(self.replay_ref) != selected.artifact_id
+                and _ArtifactID.model_validate(self.replay_ref) != selected.artifact_id
             ):
                 raise ValueError("replay_ref_selected_ref_conflict")
         return self

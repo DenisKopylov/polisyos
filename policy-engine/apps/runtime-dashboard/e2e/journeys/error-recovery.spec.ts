@@ -582,6 +582,200 @@ test.describe("runtime-dashboard error recovery", () => {
     }
   });
 
+  test("resolves same-account Composer conflicts in two tabs and reopens the saved draft", async ({
+    context,
+    page,
+  }) => {
+    type DraftRow = {
+      key: string;
+      envelope: {
+        family: string;
+        slot: string;
+        tenantId: string;
+        userId: string;
+        version: number;
+        encodedPayload: {
+          fromRunId: string | null;
+          key: string;
+          mode: string;
+          updatedAt: number;
+          values: {
+            domainHint: string;
+            nlDataSourceRef: string;
+            nlRequest: string;
+          };
+        };
+      };
+    };
+    const metadata = readFixtureMetadata();
+    const owner = {
+      tenant_id: metadata.tenant_a,
+      cell_id: metadata.cell_a,
+      user_id: "fixture-analyst",
+    };
+    const launchPosts: string[] = [];
+    context.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        /^\/api\/v1\/control\/runs(?:\/nl)?$/.test(path)
+      ) {
+        launchPosts.push(path);
+      }
+    });
+
+    async function openComposer(tab: Page) {
+      const identity = tab.waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === "/api/v1/auth/me",
+      );
+      await tab.goto("/compose");
+      await waitForDashboardSurface(tab, "composer");
+      const response = await identity;
+      expect(response.ok()).toBe(true);
+      expect(await response.json()).toMatchObject(owner);
+      return tab.getByTestId("composer-nl-brief");
+    }
+
+    async function readDraft(tab: Page) {
+      const rows = (await readOfflineRows(
+        tab,
+        "composer-drafts",
+      )) as DraftRow[];
+      return (
+        rows.find(
+          ({ envelope }) =>
+            envelope?.family === "composer-draft" &&
+            envelope.slot === "nl:new" &&
+            envelope.tenantId === owner.tenant_id &&
+            envelope.userId === owner.user_id,
+        ) ?? null
+      );
+    }
+
+    const firstBrief = await openComposer(page);
+    await firstBrief.fill("Shared Composer draft");
+    await expect(
+      page.getByText("Draft saved on this device", { exact: true }),
+    ).toBeVisible();
+    const base = await readDraft(page);
+    expect(base).toMatchObject({
+      envelope: {
+        version: 1,
+        encodedPayload: {
+          fromRunId: null,
+          key: "nl:new",
+          mode: "nl",
+          values: {
+            domainHint: "custom",
+            nlRequest: "Shared Composer draft",
+            nlDataSourceRef: "",
+          },
+        },
+      },
+    });
+
+    const second = await context.newPage();
+    await installDashboardTestState(second);
+    const secondBrief = await openComposer(second);
+    await expect(secondBrief).toHaveValue("Shared Composer draft");
+    expect(await readDraft(second)).toEqual(base);
+
+    await page.bringToFront();
+    await page
+      .getByRole("combobox", { name: "Domain hint" })
+      .selectOption("energy");
+    await firstBrief.fill("First tab revision one");
+    await expect
+      .poll(async () => (await readDraft(page))?.envelope.encodedPayload.values)
+      .toMatchObject({
+        nlRequest: "First tab revision one",
+        domainHint: "energy",
+      });
+    const firstRevision = await readDraft(page);
+    await second.bringToFront();
+    await secondBrief.fill("Second tab proposal");
+    await second
+      .getByTestId("composer-nl-data-snapshot")
+      .fill(metadata.data_snapshot_artifact_id);
+
+    const field = second.getByTestId("composer-draft-conflict-field-nlRequest");
+    const keep = field.getByRole("radio", { name: /^Keep my edit/ });
+    const latest = field.getByRole("radio", {
+      name: /^Use the latest saved value/,
+    });
+    const apply = second.getByRole("button", {
+      name: "Apply choices",
+      exact: true,
+    });
+    await expect(
+      field.getByText("First tab revision one", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      field.getByText("Second tab proposal", { exact: true }),
+    ).toBeVisible();
+    await expect(latest).toBeVisible();
+    await expect(apply).toBeDisabled();
+    expect(await readDraft(second)).toEqual(firstRevision);
+    await keep.check();
+    await expect(apply).toBeEnabled();
+
+    await page.bringToFront();
+    await firstBrief.fill("First tab revision two");
+    await expect
+      .poll(
+        async () =>
+          (await readDraft(page))?.envelope.encodedPayload.values.nlRequest,
+      )
+      .toBe("First tab revision two");
+    const secondRevision = await readDraft(page);
+    await second.bringToFront();
+    await apply.click();
+    await expect(
+      field.getByText("First tab revision two", { exact: true }),
+    ).toBeVisible();
+    await expect(apply).toBeDisabled();
+    await expect(keep).not.toBeChecked();
+    expect(await readDraft(second)).toEqual(secondRevision);
+
+    await keep.check();
+    await apply.click();
+    await expect(second.getByTestId("composer-draft-conflict")).toHaveCount(0);
+    await expect(
+      second.getByText("Draft saved on this device", { exact: true }),
+    ).toBeVisible();
+    const chosenValues = {
+      nlRequest: "Second tab proposal",
+      nlDataSourceRef: metadata.data_snapshot_artifact_id,
+      domainHint: "energy",
+    };
+    const saved = await readDraft(second);
+    expect(saved).toMatchObject({
+      key: base?.key,
+      envelope: { version: 1, encodedPayload: { values: chosenValues } },
+    });
+    expect(saved?.envelope.encodedPayload.updatedAt).toBeGreaterThan(
+      secondRevision?.envelope.encodedPayload.updatedAt ?? 0,
+    );
+
+    await page.close();
+    await second.close();
+    const reopened = await context.newPage();
+    await installDashboardTestState(reopened);
+    await expect(await openComposer(reopened)).toHaveValue(
+      chosenValues.nlRequest,
+    );
+    await expect(
+      reopened.getByRole("combobox", { name: "Domain hint" }),
+    ).toHaveValue(chosenValues.domainHint);
+    await expect(reopened.getByTestId("composer-nl-data-snapshot")).toHaveValue(
+      chosenValues.nlDataSourceRef,
+    );
+    expect(await readDraft(reopened)).toEqual(saved);
+    expect(launchPosts).toEqual([]);
+  });
+
   test("keeps empty workspace responses stable on routes that depend on catalog data", async ({
     page,
   }) => {

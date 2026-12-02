@@ -1,6 +1,6 @@
 import {
   useCallback,
-  useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -64,11 +64,13 @@ import {
   buildComposerDraftKey,
   deleteComposerDraft,
   loadComposerDraftResult,
-  mergeAndSaveComposerDraft,
   mergeComposerDraftValues,
-  saveComposerDraft,
+  reconcileComposerDraftValues,
+  saveComposerDraftChanges,
+  type ComposerDraftLoadResult,
   type ComposerDraftMode,
   type ComposerDraftRecord,
+  type ComposerDraftSaveResult,
   type ComposerDraftValues,
 } from "../state/composerDraftRepository";
 import { useComposerDraftStore } from "../state/useComposerDraftStore";
@@ -916,13 +918,196 @@ function ComposerActionRow({
   );
 }
 
+type DraftConflict = Extract<ComposerDraftSaveResult, { status: "conflict" }>;
+type DraftFieldsConflict = Extract<DraftConflict, { reason: "fields" }>;
+type DraftChoice = "local" | "stored";
+
+function resolveDraftChoices(
+  conflict: DraftFieldsConflict,
+  choices: readonly DraftChoice[],
+): ComposerDraftValues | null {
+  const values = structuredClone(conflict.values);
+  for (const [index, { path, local }] of conflict.conflicts.entries()) {
+    if (choices[index] !== "local") {
+      continue;
+    }
+    const key = path.at(-1);
+    let container: unknown = values;
+    for (const segment of path.slice(0, -1)) {
+      container =
+        container &&
+        typeof container === "object" &&
+        Object.hasOwn(container, segment)
+          ? (container as Record<string | number, unknown>)[segment]
+          : undefined;
+    }
+    if (
+      key === undefined ||
+      !container ||
+      typeof container !== "object" ||
+      !Object.hasOwn(container, key)
+    ) {
+      return null;
+    }
+    (container as Record<string | number, unknown>)[key] =
+      structuredClone(local);
+  }
+  return values;
+}
+
+function DraftConflictNotice({
+  conflict,
+  disabled,
+  onApply,
+  onDismiss,
+}: {
+  conflict: DraftConflict;
+  disabled: boolean;
+  onApply: (choices: readonly DraftChoice[]) => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useI18n();
+  const id = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [selection, setSelection] = useState<{
+    conflict: DraftConflict;
+    choices: (DraftChoice | undefined)[];
+  } | null>(null);
+  useLayoutEffect(() => {
+    heading.current?.focus();
+  }, [conflict]);
+  const choices = selection?.conflict === conflict ? selection.choices : [];
+  const fieldLabels: Record<string, string> = {
+    nlRequest: t("pages.composer.nlBrief"),
+    executionIntent: t("pages.composer.operatorBrief"),
+    domainHint: t("pages.composer.domainHint"),
+    valueDataUnitId: t("pages.composer.predictiveInputs.unit"),
+  };
+  const displayValue = (value: unknown) =>
+    typeof value === "boolean"
+      ? t(value ? "common.yes" : "common.no")
+      : (typeof value === "string" ? value : JSON.stringify(value)) ||
+        t("pages.composer.draftConflictEmpty");
+
+  return (
+    <section
+      aria-labelledby={id}
+      className="space-y-3 rounded-2xl border border-current/20 p-4"
+      data-testid="composer-draft-conflict"
+    >
+      <h3 id={id} ref={heading} tabIndex={-1} className="text-sm font-semibold">
+        {t(
+          conflict.reason === "fields"
+            ? "pages.composer.draftConflictTitle"
+            : "pages.composer.draftRemovedTitle",
+        )}
+      </h3>
+      {conflict.reason === "fields" ? (
+        <>
+          <p className="text-muted text-sm">
+            {t("pages.composer.draftConflictBody")}
+          </p>
+          {conflict.conflicts.map(({ path, local, stored }, index) => {
+            const field = path.join(".");
+            return (
+              <fieldset
+                key={field}
+                disabled={disabled}
+                className="grid gap-2 text-sm"
+                data-testid={`composer-draft-conflict-field-${field}`}
+              >
+                <legend className="font-medium">
+                  {fieldLabels[field] ?? field}
+                </legend>
+                {(
+                  [
+                    ["local", t("pages.composer.draftConflictLocal"), local],
+                    ["stored", t("pages.composer.draftConflictStored"), stored],
+                  ] as const
+                ).map(([choice, label, value]) => (
+                  <label
+                    key={choice}
+                    className="flex items-start gap-2"
+                    htmlFor={`${id}-${index}-${choice}`}
+                  >
+                    <Radio
+                      id={`${id}-${index}-${choice}`}
+                      name={`${id}-${index}`}
+                      checked={choices[index] === choice}
+                      onChange={() => {
+                        const next = [...choices];
+                        next[index] = choice;
+                        setSelection({ conflict, choices: next });
+                      }}
+                    />
+                    <span>
+                      <span className="font-medium">{label}</span>
+                      <span className="block [overflow-wrap:anywhere] whitespace-pre-wrap">
+                        {displayValue(value)}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            );
+          })}
+        </>
+      ) : (
+        <p className="text-muted text-sm">
+          {t("pages.composer.draftRemovedBody")}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={
+            disabled ||
+            (conflict.reason === "fields" &&
+              conflict.conflicts.some((_, index) => !choices[index]))
+          }
+          onClick={() =>
+            onApply(
+              choices.filter(
+                (choice): choice is DraftChoice => choice !== undefined,
+              ),
+            )
+          }
+        >
+          {t(
+            conflict.reason === "fields"
+              ? "pages.composer.draftConflictApply"
+              : "pages.composer.draftRestoreLocal",
+          )}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={disabled}
+          onClick={onDismiss}
+        >
+          {t("pages.composer.draftDiscardLocal")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 function DraftNotice({
   activeDraft,
+  conflict,
+  conflictPending,
+  onApply,
   onDiscard,
+  onDismiss,
   saveFailed,
 }: {
   activeDraft: ComposerDraftRecord | null;
+  conflict: DraftConflict | null;
+  conflictPending: boolean;
+  onApply: (choices: readonly DraftChoice[]) => void;
   onDiscard: () => void;
+  onDismiss: () => void;
   saveFailed: boolean;
 }) {
   const { locale, t } = useI18n();
@@ -931,7 +1116,11 @@ function DraftNotice({
     <>
       {saveFailed && (
         <p role="status" className="text-sm font-semibold">
-          {t("pages.composer.draftSaveFailed")}
+          {t(
+            conflict
+              ? "pages.composer.draftConflictSaveFailed"
+              : "pages.composer.draftSaveFailed",
+          )}
         </p>
       )}
       {activeDraft && (
@@ -947,11 +1136,21 @@ function DraftNotice({
                 })}
               </p>
             </div>
-            <Button type="button" onClick={onDiscard} variant="ghost">
-              {t("pages.composer.discardDraft")}
-            </Button>
+            {!conflict && (
+              <Button type="button" onClick={onDiscard} variant="ghost">
+                {t("pages.composer.discardDraft")}
+              </Button>
+            )}
           </div>
         </div>
+      )}
+      {conflict && (
+        <DraftConflictNotice
+          conflict={conflict}
+          disabled={conflictPending}
+          onApply={onApply}
+          onDismiss={onDismiss}
+        />
       )}
     </>
   );
@@ -976,255 +1175,372 @@ function useComposerDraftPersistence<
   mode: ComposerDraftMode;
   scope: AuthorityLocalScope | null;
 }) {
-  const { clearDraft, drafts, hydrateDraft, upsertDraft } =
-    useComposerDraftStore();
-  const hydratedRef = useRef(false);
-  const latestValuesRef = useRef<TFieldValues>(defaults);
-  const saveTimerRef = useRef<number | null>(null);
-  const pendingSaveRef = useRef(false);
-  const persistenceDisabledRef = useRef(false);
-  const loadUnavailableRef = useRef(false);
-  const scopeGenerationRef = useRef(0);
-  const editRevisionRef = useRef(0);
-  const savedEditRevisionRef = useRef<number | null>(null);
-  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
+  const { clearDraft, upsertDraft } = useComposerDraftStore();
+  const [activeDraft, setActiveDraft] = useState<ComposerDraftRecord | null>(
+    null,
+  );
+  const [conflict, setConflict] = useState<DraftConflict | null>(null);
   const [saveStatus, setSaveStatus] = useState<
     "pending" | "saved" | "failed" | null
   >(null);
+  const owner = useRef<{
+    scope: AuthorityLocalScope;
+    key: string;
+    apply: (choices: readonly DraftChoice[]) => void;
+    discard: (reset: boolean) => void;
+    dismiss: () => void;
+  } | null>(null);
   const { dirtyFields, isDirty } = useFormState({ control: form.control });
-  // React Hook Form tracks per-field preservation only while this is subscribed.
+  // Subscribe to the per-field mask used when restoring a late draft.
   void dirtyFields;
-  const dirtyRef = useRef(false);
-  const [restoredDraft, setRestoredDraft] =
-    useState<ComposerDraftRecord | null>(null);
-
-  useEffect(() => {
-    dirtyRef.current = isDirty;
-  }, [isDirty]);
-
-  const scopeKey = scope
-    ? JSON.stringify([scope.tenantId, scope.userId])
-    : null;
-
-  const persistLatest = useCallback(() => {
-    if (!scope) {
-      clearDraft(draftKey);
-      setRestoredDraft(null);
-      setSaveStatus(null);
-      return;
-    }
-    const draft: ComposerDraftRecord = {
-      fromRunId,
-      key: draftKey,
-      mode,
-      updatedAt: Date.now(),
-      values: structuredClone(latestValuesRef.current),
-    };
-    const generation = scopeGenerationRef.current;
-    const editRevision = editRevisionRef.current;
-    void saveComposerDraft(scope, draft).then((saved) => {
-      if (generation !== scopeGenerationRef.current) {
-        return;
-      }
-      if (saved) {
-        savedEditRevisionRef.current = editRevision;
-        upsertDraft(draft);
-      }
-      if (editRevision === editRevisionRef.current) {
-        setSaveStatus(saved ? "saved" : "failed");
-      }
-    });
-  }, [clearDraft, draftKey, fromRunId, mode, scope, upsertDraft]);
-
-  const schedulePersist = useCallback(() => {
-    if (loadUnavailableRef.current) {
-      return;
-    }
-    persistenceDisabledRef.current = false;
-    pendingSaveRef.current = true;
-    editRevisionRef.current += 1;
-    setSaveStatus("pending");
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-    }
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = null;
-      pendingSaveRef.current = false;
-      persistLatest();
-    }, 400);
-  }, [persistLatest]);
 
   useLayoutEffect(() => {
-    let cancelled = false;
-    const generation = scopeGenerationRef.current + 1;
-    scopeGenerationRef.current = generation;
-    const retireOwner = () => {
-      const dirtyFieldsSnapshot = form.formState.dirtyFields;
-      const hasDirtyValues = Object.keys(dirtyFieldsSnapshot).length > 0;
-      const shouldFlush =
-        !persistenceDisabledRef.current &&
-        !loadUnavailableRef.current &&
-        (pendingSaveRef.current ||
-          (hydratedRef.current &&
-            dirtyRef.current &&
-            savedEditRevisionRef.current !== editRevisionRef.current) ||
-          (!hydratedRef.current && hasDirtyValues));
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      pendingSaveRef.current = false;
-      if (shouldFlush && scope) {
-        if (!hydratedRef.current) {
-          if (hasDirtyValues) {
-            void mergeAndSaveComposerDraft(
-              scope,
-              {
-                fromRunId,
-                key: draftKey,
-                mode,
-                updatedAt: Date.now(),
-                values: defaults,
-              },
-              form.getValues() as ComposerDraftValues,
-              dirtyFieldsSnapshot,
-            );
-          }
-        } else {
-          latestValuesRef.current = form.getValues();
-          persistLatest();
-        }
-      }
-      cancelled = true;
-      scopeGenerationRef.current += 1;
-    };
-    hydratedRef.current = false;
-    persistenceDisabledRef.current = false;
-    loadUnavailableRef.current = false;
-    latestValuesRef.current = defaults;
-    dirtyRef.current = false;
-    editRevisionRef.current = 0;
-    savedEditRevisionRef.current = null;
-    clearDraft(draftKey);
-    setRestoredDraft(null);
+    setActiveDraft(null);
+    setConflict(null);
     setSaveStatus(null);
+    clearDraft(draftKey);
     form.reset(defaults);
-    setHydratedScopeKey(scopeKey);
-
     if (!scope) {
-      hydratedRef.current = true;
-      return retireOwner;
+      return;
+    }
+    const boundScope = scope;
+    let active = true;
+    let baseline: ComposerDraftLoadResult | null = null;
+    let loading: Promise<ComposerDraftLoadResult> | null = null;
+    let loadingValues = defaults;
+    let timer: number | null = null;
+    let revision = 0;
+    let lastRequested = 0;
+    let pendingConflict: DraftConflict | null = null;
+    let inFlight: {
+      baseline: ComposerDraftLoadResult;
+      revision: number;
+      values: ComposerDraftValues;
+      result: Promise<ComposerDraftSaveResult>;
+    } | null = null;
+
+    function valuesFrom(result: ComposerDraftLoadResult) {
+      return (
+        result.status === "found" ? result.draft.values : defaults
+      ) as TFieldValues;
     }
 
-    void loadComposerDraftResult(scope, draftKey).then((result) => {
-      if (cancelled || generation !== scopeGenerationRef.current) {
-        return;
-      }
-      if (result.status === "unavailable") {
-        loadUnavailableRef.current = true;
-        hydratedRef.current = true;
-        setRestoredDraft(null);
-        return;
-      }
-      const draft = result.status === "found" ? result.draft : null;
-      hydrateDraft(draft ?? null);
-      const baseValues =
-        (draft?.values as TFieldValues | undefined) ?? defaults;
-      const merge = mergeComposerDraftValues(
-        baseValues,
-        defaults as ComposerDraftValues,
-        form.getValues() as ComposerDraftValues,
-        form.formState.dirtyFields,
+    function write(base: ComposerDraftLoadResult, values: ComposerDraftValues) {
+      return saveComposerDraftChanges(
+        boundScope,
+        base,
+        {
+          fromRunId,
+          key: draftKey,
+          mode,
+          updatedAt: Date.now(),
+          values,
+        },
+        defaults,
       );
-      form.reset(baseValues);
-      if (merge.patches.length > 0) {
-        form.reset(merge.values as TFieldValues, { keepDefaultValues: true });
-      }
-      hydratedRef.current = true;
-      latestValuesRef.current = form.getValues();
-      if (merge.patches.length > 0) {
-        dirtyRef.current = true;
-        schedulePersist();
+    }
+
+    function publish(result: ComposerDraftLoadResult) {
+      baseline = result;
+      const draft = result.status === "found" ? result.draft : null;
+      if (draft) {
+        upsertDraft(draft);
       } else {
-        dirtyRef.current = false;
+        clearDraft(draftKey);
       }
-      setRestoredDraft(draft ?? null);
+      setActiveDraft(draft);
+    }
+
+    function stopTimer() {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    }
+
+    function showConflict(next: DraftConflict) {
+      stopTimer();
+      pendingConflict = next;
+      publish(next.current);
+      setConflict(next);
+      setSaveStatus(null);
+    }
+
+    function schedule() {
+      stopTimer();
+      setSaveStatus("pending");
+      timer = window.setTimeout(() => {
+        timer = null;
+        persist();
+      }, 400);
+    }
+
+    function hydrate(
+      result: Promise<ComposerDraftLoadResult>,
+      startingValues: TFieldValues,
+    ) {
+      baseline = null;
+      loading = result;
+      loadingValues = startingValues;
+      void result.then((observed) => {
+        if (!active || loading !== result) {
+          return;
+        }
+        publish(observed);
+        if (observed.status === "unavailable") {
+          return;
+        }
+        const baseValues =
+          observed.status === "found" ? valuesFrom(observed) : startingValues;
+        const merged = mergeComposerDraftValues(
+          baseValues,
+          startingValues,
+          form.getValues(),
+          form.formState.dirtyFields,
+        );
+        form.reset(baseValues);
+        if (merged.patches.length > 0) {
+          form.reset(merged.values as TFieldValues, {
+            keepDefaultValues: true,
+          });
+          revision += 1;
+          schedule();
+        }
+      });
+    }
+
+    function persist(chosen?: ComposerDraftValues) {
+      if (
+        !baseline ||
+        baseline.status === "unavailable" ||
+        inFlight ||
+        (pendingConflict && !chosen)
+      ) {
+        return;
+      }
+      stopTimer();
+      const values = structuredClone(chosen ?? form.getValues());
+      const request = {
+        baseline,
+        revision,
+        values,
+        result: write(baseline, values),
+      };
+      inFlight = request;
+      lastRequested = revision;
+      setSaveStatus("pending");
+      void request.result.then((result) => {
+        if (!active || inFlight !== request) {
+          return;
+        }
+        inFlight = null;
+        const newerEdits = request.revision !== revision;
+        if (result.status === "unavailable") {
+          if (newerEdits) {
+            schedule();
+          } else {
+            setSaveStatus("failed");
+          }
+          return;
+        }
+        if (
+          result.status === "conflict" &&
+          (result.reason === "removed" || !newerEdits)
+        ) {
+          showConflict(result);
+          return;
+        }
+
+        const storedValues = valuesFrom(result.current);
+        const next = newerEdits
+          ? reconcileComposerDraftValues(
+              result.status === "conflict"
+                ? valuesFrom(request.baseline)
+                : request.values,
+              form.getValues(),
+              storedValues,
+            )
+          : null;
+        if (next?.conflicts.length && result.current.status === "found") {
+          showConflict({
+            status: "conflict",
+            reason: "fields",
+            current: result.current,
+            conflicts: next.conflicts,
+            values: next.values,
+          });
+          return;
+        }
+
+        pendingConflict = null;
+        setConflict(null);
+        publish(result.current);
+        form.reset(storedValues);
+        if (next) {
+          form.reset(next.values as TFieldValues, { keepDefaultValues: true });
+          schedule();
+        } else {
+          setSaveStatus(result.current.status === "found" ? "saved" : null);
+        }
+      });
+    }
+
+    function dismiss() {
+      stopTimer();
+      inFlight = null;
+      pendingConflict = null;
+      revision = 0;
+      lastRequested = 0;
+      clearDraft(draftKey);
+      setActiveDraft(null);
+      setConflict(null);
+      setSaveStatus(null);
+      form.reset(defaults);
+      hydrate(loadComposerDraftResult(boundScope, draftKey), defaults);
+    }
+
+    owner.current = {
+      scope: boundScope,
+      key: draftKey,
+      apply(choices) {
+        if (!pendingConflict || inFlight) {
+          return;
+        }
+        const values =
+          pendingConflict.reason === "fields"
+            ? resolveDraftChoices(pendingConflict, choices)
+            : form.getValues();
+        if (values) {
+          persist(values);
+        } else {
+          setSaveStatus("failed");
+        }
+      },
+      discard(reset) {
+        if (pendingConflict) {
+          dismiss();
+          return;
+        }
+        stopTimer();
+        inFlight = null;
+        revision = 0;
+        lastRequested = 0;
+        clearDraft(draftKey);
+        setActiveDraft(null);
+        setSaveStatus(null);
+        const startingValues = reset
+          ? defaults
+          : structuredClone(form.getValues());
+        form.reset(startingValues);
+        hydrate(
+          Promise.resolve(deleteComposerDraft(boundScope, draftKey)).then(() =>
+            loadComposerDraftResult(boundScope, draftKey),
+          ),
+          startingValues,
+        );
+      },
+      dismiss,
+    };
+
+    hydrate(loadComposerDraftResult(boundScope, draftKey), defaults);
+    const subscription = form.watch((_values, { name, type }) => {
+      if (
+        !baseline ||
+        baseline.status === "unavailable" ||
+        !name ||
+        pendingConflict
+      ) {
+        return;
+      }
+      if (!form.getFieldState(name).isDirty && type !== "change") {
+        return;
+      }
+      revision += 1;
+      schedule();
     });
 
-    return retireOwner;
+    return () => {
+      active = false;
+      owner.current = null;
+      subscription.unsubscribe();
+      const pending = revision > lastRequested;
+      stopTimer();
+      if (pendingConflict || baseline?.status === "unavailable") {
+        return;
+      }
+      const values = structuredClone(form.getValues());
+      if (baseline && pending && inFlight) {
+        const prior = inFlight;
+        void prior.result.then((result) => {
+          if (result.status !== "saved" && result.status !== "unchanged") {
+            return;
+          }
+          const merged = reconcileComposerDraftValues(
+            prior.values,
+            values,
+            valuesFrom(result.current),
+          );
+          if (merged.conflicts.length === 0) {
+            void write(result.current, merged.values);
+          }
+        });
+      } else if (baseline && pending) {
+        void write(baseline, values);
+      } else if (!baseline && loading) {
+        const dirty = structuredClone(form.formState.dirtyFields);
+        if (Object.keys(dirty).length === 0) {
+          return;
+        }
+        void loading.then((observed) => {
+          if (observed.status === "unavailable") {
+            return;
+          }
+          const baseValues =
+            observed.status === "found" ? valuesFrom(observed) : loadingValues;
+          const merged = mergeComposerDraftValues(
+            baseValues,
+            loadingValues,
+            values,
+            dirty,
+          );
+          if (merged.patches.length > 0) {
+            void write(observed, merged.values);
+          }
+        });
+      }
+    };
   }, [
     clearDraft,
     defaults,
     draftKey,
     form,
-    hydrateDraft,
     fromRunId,
     mode,
-    persistLatest,
-    schedulePersist,
     scope,
-    scopeKey,
+    upsertDraft,
   ]);
 
-  useEffect(() => {
-    const subscription = form.watch((values, { name, type }) => {
-      latestValuesRef.current = values as TFieldValues;
-      if (!hydratedRef.current || !name) {
-        return;
-      }
-      const fieldIsDirty = form.getFieldState(name).isDirty;
-      if (!fieldIsDirty && type !== "change") {
-        return;
-      }
-      dirtyRef.current = true;
-      schedulePersist();
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [form, schedulePersist]);
-
-  const discardDraft = useCallback(() => {
-    scopeGenerationRef.current += 1;
-    setHydratedScopeKey(scopeKey);
-    hydratedRef.current = true;
-    pendingSaveRef.current = false;
-    persistenceDisabledRef.current = true;
-    loadUnavailableRef.current = false;
-    dirtyRef.current = false;
-    editRevisionRef.current = 0;
-    savedEditRevisionRef.current = null;
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    clearDraft(draftKey);
-    if (scope) {
-      void deleteComposerDraft(scope, draftKey);
-    }
-    setRestoredDraft(null);
-    setSaveStatus(null);
-  }, [clearDraft, draftKey, scope, scopeKey]);
-
-  const resetForm = useCallback(() => {
-    discardDraft();
-    latestValuesRef.current = defaults;
-    dirtyRef.current = false;
-    form.reset(defaults);
-  }, [defaults, discardDraft, form]);
+  const currentOwner = () => {
+    const current = owner.current;
+    return current?.scope === scope && current?.key === draftKey
+      ? current
+      : null;
+  };
 
   return {
-    activeDraft:
-      scopeKey !== null && hydratedScopeKey === scopeKey
-        ? (drafts[draftKey] ?? restoredDraft ?? null)
-        : null,
-    discardDraft,
+    activeDraft,
+    conflict,
+    conflictPending: conflict !== null && saveStatus === "pending",
+    applyDraftChoices: (choices: readonly DraftChoice[]) =>
+      currentOwner()?.apply(choices),
+    dismissDraftConflict: () => currentOwner()?.dismiss(),
+    discardDraft: () => currentOwner()?.discard(false),
     hasUnsavedEdits:
+      conflict !== null ||
       saveStatus === "pending" ||
       saveStatus === "failed" ||
       (saveStatus === null && isDirty),
-    resetForm,
+    resetForm: () => currentOwner()?.discard(true),
     saveFailed: saveStatus === "failed",
   };
 }
@@ -1243,7 +1559,12 @@ export function WorkflowComposerSection({
       authz.status === "ready" && authz.user?.tenant_id && authz.user.user_id
         ? { tenantId: authz.user.tenant_id, userId: authz.user.user_id }
         : null,
-    [authz.status, authz.user?.tenant_id, authz.user?.user_id],
+    [
+      authz.sessionGeneration,
+      authz.status,
+      authz.user?.tenant_id,
+      authz.user?.user_id,
+    ],
   );
   const navigate = useNavigate();
   const defaults = useMemo(
@@ -1264,15 +1585,24 @@ export function WorkflowComposerSection({
     () => buildComposerDraftKey("workflow", fromRunId),
     [fromRunId],
   );
-  const { activeDraft, discardDraft, hasUnsavedEdits, resetForm, saveFailed } =
-    useComposerDraftPersistence({
-      defaults,
-      draftKey: workflowDraftKey,
-      form,
-      fromRunId,
-      mode: "workflow",
-      scope,
-    });
+  const {
+    activeDraft,
+    applyDraftChoices,
+    conflict,
+    conflictPending,
+    discardDraft,
+    dismissDraftConflict,
+    hasUnsavedEdits,
+    resetForm,
+    saveFailed,
+  } = useComposerDraftPersistence({
+    defaults,
+    draftKey: workflowDraftKey,
+    form,
+    fromRunId,
+    mode: "workflow",
+    scope,
+  });
   const workflowOutputs = useFieldArray({
     control: form.control,
     name: "expectedOutputs",
@@ -1370,11 +1700,15 @@ export function WorkflowComposerSection({
 
         <DraftNotice
           activeDraft={activeDraft}
+          conflict={conflict}
+          conflictPending={conflictPending}
+          onApply={applyDraftChoices}
           onDiscard={discardDraft}
+          onDismiss={dismissDraftConflict}
           saveFailed={saveFailed}
         />
 
-        <form className="space-y-5" onSubmit={submit}>
+        <form className="space-y-5" inert={conflict !== null} onSubmit={submit}>
           <AtlasFormSection
             eyebrow={t("pages.composer.steps.workflow")}
             glyph="intervention"
@@ -1716,7 +2050,12 @@ export function NaturalLanguageComposerSection({
       authz.status === "ready" && authz.user?.tenant_id && authz.user.user_id
         ? { tenantId: authz.user.tenant_id, userId: authz.user.user_id }
         : null,
-    [authz.status, authz.user?.tenant_id, authz.user?.user_id],
+    [
+      authz.sessionGeneration,
+      authz.status,
+      authz.user?.tenant_id,
+      authz.user?.user_id,
+    ],
   );
   const navigate = useNavigate();
   const defaults = useMemo(() => buildNaturalLanguageDefaults(t), [t]);
@@ -1745,15 +2084,24 @@ export function NaturalLanguageComposerSection({
     () => buildComposerDraftKey("nl", fromRunId),
     [fromRunId],
   );
-  const { activeDraft, discardDraft, hasUnsavedEdits, resetForm, saveFailed } =
-    useComposerDraftPersistence({
-      defaults,
-      draftKey: nlDraftKey,
-      form,
-      fromRunId,
-      mode: "nl",
-      scope,
-    });
+  const {
+    activeDraft,
+    applyDraftChoices,
+    conflict,
+    conflictPending,
+    discardDraft,
+    dismissDraftConflict,
+    hasUnsavedEdits,
+    resetForm,
+    saveFailed,
+  } = useComposerDraftPersistence({
+    defaults,
+    draftKey: nlDraftKey,
+    form,
+    fromRunId,
+    mode: "nl",
+    scope,
+  });
   const nlOutputs = useFieldArray({
     control: form.control,
     name: "expectedOutputs",
@@ -1884,7 +2232,11 @@ export function NaturalLanguageComposerSection({
 
         <DraftNotice
           activeDraft={activeDraft}
+          conflict={conflict}
+          conflictPending={conflictPending}
+          onApply={applyDraftChoices}
           onDiscard={discardDraft}
+          onDismiss={dismissDraftConflict}
           saveFailed={saveFailed}
         />
         <ControlPreAdmissionRecoveryNotice
@@ -1892,7 +2244,12 @@ export function NaturalLanguageComposerSection({
           error={launchNlMutation.recovery.error}
         />
 
-        <form className="space-y-5" onSubmit={submit}>
+        <form
+          className="space-y-5"
+          data-testid="composer-nl-form"
+          inert={conflict !== null}
+          onSubmit={submit}
+        >
           <AtlasFormSection
             eyebrow={t("pages.composer.steps.workflow")}
             glyph="counterfactual"

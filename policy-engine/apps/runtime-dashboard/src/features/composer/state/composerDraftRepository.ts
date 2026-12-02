@@ -8,6 +8,8 @@ import {
   deleteComposerDraftRecord,
   loadComposerDraftRecord,
   saveComposerDraftRecord,
+  updateComposerDraftRecord,
+  type ComposerDraftStorageDecision,
 } from "@/app/offline/composerDraftDb";
 import {
   naturalLanguageLaunchSchema,
@@ -31,9 +33,31 @@ export type ComposerDraftRecord = {
 };
 
 type StoredComposerDraft = Readonly<{ envelope: unknown; key: string }>;
-export type ComposerDraftLoadResult =
+type ComposerDraftBaseline =
   | { status: "found"; draft: ComposerDraftRecord }
-  | { status: "missing" }
+  | { status: "missing" };
+export type ComposerDraftLoadResult =
+  | ComposerDraftBaseline
+  | { status: "unavailable" };
+type ComposerDraftFieldConflict = Readonly<{
+  path: readonly (string | number)[];
+  local: unknown;
+  stored: unknown;
+}>;
+export type ComposerDraftSaveResult =
+  | {
+      status: "saved";
+      current: Extract<ComposerDraftBaseline, { status: "found" }>;
+    }
+  | { status: "unchanged"; current: ComposerDraftBaseline }
+  | {
+      status: "conflict";
+      reason: "fields";
+      current: Extract<ComposerDraftBaseline, { status: "found" }>;
+      conflicts: readonly ComposerDraftFieldConflict[];
+      values: ComposerDraftValues;
+    }
+  | { status: "conflict"; reason: "removed"; current: { status: "missing" } }
   | { status: "unavailable" };
 export type ComposerDraftValuePatch = Readonly<{
   path: string;
@@ -48,6 +72,10 @@ export type ComposerDraftDatabasePort = Readonly<{
   delete: (key: string) => Promise<void>;
   get: (key: string) => Promise<unknown>;
   put: (record: StoredComposerDraft) => Promise<void>;
+  update?: <Result>(
+    key: string,
+    decide: (stored: unknown) => ComposerDraftStorageDecision<Result>,
+  ) => Promise<Result>;
 }>;
 
 const COMPOSER_DRAFT_TTL_MS = 24 * 60 * 60 * 1_000;
@@ -97,6 +125,14 @@ function parseComposerDraft(value: unknown): ComposerDraftRecord | null {
   return draft.key === buildComposerDraftKey(draft.mode, draft.fromRunId)
     ? draft
     : null;
+}
+
+function sameDraftSlot(left: ComposerDraftRecord, right: ComposerDraftRecord) {
+  return (
+    left.key === right.key &&
+    left.mode === right.mode &&
+    left.fromRunId === right.fromRunId
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -153,6 +189,126 @@ function uniqueKindIndexes(
     indexes.set(value.kind, index);
   }
   return indexes;
+}
+
+function byOutputKind(rows: readonly unknown[]) {
+  const indexes = uniqueKindIndexes(rows);
+  if (!indexes || indexes.has("")) {
+    return null;
+  }
+  return new Map(Array.from(indexes, ([kind, index]) => [kind, rows[index]]));
+}
+
+function mergeDraftOutputRows(
+  base: readonly unknown[],
+  local: readonly unknown[],
+  stored: readonly unknown[],
+  path: readonly (string | number)[],
+  conflicts: ComposerDraftFieldConflict[],
+): unknown[] | null {
+  const baseRows = byOutputKind(base);
+  const localRows = byOutputKind(local);
+  const storedRows = byOutputKind(stored);
+  if (!baseRows || !localRows || !storedRows) {
+    return null;
+  }
+  const baseOrder = [...baseRows.keys()];
+  if (
+    baseRows.size !== localRows.size ||
+    baseRows.size !== storedRows.size ||
+    baseOrder.some((kind) => !localRows.has(kind) || !storedRows.has(kind))
+  ) {
+    return null;
+  }
+
+  const localOrder = [...localRows.keys()];
+  const storedOrder = [...storedRows.keys()];
+  const order = valuesEqual(localOrder, baseOrder)
+    ? storedOrder
+    : valuesEqual(storedOrder, baseOrder) ||
+        valuesEqual(localOrder, storedOrder)
+      ? localOrder
+      : null;
+  return (
+    order?.map((kind, index) =>
+      mergeConcurrentDraftValue(
+        baseRows.get(kind),
+        localRows.get(kind),
+        storedRows.get(kind),
+        [...path, index],
+        conflicts,
+      ),
+    ) ?? null
+  );
+}
+
+function mergeConcurrentDraftValue(
+  base: unknown,
+  local: unknown,
+  stored: unknown,
+  path: readonly (string | number)[],
+  conflicts: ComposerDraftFieldConflict[],
+): unknown {
+  if (valuesEqual(local, base)) {
+    return cloneDraftValue(stored);
+  }
+  if (valuesEqual(stored, base) || valuesEqual(local, stored)) {
+    return cloneDraftValue(local);
+  }
+  if (isRecord(base) && isRecord(local) && isRecord(stored)) {
+    const keys = [
+      ...new Set([
+        ...Object.keys(base),
+        ...Object.keys(local),
+        ...Object.keys(stored),
+      ]),
+    ].sort();
+    return Object.fromEntries(
+      keys.map((key) => [
+        key,
+        mergeConcurrentDraftValue(
+          base[key],
+          local[key],
+          stored[key],
+          [...path, key],
+          conflicts,
+        ),
+      ]),
+    );
+  }
+  if (
+    path.length === 1 &&
+    path[0] === "expectedOutputs" &&
+    Array.isArray(base) &&
+    Array.isArray(local) &&
+    Array.isArray(stored)
+  ) {
+    const rows = mergeDraftOutputRows(base, local, stored, path, conflicts);
+    if (rows) {
+      return rows;
+    }
+  }
+
+  conflicts.push({
+    path,
+    local: cloneDraftValue(local),
+    stored: cloneDraftValue(stored),
+  });
+  return cloneDraftValue(stored);
+}
+
+/** Rebase editable values over an observed draft while retaining disputed paths. */
+export function reconcileComposerDraftValues(
+  base: ComposerDraftValues,
+  local: ComposerDraftValues,
+  stored: ComposerDraftValues,
+): {
+  values: ComposerDraftValues;
+  conflicts: readonly ComposerDraftFieldConflict[];
+} {
+  const conflicts: ComposerDraftFieldConflict[] = [];
+  const values = mergeConcurrentDraftValue(base, local, stored, [], conflicts);
+  return { values: values as ComposerDraftValues, conflicts };
 }
 
 function isScalarArray(values: readonly unknown[]): boolean {
@@ -327,6 +483,7 @@ export function createComposerDraftRepository(config?: {
     delete: deleteComposerDraftRecord,
     get: loadComposerDraftRecord,
     put: saveComposerDraftRecord,
+    update: updateComposerDraftRecord,
   };
   const clock = config?.clock ?? (() => new Date());
   const owner = createAuthorityLocalStateEnvelopeFamily({
@@ -337,6 +494,10 @@ export function createComposerDraftRepository(config?: {
     version: 1,
   });
   const operationTails = new Map<string, Promise<void>>();
+  const observedDrafts = new WeakMap<
+    ComposerDraftBaseline,
+    Readonly<{ physicalKey: string; stored: unknown }>
+  >();
 
   function sequenceDatabaseOperation<T>(
     physicalKey: string,
@@ -357,17 +518,12 @@ export function createComposerDraftRepository(config?: {
     return result;
   }
 
-  async function readStoredDraft(
+  function decodeStoredDraft(
+    stored: unknown,
     physicalKey: string,
     scope: AuthorityLocalScope,
     slot: string,
-  ): Promise<ComposerDraftLoadResult> {
-    let stored: unknown;
-    try {
-      stored = await database.get(physicalKey);
-    } catch {
-      return { status: "unavailable" };
-    }
+  ): ComposerDraftLoadResult {
     if (stored === undefined) {
       return { status: "missing" };
     }
@@ -385,6 +541,37 @@ export function createComposerDraftRepository(config?: {
       return draft?.key === slot
         ? { status: "found", draft }
         : { status: "unavailable" };
+    } catch {
+      return { status: "unavailable" };
+    }
+  }
+
+  function rememberDraft<Observed extends ComposerDraftLoadResult>(
+    observed: Observed,
+    physicalKey: string,
+    stored: unknown,
+  ): Observed {
+    if (observed.status !== "unavailable") {
+      observedDrafts.set(observed, {
+        physicalKey,
+        stored: cloneDraftValue(stored),
+      });
+    }
+    return observed;
+  }
+
+  async function readStoredDraft(
+    physicalKey: string,
+    scope: AuthorityLocalScope,
+    slot: string,
+  ): Promise<ComposerDraftLoadResult> {
+    try {
+      const stored = await database.get(physicalKey);
+      return rememberDraft(
+        decodeStoredDraft(stored, physicalKey, scope, slot),
+        physicalKey,
+        stored,
+      );
     } catch {
       return { status: "unavailable" };
     }
@@ -434,6 +621,130 @@ export function createComposerDraftRepository(config?: {
     }
   }
 
+  /**
+   * Commit edits based on a result from this repository's load or save.
+   *
+   * A conflict returns the latest observed baseline and the editable values
+   * with nonconflicting changes applied. The caller can resolve the disputed
+   * paths and submit against that baseline, which will be checked again.
+   */
+  async function saveChanges(
+    scope: AuthorityLocalScope | null | undefined,
+    baseline: ComposerDraftLoadResult,
+    draft: ComposerDraftRecord,
+    initialValues: ComposerDraftValues,
+  ): Promise<ComposerDraftSaveResult> {
+    try {
+      const physicalKey = owner.key({ scope, slot: draft.key });
+      const observed =
+        baseline.status !== "unavailable" ? observedDrafts.get(baseline) : null;
+      const update = database.update;
+      if (
+        !physicalKey ||
+        !scope ||
+        !update ||
+        observed?.physicalKey !== physicalKey
+      ) {
+        return { status: "unavailable" };
+      }
+
+      const boundScope = { ...scope };
+      const local = parseComposerDraft(draft);
+      const observedStored = observed.stored;
+      const base = decodeStoredDraft(
+        observedStored,
+        physicalKey,
+        boundScope,
+        draft.key,
+      );
+      if (!local || base.status === "unavailable") {
+        return { status: "unavailable" };
+      }
+      const baseDraft =
+        base.status === "found"
+          ? base.draft
+          : parseComposerDraft({ ...draft, values: initialValues });
+      if (!baseDraft || !sameDraftSlot(local, baseDraft)) {
+        return { status: "unavailable" };
+      }
+
+      return await sequenceDatabaseOperation(physicalKey, () =>
+        update<ComposerDraftSaveResult>(physicalKey, (stored) => {
+          const current = decodeStoredDraft(
+            stored,
+            physicalKey,
+            boundScope,
+            local.key,
+          );
+          if (
+            current.status === "unavailable" ||
+            (current.status === "found" && !sameDraftSlot(local, current.draft))
+          ) {
+            return { result: { status: "unavailable" } };
+          }
+          rememberDraft(current, physicalKey, stored);
+          if (current.status === "missing" && base.status === "found") {
+            return {
+              result: { status: "conflict", reason: "removed", current },
+            };
+          }
+
+          const conflicts: ComposerDraftFieldConflict[] = [];
+          const storedValues =
+            current.status === "found"
+              ? current.draft.values
+              : baseDraft.values;
+          const merged = valuesEqual(observedStored, stored)
+            ? local.values
+            : mergeConcurrentDraftValue(
+                baseDraft.values,
+                local.values,
+                storedValues,
+                [],
+                conflicts,
+              );
+          if (conflicts.length > 0 && current.status === "found") {
+            return {
+              result: {
+                status: "conflict",
+                reason: "fields",
+                current,
+                conflicts,
+                values: merged as ComposerDraftValues,
+              },
+            };
+          }
+          if (valuesEqual(storedValues, merged)) {
+            return { result: { status: "unchanged", current } };
+          }
+
+          const next = parseComposerDraft({
+            ...local,
+            updatedAt: clock().getTime(),
+            values: merged,
+          });
+          const issued =
+            next &&
+            owner.encode({ scope: boundScope, slot: local.key, value: next });
+          if (!next || !issued || issued.key !== physicalKey) {
+            return { result: { status: "unavailable" } };
+          }
+          const saved = rememberDraft(
+            { status: "found", draft: next } as const,
+            physicalKey,
+            issued,
+          );
+          return {
+            result: { status: "saved", current: saved },
+            nextEnvelope: issued.envelope,
+          };
+        }),
+      );
+    } catch {
+      return { status: "unavailable" };
+    }
+  }
+
   async function mergeAndSave(
     scope: AuthorityLocalScope | null | undefined,
     draft: ComposerDraftRecord,
@@ -453,12 +764,7 @@ export function createComposerDraftRepository(config?: {
         return false;
       }
       const current = stored.status === "found" ? stored.draft : null;
-      if (
-        current &&
-        (current.key !== draftSnapshot.key ||
-          current.mode !== draftSnapshot.mode ||
-          current.fromRunId !== draftSnapshot.fromRunId)
-      ) {
+      if (current && !sameDraftSlot(current, draftSnapshot)) {
         return false;
       }
       const merge = mergeComposerDraftValues(
@@ -520,6 +826,7 @@ export function createComposerDraftRepository(config?: {
     loadResult,
     mergeAndSave,
     save,
+    saveChanges,
   });
 }
 
@@ -544,6 +851,21 @@ export function saveComposerDraft(
   draft: ComposerDraftRecord,
 ) {
   return composerDraftRepository.save(scope, draft);
+}
+
+/** Commit one tab's edits against a scoped load or save observation. */
+export function saveComposerDraftChanges(
+  scope: AuthorityLocalScope | null | undefined,
+  baseline: ComposerDraftLoadResult,
+  draft: ComposerDraftRecord,
+  initialValues: ComposerDraftValues,
+) {
+  return composerDraftRepository.saveChanges(
+    scope,
+    baseline,
+    draft,
+    initialValues,
+  );
 }
 
 export function mergeAndSaveComposerDraft(

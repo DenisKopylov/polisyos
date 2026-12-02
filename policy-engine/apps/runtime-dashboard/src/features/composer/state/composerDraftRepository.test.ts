@@ -2,6 +2,7 @@ import type { WorkflowLaunchFormInputValues } from "@/features/composer/domain/f
 import {
   buildComposerDraftKey,
   createComposerDraftRepository,
+  type ComposerDraftDatabasePort,
   type ComposerDraftRecord,
 } from "@/features/composer/state/composerDraftRepository";
 
@@ -97,6 +98,29 @@ function createMemoryPort() {
   };
 }
 
+function createSharedDraftPort() {
+  const port = createMemoryPort();
+  let tail = Promise.resolve();
+  const update: NonNullable<ComposerDraftDatabasePort["update"]> = (
+    key,
+    decide,
+  ) => {
+    const operation = tail.then(async () => {
+      const decision = decide(structuredClone(port.records.get(key)));
+      if ("nextEnvelope" in decision) {
+        await port.put({ key, envelope: decision.nextEnvelope });
+      }
+      return decision.result;
+    });
+    tail = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  };
+  return { ...port, update };
+}
+
 function deferred<Value>() {
   let resolve: (value: Value) => void = () => undefined;
   const promise = new Promise<Value>((resolvePromise) => {
@@ -109,6 +133,303 @@ describe("composerDraftRepository", () => {
   it("builds stable logical keys for new and cloned drafts", () => {
     expect(buildComposerDraftKey("workflow", null)).toBe("workflow:new");
     expect(buildComposerDraftKey("nl", "run-7")).toBe("nl:run-7");
+  });
+
+  it("merges concurrent same-scope field edits and follows a reordered output's stable kind", async () => {
+    const database = createSharedDraftPort();
+    const open = () =>
+      createComposerDraftRepository({
+        clock: () => new Date("2026-08-14T10:00:00.000Z"),
+        database,
+      });
+    const firstTab = open();
+    const secondTab = open();
+    const initial = {
+      ...nlDraft.values,
+      expectedOutputs: [
+        { description: "Decision", kind: "decision_packet" },
+        { description: "Governance", kind: "governance_summary" },
+      ],
+    };
+    await expect(
+      firstTab.save(scope, { ...nlDraft, values: initial }),
+    ).resolves.toBe(true);
+    const [firstBaseline, secondBaseline] = await Promise.all([
+      firstTab.loadResult(scope, nlDraft.key),
+      secondTab.loadResult(scope, nlDraft.key),
+    ]);
+    const outcomes = await Promise.all([
+      firstTab.saveChanges(
+        scope,
+        firstBaseline,
+        {
+          ...nlDraft,
+          values: {
+            ...initial,
+            nlRequest: "Question edited in the first tab",
+            expectedOutputs: [
+              { description: "Governance", kind: "governance_summary" },
+              { description: "New decision", kind: "decision_packet" },
+            ],
+          },
+        },
+        initial,
+      ),
+      secondTab.saveChanges(
+        scope,
+        secondBaseline,
+        {
+          ...nlDraft,
+          values: {
+            ...initial,
+            domainHint: "Energy",
+            expectedOutputs: [
+              { description: "Decision", kind: "decision_packet" },
+              { description: "New governance", kind: "governance_summary" },
+            ],
+          },
+        },
+        initial,
+      ),
+    ]);
+
+    expect(outcomes.map(({ status }) => status)).toEqual(["saved", "saved"]);
+    await expect(open().load(scope, nlDraft.key)).resolves.toMatchObject({
+      values: {
+        nlRequest: "Question edited in the first tab",
+        domainHint: "Energy",
+        expectedOutputs: [
+          { description: "New governance", kind: "governance_summary" },
+          { description: "New decision", kind: "decision_packet" },
+        ],
+      },
+    });
+    expect(database.put).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns both same-field choices and keeps the stored bytes through a stale resolution", async () => {
+    const database = createSharedDraftPort();
+    const open = () =>
+      createComposerDraftRepository({
+        clock: () => new Date(nlDraft.updatedAt),
+        database,
+      });
+    const firstTab = open();
+    const secondTab = open();
+    await firstTab.save(scope, nlDraft);
+    const firstBaseline = await firstTab.loadResult(scope, nlDraft.key);
+    const secondBaseline = await secondTab.loadResult(scope, nlDraft.key);
+
+    const firstEdit = {
+      ...nlDraft,
+      values: { ...nlDraft.values, nlRequest: "First tab" },
+    };
+    const firstSave = await firstTab.saveChanges(
+      scope,
+      firstBaseline,
+      firstEdit,
+      nlDraft.values,
+    );
+    expect(firstSave.status).toBe("saved");
+    if (firstSave.status !== "saved") {
+      throw new Error("First draft did not commit");
+    }
+    expect(firstSave.current.draft.updatedAt).toBe(nlDraft.updatedAt);
+
+    const secondEdit = {
+      ...nlDraft,
+      values: {
+        ...nlDraft.values,
+        nlRequest: "Second tab",
+        domainHint: "Energy",
+      },
+    };
+    const storedBytes = JSON.stringify([...database.records.values()]);
+    const conflict = await secondTab.saveChanges(
+      scope,
+      secondBaseline,
+      secondEdit,
+      nlDraft.values,
+    );
+    expect(conflict).toMatchObject({
+      status: "conflict",
+      reason: "fields",
+      conflicts: [
+        { path: ["nlRequest"], local: "Second tab", stored: "First tab" },
+      ],
+      values: { nlRequest: "First tab", domainHint: "Energy" },
+    });
+    expect(JSON.stringify([...database.records.values()])).toBe(storedBytes);
+    expect(database.put).toHaveBeenCalledTimes(2);
+    if (conflict.status !== "conflict" || conflict.reason !== "fields") {
+      throw new Error("Expected a field conflict");
+    }
+
+    await firstTab.saveChanges(
+      scope,
+      firstSave.current,
+      {
+        ...firstEdit,
+        values: { ...firstEdit.values, nlRequest: "First tab advanced" },
+      },
+      nlDraft.values,
+    );
+    const advancedBytes = JSON.stringify([...database.records.values()]);
+    const resolution = {
+      ...secondEdit,
+      values: { ...conflict.values, nlRequest: "Second tab" },
+    };
+    const staleResolution = await secondTab.saveChanges(
+      scope,
+      conflict.current,
+      resolution,
+      nlDraft.values,
+    );
+    expect(staleResolution).toMatchObject({
+      status: "conflict",
+      reason: "fields",
+      conflicts: [
+        {
+          path: ["nlRequest"],
+          local: "Second tab",
+          stored: "First tab advanced",
+        },
+      ],
+    });
+    expect(JSON.stringify([...database.records.values()])).toBe(advancedBytes);
+    expect(database.put).toHaveBeenCalledTimes(3);
+    if (
+      staleResolution.status !== "conflict" ||
+      staleResolution.reason !== "fields"
+    ) {
+      throw new Error("Expected a newly conflicting revision");
+    }
+
+    await expect(
+      secondTab.saveChanges(
+        scope,
+        staleResolution.current,
+        resolution,
+        nlDraft.values,
+      ),
+    ).resolves.toMatchObject({ status: "saved" });
+    await expect(open().load(scope, nlDraft.key)).resolves.toMatchObject({
+      values: { nlRequest: "Second tab", domainHint: "Energy" },
+    });
+    await expect(
+      secondTab.saveChanges(
+        scope,
+        staleResolution.current,
+        resolution,
+        nlDraft.values,
+      ),
+    ).resolves.toMatchObject({ status: "unchanged" });
+    expect(database.put).toHaveBeenCalledTimes(4);
+  });
+
+  it("merges edits from confirmed common defaults and refuses to resurrect a removed draft", async () => {
+    const database = createSharedDraftPort();
+    const open = () => createComposerDraftRepository({ database });
+    const firstTab = open();
+    const secondTab = open();
+    const [firstBaseline, secondBaseline] = await Promise.all([
+      firstTab.loadResult(scope, workflowDraft.key),
+      secondTab.loadResult(scope, workflowDraft.key),
+    ]);
+    expect(firstBaseline).toEqual({ status: "missing" });
+    expect(secondBaseline).toEqual({ status: "missing" });
+    const firstEdit = {
+      ...workflowDraft,
+      values: { ...workflowDraft.values, executionIntent: "First tab intent" },
+    };
+    const secondEdit = {
+      ...workflowDraft,
+      values: {
+        ...workflowDraft.values,
+        customParams: [{ key: "a", value: "b" }],
+      },
+    };
+    const [first, second] = await Promise.all([
+      firstTab.saveChanges(
+        scope,
+        firstBaseline,
+        firstEdit,
+        workflowDraft.values,
+      ),
+      secondTab.saveChanges(
+        scope,
+        secondBaseline,
+        secondEdit,
+        workflowDraft.values,
+      ),
+    ]);
+    expect(first.status).toBe("saved");
+    expect(second).toMatchObject({
+      status: "saved",
+      current: {
+        draft: {
+          values: {
+            executionIntent: "First tab intent",
+            customParams: [{ key: "a", value: "b" }],
+          },
+        },
+      },
+    });
+    if (second.status !== "saved") {
+      throw new Error("Second draft did not commit");
+    }
+
+    await expect(firstTab.delete(scope, workflowDraft.key)).resolves.toBe(true);
+    await expect(
+      secondTab.saveChanges(
+        scope,
+        second.current,
+        secondEdit,
+        workflowDraft.values,
+      ),
+    ).resolves.toEqual({
+      status: "conflict",
+      reason: "removed",
+      current: { status: "missing" },
+    });
+    await expect(open().load(scope, workflowDraft.key)).resolves.toBeNull();
+    expect(database.put).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses an unissued or wrong-scope baseline and protects malformed stored records", async () => {
+    const database = createSharedDraftPort();
+    const repository = createComposerDraftRepository({ database });
+    const firstDraft = {
+      ...workflowDraft,
+      values: { ...workflowDraft.values },
+    };
+    const edit = {
+      ...firstDraft,
+      values: { ...firstDraft.values, executionIntent: "Edited" },
+    };
+    await repository.save(scope, firstDraft);
+    const observed = await repository.loadResult(scope, workflowDraft.key);
+    const physicalKey = database.put.mock.calls[0]![0].key;
+
+    await expect(
+      repository.saveChanges(scope, { ...observed }, edit, firstDraft.values),
+    ).resolves.toEqual({ status: "unavailable" });
+    await expect(
+      repository.saveChanges(
+        { ...scope, userId: "other-user" },
+        observed,
+        edit,
+        firstDraft.values,
+      ),
+    ).resolves.toEqual({ status: "unavailable" });
+
+    const malformed = { key: physicalKey, envelope: { invalid: true } };
+    database.records.set(physicalKey, malformed);
+    await expect(
+      repository.saveChanges(scope, observed, edit, firstDraft.values),
+    ).resolves.toEqual({ status: "unavailable" });
+    expect(database.records.get(physicalKey)).toEqual(malformed);
+    expect(database.put).toHaveBeenCalledTimes(1);
   });
 
   it("hydrates legacy workflow drafts without inventing a selected profile", async () => {

@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactElement, type ReactNode } from "react";
 
@@ -6,7 +6,9 @@ import { runtimeApiClient } from "@/api/client";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import {
   createComposerDraftRepository,
+  type ComposerDraftDatabasePort,
   type ComposerDraftRecord,
+  type ComposerDraftSaveResult,
 } from "@/features/composer/state/composerDraftRepository";
 import { useComposerDraftStore } from "@/features/composer/state/useComposerDraftStore";
 import { renderRouteWithProviders } from "@/test/routes";
@@ -15,8 +17,8 @@ const {
   composerLabelMock,
   composerTMock,
   deleteComposerDraftMock,
-  mergeAndSaveComposerDraftMock,
   loadComposerDraftMock,
+  saveComposerDraftChangesMock,
   saveComposerDraftMock,
   useAuthzMock,
   useMaybeAuthzMock,
@@ -36,8 +38,8 @@ const {
     return payload ? `${key}:${JSON.stringify(payload)}` : key;
   }),
   deleteComposerDraftMock: vi.fn(),
-  mergeAndSaveComposerDraftMock: vi.fn(),
   loadComposerDraftMock: vi.fn(),
+  saveComposerDraftChangesMock: vi.fn(),
   saveComposerDraftMock: vi.fn(),
   useAuthzMock: vi.fn(),
   useMaybeAuthzMock: vi.fn(),
@@ -119,9 +121,8 @@ vi.mock("@/features/composer/state/composerDraftRepository", async () => {
           : { status: "found" as const, draft: result };
       }),
     mergeComposerDraftValues: actual.mergeComposerDraftValues,
-    mergeAndSaveComposerDraft: (...args: unknown[]) =>
-      mergeAndSaveComposerDraftMock(...args),
-    saveComposerDraft: (...args: unknown[]) => saveComposerDraftMock(...args),
+    saveComposerDraftChanges: (...args: unknown[]) =>
+      saveComposerDraftChangesMock(...args),
   };
 });
 
@@ -189,6 +190,45 @@ function deferred<Value>() {
   return { promise, resolve };
 }
 
+function createDraftStorage() {
+  const records = new Map<string, unknown>();
+  const put = vi.fn(async (record: { envelope: unknown; key: string }) => {
+    records.set(record.key, structuredClone(record));
+  });
+  const get = async (key: string) => structuredClone(records.get(key));
+  let tail = Promise.resolve();
+  const update: NonNullable<ComposerDraftDatabasePort["update"]> = (
+    key,
+    decide,
+  ) => {
+    const operation = tail.then(async () => {
+      const decision = decide(await get(key));
+      if ("nextEnvelope" in decision) {
+        await put({ key, envelope: decision.nextEnvelope });
+      }
+      return decision.result;
+    });
+    tail = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  };
+  const database = {
+    delete: async (key: string) => {
+      records.delete(key);
+    },
+    get,
+    put,
+    update,
+  };
+  return {
+    open: () => createComposerDraftRepository({ database }),
+    bytes: () => JSON.stringify([...records.values()]),
+    put,
+  };
+}
+
 function savedNaturalLanguageDraft(
   nlRequest = "Previously saved request",
   domainHint = "energy",
@@ -237,12 +277,24 @@ describe("LaunchRunPage", () => {
     composerTMock.mockClear();
     useComposerDraftStore.getState().reset();
     deleteComposerDraftMock.mockReset();
-    mergeAndSaveComposerDraftMock.mockReset();
-    mergeAndSaveComposerDraftMock.mockResolvedValue(true);
+    deleteComposerDraftMock.mockResolvedValue(true);
     loadComposerDraftMock.mockReset();
     loadComposerDraftMock.mockResolvedValue(null);
     saveComposerDraftMock.mockReset();
     saveComposerDraftMock.mockResolvedValue(true);
+    saveComposerDraftChangesMock.mockReset();
+    saveComposerDraftChangesMock.mockImplementation(
+      async (
+        scope: unknown,
+        _baseline: unknown,
+        draft: ComposerDraftRecord,
+      ): Promise<ComposerDraftSaveResult> => {
+        const saved = await saveComposerDraftMock(scope, draft);
+        return saved
+          ? { status: "saved", current: { status: "found", draft } }
+          : { status: "unavailable" };
+      },
+    );
     useAuthzMock.mockReset();
     useAuthzMock.mockReturnValue({
       status: "ready",
@@ -564,7 +616,7 @@ describe("LaunchRunPage", () => {
     });
     expect(saveComposerDraftMock).not.toHaveBeenCalled();
     rendered.unmount();
-    expect(mergeAndSaveComposerDraftMock).not.toHaveBeenCalled();
+    expect(saveComposerDraftChangesMock).not.toHaveBeenCalled();
   });
 
   it("merges a departing pre-hydration edit without acknowledging a later owner", async () => {
@@ -575,7 +627,7 @@ describe("LaunchRunPage", () => {
       .mockResolvedValueOnce(
         savedNaturalLanguageDraft("Second owner saved request", "custom"),
       );
-    mergeAndSaveComposerDraftMock.mockReturnValueOnce(pendingMerge.promise);
+    saveComposerDraftMock.mockReturnValueOnce(pendingMerge.promise);
     const user = userEvent.setup();
     const departingOwner = renderLaunchRunPage();
     await user.type(
@@ -585,18 +637,6 @@ describe("LaunchRunPage", () => {
 
     departingOwner.unmount();
 
-    expect(mergeAndSaveComposerDraftMock).toHaveBeenCalledTimes(1);
-    expect(mergeAndSaveComposerDraftMock).toHaveBeenCalledWith(
-      { tenantId: "tenant-a", userId: "reviewer-a" },
-      expect.objectContaining({
-        fromRunId: null,
-        key: "nl:new",
-        mode: "nl",
-        values: expect.objectContaining({ nlRequest: "" }),
-      }),
-      expect.objectContaining({ nlRequest: "Typed before leaving" }),
-      expect.objectContaining({ nlRequest: true }),
-    );
     expect(saveComposerDraftMock).not.toHaveBeenCalled();
 
     const currentOwner = renderLaunchRunPage();
@@ -610,8 +650,23 @@ describe("LaunchRunPage", () => {
       nlRequest: "Second owner saved request",
     });
 
+    const oldDraft = savedNaturalLanguageDraft("Old owner result");
     await act(async () => {
-      initialLoad.resolve(savedNaturalLanguageDraft("Old owner result"));
+      initialLoad.resolve(oldDraft);
+      await Promise.resolve();
+    });
+    expect(saveComposerDraftChangesMock).toHaveBeenCalledExactlyOnceWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      { status: "found", draft: oldDraft },
+      expect.objectContaining({
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({ nlRequest: "Typed before leaving" }),
+      }),
+      expect.objectContaining({ nlRequest: "" }),
+    );
+    await act(async () => {
       pendingMerge.resolve(true);
       await Promise.resolve();
     });
@@ -628,7 +683,7 @@ describe("LaunchRunPage", () => {
     currentOwner.unmount();
   });
 
-  it("passes a leaf dirty mask for pre-hydration output edits", async () => {
+  it("writes only the locally edited output field when leaving before hydration", async () => {
     const initialLoad = deferred<ComposerDraftRecord | null>();
     const pendingMerge = deferred<boolean>();
     const retainedDraft = {
@@ -647,7 +702,7 @@ describe("LaunchRunPage", () => {
     loadComposerDraftMock
       .mockReturnValueOnce(initialLoad.promise)
       .mockResolvedValueOnce(retainedDraft);
-    mergeAndSaveComposerDraftMock.mockReturnValueOnce(pendingMerge.promise);
+    saveComposerDraftMock.mockReturnValueOnce(pendingMerge.promise);
     const user = userEvent.setup();
     const departingOwner = renderLaunchRunPage();
     const firstDescription = screen.getAllByPlaceholderText(
@@ -658,29 +713,33 @@ describe("LaunchRunPage", () => {
 
     departingOwner.unmount();
 
-    expect(mergeAndSaveComposerDraftMock).toHaveBeenCalledWith(
-      { tenantId: "tenant-a", userId: "reviewer-a" },
-      expect.objectContaining({ key: "nl:new", mode: "nl" }),
-      expect.objectContaining({
-        expectedOutputs: [
-          { description: "Edited decision output", kind: "decision_packet" },
-          {
-            description: "pages.composer.defaults.governanceSummaryDescription",
-            kind: "governance_summary",
-          },
-        ],
-      }),
-      expect.objectContaining({
-        expectedOutputs: [expect.objectContaining({ description: true })],
-      }),
-    );
-
     const currentOwner = renderLaunchRunPage();
     expect(
       await screen.findByDisplayValue("Retained governance output"),
     ).toBeInTheDocument();
     await act(async () => {
       initialLoad.resolve(retainedDraft);
+      await Promise.resolve();
+    });
+    expect(saveComposerDraftChangesMock).toHaveBeenCalledExactlyOnceWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      { status: "found", draft: retainedDraft },
+      expect.objectContaining({
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({
+          expectedOutputs: [
+            { description: "Edited decision output", kind: "decision_packet" },
+            {
+              description: "Retained governance output",
+              kind: "governance_summary",
+            },
+          ],
+        }),
+      }),
+      expect.any(Object),
+    );
+    await act(async () => {
       pendingMerge.resolve(true);
       await Promise.resolve();
     });
@@ -1111,25 +1170,14 @@ describe("LaunchRunPage", () => {
   });
 
   it("preserves the last saved revision during a failed write and restores the next successful revision in a fresh owner", async () => {
-    const stored = new Map<string, unknown>();
-    const put = vi.fn(async (record: { envelope: unknown; key: string }) => {
-      stored.set(record.key, structuredClone(record));
-    });
-    const database = {
-      delete: async (key: string) => {
-        stored.delete(key);
-      },
-      get: async (key: string) => structuredClone(stored.get(key)),
-      put,
-    };
-    const openRepository = () => createComposerDraftRepository({ database });
+    const { bytes, open: openRepository, put } = createDraftStorage();
     const scope = { tenantId: "tenant-a", userId: "reviewer-a" };
     const savedDraft = savedNaturalLanguageDraft();
     const writer = openRepository();
     await expect(writer.save(scope, savedDraft)).resolves.toBe(true);
-    const savedBytes = JSON.stringify([...stored.values()]);
+    const savedBytes = bytes();
     loadComposerDraftMock.mockImplementation(writer.loadResult);
-    saveComposerDraftMock.mockImplementation(writer.save);
+    saveComposerDraftChangesMock.mockImplementation(writer.saveChanges);
     put.mockRejectedValueOnce(new DOMException("Failed to put", "AbortError"));
 
     const user = userEvent.setup();
@@ -1147,7 +1195,7 @@ describe("LaunchRunPage", () => {
     expect(useComposerDraftStore.getState().drafts[savedDraft.key]).toEqual(
       savedDraft,
     );
-    expect(JSON.stringify([...stored.values()])).toBe(savedBytes);
+    expect(bytes()).toBe(savedBytes);
     await expect(openRepository().load(scope, savedDraft.key)).resolves.toEqual(
       savedDraft,
     );
@@ -1188,10 +1236,10 @@ describe("LaunchRunPage", () => {
     );
   });
 
-  it("keeps newer edits unsaved when an earlier save is acknowledged", async () => {
-    const firstSave = deferred<boolean>();
-    const latestSave = deferred<boolean>();
-    saveComposerDraftMock
+  it("rebases newer edits over the committed version without acknowledging them early", async () => {
+    const firstSave = deferred<ComposerDraftSaveResult>();
+    const latestSave = deferred<ComposerDraftSaveResult>();
+    saveComposerDraftChangesMock
       .mockReturnValueOnce(firstSave.promise)
       .mockReturnValueOnce(latestSave.promise);
     const user = userEvent.setup();
@@ -1199,10 +1247,21 @@ describe("LaunchRunPage", () => {
     const brief = screen.getByTestId("composer-nl-brief");
 
     await user.type(brief, "First draft");
-    await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(saveComposerDraftChangesMock).toHaveBeenCalledTimes(1),
+    );
+    const submitted = saveComposerDraftChangesMock.mock
+      .calls[0]![2] as ComposerDraftRecord;
+    const current = {
+      status: "found",
+      draft: {
+        ...submitted,
+        values: { ...submitted.values, domainHint: "energy" },
+      },
+    } as const;
     await user.type(brief, " with more edits");
     await act(async () => {
-      firstSave.resolve(true);
+      firstSave.resolve({ status: "saved", current });
       await firstSave.promise;
     });
 
@@ -1211,17 +1270,225 @@ describe("LaunchRunPage", () => {
       screen.queryByText("pages.composer.draftSaved"),
     ).not.toBeInTheDocument();
     expect(useComposerDraftStore.getState().drafts["nl:new"]?.values).toEqual(
-      expect.objectContaining({ nlRequest: "First draft" }),
+      expect.objectContaining({
+        nlRequest: "First draft",
+        domainHint: "energy",
+      }),
     );
-    await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalledTimes(2));
+    expect(brief).toHaveValue("First draft with more edits");
+    expect(screen.getByLabelText("pages.composer.domainHint")).toHaveValue(
+      "energy",
+    );
+    await waitFor(() =>
+      expect(saveComposerDraftChangesMock).toHaveBeenCalledTimes(2),
+    );
+    expect(saveComposerDraftChangesMock.mock.calls[1]![1]).toBe(current);
+    const rebased = saveComposerDraftChangesMock.mock
+      .calls[1]![2] as ComposerDraftRecord;
+    expect(rebased.values).toMatchObject({
+      nlRequest: "First draft with more edits",
+      domainHint: "energy",
+    });
     await act(async () => {
-      latestSave.resolve(true);
+      latestSave.resolve({
+        status: "saved",
+        current: { status: "found", draft: rebased },
+      });
       await latestSave.promise;
     });
     expect(screen.getByText("pages.composer.draftSaved")).toBeVisible();
     expect(useComposerDraftStore.getState().drafts["nl:new"]?.values).toEqual(
       expect.objectContaining({ nlRequest: "First draft with more edits" }),
     );
+  });
+
+  it("rechecks explicit field choices and carries independent changes into a fresh read", async () => {
+    const { bytes, open, put } = createDraftStorage();
+    const original = savedNaturalLanguageDraft();
+    const scope = { tenantId: "tenant-a", userId: "reviewer-a" };
+    const browserTab = open();
+    const otherTab = open();
+    await otherTab.save(scope, original);
+    loadComposerDraftMock.mockImplementation(browserTab.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(browserTab.saveChanges);
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+
+    const brief = await screen.findByDisplayValue("Previously saved request");
+    const firstBaseline = await otherTab.loadResult(scope, original.key);
+    const first = await otherTab.saveChanges(
+      scope,
+      firstBaseline,
+      {
+        ...original,
+        values: { ...original.values, nlRequest: "Other tab brief" },
+      },
+      original.values,
+    );
+    if (first.status !== "saved") {
+      throw new Error("Other tab did not save");
+    }
+    const firstBytes = bytes();
+
+    await user.clear(brief);
+    await user.type(brief, "My brief");
+    const snapshot = screen.getByTestId("composer-nl-data-snapshot");
+    await user.type(snapshot, VALID_ARTIFACT_ID);
+    const field = await screen.findByTestId(
+      "composer-draft-conflict-field-nlRequest",
+    );
+    const apply = screen.getByRole("button", {
+      name: "pages.composer.draftConflictApply",
+    });
+    const keepMine = () =>
+      screen.getByRole("radio", { name: /pages.composer.draftConflictLocal/ });
+    const useSaved = () =>
+      screen.getByRole("radio", { name: /pages.composer.draftConflictStored/ });
+    expect(within(field).getByText("Other tab brief")).toBeVisible();
+    expect(within(field).getByText("My brief")).toBeVisible();
+    expect(
+      screen.getByRole("heading", {
+        name: "pages.composer.draftConflictTitle",
+      }),
+    ).toHaveFocus();
+    expect(screen.getByTestId("composer-nl-form")).toHaveAttribute("inert");
+    expect(apply).toBeDisabled();
+    expect(bytes()).toBe(firstBytes);
+    expect(put).toHaveBeenCalledTimes(2);
+    await user.click(keepMine());
+    expect(apply).toBeEnabled();
+
+    await otherTab.saveChanges(
+      scope,
+      first.current,
+      {
+        ...original,
+        values: { ...original.values, nlRequest: "Other tab advanced" },
+      },
+      original.values,
+    );
+    const advancedBytes = bytes();
+    await user.click(apply);
+    expect(await within(field).findByText("Other tab advanced")).toBeVisible();
+    expect(apply).toBeDisabled();
+    expect(bytes()).toBe(advancedBytes);
+    expect(put).toHaveBeenCalledTimes(3);
+
+    put.mockRejectedValueOnce(new DOMException("Aborted", "AbortError"));
+    await user.click(useSaved());
+    await user.click(apply);
+    expect(
+      await screen.findByText("pages.composer.draftConflictSaveFailed"),
+    ).toHaveAttribute("role", "status");
+    expect(useSaved()).toBeChecked();
+    expect(bytes()).toBe(advancedBytes);
+    await user.click(apply);
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("composer-draft-conflict"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(brief).toHaveValue("Other tab advanced");
+    expect(snapshot).toHaveValue(VALID_ARTIFACT_ID);
+    expect(screen.getByTestId("composer-nl-form")).not.toHaveAttribute("inert");
+    await expect(open().load(scope, original.key)).resolves.toMatchObject({
+      values: {
+        nlRequest: "Other tab advanced",
+        nlDataSourceRef: VALID_ARTIFACT_ID,
+      },
+    });
+    expect(put).toHaveBeenCalledTimes(5);
+  });
+
+  it("does not recreate a removed draft when the operator discards local edits", async () => {
+    const { bytes, open, put } = createDraftStorage();
+    const draft = savedNaturalLanguageDraft();
+    const scope = { tenantId: "tenant-a", userId: "reviewer-a" };
+    const browserTab = open();
+    const otherTab = open();
+    await otherTab.save(scope, draft);
+    loadComposerDraftMock.mockImplementation(browserTab.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(browserTab.saveChanges);
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+
+    const brief = await screen.findByDisplayValue("Previously saved request");
+    await otherTab.delete(scope, draft.key);
+    await user.clear(brief);
+    await user.type(brief, "Retained only in this tab");
+    expect(
+      await screen.findByText("pages.composer.draftRemovedTitle"),
+    ).toBeVisible();
+    expect(brief).toHaveValue("Retained only in this tab");
+    expect(bytes()).toBe("[]");
+
+    await user.click(
+      screen.getByRole("button", { name: "pages.composer.draftDiscardLocal" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("composer-draft-conflict"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(brief).toHaveValue("");
+    expect(deleteComposerDraftMock).not.toHaveBeenCalled();
+    await expect(open().load(scope, draft.key)).resolves.toBeNull();
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a late conflict from the previous verified session of the same account", async () => {
+    const pending = deferred<ComposerDraftSaveResult>();
+    const oldDraft = savedNaturalLanguageDraft("Previous session");
+    const newDraft = savedNaturalLanguageDraft("Current session");
+    const userIdentity = { tenant_id: "tenant-a", user_id: "reviewer-a" };
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      user: userIdentity,
+      sessionGeneration: 1,
+    });
+    loadComposerDraftMock
+      .mockResolvedValueOnce(oldDraft)
+      .mockResolvedValue(newDraft);
+    saveComposerDraftChangesMock.mockReturnValueOnce(pending.promise);
+    const user = userEvent.setup();
+    renderLaunchRunPage("/compose", <ComposerIdentityRerenderHarness />);
+
+    const brief = await screen.findByDisplayValue("Previous session");
+    await user.type(brief, " edit");
+    await waitFor(() =>
+      expect(saveComposerDraftChangesMock).toHaveBeenCalled(),
+    );
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      user: userIdentity,
+      sessionGeneration: 2,
+    });
+    await user.click(screen.getByRole("button", { name: "Refresh identity" }));
+    await waitFor(() => expect(brief).toHaveValue("Current session"));
+
+    await act(async () => {
+      pending.resolve({
+        status: "conflict",
+        reason: "fields",
+        current: { status: "found", draft: oldDraft },
+        conflicts: [
+          {
+            path: ["nlRequest"],
+            local: "Old edit",
+            stored: "Previous session",
+          },
+        ],
+        values: oldDraft.values,
+      });
+      await pending.promise;
+    });
+    expect(
+      screen.queryByTestId("composer-draft-conflict"),
+    ).not.toBeInTheDocument();
+    expect(useComposerDraftStore.getState().drafts[oldDraft.key]).toEqual(
+      newDraft,
+    );
+    expect(brief).toHaveValue("Current session");
   });
 
   it("does not restore tenant A when its save completes after switching to tenant B", async () => {
@@ -1263,7 +1530,7 @@ describe("LaunchRunPage", () => {
 
   it("allows a new save after reset invalidates a pending hydration", async () => {
     const load = deferred<unknown>();
-    loadComposerDraftMock.mockReturnValue(load.promise);
+    loadComposerDraftMock.mockReturnValueOnce(load.promise);
     const user = userEvent.setup();
     renderLaunchRunPage();
 

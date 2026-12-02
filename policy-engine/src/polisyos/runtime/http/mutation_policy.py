@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.common.serialization import fast_json_dumps
+from polisyos.core.artifacts import write_bytes_once
 from polisyos.runtime.http.errors import problem_response
 
 if TYPE_CHECKING:
@@ -244,7 +245,7 @@ class RuntimeRateLimiter:
 
 
 class RuntimeIdempotencyStore:
-    """Persist completed idempotent mutation responses for replay-safe retries."""
+    """Store completed responses and unresolved keyed HTTP dispatch guards."""
 
     def __init__(self, *, root: Path) -> None:
         self._root = root
@@ -270,21 +271,58 @@ class RuntimeIdempotencyStore:
         path_on_disk = self._root / f"{key}.json"
         with self._lock:
             if path_on_disk.exists():
-                record = json.loads(path_on_disk.read_text(encoding="utf-8"))
-                if record.get("request_hash") != request_hash:
-                    return "mismatch", None
-                return (
-                    "replay",
-                    IdempotencyReplay(
-                        status_code=int(record["status_code"]),
-                        body=record.get("body"),
-                        media_type=str(record.get("media_type") or "application/json"),
-                    ),
-                )
+                state, replay = self._read_record(path_on_disk, request_hash=request_hash)
+                if state == "unresolved" and key in self._pending:
+                    return "pending", None
+                return state, replay
             if key in self._pending:
                 return "pending", None
             self._pending.add(key)
         return "started", None
+
+    @staticmethod
+    def _read_record(target: Path, *, request_hash: str) -> tuple[str, IdempotencyReplay | None]:
+        record = json.loads(target.read_text(encoding="utf-8"))
+        if record.get("request_hash") != request_hash:
+            return "mismatch", None
+        # Completed receipts use the original format without a state tag.
+        if "state" in record:
+            return "unresolved", None
+        return (
+            "replay",
+            IdempotencyReplay(
+                status_code=int(record["status_code"]),
+                body=record.get("body"),
+                media_type=str(record.get("media_type") or "application/json"),
+            ),
+        )
+
+    def _protect_http_dispatch(
+        self,
+        *,
+        tenant_id: str,
+        method: str,
+        path: str,
+        idempotency_key: str,
+        request_hash: str,
+    ) -> tuple[str, IdempotencyReplay | None]:
+        """Publish the HTTP guard before effect handoff, or read the prior outcome."""
+        key = _cache_key(
+            tenant_id=tenant_id,
+            method=method,
+            path=path,
+            idempotency_key=idempotency_key,
+        )
+        target = self._root / f"{key}.json"
+        guard = {"state": "unresolved", "request_hash": request_hash, "opened_at": time.time()}
+        with self._lock:
+            if key not in self._pending:
+                raise RuntimeError("Keyed HTTP dispatch has no local reservation")
+            if write_bytes_once(
+                target, fast_json_dumps(guard, sort_keys=True).encode("utf-8"), durable_parent=True
+            ):
+                return "started", None
+            return self._read_record(target, request_hash=request_hash)
 
     def complete(
         self,
@@ -389,9 +427,10 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
         self._audit_trail = audit_trail
         self._json_response_cls = cast("Any", JSONResponse)
         self._live_stream_slot_key = f"polisyos.runtime.http.live_stream_slot.{id(self)}"
+        self._mutation_slot_key = f"polisyos.runtime.http.mutation_slot.{id(self)}"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Keep the live reservation until the ASGI request exits."""
+        """Release request-local reservations even when the ASGI request is interrupted."""
         try:
             await super().__call__(scope, receive, send)
         finally:
@@ -399,6 +438,12 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
             if slot is not None:
                 tenant_id, path = slot
                 self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
+            mutation_slot = scope.pop(self._mutation_slot_key, None)
+            if mutation_slot is not None:
+                tenant_id, method, path, idempotency_key = mutation_slot
+                self._idempotency_store.fail(
+                    tenant_id=tenant_id, method=method, path=path, idempotency_key=idempotency_key
+                )
 
     async def dispatch(self, request: Request, call_next: Any) -> Any:
         method = request.method.upper()
@@ -428,34 +473,11 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                     idempotency_key=idempotency_key,
                     request_hash=request_hash_value,
                 )
-                if state == "replay" and replay is not None:
-                    response = self._json_response_cls(
-                        status_code=replay.status_code,
-                        content=replay.body,
-                        media_type=replay.media_type,
+                if state != "started":
+                    return self._retained_mutation_response(
+                        state, replay, request_id=request_id, path=path
                     )
-                    response.headers["X-Idempotent-Replay"] = "true"
-                    return response
-                if state == "mismatch":
-                    return problem_response(
-                        status_code=409,
-                        code="idempotency_key_reused",
-                        detail=(
-                            "X-Idempotency-Key cannot be reused with a different request payload"
-                        ),
-                        request_id=request_id,
-                        instance=path,
-                        error="idempotency_key_reused",
-                    )
-                if state == "pending":
-                    return problem_response(
-                        status_code=409,
-                        code="idempotency_request_in_progress",
-                        detail="A matching idempotent request is still in progress",
-                        request_id=request_id,
-                        instance=path,
-                        error="idempotency_request_in_progress",
-                    )
+                request.scope[self._mutation_slot_key] = (tenant_id, method, path, idempotency_key)
 
         allowed, retry_after = self._rate_limiter.check_request(
             tenant_id=tenant_id,
@@ -463,13 +485,6 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
             path=path,
         )
         if not allowed:
-            if idempotency_key and request_hash_value is not None:
-                self._idempotency_store.fail(
-                    tenant_id=tenant_id,
-                    method=method,
-                    path=path,
-                    idempotency_key=idempotency_key,
-                )
             return problem_response(
                 status_code=429,
                 code="rate_limit_exceeded",
@@ -496,6 +511,19 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                 )
             request.scope[self._live_stream_slot_key] = (tenant_id, path)
 
+        if idempotency_key and request_hash_value is not None:
+            state, replay = self._idempotency_store._protect_http_dispatch(
+                tenant_id=tenant_id,
+                method=method,
+                path=path,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash_value,
+            )
+            if state != "started":
+                return self._retained_mutation_response(
+                    state, replay, request_id=request_id, path=path
+                )
+
         try:
             response = await call_next(request)
         except Exception:
@@ -509,13 +537,6 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                 request_hash_value=request_hash_value,
                 response_hash=None,
             )
-            if idempotency_key and request_hash_value is not None:
-                self._idempotency_store.fail(
-                    tenant_id=tenant_id,
-                    method=method,
-                    path=path,
-                    idempotency_key=idempotency_key,
-                )
             raise
 
         if _is_live_stream_path(path):
@@ -548,25 +569,22 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                 payload = decoded_bytes.decode("utf-8")
             response_hash = hashlib.sha256(body_bytes).hexdigest()
 
-        if idempotency_key and request_hash_value is not None:
-            if int(getattr(response, "status_code", 500)) < 500:
-                self._idempotency_store.complete(
-                    tenant_id=tenant_id,
-                    method=method,
-                    path=path,
-                    idempotency_key=idempotency_key,
-                    request_hash=request_hash_value,
-                    status_code=int(getattr(response, "status_code", 500)),
-                    media_type=str(media_type),
-                    body=payload,
-                )
-            else:
-                self._idempotency_store.fail(
-                    tenant_id=tenant_id,
-                    method=method,
-                    path=path,
-                    idempotency_key=idempotency_key,
-                )
+        if (
+            idempotency_key
+            and request_hash_value is not None
+            and int(getattr(response, "status_code", 500)) < 500
+        ):
+            self._idempotency_store.complete(
+                tenant_id=tenant_id,
+                method=method,
+                path=path,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash_value,
+                status_code=int(getattr(response, "status_code", 500)),
+                media_type=str(media_type),
+                body=payload,
+            )
+            request.scope.pop(self._mutation_slot_key)
 
         self._append_audit_entry(
             request=request,
@@ -579,6 +597,35 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
             response_hash=response_hash,
         )
         return response
+
+    def _retained_mutation_response(
+        self, state: str, replay: IdempotencyReplay | None, *, request_id: str | None, path: str
+    ) -> Any:
+        if state == "replay" and replay is not None:
+            response = self._json_response_cls(
+                status_code=replay.status_code,
+                content=replay.body,
+                media_type=replay.media_type,
+            )
+            response.headers["X-Idempotent-Replay"] = "true"
+            return response
+        if state == "mismatch":
+            code = "idempotency_key_reused"
+            detail = "X-Idempotency-Key cannot be reused with a different request payload"
+        elif state == "pending":
+            code = "idempotency_request_in_progress"
+            detail = "A matching idempotent request is still in progress"
+        else:
+            code = "idempotency_request_unresolved"
+            detail = "The earlier mutation outcome is unresolved. Check its owner before retrying."
+        return problem_response(
+            status_code=409,
+            code=code,
+            detail=detail,
+            request_id=request_id,
+            instance=path,
+            error=code,
+        )
 
     async def _capture_response_body(self, response: Response) -> bytes:
         response_any = cast("Any", response)

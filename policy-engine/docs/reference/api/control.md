@@ -47,6 +47,12 @@ All `POST /api/v1/control/*` mutations pass through
 - `X-Idempotency-Key` is the optional middleware replay key on routes that
   document that mechanism; replay is scoped by tenant, method, path, and request hash.
   Reusing it for changed payload returns `409 idempotency_key_reused`.
+  A matching request returns `409 idempotency_request_in_progress` while
+  its local reservation is active. If the shared replay directory holds an
+  unresolved dispatch guard, a matching request returns
+  `409 idempotency_request_unresolved`. Preserve the key and resolve the
+  mutation through its route owner before retrying. A completed response can be
+  replayed by another Runtime using the same directory.
 - An ordinary snapshot launch through `POST /api/v1/control/runs` can use the
   route-owned `Idempotency-Key` described below. Requests using this header
   bypass the middleware completed-response cache.

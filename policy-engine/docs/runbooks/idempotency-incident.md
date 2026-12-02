@@ -25,8 +25,8 @@ Rollback path: stop retries, identify the authoritative mutation result, and cle
 ## Symptom
 
 - a client reports duplicate run/job creation after retry;
-- runtime returns `idempotency_request_in_progress` or
-  `idempotency_key_reused`;
+- Runtime returns `idempotency_request_in_progress`,
+  `idempotency_request_unresolved`, or `idempotency_key_reused`;
 
 - operators see a mutation audit entry but no corresponding completed result;
 - a client keeps retrying and receives inconsistent replay behavior.
@@ -58,7 +58,8 @@ Rollback path: stop retries, identify the authoritative mutation result, and cle
 3. Check whether the incident is:
    - correct replay of a prior success;
    - key mismatch;
-   - pending/in-flight state;
+   - a live request-local reservation or an unresolved dispatch guard in the
+     shared replay directory;
    - true duplicate side effect.
 
 4. Confirm whether the underlying resource already exists before clearing or
@@ -70,8 +71,10 @@ Rollback path: stop retries, identify the authoritative mutation result, and cle
 - if the request truly succeeded, return the original result path to the client
   and keep the recorded replay state;
 
-- if the request is genuinely stuck in pending state, clear it only after
-  verifying there is no active worker still processing the same logical action;
+- retain an unresolved dispatch guard while the effect is unknown. Query the
+  authoritative owner using the request and resource identifiers. Release the
+  key only through a route-specific recovery procedure that establishes both
+  zero effect and zero pending physical work.
 
 - if a duplicate run/job already exists, treat cleanup as a separate audited
   operator action rather than as a silent file deletion.

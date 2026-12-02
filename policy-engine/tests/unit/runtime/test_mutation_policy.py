@@ -1,4 +1,4 @@
-"""Exercise the Runtime HTTP stream reservation through the locked ASGI stack."""
+"""Exercise Runtime HTTP reservation and replay through the locked ASGI stack."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import FastAPI
-from starlette.responses import StreamingResponse
+from httpx import ASGITransport, AsyncClient
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from polisyos.runtime.http import mutation_policy
 from polisyos.runtime.http.mutation_policy import (
     MutationProtectionMiddleware,
     RuntimeRateLimiter,
@@ -22,9 +24,15 @@ if TYPE_CHECKING:
 
     from starlette.types import Message, Scope, Send
 
+    from polisyos.runtime.http.mutation_policy import (
+        RuntimeIdempotencyStore,
+        RuntimeMutationAuditTrail,
+    )
 
 _LIVE_PATH = "/api/v1/runs/live"
+_POST_PATH = "/api/v1/control/runs"
 _EVENT = b"data: selected\n\n"
+_X_KEY = {"X-Idempotency-Key": "legacy-write"}
 
 
 class _StreamMetrics:
@@ -123,6 +131,178 @@ async def test_http_live_cancellation_releases_the_admitted_slot(
 
     assert metrics.active == [1, 0]
     assert not limiter._active_live_streams
+
+
+def _post_app(
+    tmp_path: Path, handler: Callable[[dict[str, int]], Awaitable[Response]]
+) -> tuple[FastAPI, RuntimeIdempotencyStore, RuntimeMutationAuditTrail]:
+    limiter, cache, audit = build_runtime_mutation_services(cas_root=tmp_path)
+    app = FastAPI()
+    app.add_middleware(
+        MutationProtectionMiddleware,
+        rate_limiter=limiter,
+        idempotency_store=cache,
+        audit_trail=audit,
+    )
+    app.add_api_route(_POST_PATH, handler, methods=["POST"])
+    return app, cache, audit
+
+
+def _post_client(app: FastAPI) -> AsyncClient:
+    return AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://runtime.test"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", ["handler", "body", "decode", "persist", "audit"])
+async def test_http_post_releases_local_slot_without_repeating_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    reached = asyncio.Event()
+    effects = tmp_path / "effects.jsonl"
+    interrupted = True
+
+    async def handler(body: dict[str, int]) -> Response:
+        with effects.open("a", encoding="utf-8") as writer:
+            writer.write(f"{body['value']}\n")
+        assert len(cache._pending) == 1
+        if interrupted and cut == "handler":
+            raise RuntimeError("handler failed after committing its effect")
+        if interrupted and cut == "decode":
+            return Response(b"{", media_type="application/json")
+        if interrupted and cut == "body":
+
+            async def chunks() -> AsyncIterator[bytes]:
+                yield b'{"job_id":'
+                reached.set()
+                await asyncio.Event().wait()
+                yield b'"selected"}'
+
+            return StreamingResponse(chunks(), media_type="application/json")
+        return JSONResponse({"job_id": "selected"})
+
+    def fail_persistence(*_args: object, **_kwargs: object) -> None:
+        raise OSError("fixture persistence failure")
+
+    app, cache, audit = _post_app(tmp_path, handler)
+    fresh_app, fresh_cache, _ = _post_app(tmp_path, handler)
+    async with _post_client(app) as client, _post_client(fresh_app) as fresh_client:
+        with monkeypatch.context() as fault:
+            if cut == "persist":
+                fault.setattr(cache, "_atomic_write_json", fail_persistence)
+            elif cut == "audit":
+                fault.setattr(audit, "append", fail_persistence)
+            if cut == "body":
+                request = asyncio.create_task(
+                    client.post(_POST_PATH, json={"value": 1}, headers=_X_KEY)
+                )
+                try:
+                    await asyncio.wait_for(reached.wait(), timeout=5)
+                    assert len(cache._pending) == 1
+                    contender = await asyncio.wait_for(
+                        fresh_client.post(_POST_PATH, json={"value": 1}, headers=_X_KEY), timeout=5
+                    )
+                    assert contender.status_code == 409
+                    assert contender.json()["code"] == "idempotency_request_unresolved"
+                finally:
+                    request.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(request, timeout=5)
+            else:
+                refusal = await client.post(_POST_PATH, json={"value": 1}, headers=_X_KEY)
+                assert refusal.status_code == 500
+        interrupted = False
+        assert not cache._pending
+        (record,) = (tmp_path / "runtime/idempotency").glob("*.json")
+        if cut != "audit":
+            guard = json.loads(record.read_text(encoding="utf-8"))
+            assert set(guard) == {"state", "request_hash", "opened_at"}
+            assert guard["state"] == "unresolved"
+        for observer in (client, fresh_client):
+            same = await observer.post(_POST_PATH, json={"value": 1}, headers=_X_KEY)
+            if cut == "audit":
+                assert same.status_code == 200
+                assert same.json() == {"job_id": "selected"}
+                assert same.headers["X-Idempotent-Replay"] == "true"
+            else:
+                assert same.status_code == 409
+                assert same.json()["code"] == "idempotency_request_unresolved"
+                assert "X-Idempotent-Replay" not in same.headers
+            changed = await observer.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)
+            assert changed.status_code == 409
+            assert changed.json()["code"] == "idempotency_key_reused"
+    assert not fresh_cache._pending
+    assert effects.read_text(encoding="utf-8").splitlines() == ["1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("block", ["rate_limit", "guard_write"])
+async def test_http_post_pre_handoff_refusal_does_not_reserve_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: str
+) -> None:
+    effects: list[int] = []
+    clock = 0.0
+    monkeypatch.setattr(mutation_policy, "_now_seconds", lambda: clock)
+    monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "1")
+    monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_WINDOW_SECONDS", "60")
+
+    async def handler(body: dict[str, int]) -> Response:
+        effects.append(body["value"])
+        return JSONResponse({"value": body["value"]})
+
+    def fail_guard_write(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("fixture guard creation failure")
+
+    app, cache, _ = _post_app(tmp_path, handler)
+    async with _post_client(app) as client:
+        if block == "rate_limit":
+            first = await client.post(_POST_PATH, json={"value": 1})
+            assert first.status_code == 200
+            rejected = await client.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)
+            assert rejected.status_code == 429
+            assert effects == [1]
+        else:
+            with monkeypatch.context() as fault:
+                fault.setattr(mutation_policy, "write_bytes_once", fail_guard_write)
+                rejected = await client.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)
+            assert rejected.status_code == 500
+            assert not effects
+        assert not cache._pending
+        assert not list((tmp_path / "runtime/idempotency").iterdir())
+        clock += 61.0
+        admitted = await client.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)
+        replay = await client.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)
+        assert admitted.status_code == replay.status_code == 200
+        assert admitted.json() == replay.json() == {"value": 2}
+        assert replay.headers["X-Idempotent-Replay"] == "true"
+    assert not cache._pending
+    assert effects == ([1, 2] if block == "rate_limit" else [2])
+
+
+def test_http_guard_picks_one_dispatch_after_two_local_reservations(tmp_path: Path) -> None:
+    _, first, _ = build_runtime_mutation_services(cas_root=tmp_path)
+    _, contender, _ = build_runtime_mutation_services(cas_root=tmp_path)
+    identity = {
+        "tenant_id": "tenant",
+        "method": "POST",
+        "path": _POST_PATH,
+        "idempotency_key": _X_KEY["X-Idempotency-Key"],
+    }
+    request = {**identity, "request_hash": "selected"}
+    assert first.begin(**request) == contender.begin(**request) == ("started", None)
+    assert first._protect_http_dispatch(**request) == ("started", None)
+    assert contender._protect_http_dispatch(**request) == ("unresolved", None)
+    assert contender._protect_http_dispatch(**identity, request_hash="other") == ("mismatch", None)
+    contender.fail(**identity)
+    assert not contender._pending
+    first.complete(
+        **request, status_code=200, media_type="application/json", body={"job_id": "selected"}
+    )
+    assert not first._pending
+    state, receipt = contender.begin(**request)
+    assert state == "replay"
+    assert receipt is not None and receipt.body == {"job_id": "selected"}
 
 
 @pytest.mark.asyncio

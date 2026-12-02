@@ -23,6 +23,7 @@ from .service import (
 if TYPE_CHECKING:
     from .custody import (
         CapturedFabricFetch,
+        FabricFetchCustodyError,
         persist_captured_schema_contract,
         read_captured_fetch,
         read_captured_schema_contract,
@@ -36,6 +37,7 @@ __all__ = [
     "ExploreLaneDiscoverResult",
     "ExploreLaneDiscovery",
     "ExploreLaneLimits",
+    "FabricFetchCustodyError",
     "FetchCaptureArtifactReferenceView",
     "FetchCaptureLocatorView",
     "FetchCaptureMetricView",
@@ -53,6 +55,10 @@ __all__ = [
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "CapturedFabricFetch": ("polisyos.fabric.retrieval.custody", "CapturedFabricFetch"),
+    "FabricFetchCustodyError": (
+        "polisyos.fabric.retrieval.custody",
+        "FabricFetchCustodyError",
+    ),
     "persist_captured_schema_contract": (
         "polisyos.fabric.retrieval.custody",
         "persist_captured_schema_contract",

@@ -3114,6 +3114,625 @@ def test_real_owner_gateway_capture_uses_owner_bound_profile_route_without_catal
         assert captured_data["value"].tolist() == [909.5]
 
 
+def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refetch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """A fresh owner reads one admitted FileTabular capture and fails on receipt loss."""
+    from contextlib import nullcontext
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import polisyos.fabric.retrieval as retrieval_api
+    from polisyos.core.artifacts import (
+        ArtifactTenantContextInfo,
+        FileSystemCAS,
+        PutOptions,
+        load_core_json_artifact,
+    )
+    from polisyos.core.canon import CanonSpec
+    from polisyos.core.contracts import DataSnapshotRef
+    from polisyos.core.contracts.control import DataNeed, DataResolveRequest
+    from polisyos.core.contracts.fabric import DataSnapshot, MeasurementRootDataSnapshotLineage
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.data_forge.domains.catalog.knowledge.types import (
+        DatasetAccess,
+        DatasetCoverage,
+        DatasetQuality,
+        DatasetRecord,
+        DistributionRecord,
+    )
+    from polisyos.data_forge.read_api import catalog as catalog_read_api
+    from polisyos.fabric.connectors.base import ConnectionConfig
+    from polisyos.fabric.connectors.contracts import (
+        ConnectorSchemaContract,
+        DataSchema,
+        FieldSpec,
+        GeoGranularity,
+        MeasurementObservationRoleMap,
+        SchemaType,
+        SchemaVersion,
+        TimeGranularity,
+        make_schema_id,
+    )
+    from polisyos.fabric.connectors.profiles import SourceProfileRegistry
+    from polisyos.fabric.connectors.profiles.models import SourceProfile
+    from polisyos.fabric.connectors.registry import ConnectorRegistry
+    from polisyos.fabric.connectors.sources._contracts import build_builtin_contract_registry
+    from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
+    from polisyos.fabric.retrieval.providers import RetrievalProviders
+    from polisyos.fabric.retrieval.service import RetrievalService
+    from polisyos.ir.kernel.units import UnitRef
+    from polisyos.runtime.quality.acquisition_planner import (
+        AcquisitionPlannerBindingError,
+        RealAcquisitionOwnerGateway,
+        plan_requirement_gap_acquisition,
+        requirement_gaps_from_compiled_specs,
+    )
+    from polisyos.runtime.quality.data_forge_binding import (
+        MeasurementRootExecutionBinding,
+        MeasurementRootProducer,
+        _measurement_root_put_options,
+        _verify_scoped_measurement_root_profile,
+        bind_measurement_root_execution_scope,
+        build_fabric_measurement_requirement,
+        persist_measurement_root_data_snapshot,
+        resolve_measurement_root_evidence,
+    )
+    from tests._helpers.annual_gdp_candidate import annual_gdp_candidate_problem
+    from tests._helpers.measurement_execution_binding import measurement_execution_binding
+    from tests._helpers.published_catalog_fixture import build_published_catalog_fixture
+    from tests.unit.fabric.test_retrieval_fetch_custody import build_real_fetch_owner
+
+    source_id = "files"
+    profile_id = "n7_file_measurement_local"
+    tenant_id = "tenant-n7-file-measurement-test"
+    cell_id = "cell-n7-file-measurement-test"
+    csv_path = (tmp_path / "annual-gdp.csv").resolve()
+    csv_path.write_text(
+        "row_id,country_code,cohort_code,year,metric_id,value,unit\n"
+        "gdp-2024,US,national_economy,2024,economic.gdp,12.5,usd\n",
+        encoding="utf-8",
+    )
+    profile = SourceProfile(
+        profile_id=profile_id,
+        display_name="Bounded N7 FileTabular measurement",
+        description="Controlled annual measurement fixture.",
+        connector_family="files",
+        base_url=str(csv_path),
+        auth_policy="none",
+    )
+    profiles = SourceProfileRegistry()
+    profiles.register(profile)
+    connectors = ConnectorRegistry()
+    connectors.register(
+        FileTabularConnector,
+        config=ConnectionConfig(url=str(csv_path)),
+    )
+    contract = ConnectorSchemaContract(
+        contract_id="fixture.n7.annual_gdp_file",
+        connector_id=FileTabularConnector.connector_id,
+        dataset_id="*",
+        schema=DataSchema(
+            schema_id=make_schema_id(FileTabularConnector.connector_id, str(csv_path)),
+            version=SchemaVersion(1, 0, 0),
+            fields=(
+                FieldSpec(name="row_id", data_type=SchemaType.STRING, nullable=False),
+                FieldSpec(name="country_code", data_type=SchemaType.STRING, nullable=False),
+                FieldSpec(name="cohort_code", data_type=SchemaType.STRING, nullable=False),
+                FieldSpec(name="year", data_type=SchemaType.INT64, nullable=False),
+                FieldSpec(name="metric_id", data_type=SchemaType.STRING, nullable=False),
+                FieldSpec(
+                    name="value",
+                    data_type=SchemaType.FLOAT64,
+                    nullable=False,
+                    unit=UnitRef(unit_id="usd"),
+                ),
+                FieldSpec(name="unit", data_type=SchemaType.STRING, nullable=False),
+            ),
+            primary_key=("row_id",),
+            grain_dims=("country_code", "cohort_code", "year", "metric_id"),
+            time_dimension="year",
+            time_granularity=TimeGranularity.ANNUAL,
+            geo_dimension="country_code",
+            geo_granularity=GeoGranularity.COUNTRY,
+            required_completeness=1.0,
+        ),
+        measurement_observation_roles=MeasurementObservationRoleMap(
+            value_field="value",
+            metric_field="metric_id",
+            metric_value_source="catalog_metric_id",
+            geography_code_system="iso3166_alpha2",
+            population_field="cohort_code",
+            unit_field="unit",
+            time_role="observation_time",
+            period_basis="calendar_year",
+        ),
+        min_completeness=1.0,
+        created_by="fixture.n7",
+    )
+    contract_registry = build_builtin_contract_registry()
+    contract_registry.register(contract)
+    connectors.configure_contracts(contract_registry)
+    dataset = DatasetRecord(
+        id="n7-file-annual-gdp",
+        title="Annual nominal GDP measurement fixture",
+        description="One controlled annual observation for the national economy.",
+        publisher="PolicyOS bounded fixture inputs",
+        variables=["economic.gdp"],
+        license="CC BY 4.0",
+        formats=["CSV"],
+        polisyos_metrics=["economic.gdp"],
+        source=source_id,
+        source_portal=source_id,
+        agency="fixture",
+        dataset_id=str(csv_path),
+        source_dataset_id=str(csv_path),
+        execution_tier="transport_ready",
+        update_frequency="annual",
+        last_updated="2024-12-31",
+        coverage=DatasetCoverage(
+            countries=["USA"],
+            time_start="2024-01-01",
+            time_end="2024-12-31",
+            granularity="annual",
+        ),
+        access=DatasetAccess(
+            access_type="open",
+            license="CC BY 4.0",
+            auth_required=False,
+        ),
+        quality=DatasetQuality(
+            description_score=1.0,
+            machine_readable_score=1.0,
+            parser_support_score=1.0,
+            freshness_score=1.0,
+            execution_readiness_score=1.0,
+        ),
+        preferred_distribution_id="n7-file-annual-gdp-csv",
+        distributions=[
+            DistributionRecord(
+                id="n7-file-annual-gdp-csv",
+                url=csv_path.as_uri(),
+                name="Annual GDP CSV fixture",
+                connector_type=FileTabularConnector.connector_id,
+                source_locator=str(csv_path),
+                profile_id=profile_id,
+                media_type="text/csv",
+                machine_readable=True,
+                parser_supported=True,
+                default_filters={},
+                quality_score=1.0,
+                connector_params={"url": str(csv_path)},
+            )
+        ],
+    )
+    source_registry_path = tmp_path / "catalog-source-registry.json"
+    source_registry_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "sources": [
+                    {
+                        "source_id": source_id,
+                        "family": "files",
+                        "wave": "F1",
+                        "endpoint": str(csv_path),
+                        "enabled": True,
+                        "connector_id": FileTabularConnector.connector_id,
+                        "profile_id": profile_id,
+                        "execution_tier": "transport_ready",
+                        "run_lane": "empirical",
+                        "publish_blocking": False,
+                    }
+                ],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    source_registry_digest = hashlib.sha256(source_registry_path.read_bytes()).hexdigest()
+    canonical_registry_loader = catalog_read_api.load_catalog_source_registry
+    expected_source_registry_path = source_registry_path.resolve(strict=True)
+
+    def load_fixture_source_registry(path: str | Path | None = None):
+        selected = (
+            expected_source_registry_path if path is None else Path(path).resolve(strict=True)
+        )
+        assert selected == expected_source_registry_path
+        assert hashlib.sha256(selected.read_bytes()).hexdigest() == source_registry_digest
+        return canonical_registry_loader(selected)
+
+    monkeypatch.setattr(
+        catalog_read_api, "load_catalog_source_registry", load_fixture_source_registry
+    )
+    published = build_published_catalog_fixture(
+        tmp_path / "catalog-publisher",
+        monkeypatch,
+        additional_profiles=tuple(profiles.list_all()),
+        additional_records=(dataset,),
+    )
+    request.addfinalizer(published.producer_graph.close)
+    request.addfinalizer(published.close)
+    assert published.report_basis_state == "current"
+    assert published.publish_receipt_state == "current"
+    assert profile_id in published.profile_ids
+    providers = RetrievalProviders(
+        registry=connectors,
+        profiles=published.profile_registry,
+        tracer=SimpleNamespace(start_as_current_span=lambda *args, **kwargs: nullcontext()),
+        metrics=SimpleNamespace(
+            record_fabric_query=lambda **kwargs: None,
+            record_fabric_connector_fetch=lambda **kwargs: None,
+        ),
+    )
+    from polisyos.fabric.connectors.base import ConnectionHandle
+    from polisyos.ir.connectors import FetchRequest
+
+    fetch_calls: list[FetchRequest] = []
+    actual_fetch = FileTabularConnector.fetch
+
+    async def count_fetches(
+        connector: FileTabularConnector,
+        handle: ConnectionHandle,
+        request: FetchRequest,
+    ):
+        fetch_calls.append(request)
+        return await actual_fetch(connector, handle, request)
+
+    monkeypatch.setattr(FileTabularConnector, "fetch", count_fetches)
+    cas_root = tmp_path / "selected-file-measurement-cas"
+    producer_store = FileSystemCAS(cas_root)
+    # The selected-snapshot consumer uses RetrievalService's ordinary runtime
+    # defaults. Scope those defaults to the exact connector/profile registries
+    # that admitted this published fixture; the injected capture factory below
+    # is intentionally not the selected-snapshot path.
+    monkeypatch.setattr(ConnectorRegistry, "_instance", connectors)
+    monkeypatch.setattr(SourceProfileRegistry, "_instance", published.profile_registry)
+    default_service = RetrievalService(
+        curated_dir=tmp_path / "production_data",
+        artifact_store=producer_store,
+        dataset_catalog=published.producer_graph,
+    )
+    assert default_service._registry is connectors
+    assert default_service._profiles is published.profile_registry
+    default_contract, _default_contract_revision = default_service._registry.resolve_schema_contract(
+        connector_id=FileTabularConnector.connector_id,
+        dataset_id=str(csv_path),
+    )
+    assert default_contract == contract
+    assert default_service._profiles.get(profile_id) == profile
+    catalog_owner_root = published.database_path.parent.parent
+    need = DataNeed(
+        metric="economic.gdp",
+        geography="USA",
+        time_start="2024-01-01",
+        time_end="2024-12-31",
+        granularity="annual",
+        quality_min=0.8,
+        purpose="candidate N7 annual measurement",
+    )
+    with build_real_fetch_owner(
+        catalog_owner_root,
+        connector_id=FileTabularConnector.connector_id,
+        providers_override=providers,
+        source_location=str(csv_path),
+        patch_fastlane=False,
+        metric_id=need.metric,
+        dataset_records=(dataset,),
+        artifact_store=producer_store,
+        catalog_graph=published.producer_graph,
+    ) as owner:
+        service = owner.service
+        resolved = service.resolve(
+            DataResolveRequest(
+                data_needs=[need],
+                mode="hybrid",
+                allow_explore_fallback=False,
+            ),
+            run_profile="prod_full",
+        )
+        assert len(resolved.fetch_plans) == 1
+        plan = resolved.fetch_plans[0]
+        assert plan.connector_id == FileTabularConnector.connector_id
+        assert plan.profile_id == profile_id
+        capture = service.execute_persisted_fetch_capture(
+            resolved.fetch_plans,
+            preflight=lambda view: RetrievalService.require_bounded_capture_route(
+                service,
+                view,
+                approved_root=tmp_path,
+            ),
+            postflight=lambda _view: None,
+        )
+        assert len(capture.previews) == 1
+        fetch_receipt_ref = capture.previews[0].fetch_receipt_ref
+        assert fetch_receipt_ref is not None
+        capture_fetch_count = len(fetch_calls)
+        # The stock persisted capture performs one preview and one accepted read.
+        assert capture_fetch_count == 2
+
+        catalog_binding = owner.graph.bind_fetch_target(
+            metric_id=plan.metric_id,
+            connector_id=plan.connector_id,
+            request_dataset_id=plan.dataset_id,
+            profile_id=plan.profile_id,
+            filters=plan.filters,
+        )
+        assert catalog_binding is not None
+        problem = annual_gdp_candidate_problem()
+        source_requirement = build_fabric_measurement_requirement(
+            catalog=owner.graph,
+            catalog_binding=catalog_binding,
+            design_problem=problem,
+        )
+        producer_binding = measurement_execution_binding(
+            tmp_path / "producer-scope",
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        assert producer_binding.authority_eligible
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            measurement_root = MeasurementRootProducer(
+                artifact_store=producer_store,
+                execution_scope_binding=producer_binding,
+            ).produce_from_fabric_fetch(
+                fetch_receipt_ref=fetch_receipt_ref,
+                catalog=owner.graph,
+                providers=providers,
+                design_problem=problem,
+                source_requirement=source_requirement,
+            )
+            evidence = resolve_measurement_root_evidence(
+                store=producer_store,
+                measurement_root=measurement_root,
+                catalog=owner.graph,
+                providers=providers,
+                execution_scope_binding=producer_binding,
+                replay_source=False,
+            )
+            snapshot_ref = persist_measurement_root_data_snapshot(
+                store=producer_store,
+                evidence=evidence,
+                execution_scope_binding=producer_binding,
+            )
+        snapshot = DataSnapshot.model_validate(
+            load_core_json_artifact(producer_store, snapshot_ref)
+        )
+        assert type(snapshot.source_lineage) is MeasurementRootDataSnapshotLineage
+        assert snapshot.source_lineage.fetch_receipt_ref == fetch_receipt_ref
+        binding_with_selected_snapshot = bind_measurement_root_execution_scope(
+            admission=producer_binding.admission,
+            job=producer_binding.admission.job,
+            execution_scope=producer_binding.admission.scope,
+            selected_data_snapshot_ref=snapshot_ref,
+        )
+        source_read_fetch_count = len(fetch_calls)
+        producer_replay_fetch_count = source_read_fetch_count - capture_fetch_count
+        assert producer_replay_fetch_count == 1
+
+        scope_profile = {
+            "profile_id": "scope:n7-file-gdp-usa-2024:v1",
+            "jurisdiction": "USA",
+            "population": "national_economy",
+            "entity_scope": "country",
+            "time_window": {"start": "2024-01-01", "end": "2024-12-31"},
+            "time_role": "observation_time",
+            "granularity": "annual",
+            "required_constructs": ["economic.gdp"],
+            "candidate_construct_proposals": [],
+        }
+        base_spec = _compiled_requirement_specs()[0]
+        compiled_spec = base_spec.model_copy(
+            update={
+                "requirement_id": "data-requirement:n7-file-gdp",
+                "claim_id": "claim-n7-file-gdp",
+                "required_data_families": ("economic.gdp",),
+                "scope": DataRequirementScope(
+                    population="national_economy",
+                    geography="country",
+                    time="annual",
+                    time_role="observation_time",
+                    jurisdiction="USA",
+                ),
+                "metadata": {
+                    "scope_profile": scope_profile,
+                },
+            }
+        )
+        spec_payload = compiled_spec.model_dump(mode="json")
+        gap = requirement_gaps_from_compiled_specs(data_requirement_specs=(spec_payload,))[0]
+        report = plan_requirement_gap_acquisition(
+            run_id="run-n7-file-gdp-direct",
+            requirement_gaps=(gap,),
+            generated_at=datetime(2026, 12, 2, tzinfo=UTC),
+        )
+
+        def fresh_gateway(
+            *,
+            selected_ref: DataSnapshotRef | None = None,
+            selected_binding: MeasurementRootExecutionBinding | None = None,
+        ) -> RealAcquisitionOwnerGateway:
+            fresh_store = FileSystemCAS(cas_root)
+            return RealAcquisitionOwnerGateway(
+                repo_root=tmp_path,
+                artifact_store=fresh_store,
+                dataset_catalog_factory=lambda _db_path,
+                _index_dir: catalog_read_api.DatasetCatalogGraph(
+                    owner.graph_path,
+                    catalog_owner_root,
+                    overlay_path=owner.overlay_path,
+                ),
+                retrieval_service_factory=lambda curated_dir, store, graph: RetrievalService(
+                    curated_dir=curated_dir,
+                    artifact_store=store,
+                    dataset_catalog=graph,
+                    providers=providers,
+                ),
+                catalog_run_profile="prod_full",
+                selected_data_snapshot_ref=selected_ref or snapshot_ref,
+                measurement_root_execution_binding=selected_binding
+                or binding_with_selected_snapshot,
+            )
+
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            candidate = fresh_gateway().acquire(
+                record=report.acquisition_records[0],
+                compiled_requirement_spec=spec_payload,
+            )
+        assert candidate is not None
+        owner_response = candidate.payload["owner_response"]
+        assert owner_response["owner_response_kind"] == "fabric_selected_measurement_root_snapshot"
+        assert owner_response["candidate_only"] is True
+        assert owner_response["source_agreement_status"] == "not_replayed_at_n7_consumption"
+        assert owner_response["selected_data_snapshot_ref"]["artifact_id"] == str(
+            snapshot_ref.artifact_id
+        )
+        assert owner_response["stored_payload_sha256"] == str(snapshot.data_ref.artifact_id)
+        assert candidate.capture_provenance is not None
+        assert candidate.capture_provenance.network_call is False
+        assert len(fetch_calls) == source_read_fetch_count
+        assert owner_response["source_binding"]["producer_job_id"] == (
+            producer_binding.admission.job.job_id
+        )
+        assert owner_response["source_binding"]["producer_run_id"] == (
+            producer_binding.admission.job.run_id
+        )
+
+        root_manifest = producer_store.get_manifest_by_profile(
+            snapshot.source_lineage.measurement_root_ref.artifact_id,
+            snapshot.source_lineage.measurement_root_ref.manifest_profile_sha256,
+        )
+        with pytest.raises(
+            ValueError,
+            match="measurement_root_authority_subject_or_profile_mismatch",
+        ):
+            _verify_scoped_measurement_root_profile(
+                store=producer_store,
+                selected_ref=snapshot.source_lineage.measurement_root_ref,
+                manifest=root_manifest,
+                options=_measurement_root_put_options(
+                    fabric_fetch_ref=snapshot.source_lineage.fetch_receipt_ref
+                ),
+                expected_run_id=producer_binding.admission.job.run_id,
+                expected_job_id=f"{producer_binding.admission.job.job_id}-foreign",
+            )
+
+        retained_read = retrieval_api.read_captured_fetch
+        retained_capture = retained_read(
+            store=producer_store,
+            fetch_receipt_ref=fetch_receipt_ref,
+            catalog=owner.graph,
+        )
+        # Exercise the consumer gate against a hostile typed projection of the real retained
+        # receipt; persisted-envelope authenticity remains covered by the missing-manifest case.
+        for update in (
+            {"has_more": True, "next_page_token": "next-page"},
+            {"total_count": retained_capture.receipt.result.row_count + 1},
+        ):
+            incomplete_result = retained_capture.receipt.result.model_copy(update=update)
+            incomplete_capture = replace(
+                retained_capture,
+                receipt=retained_capture.receipt.model_copy(
+                    update={"result": incomplete_result}
+                ),
+                result=retained_capture.result.model_copy(update=update),
+            )
+
+            def read_incomplete_capture(
+                *_args,
+                _capture=incomplete_capture,
+                **_kwargs,
+            ):
+                return _capture
+
+            monkeypatch.setattr(
+                retrieval_api,
+                "read_captured_fetch",
+                read_incomplete_capture,
+            )
+            with (
+                tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+                pytest.raises(AcquisitionPlannerBindingError) as incomplete,
+            ):
+                fresh_gateway().acquire(
+                    record=report.acquisition_records[0],
+                    compiled_requirement_spec=spec_payload,
+                )
+            assert (
+                incomplete.value.source_refusal_code
+                == "n7_selected_measurement_root_receipt_plan_mismatch"
+            )
+            assert len(fetch_calls) == source_read_fetch_count
+        monkeypatch.setattr(retrieval_api, "read_captured_fetch", retained_read)
+
+        original_snapshot_manifest = producer_store.get_manifest_by_profile(
+            snapshot_ref.artifact_id,
+            snapshot_ref.manifest_profile_sha256,
+        )
+        assert original_snapshot_manifest.artifact_schema is not None
+        mismatched_snapshot_artifact_ref = producer_store.put_json(
+            snapshot,
+            PutOptions(
+                kind=DataSnapshot.ARTIFACT_KIND,
+                media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+                schema=original_snapshot_manifest.artifact_schema,
+                inputs=original_snapshot_manifest.inputs,
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id="tenant-foreign-snapshot-test",
+                    cell_id="cell-foreign-snapshot-test",
+                ),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        mismatched_snapshot_ref = DataSnapshotRef.model_validate(
+            mismatched_snapshot_artifact_ref.model_dump(mode="python")
+        )
+        mismatched_binding = bind_measurement_root_execution_scope(
+            admission=producer_binding.admission,
+            job=producer_binding.admission.job,
+            execution_scope=producer_binding.admission.scope,
+            selected_data_snapshot_ref=mismatched_snapshot_ref,
+        )
+        with (
+            tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+            pytest.raises(AcquisitionPlannerBindingError) as mismatch,
+        ):
+            fresh_gateway(
+                selected_ref=mismatched_snapshot_ref,
+                selected_binding=mismatched_binding,
+            ).acquire(
+                record=report.acquisition_records[0],
+                compiled_requirement_spec=spec_payload,
+            )
+        assert (
+            mismatch.value.source_refusal_code
+            == "n7_selected_measurement_root_snapshot_scope_mismatch"
+        )
+        assert len(fetch_calls) == source_read_fetch_count
+
+        receipt_manifest = producer_store._manifest_path_for_ref(
+            fetch_receipt_ref.artifact_id,
+            fetch_receipt_ref.manifest_profile_sha256,
+        )
+        assert receipt_manifest.is_file()
+        receipt_manifest.unlink()
+        with (
+            tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+            pytest.raises(AcquisitionPlannerBindingError) as refusal,
+        ):
+            fresh_gateway().acquire(
+                record=report.acquisition_records[0],
+                compiled_requirement_spec=spec_payload,
+            )
+        assert refusal.value.source_refusal_code == "n7_selected_measurement_root_snapshot_invalid"
+        assert len(fetch_calls) == source_read_fetch_count
+
+
 def test_real_owner_gateway_capture_refuses_present_route_that_conflicts_with_profile_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

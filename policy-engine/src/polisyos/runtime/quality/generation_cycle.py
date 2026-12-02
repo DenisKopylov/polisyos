@@ -15660,6 +15660,12 @@ class GenerationCycleController:
             # No runtime store means the default live owner cannot preserve tenant
             # custody. Keep the candidate's acquisition gap typed and retryable.
             return None
+        measurement_binding = self._measurement_root_execution_binding
+        selected_snapshot_ref = (
+            measurement_binding.selected_data_snapshot_ref
+            if measurement_binding is not None
+            else None
+        )
         return RealAcquisitionOwnerGateway(
             repo_root=self._repo_root or Path.cwd(),
             artifact_store=(
@@ -15667,6 +15673,10 @@ class GenerationCycleController:
             ),
             catalog_run_profile=self._catalog_run_profile,
             catalog_serving_source=self._catalog_serving_source,
+            selected_data_snapshot_ref=selected_snapshot_ref,
+            measurement_root_execution_binding=(
+                measurement_binding if selected_snapshot_ref is not None else None
+            ),
         )
 
     def _validate_n7_acq01_measurement_root_custody(

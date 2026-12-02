@@ -5119,7 +5119,7 @@ write_participation_requirement_bundle
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `eager_exports` | conditional (41/59) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 17 |
 | `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 16 |
-| `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 20 |
+| `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 21 |
 | `polisyos.fabric.product_integration` | `src/polisyos/fabric/product_integration/__init__.py` | `eager_exports` | 3 |
 
 #### `polisyos.fabric`
@@ -5730,7 +5730,7 @@ verify_live_ingestion_evidence_profile
 - Facade: `lazy_facade`
 - Summary: Hybrid retrieval package.
 
-<details><summary>Entrypoint exports (20)</summary>
+<details><summary>Entrypoint exports (21)</summary>
 
 ```text
 CapturedFabricFetch
@@ -5740,6 +5740,7 @@ ExecutePlanResult
 ExploreLaneDiscoverResult
 ExploreLaneDiscovery
 ExploreLaneLimits
+FabricFetchCustodyError
 FetchCaptureArtifactReferenceView
 FetchCaptureLocatorView
 FetchCaptureMetricView

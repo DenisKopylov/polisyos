@@ -11743,8 +11743,8 @@
         {
           "module": "polisyos.fabric.retrieval",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 20,
-          "known_export_count": 20,
+          "export_count": 21,
+          "known_export_count": 21,
           "exports": [
             "CapturedFabricFetch",
             "DiscoverOutcome",
@@ -11753,6 +11753,7 @@
             "ExploreLaneDiscoverResult",
             "ExploreLaneDiscovery",
             "ExploreLaneLimits",
+            "FabricFetchCustodyError",
             "FetchCaptureArtifactReferenceView",
             "FetchCaptureLocatorView",
             "FetchCaptureMetricView",
@@ -11791,8 +11792,8 @@
                 "path": "src/polisyos/fabric/retrieval/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2398,
-                "sha256": "d9ca7e6a60829630131514967593b8328a95524753f2af3990525f4722c14b75"
+                "bytes": 2582,
+                "sha256": "a28164baaafbf18e033795d712feb56efc475383ea5b9d8e74a60c3070418d9e"
               },
               {
                 "path": "src/polisyos/fabric/retrieval",

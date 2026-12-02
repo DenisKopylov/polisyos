@@ -768,6 +768,12 @@ class ControlNLJobExecutionMixin:
     ):
         """Run the already-admitted compiler inside its producer binding scope."""
         from polisyos.common import async_tools
+        from polisyos.core.artifacts import validate_core_model_json_artifact
+        from polisyos.core.contracts import (
+            DataSnapshot,
+            DataSnapshotRef,
+            MeasurementRootDataSnapshotLineage,
+        )
         from polisyos.core.contracts.control import DataSourceBinding
         from polisyos.runtime.http.resilience import run_guarded_dependency_operation
         from polisyos.runtime.http.services.control.nl_pipeline import (
@@ -829,18 +835,27 @@ class ControlNLJobExecutionMixin:
             bind_measurement_root_execution_scope,
         )
 
-        measurement_root_execution_binding = bind_measurement_root_execution_scope(
-            admission=context.admission,
-            job=context.job,
-            execution_scope=context.execution_scope,
-        )
-        cache_authorizer = getattr(self, "_llm_cache_reuse_authorizer", None)
         raw_data_source = payload.get("data_source")
         data_source = (
             DataSourceBinding.model_validate(raw_data_source)
             if raw_data_source is not None
             else None
         )
+        selected_data_snapshot_ref = None
+        if data_source is not None and type(data_source.data_snapshot_ref) is DataSnapshotRef:
+            snapshot_ref = data_source.data_snapshot_ref
+            snapshot = validate_core_model_json_artifact(
+                DataSnapshot, self._artifact_store, snapshot_ref
+            )
+            if type(snapshot.source_lineage) is MeasurementRootDataSnapshotLineage:
+                selected_data_snapshot_ref = snapshot_ref
+        measurement_root_execution_binding = bind_measurement_root_execution_scope(
+            admission=context.admission,
+            job=context.job,
+            execution_scope=context.execution_scope,
+            selected_data_snapshot_ref=selected_data_snapshot_ref,
+        )
+        cache_authorizer = getattr(self, "_llm_cache_reuse_authorizer", None)
         cache_principal, cache_context = _nl_snapshot_cache_reuse_binding(
             data_source=data_source,
             execution_scope=context.execution_scope,

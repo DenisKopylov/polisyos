@@ -90,6 +90,46 @@ def _produce_recorded(recorded_panel_owner):
     )
 
 
+def test_measurement_fetch_completeness_rejects_paging_and_count_drift() -> None:
+    from polisyos.ir.connectors import DataVersion, FetchResult, VersionStrategy
+    from polisyos.runtime.quality.data_forge_binding import (
+        _measurement_fetch_result_is_complete,
+    )
+
+    observed_at = datetime(2026, 12, 2, tzinfo=UTC)
+    result = FetchResult(
+        data=[{"value": 12.5}],
+        row_count=1,
+        completeness=1.0,
+        schema_id="fixture.measurement.v1",
+        schema_version="1.0.0",
+        version=DataVersion(
+            strategy=VersionStrategy.REVISION,
+            value="fixture-revision-1",
+            timestamp=observed_at,
+        ),
+        fetched_at=observed_at,
+    )
+
+    assert _measurement_fetch_result_is_complete(
+        result,
+        expected_row_count=1,
+        decoded_row_count=1,
+    )
+    for incomplete in (
+        result.model_copy(update={"has_more": True}),
+        result.model_copy(update={"next_page_token": "next-page"}),
+        result.model_copy(update={"total_count": 2}),
+    ):
+        assert not _measurement_fetch_result_is_complete(
+            incomplete,
+            expected_row_count=1,
+            decoded_row_count=1,
+        )
+    assert not _measurement_fetch_result_is_complete(result, expected_row_count=2)
+    assert not _measurement_fetch_result_is_complete(result, decoded_row_count=2)
+
+
 def test_recorded_panel_method_input_roundtrips_measured_and_assumed_fields(recorded_panel_owner):
     owner, store, parquet, manifest = recorded_panel_owner
     result = _produce_recorded(recorded_panel_owner)

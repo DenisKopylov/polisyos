@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from polisyos.core.contracts import DataSnapshotRef
     from polisyos.data_forge.read_api.catalog import DatasetSearchResponse
     from polisyos.fabric.retrieval.custody import ResolvedFabricFetch
+    from polisyos.ir.connectors import FetchResult
     from polisyos.runtime.http.services.control_plane_store import (
         ControlJobExecutionAdmission,
     )
@@ -1527,6 +1528,25 @@ def _validate_fabric_measurement_observation_rows(
     return tuple(limitations)
 
 
+def _measurement_fetch_result_is_complete(
+    result: FetchResult[Any],
+    *,
+    expected_row_count: int | None = None,
+    decoded_row_count: int | None = None,
+) -> bool:
+    """Require one bounded measurement result to be a complete, consistent page."""
+
+    row_count = result.row_count
+    return (
+        row_count > 0
+        and not result.has_more
+        and result.next_page_token is None
+        and (result.total_count is None or result.total_count == row_count)
+        and (expected_row_count is None or row_count == expected_row_count)
+        and (decoded_row_count is None or row_count == decoded_row_count)
+    )
+
+
 def _fabric_measurement_payload(
     resolved: ResolvedFabricFetch,
     *,
@@ -1557,11 +1577,9 @@ def _fabric_measurement_payload(
         or any(not isinstance(row, Mapping) or not row for row in rows)
     ):
         raise FabricMeasurementRootBindingError("measurement_root_observations_not_established")
-    if (
-        len(rows) != result.row_count
-        or result.has_more
-        or result.next_page_token is not None
-        or (result.total_count is not None and result.total_count != result.row_count)
+    if not _measurement_fetch_result_is_complete(
+        result,
+        decoded_row_count=len(rows),
     ):
         raise FabricMeasurementRootBindingError("measurement_root_full_fetch_not_established")
     pending = list(rows)
@@ -1949,12 +1967,9 @@ def resolve_fabric_measurement_root(
             captured.fetch_receipt_ref != payload.fetch_receipt_ref
             or captured.payload_ref != payload.payload_ref
             or captured.catalog_binding_ref != payload.catalog_binding_ref
-            or receipt.result.row_count != payload.observed_row_count
-            or receipt.result.has_more
-            or receipt.result.next_page_token is not None
-            or (
-                receipt.result.total_count is not None
-                and receipt.result.total_count != payload.observed_row_count
+            or not _measurement_fetch_result_is_complete(
+                receipt.result,
+                expected_row_count=payload.observed_row_count,
             )
         ):
             raise FabricMeasurementRootBindingError("measurement_root_fetch_projection_mismatch")
@@ -2635,12 +2650,9 @@ def _validate_compiled_fabric_measurement_binding(
         or plan.metric_id != need.metric
         or binding.metric_id != need.metric
         or plan.dataset_id != binding.target.request_dataset_id
-        or receipt.result.row_count != payload.observed_row_count
-        or receipt.result.has_more
-        or receipt.result.next_page_token is not None
-        or (
-            receipt.result.total_count is not None
-            and receipt.result.total_count != payload.observed_row_count
+        or not _measurement_fetch_result_is_complete(
+            receipt.result,
+            expected_row_count=payload.observed_row_count,
         )
     ):
         raise FabricMeasurementRootBindingError("measurement_requirement_metric_mismatch")

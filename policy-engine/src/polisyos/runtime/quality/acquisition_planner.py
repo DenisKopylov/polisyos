@@ -2138,9 +2138,32 @@ class RealAcquisitionOwnerGateway:
         | None = None,
         catalog_run_profile: CatalogRunProfile | None = None,
         catalog_serving_source: CatalogServingSourcePaths | None = None,
+        selected_data_snapshot_ref: object | None = None,
+        measurement_root_execution_binding: object | None = None,
         captured_at: datetime | None = None,
         skg_source_snapshot: academic.SourceSnapshot | None = None,
     ) -> None:
+        from polisyos.core.contracts import DataSnapshotRef
+        from polisyos.runtime.quality.data_forge_binding import MeasurementRootExecutionBinding
+
+        if selected_data_snapshot_ref is not None and (
+            type(selected_data_snapshot_ref) is not DataSnapshotRef
+            or selected_data_snapshot_ref.kind != "fabric.data_snapshot"
+            or selected_data_snapshot_ref.media_type != "application/json"
+            or selected_data_snapshot_ref.manifest_profile_sha256 is None
+        ):
+            raise TypeError("n7_selected_measurement_root_snapshot_ref_invalid")
+        if measurement_root_execution_binding is not None and (
+            type(measurement_root_execution_binding) is not MeasurementRootExecutionBinding
+            or not measurement_root_execution_binding.authority_eligible
+        ):
+            raise TypeError("n7_measurement_root_execution_binding_invalid")
+        if selected_data_snapshot_ref is not None and (
+            measurement_root_execution_binding is None
+            or measurement_root_execution_binding.selected_data_snapshot_ref
+            != selected_data_snapshot_ref
+        ):
+            raise ValueError("n7_selected_snapshot_execution_binding_mismatch")
         self._repo_root = Path(repo_root)
         self._artifact_store = artifact_store
         self._network_counter = network_counter or AcquisitionNetworkCallCounter()
@@ -2153,6 +2176,8 @@ class RealAcquisitionOwnerGateway:
         )
 
         self._catalog_serving_source = catalog_serving_source or current_catalog_serving_source()
+        self._selected_data_snapshot_ref = selected_data_snapshot_ref
+        self._measurement_root_execution_binding = measurement_root_execution_binding
         self._captured_at = _utc(captured_at)
         self._skg_source_snapshot = skg_source_snapshot
         self._skg_calibration_source: ProductionCG2CalibrationSource | None = None
@@ -2317,6 +2342,17 @@ class RealAcquisitionOwnerGateway:
                     if len(response.fetch_plans) != 1:
                         raise ValueError("fabric_fetch_capture_requires_one_plan")
                     plan = response.fetch_plans[0]
+                    if self._selected_data_snapshot_ref is not None:
+                        return self._capture_selected_measurement_root_snapshot(
+                            record=record,
+                            spec=spec,
+                            plan=plan,
+                            response=response,
+                            service=service,
+                            graph=graph,
+                            data_needs=data_needs,
+                            requirement_projection=requirement_projection,
+                        )
                     preflight_views: list[FetchCapturePreflightView] = []
 
                     def validate_local_route(view: FetchCapturePreflightView) -> None:
@@ -2391,6 +2427,8 @@ class RealAcquisitionOwnerGateway:
                     TypeError,
                     ValueError,
                 ) as exc:
+                    if isinstance(exc, AcquisitionPlannerBindingError):
+                        raise
                     # Preserve every failure here. The public owner boundary
                     # alone decides typed source refusal versus the existing
                     # optional non-source capture fallback.
@@ -2409,6 +2447,24 @@ class RealAcquisitionOwnerGateway:
                     requirement_projection=requirement_projection,
                     fetch_plans=response.fetch_plans,
                 )
+                if self._selected_data_snapshot_ref is not None:
+                    if len(response.fetch_plans) != 1:
+                        raise AcquisitionPlannerBindingError(
+                            "n7_selected_measurement_root_requires_one_current_plan",
+                            source_refusal_code=(
+                                "n7_selected_measurement_root_requires_one_current_plan"
+                            ),
+                        )
+                    return self._capture_selected_measurement_root_snapshot(
+                        record=record,
+                        spec=spec,
+                        plan=response.fetch_plans[0],
+                        response=response,
+                        service=service,
+                        graph=graph,
+                        data_needs=data_needs,
+                        requirement_projection=requirement_projection,
+                    )
         finally:
             close = getattr(graph, "close", None)
             if callable(close):
@@ -2462,6 +2518,357 @@ class RealAcquisitionOwnerGateway:
             network_call=False,
             cost_usd=0.0,
         )
+
+    def _capture_selected_measurement_root_snapshot(
+        self,
+        *,
+        record: AcquisitionActionRecord,
+        spec: Mapping[str, Any],
+        plan: object,
+        response: object,
+        service: object,
+        graph: object,
+        data_needs: Sequence[object],
+        requirement_projection: Mapping[str, Any],
+    ) -> AcquisitionOwnerArtifact:
+        """Consume the exact selected snapshot after rejoining current N7 owners.
+
+        This path reads the already persisted result bytes from the admitted
+        tenant store. It does not execute the connector or claim that the old
+        bytes still match today's external source.
+        """
+
+        from polisyos.core.artifacts import load_core_json_artifact
+        from polisyos.core.contracts import (
+            DataSnapshot,
+            DataSnapshotRef,
+            MeasurementRootDataSnapshotLineage,
+        )
+        from polisyos.core.contracts.control import FetchPlan
+        from polisyos.data_forge.read_api import catalog as catalog_read_api
+        from polisyos.fabric.connectors import resolve_connection_config
+        from polisyos.fabric.retrieval import (
+            FabricFetchCustodyError,
+            RetrievalProviders,
+            RetrievalService,
+            read_captured_fetch,
+        )
+        from polisyos.runtime.quality.data_forge_binding import (
+            FabricMeasurementRootBindingError,
+            FabricMeasurementRootPayload,
+            MeasurementRootExecutionBinding,
+            _measurement_fetch_result_is_complete,
+            _measurement_root_put_options,
+            _validate_fabric_measurement_observation_rows,
+            _validate_fabric_measurement_source_selection,
+            _validate_wdi_requirement_rows,
+            _verify_scoped_measurement_root_profile,
+        )
+        from polisyos.runtime.quality.data_snapshot_lineage import (
+            validate_data_snapshot_owner_lineage,
+        )
+
+        def refuse(code: str, exc: Exception | None = None) -> None:
+            error = AcquisitionPlannerBindingError(code, source_refusal_code=code)
+            if exc is None:
+                raise error
+            raise error from exc
+
+        try:
+            selected_ref = self._selected_data_snapshot_ref
+            execution_binding = self._measurement_root_execution_binding
+            store = self._artifact_store
+            if (
+                type(selected_ref) is not DataSnapshotRef
+                or type(execution_binding) is not MeasurementRootExecutionBinding
+                or not execution_binding.authority_eligible
+                or execution_binding.selected_data_snapshot_ref != selected_ref
+            ):
+                refuse("n7_selected_measurement_root_execution_binding_invalid")
+            if store is None:
+                refuse("n7_selected_measurement_root_store_missing")
+            if type(plan) is not FetchPlan:
+                refuse("n7_selected_measurement_root_current_plan_invalid")
+            if (
+                len(data_needs) != 1
+                or not getattr(response, "fetch_plans", None)
+                or tuple(response.fetch_plans) != (plan,)
+                or getattr(data_needs[0], "metric", None) != plan.metric_id
+                or not isinstance(plan.connector_id, str)
+                or not plan.connector_id
+                or not isinstance(plan.profile_id, str)
+                or not plan.profile_id
+            ):
+                refuse("n7_selected_measurement_root_current_plan_mismatch")
+
+            admission = execution_binding.admission
+            current_scope = admission.scope
+            consumer_job = admission.job
+            if (
+                not current_scope.tenant_id
+                or not current_scope.cell_id
+                or not consumer_job.job_id
+                or not consumer_job.run_id
+            ):
+                refuse("n7_selected_measurement_root_consumer_scope_incomplete")
+
+            snapshot = DataSnapshot.model_validate(load_core_json_artifact(store, selected_ref))
+            if type(snapshot.source_lineage) is not MeasurementRootDataSnapshotLineage:
+                refuse("n7_selected_measurement_root_lineage_not_selected")
+            lineage = snapshot.source_lineage
+            validate_data_snapshot_owner_lineage(store, selected_ref, snapshot)
+
+            snapshot_manifest = store.get_manifest_by_profile(
+                selected_ref.artifact_id,
+                selected_ref.manifest_profile_sha256,
+            )
+            snapshot_tenant = snapshot_manifest.tenant_context
+            # The existing DataSnapshot producer leaves this manifest unscoped;
+            # the selected execution binding and rooted closure below carry scope.
+            # If the manifest states a tenant, it must agree exactly.
+            if (
+                snapshot_manifest.kind != DataSnapshot.ARTIFACT_KIND
+                or snapshot_manifest.media_type != DataSnapshot.ARTIFACT_MEDIA_TYPE
+                or snapshot_manifest.artifact_schema is None
+                or snapshot_manifest.artifact_schema.name != DataSnapshot.ARTIFACT_SCHEMA_NAME
+                or (
+                    snapshot_tenant is not None
+                    and (
+                        snapshot_tenant.tenant_id != current_scope.tenant_id
+                        or snapshot_tenant.cell_id != current_scope.cell_id
+                    )
+                )
+            ):
+                refuse("n7_selected_measurement_root_snapshot_scope_mismatch")
+
+            root_manifest = store.get_manifest_by_profile(
+                lineage.measurement_root_ref.artifact_id,
+                lineage.measurement_root_ref.manifest_profile_sha256,
+            )
+            root_tenant = root_manifest.tenant_context
+            root_closure = root_manifest.same_input_closure
+            if (
+                root_tenant is None
+                or root_tenant.tenant_id != current_scope.tenant_id
+                or root_tenant.cell_id != current_scope.cell_id
+                or root_closure is None
+                or root_closure.status != "closed"
+                or root_closure.tenant_id != current_scope.tenant_id
+                or root_closure.cell_id != current_scope.cell_id
+                or not root_closure.run_id
+                or not root_closure.job_id
+            ):
+                refuse("n7_selected_measurement_root_source_scope_mismatch")
+            root_payload = FabricMeasurementRootPayload.model_validate(
+                load_core_json_artifact(store, lineage.measurement_root_ref)
+            )
+            if (
+                root_payload.payload_ref != snapshot.data_ref
+                or root_payload.fetch_receipt_ref != lineage.fetch_receipt_ref
+                or root_payload.catalog_binding_ref != lineage.catalog_binding_ref
+                or root_payload.observed_row_count <= 0
+            ):
+                refuse("n7_selected_measurement_root_source_lineage_mismatch")
+
+            if type(graph) is not catalog_read_api.DatasetCatalogGraph:
+                refuse("n7_selected_measurement_root_catalog_owner_missing")
+            try:
+                captured = read_captured_fetch(
+                    store=store,
+                    fetch_receipt_ref=lineage.fetch_receipt_ref,
+                    catalog=graph,
+                )
+            except FabricFetchCustodyError as exc:
+                if exc.code == "catalog_fetch_plan_changed":
+                    refuse("n7_selected_measurement_root_catalog_binding_mismatch", exc)
+                refuse("n7_selected_measurement_root_snapshot_invalid", exc)
+            fetch_receipt = captured.receipt
+            if (
+                fetch_receipt.used_plan != plan
+                or fetch_receipt.result.data != snapshot.data_ref
+                or fetch_receipt.catalog_binding_ref != lineage.catalog_binding_ref
+                or not _measurement_fetch_result_is_complete(
+                    fetch_receipt.result,
+                    expected_row_count=root_payload.observed_row_count,
+                )
+            ):
+                refuse("n7_selected_measurement_root_receipt_plan_mismatch")
+            current_binding = captured.catalog_binding
+            if captured.catalog_binding_ref != lineage.catalog_binding_ref:
+                refuse("n7_selected_measurement_root_catalog_binding_mismatch")
+
+            if type(service) is not RetrievalService:
+                refuse("n7_selected_measurement_root_retrieval_owner_missing")
+            executor = service._executor
+            execution = executor._bind_execution(plan)
+            executor._validate_execution_binding(plan, execution)
+            providers = RetrievalProviders(
+                registry=service._registry,
+                profiles=service._profiles,
+                tracer=service._tracer,
+                metrics=service._metrics,
+            )
+            try:
+                source_id = _validate_fabric_measurement_source_selection(
+                    catalog=graph,
+                    catalog_binding=current_binding,
+                    connector_id=plan.connector_id,
+                    profile_id=plan.profile_id,
+                    providers=providers,
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                refuse("n7_selected_measurement_root_source_profile_not_current", exc)
+            profile = providers.profiles.get(plan.profile_id)
+            if profile is None:
+                refuse("n7_selected_measurement_root_profile_not_current")
+            current_config = resolve_connection_config(profile)
+            if current_config != execution.connection_config:
+                refuse("n7_selected_measurement_root_profile_binding_mismatch")
+
+            stored_result = captured.result
+            if stored_result.row_count != root_payload.observed_row_count:
+                refuse("n7_selected_measurement_root_payload_row_count_mismatch")
+            contract, contract_revision = service._registry.resolve_schema_contract(
+                connector_id=plan.connector_id,
+                dataset_id=plan.dataset_id,
+            )
+            validation = service._registry.validate_fetch_result(
+                connector_id=plan.connector_id,
+                dataset_id=plan.dataset_id,
+                result=stored_result,
+            )
+            if (
+                contract is None
+                or validation.errors
+                or validation.contract_id != contract.contract_id
+                or validation.contract_version != str(contract.schema_version)
+                or validation.contract_content_hash != contract.content_hash
+            ):
+                refuse("n7_selected_measurement_root_contract_not_current")
+            historical_wdi = (
+                contract.connector_id == "worldbank.wdi"
+                and contract.contract_id == "worldbank.wdi.generic"
+                and contract.model_copy(update={"measurement_observation_roles": None}).content_hash
+                == root_payload.connector_contract_content_hash
+                and root_payload.connector_contract_id == contract.contract_id
+                and root_payload.connector_contract_version == str(contract.schema_version)
+            )
+            if not historical_wdi and (
+                contract.measurement_observation_roles is None
+                or contract.contract_id != root_payload.connector_contract_id
+                or contract.content_hash != root_payload.connector_contract_content_hash
+                or str(contract.schema_version) != root_payload.connector_contract_version
+            ):
+                refuse("n7_selected_measurement_root_contract_not_current")
+            _current_contract, current_revision = service._registry.resolve_schema_contract(
+                connector_id=plan.connector_id,
+                dataset_id=plan.dataset_id,
+            )
+            if current_revision != contract_revision or _current_contract != contract:
+                refuse("n7_selected_measurement_root_contract_changed")
+
+            active_requirement = DataRequirementSpec.model_validate(
+                {key: spec[key] for key in DataRequirementSpec.model_fields if key in spec}
+            )
+            if historical_wdi:
+                need = data_needs[0]
+                _validate_wdi_requirement_rows(
+                    stored_result.data,
+                    requirement=active_requirement,
+                    geography=str(getattr(need, "geography", "") or ""),
+                    start=str(getattr(need, "time_start", "") or ""),
+                    end=str(getattr(need, "time_end", "") or ""),
+                    dataset_id=plan.dataset_id,
+                )
+                observation_match_limitations = (
+                    "historical_wdi_role_map_not_established",
+                    "model_port_representation_binding_not_established",
+                    "model_port_unit_binding_not_established",
+                    "model_port_period_basis_binding_not_established",
+                )
+            else:
+                observation_match_limitations = _validate_fabric_measurement_observation_rows(
+                    stored_result.data,
+                    contract=contract,
+                    requirement=active_requirement,
+                    need=data_needs[0],
+                    request_dataset_id=plan.dataset_id,
+                )
+
+            try:
+                _verify_scoped_measurement_root_profile(
+                    store=store,
+                    selected_ref=lineage.measurement_root_ref,
+                    manifest=root_manifest,
+                    options=_measurement_root_put_options(
+                        fabric_fetch_ref=lineage.fetch_receipt_ref
+                    ),
+                    expected_run_id=root_closure.run_id,
+                    expected_job_id=root_closure.job_id,
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                refuse("n7_selected_measurement_root_source_authority_invalid", exc)
+
+            consumer = {
+                "job_id": consumer_job.job_id,
+                "run_id": consumer_job.run_id,
+                "tenant_id": current_scope.tenant_id,
+                "cell_id": current_scope.cell_id,
+            }
+            owner_response = {
+                "owner_response_kind": "fabric_selected_measurement_root_snapshot",
+                "consumer_binding": consumer,
+                "source_binding": {
+                    "producer_job_id": root_closure.job_id,
+                    "producer_run_id": root_closure.run_id,
+                    "tenant_id": root_tenant.tenant_id,
+                    "cell_id": root_tenant.cell_id,
+                },
+                "selected_data_snapshot_ref": selected_ref.model_dump(mode="json"),
+                "measurement_root_ref": lineage.measurement_root_ref.model_dump(mode="json"),
+                "fetch_receipt_ref": lineage.fetch_receipt_ref.model_dump(mode="json"),
+                "catalog_binding_ref": lineage.catalog_binding_ref.model_dump(mode="json"),
+                "payload_ref": snapshot.data_ref.model_dump(mode="json"),
+                "compiled_requirement_spec_hash": _stable_content_hash(
+                    {
+                        key: value
+                        for key, value in spec.items()
+                        if key in DataRequirementSpec.model_fields
+                    }
+                ),
+                "data_needs": [need.model_dump(mode="json") for need in data_needs],
+                "requirement_projection": dict(requirement_projection),
+                "current_plan": plan.model_dump(mode="json"),
+                "current_profile_id": profile.profile_id,
+                "current_source_id": source_id,
+                "connector_contract_id": contract.contract_id,
+                "connector_contract_version": str(contract.schema_version),
+                "connector_contract_content_hash": contract.content_hash,
+                "historical_wdi_role_map": historical_wdi,
+                "observation_match_limitations": list(observation_match_limitations),
+                "stored_payload_sha256": str(snapshot.data_ref.artifact_id),
+                "row_count": stored_result.row_count,
+                "source_agreement_status": "not_replayed_at_n7_consumption",
+                "authority_scope": "selected_measurement_root_custody_only",
+                "candidate_only": True,
+            }
+            payload = _fabric_response_payload(spec=spec, response=owner_response)
+            return _artifact_from_owner_response(
+                owner_component="fabric.retrieval",
+                owner_endpoint="selected typed MeasurementRoot DataSnapshot",
+                record=record,
+                spec=spec,
+                payload=payload,
+                captured_at=self._captured_at,
+                network_call=False,
+                cost_usd=0.0,
+            )
+        except AcquisitionPlannerBindingError:
+            raise
+        except FabricMeasurementRootBindingError as exc:
+            refuse(exc.code, exc)
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            refuse("n7_selected_measurement_root_snapshot_invalid", exc)
 
     def _capture_skg(
         self,
@@ -4492,6 +4899,7 @@ def _owner_response_has_acquired_content(response: Mapping[str, Any]) -> bool:
         "fabric_catalog_resolution",
         "fabric_fetch_capture",
         "fabric_requirement_projection_refusal",
+        "fabric_selected_measurement_root_snapshot",
     }:
         return False
     if "candidate_count" in response or "fetch_plan_count" in response:

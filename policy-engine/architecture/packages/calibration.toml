@@ -20,7 +20,7 @@ status = "resolved"
 layout_owner = "team-scientist"
 source_root = "src/polisyos/calibration"
 readme = "src/polisyos/calibration/README.md"
-root_facade_policy = "eager shared calibration facade over curve, diagnostics, and recalibration packages; the empirical-evidence bridge remains a separate lazy producer"
+root_facade_policy = "lazy shared calibration facade over curve, diagnostics, and recalibration packages; the empirical-evidence bridge remains a separate lazy producer"
 implementation_roots = [
   "src/polisyos/calibration/curve",
   "src/polisyos/calibration/diagnostics",
@@ -46,7 +46,7 @@ import_boundary_report = "architecture/imports/reports.toml"
 
 [public_surface]
 classification = "public_experimental"
-facade_mode = "eager_exports"
+facade_mode = "lazy_facade"
 registry_owner = "team-scientist"
 reference_doc = "docs/reference/public-surface.md"
 supported_entrypoints = ["polisyos.calibration"]

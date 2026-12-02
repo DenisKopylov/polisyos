@@ -18,7 +18,7 @@ status = "active_nested_facade"
 layout_owner = "team-runtime-quality"
 source_root = "src/polisyos/runtime/quality"
 readme = "src/polisyos/runtime/quality/README.md"
-root_facade_policy = "separately declared nested eager-export facade; Runtime root remains the replay and API parent."
+root_facade_policy = "separately declared nested lazy facade; Runtime root remains the replay and API parent."
 implementation_roots = ["src/polisyos/runtime/quality"]
 legacy_layout_mirror = ""
 
@@ -40,7 +40,7 @@ import_boundary_report = "architecture/imports/reports.toml"
 
 [public_surface]
 classification = "public_experimental"
-facade_mode = "eager_exports"
+facade_mode = "lazy_facade"
 registry_owner = "team-polisyos"
 reference_doc = "docs/reference/public-surface.md"
 supported_entrypoints = ["polisyos.runtime.quality"]

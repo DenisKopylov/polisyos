@@ -70,8 +70,13 @@ supported_entrypoints = [
   "polisyos.core",
   "polisyos.core.artifacts",
   "polisyos.core.canon",
+  "polisyos.core.compiler",
   "polisyos.core.components",
   "polisyos.core.contracts",
+  "polisyos.core.contracts.forecast_profile_member",
+  "polisyos.core.contracts.memory_influence",
+  "polisyos.core.contracts.variable_binding",
+  "polisyos.core.derivations",
   "polisyos.core.governance",
   "polisyos.core.llm",
   "polisyos.core.llm.cache_settlement",
@@ -79,6 +84,7 @@ supported_entrypoints = [
   "polisyos.core.security",
   "polisyos.core.trace",
   "polisyos.core.registry",
+  "polisyos.core.run.custody",
   "polisyos.core.run.worker_lifecycle",
 ]
 major_subsystem = true

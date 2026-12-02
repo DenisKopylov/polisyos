@@ -606,6 +606,57 @@ async def test_formalizer_maps_generic_policy_support_mechanisms_to_linkable_con
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["credit_guarantee", "direct_grant"])
+async def test_unbound_candidate_keeps_declared_operator_and_budget(kind: str) -> None:
+    draft = create_mock_draft(draft_id="draft_candidate_budget")
+    payload = (await MockFormalizerAgent().formalize(draft)).model_dump(mode="json")
+    cap = {"amount": "10000000000", "currency": "UAH"}
+    payload["policy_spec"]["parameters"] = []
+    payload["policy_spec"]["interventions"] = [
+        {
+            "intervention_id": "candidate_budget",
+            "kind": kind,
+            "target": {"kind": "predicate", "field": "id", "operator": "==", "value": "all"},
+            "schedule": {"start_step": 0, "duration_steps": 1},
+            "params": {"aggregate_exposure_cap": cap, "target_world_slot": "credit_access"},
+        }
+    ]
+    declared = frozenset({kind})
+    candidate = await LLMFormalizerAgent(
+        _FakeJSONLLMClient(payload), candidate_operator_kinds=declared
+    ).formalize(draft)
+    ordinary = await LLMFormalizerAgent(_FakeJSONLLMClient(payload)).formalize(draft)
+
+    (selected,) = candidate.policy_spec.interventions
+    assert selected.kind == kind
+    assert selected.params == {"aggregate_exposure_cap": cap, "target_world_slot": "credit_access"}
+    assert not candidate.policy_spec.mechanism_bindings
+    assert selected.lex_provision_ref is None
+    _, link_report = link_trinity(candidate, _default_registries())
+    assert any(
+        issue.code == "unknown_mechanism" and issue.severity == LinkSeverity.ERROR
+        for issue in link_report.issues
+    )
+
+    (ordinary_intervention,) = ordinary.policy_spec.interventions
+    assert ordinary_intervention.kind == "tax_subsidy"
+    assert ordinary_intervention.params == {"rate": "0.1", "target_world_slot": "credit_access"}
+    calls = (SimpleNamespace(role_hint="formalizer", status="success", parsed_json=payload),)
+    assert (
+        formalizer_module.trinity_bundle_formalizer_generator_path(
+            candidate, recorded_calls=calls, candidate_operator_kinds=declared
+        )
+        == "model_generated"
+    )
+    assert (
+        formalizer_module.trinity_bundle_formalizer_generator_path(
+            ordinary, recorded_calls=calls, candidate_operator_kinds=declared
+        )
+        == "degraded_mock_fallback"
+    )
+
+
+@pytest.mark.asyncio
 async def test_formalizer_strips_non_runtime_tax_subsidy_params_before_execution():
     draft = create_mock_draft(
         draft_id="draft_runtime_strict_params",

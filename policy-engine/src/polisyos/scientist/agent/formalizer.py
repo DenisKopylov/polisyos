@@ -1622,7 +1622,11 @@ def _has_candidate_grounding_axis_bundle(params: Mapping[str, Any]) -> bool:
     )
 
 
-def _normalize_trinity_bundle_for_linker(bundle: TrinityBundle) -> TrinityBundle:
+def _normalize_trinity_bundle_for_linker(
+    bundle: TrinityBundle,
+    *,
+    candidate_operator_kinds: frozenset[str] = frozenset(),
+) -> TrinityBundle:
     bundle_data = bundle.model_dump(mode="python")
     policy_data = bundle_data.get("policy_spec") or {}
     interventions = policy_data.get("interventions") or []
@@ -1634,7 +1638,7 @@ def _normalize_trinity_bundle_for_linker(bundle: TrinityBundle) -> TrinityBundle
         if not isinstance(params, dict):
             params = {}
         params = _canonicalize_params(params)
-        if _has_candidate_grounding_axis_bundle(params):
+        if raw_kind in candidate_operator_kinds or _has_candidate_grounding_axis_bundle(params):
             kind = raw_kind
         else:
             kind = _normalize_mechanism_kind(raw_kind)
@@ -1668,6 +1672,7 @@ def trinity_bundle_formalizer_generator_path(
     bundle: TrinityBundle,
     *,
     recorded_calls: Sequence[object],
+    candidate_operator_kinds: frozenset[str] = frozenset(),
 ) -> Literal["model_generated", "degraded_mock_fallback", "path_unrecorded"]:
     """Derive formalizer provenance from the actual recorded response window.
 
@@ -1677,7 +1682,9 @@ def trinity_bundle_formalizer_generator_path(
     unusable window leaves provenance explicitly unrecorded.
     """
 
-    expected = _normalize_trinity_bundle_for_linker(bundle).model_dump(mode="json")
+    expected = _normalize_trinity_bundle_for_linker(
+        bundle, candidate_operator_kinds=candidate_operator_kinds
+    ).model_dump(mode="json")
     readable_response_seen = False
     for call in recorded_calls:
         if _recorded_call_value(call, "role_hint") != "formalizer":
@@ -1699,7 +1706,9 @@ def trinity_bundle_formalizer_generator_path(
             continue
         if candidate.schema_version != bundle.schema_version:
             candidate = candidate.model_copy(update={"schema_version": bundle.schema_version})
-        candidate = _normalize_trinity_bundle_for_linker(candidate)
+        candidate = _normalize_trinity_bundle_for_linker(
+            candidate, candidate_operator_kinds=candidate_operator_kinds
+        )
         readable_response_seen = True
         if candidate.model_dump(mode="json") == expected:
             return "model_generated"
@@ -1951,7 +1960,11 @@ class MockFormalizerAgent:
 
 
 class LLMFormalizerAgent:
-    """LLM-powered Formalizer; Trinity-first."""
+    """Formalize LLM output as Trinity.
+
+    An unbound candidate caller can supply exact operator kinds to retain
+    during normalization. The declared kinds confer no execution authority.
+    """
 
     MAX_RETRIES = _resolve_formalizer_retries()
 
@@ -1965,6 +1978,7 @@ class LLMFormalizerAgent:
         schema_healing_mode: str | None = None,
         metric_taxonomy: ProductionMetricTaxonomy | None = None,
         fail_unknown_metrics: bool = False,
+        candidate_operator_kinds: frozenset[str] = frozenset(),
     ) -> None:
         if llm_client is not None and not isinstance(llm_client, TracedLLMClient):
             self._llm = TracedLLMClient(llm_client, model_name=model_name)
@@ -1976,6 +1990,7 @@ class LLMFormalizerAgent:
         self._schema_healing_mode = _resolve_schema_healing_mode(schema_healing_mode)
         self._metric_taxonomy = metric_taxonomy or build_production_metric_taxonomy()
         self._fail_unknown_metrics = bool(fail_unknown_metrics)
+        self._candidate_operator_kinds = candidate_operator_kinds
         self._timeout_s = resolve_agent_llm_timeout_s(
             "POLISYOS_FORMALIZER_LLM_TIMEOUT_S",
             default=60.0,
@@ -2084,7 +2099,9 @@ Generate a valid TrinityBundle v{schema_version} JSON.
                 bundle = TrinityBundle.model_validate(normalized_data)
                 if schema_version and bundle.schema_version != schema_version:
                     bundle = bundle.model_copy(update={"schema_version": schema_version})
-                normalized_bundle = _normalize_trinity_bundle_for_linker(bundle)
+                normalized_bundle = _normalize_trinity_bundle_for_linker(
+                    bundle, candidate_operator_kinds=self._candidate_operator_kinds
+                )
                 self._last_schema_healing_events = tuple(schema_healing_events)
                 return normalized_bundle
             except FormalizerSchemaValidationError:

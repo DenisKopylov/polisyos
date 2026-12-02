@@ -2722,10 +2722,18 @@ async def _generate_design_candidate_bundle_under_a(
         config=multipass_config,
         multipass_mode="active",
     )
+    candidate_operator_kinds = (
+        frozenset(
+            lever.operator_kind for lever in design_problem.candidate_lever_space.candidate_levers
+        )
+        if candidate_proposal_only and cycle_substrate_context is None
+        else frozenset()
+    )
     formalizer = LLMFormalizerAgent(
         recording_client,
         model_name=model_id,
         enable_response_healing=True,
+        candidate_operator_kinds=candidate_operator_kinds,
     )
     formalizer.MAX_RETRIES = max(
         int(getattr(formalizer, "MAX_RETRIES", 0) or 0),
@@ -2928,6 +2936,7 @@ async def _generate_design_candidate_bundle_under_a(
     formalizer_path = trinity_bundle_formalizer_generator_path(
         bundle,
         recorded_calls=recording_client.calls[formalizer_call_start:],
+        candidate_operator_kinds=candidate_operator_kinds,
     )
     if formalizer_path != _REAL_GENERATOR_PATH and not recording_client._has_managed_call_since(
         formalizer_call_start
@@ -2939,6 +2948,7 @@ async def _generate_design_candidate_bundle_under_a(
             terminal_start=formalizer_call_start,
             current_bundle=bundle,
             current_path=formalizer_path,
+            candidate_operator_kinds=candidate_operator_kinds,
         )
     effective_runtime_config = effective_runtime_config.model_copy(
         update={
@@ -3210,6 +3220,7 @@ async def _salvage_formalizer_terminal(
     terminal_start: int,
     current_bundle: TrinityBundle,
     current_path: str,
+    candidate_operator_kinds: frozenset[str] = frozenset(),
 ) -> tuple[TrinityBundle, str]:
     if current_path != "path_unrecorded" and not _terminal_window_is_transient(
         recording_client.calls[terminal_start:]
@@ -3229,6 +3240,7 @@ async def _salvage_formalizer_terminal(
         path = trinity_bundle_formalizer_generator_path(
             bundle,
             recorded_calls=recording_client.calls[retry_start:],
+            candidate_operator_kinds=candidate_operator_kinds,
         )
         if path == _REAL_GENERATOR_PATH:
             return bundle, path

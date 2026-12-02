@@ -164,8 +164,8 @@ def _deliver_with_owner_request(store, request, delivery):
         _completed_hte_source_validity_event_id=(
             ControlPlaneService._completed_hte_source_validity_event_id
         ),
-        publish_decision_validity_event=lambda event, *, event_id: published.append(
-            (event, event_id)
+        publish_decision_validity_event=lambda event, *, event_id, completed_hte_delivery: (
+            published.append((event, event_id, completed_hte_delivery))
         ),
     )
     delivered = ControlPlaneService._deliver_completed_hte_source_validity_outbox(
@@ -196,6 +196,7 @@ def test_completed_hte_validity_reader_publishes_persisted_json_wire_request(
             ControlPlaneService._completed_hte_source_validity_event_id(
                 dedupe_key=request.dedupe_key or ""
             ),
+            True,
         )
     ]
     persisted = store.get_outbox_event(delivery.event_id)

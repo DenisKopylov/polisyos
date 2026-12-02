@@ -10,6 +10,7 @@ from polisyos.runtime.http.authorization import (
 )
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.services.case_inspection import CaseInspectionService
+from tests.unit.runtime.http.services.test_case_inspection import _produce_bound_run
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _build_secure_client,
@@ -41,57 +42,44 @@ def _secure_client(runtime_api_env, *, role: PolicyOSRole, suffix: str):
     }
 
 
-def test_case_inspection_returns_artifact_missing_without_defaulting_stage_facts(
+def test_case_inspection_refuses_unbound_terminal_without_defaulting_stage_facts(
     runtime_api_env,
 ) -> None:
     run_id = runtime_api_env["core_run_id"]
     response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/case-inspection")
     paper = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
 
-    assert response.status_code == 200, response.text
-    assert response.content == paper.content
-    packet = response.json()
-    assert packet["case_record"] == {
-        "availability": "artifact_missing",
-        "capability_state": "producer_missing",
-        "reason_code": "case-record-not-run-bound",
-        "owner_route": "team-runtime",
-        "closure_signal": "case-record-not-run-bound",
-        "may_not_use_for": [
-            "case_identity",
-            "design_record",
-            "grounding_state",
-            "admission_state",
-            "promotion_state",
-            "blockers",
-            "limitations",
-            "objections",
-            "abstentions",
-        ],
-    }
-    assert set(packet["case_record"]) == {
-        "availability",
-        "capability_state",
-        "reason_code",
-        "owner_route",
-        "closure_signal",
-        "may_not_use_for",
-    }
-    assert packet["stage_trace"]["availability"] in {
-        "available",
-        "not_established",
-        "invalid_source",
-    }
+    assert response.status_code == 409, response.text
+    assert paper.status_code == 409, paper.text
+    problem = response.json()
+    paper_problem = paper.json()
+    assert problem["code"] == "case_inspection_source_invalid"
+    assert paper_problem["code"] == "run_paper_source_invalid"
+    assert (
+        problem["detail"]
+        == paper_problem["detail"]
+        == "terminal run manifest must name exactly one run-bound DesignRecord binding"
+    )
+    assert {"case_record", "stage_trace", "replay_pins"}.isdisjoint(problem)
 
 
 def test_case_inspection_requires_complete_closed_case_replay_tuple(
     runtime_api_env,
 ) -> None:
-    run_id = runtime_api_env["core_run_id"]
+    run_id = "R_case_inspection_replay"
+    _produce_bound_run(runtime_api_env, run_id=run_id)
     endpoint = f"/api/v1/runs/{run_id}/case-inspection"
     stable = runtime_api_env["client"].get(endpoint)
+    paper = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
+
     assert stable.status_code == 200, stable.text
-    pins = stable.json()["replay_pins"]
+    assert paper.status_code == 200, paper.text
+    assert paper.content == stable.content
+    packet = stable.json()
+    assert packet["run"]["run_id"] == run_id
+    assert packet["case_record"]["availability"] == "record_available_authority_abstaining"
+    assert packet["case_record"]["authority_projection"] == "abstained"
+    pins = packet["replay_pins"]
 
     replay = runtime_api_env["client"].get(endpoint, params=pins)
     assert replay.status_code == 200, replay.text
@@ -182,5 +170,17 @@ def test_openapi_exposes_case_inspection_through_the_frozen_strict_union(
     packet_name = response_schema["$ref"].rsplit("/", 1)[-1]
     assert packet_name == "RunPaperPacket"
     case_schema = schema["components"]["schemas"][packet_name]["properties"]["case_record"]
-    assert case_schema["discriminator"]["propertyName"] == "availability"
-    assert len(case_schema["oneOf"]) == 2
+    expected_case_arms = {
+        "available": "#/components/schemas/AvailableRunPaperCase",
+        "record_available_authority_abstaining": "#/components/schemas/AuthorityAbstainingRunPaperCase",
+        "artifact_missing": "#/components/schemas/UnavailableRunPaperCase",
+    }
+    assert case_schema["discriminator"] == {
+        "propertyName": "availability",
+        "mapping": expected_case_arms,
+    }
+    assert len(case_schema["oneOf"]) == len(expected_case_arms)
+    assert {arm["$ref"] for arm in case_schema["oneOf"]} == set(expected_case_arms.values())
+    for arm_ref in expected_case_arms.values():
+        arm_name = arm_ref.rsplit("/", 1)[-1]
+        assert schema["components"]["schemas"][arm_name]["additionalProperties"] is False

@@ -3114,12 +3114,20 @@ def test_real_owner_gateway_capture_uses_owner_bound_profile_route_without_catal
         assert captured_data["value"].tolist() == [909.5]
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param("annual_gdp", id="annual-gdp"),
+        pytest.param("fiscal_prior_observation", id="fiscal-prior-observation"),
+    ],
+)
 def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refetch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
+    scenario: str,
 ) -> None:
-    """A fresh owner reads one admitted FileTabular capture and fails on receipt loss."""
+    """A fresh owner reads scoped FileTabular evidence and fails on receipt loss."""
     from contextlib import nullcontext
     from dataclasses import replace
     from types import SimpleNamespace
@@ -3144,6 +3152,8 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         DistributionRecord,
     )
     from polisyos.data_forge.read_api import catalog as catalog_read_api
+    from polisyos.data_requirement import DataRequirementCompiler
+    from polisyos.fabric import project_data_requirement_to_catalog_needs
     from polisyos.fabric.connectors.base import ConnectionConfig
     from polisyos.fabric.connectors.contracts import (
         ConnectorSchemaContract,
@@ -3180,25 +3190,156 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         persist_measurement_root_data_snapshot,
         resolve_measurement_root_evidence,
     )
+    from polisyos.runtime.quality.design_problem import (
+        DesignProblem,
+        DesignStakeholder,
+    )
     from tests._helpers.annual_gdp_candidate import annual_gdp_candidate_problem
+    from tests._helpers.controlled_candidate_profile import _problem
     from tests._helpers.measurement_execution_binding import measurement_execution_binding
     from tests._helpers.published_catalog_fixture import build_published_catalog_fixture
     from tests.unit.fabric.test_retrieval_fetch_custody import build_real_fetch_owner
 
     source_id = "files"
-    profile_id = "n7_file_measurement_local"
     tenant_id = "tenant-n7-file-measurement-test"
     cell_id = "cell-n7-file-measurement-test"
-    csv_path = (tmp_path / "annual-gdp.csv").resolve()
+    if scenario == "annual_gdp":
+        metric = "economic.gdp"
+        country_code = "US"
+        geography = "USA"
+        population = "national_economy"
+        year = 2024
+        value = 12.5
+        profile_id = "n7_file_measurement_local"
+        dataset_id = "n7-file-annual-gdp"
+        distribution_id = "n7-file-annual-gdp-csv"
+        description = "One controlled annual observation for the national economy."
+        csv_name = "annual-gdp.csv"
+        row_id = "gdp-2024"
+        profile_display_name = "Bounded N7 FileTabular measurement"
+        profile_description = "Controlled annual measurement fixture."
+        contract_id = "fixture.n7.annual_gdp_file"
+        dataset_title = "Annual nominal GDP measurement fixture"
+        distribution_name = "Annual GDP CSV fixture"
+        problem = annual_gdp_candidate_problem()
+        compiled_candidate_requirement = None
+        need = DataNeed(
+            metric=metric,
+            geography=geography,
+            time_start="2024-01-01",
+            time_end="2024-12-31",
+            granularity="annual",
+            quality_min=0.8,
+            purpose="candidate N7 annual measurement",
+        )
+    elif scenario == "fiscal_prior_observation":
+        metric = "economic.fiscal_balance"
+        country_code = "UA"
+        geography = "UA"
+        population = "general government"
+        year = 2023
+        value = 17.5
+        profile_id = "n7_file_fiscal_balance_local"
+        dataset_id = "n7-file-fiscal-balance"
+        distribution_id = "n7-file-fiscal-balance-csv"
+        description = "One controlled prior fiscal-balance observation for general government."
+        csv_name = "fiscal-balance.csv"
+        row_id = "fiscal-balance-2023"
+        profile_display_name = "Bounded N7 FileTabular fiscal balance measurement"
+        profile_description = "Controlled annual general-government fiscal balance fixture."
+        contract_id = "fixture.n7.fiscal_balance_file"
+        dataset_title = "Annual fiscal balance measurement fixture"
+        distribution_name = "Annual fiscal balance CSV fixture"
+        scenario_id = "n7_file_fiscal_prior_observation"
+        candidate_request = (
+            "Assess a candidate fiscal policy in Ukraine using a prior observed "
+            "economic.fiscal_balance for the general government in Ukraine from "
+            "2023-01-01 through 2023-12-31 as annual observation time, in USD, on a "
+            "calendar year basis at country level. Ukrainian fiscal analysts review "
+            "the candidate. Do not promote generated candidates."
+        )
+
+        def compile_candidate_scope(
+            *,
+            selected_scenario_id: str,
+            selected_request: str,
+            selected_population: str,
+        ) -> tuple[DataRequirementSpec, DataNeed]:
+            scenario_profile = {
+                "profile_id": f"scope:{selected_scenario_id}:v1",
+                "jurisdiction": "UA",
+                "population": selected_population,
+                "entity_scope": "country",
+                "time_window": {"start": "2023", "end": "2023"},
+                "time_role": "observation_time",
+                "granularity": "annual",
+                "required_constructs": [metric],
+                "candidate_construct_proposals": [],
+            }
+            report = DataRequirementCompiler().compile_for_scenario(
+                {
+                    "scenario_id": selected_scenario_id,
+                    "text": selected_request,
+                    "domain": "fiscal",
+                    "expected_evidence_contract": {"admissible_data_source_families": [metric]},
+                    "scenario_profile": scenario_profile,
+                }
+            )
+            selected_requirements = tuple(
+                spec for spec in report.specs if spec.required_data_families == (metric,)
+            )
+            assert len(selected_requirements) == 1
+            projected_needs, _projection = project_data_requirement_to_catalog_needs(
+                compiled_requirement_spec=selected_requirements[0].model_dump(mode="json")
+            )
+            assert len(projected_needs) == 1
+            assert report.requirement_basis.basis_grade == "consumer_asserted"
+            return selected_requirements[0], projected_needs[0]
+
+        problem_payload = _problem(scenario_id).model_dump(mode="json")
+        problem_payload.update(
+            {
+                "domain": "fiscal",
+                "problem_statement": "Assess the fiscal-policy candidate using prior balance.",
+                "nl_provenance": {
+                    "raw_request": candidate_request,
+                    "source_surface": "test_n7_fiscal_file_measurement",
+                },
+                "jurisdiction_time": {
+                    "region": "Ukraine",
+                    "valid_time": "2023",
+                    "as_of": "2023-12-31",
+                    "policy_time": "2023",
+                    "data_time": "2023",
+                },
+                "stakeholders": [
+                    DesignStakeholder(
+                        stakeholder_id="ukrainian_fiscal_analysts",
+                        name="Ukrainian fiscal analysts",
+                        role="reviewer",
+                    ).model_dump(mode="json")
+                ],
+            }
+        )
+        problem = DesignProblem.model_validate(problem_payload)
+        compiled_candidate_requirement, need = compile_candidate_scope(
+            selected_scenario_id=scenario_id,
+            selected_request=candidate_request,
+            selected_population=population,
+        )
+    else:
+        raise AssertionError(f"unexpected selected-reader scenario: {scenario}")
+
+    csv_path = (tmp_path / csv_name).resolve()
     csv_path.write_text(
         "row_id,country_code,cohort_code,year,metric_id,value,unit\n"
-        "gdp-2024,US,national_economy,2024,economic.gdp,12.5,usd\n",
+        f"{row_id},{country_code},{population},{year},{metric},{value},usd\n",
         encoding="utf-8",
     )
     profile = SourceProfile(
         profile_id=profile_id,
-        display_name="Bounded N7 FileTabular measurement",
-        description="Controlled annual measurement fixture.",
+        display_name=profile_display_name,
+        description=profile_description,
         connector_family="files",
         base_url=str(csv_path),
         auth_policy="none",
@@ -3211,7 +3352,7 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         config=ConnectionConfig(url=str(csv_path)),
     )
     contract = ConnectorSchemaContract(
-        contract_id="fixture.n7.annual_gdp_file",
+        contract_id=contract_id,
         connector_id=FileTabularConnector.connector_id,
         dataset_id="*",
         schema=DataSchema(
@@ -3256,14 +3397,14 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
     contract_registry.register(contract)
     connectors.configure_contracts(contract_registry)
     dataset = DatasetRecord(
-        id="n7-file-annual-gdp",
-        title="Annual nominal GDP measurement fixture",
-        description="One controlled annual observation for the national economy.",
+        id=dataset_id,
+        title=dataset_title,
+        description=description,
         publisher="PolicyOS bounded fixture inputs",
-        variables=["economic.gdp"],
+        variables=[metric],
         license="CC BY 4.0",
         formats=["CSV"],
-        polisyos_metrics=["economic.gdp"],
+        polisyos_metrics=[metric],
         source=source_id,
         source_portal=source_id,
         agency="fixture",
@@ -3271,11 +3412,11 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         source_dataset_id=str(csv_path),
         execution_tier="transport_ready",
         update_frequency="annual",
-        last_updated="2024-12-31",
+        last_updated=f"{year}-12-31",
         coverage=DatasetCoverage(
-            countries=["USA"],
-            time_start="2024-01-01",
-            time_end="2024-12-31",
+            countries=["USA" if country_code == "US" else "UA"],
+            time_start=f"{year}-01-01",
+            time_end=f"{year}-12-31",
             granularity="annual",
         ),
         access=DatasetAccess(
@@ -3290,12 +3431,12 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
             freshness_score=1.0,
             execution_readiness_score=1.0,
         ),
-        preferred_distribution_id="n7-file-annual-gdp-csv",
+        preferred_distribution_id=distribution_id,
         distributions=[
             DistributionRecord(
-                id="n7-file-annual-gdp-csv",
+                id=distribution_id,
                 url=csv_path.as_uri(),
-                name="Annual GDP CSV fixture",
+                name=distribution_name,
                 connector_type=FileTabularConnector.connector_id,
                 source_locator=str(csv_path),
                 profile_id=profile_id,
@@ -3399,22 +3540,15 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
     )
     assert default_service._registry is connectors
     assert default_service._profiles is published.profile_registry
-    default_contract, _default_contract_revision = default_service._registry.resolve_schema_contract(
-        connector_id=FileTabularConnector.connector_id,
-        dataset_id=str(csv_path),
+    default_contract, _default_contract_revision = (
+        default_service._registry.resolve_schema_contract(
+            connector_id=FileTabularConnector.connector_id,
+            dataset_id=str(csv_path),
+        )
     )
     assert default_contract == contract
     assert default_service._profiles.get(profile_id) == profile
     catalog_owner_root = published.database_path.parent.parent
-    need = DataNeed(
-        metric="economic.gdp",
-        geography="USA",
-        time_start="2024-01-01",
-        time_end="2024-12-31",
-        granularity="annual",
-        quality_min=0.8,
-        purpose="candidate N7 annual measurement",
-    )
     with build_real_fetch_owner(
         catalog_owner_root,
         connector_id=FileTabularConnector.connector_id,
@@ -3463,7 +3597,6 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
             filters=plan.filters,
         )
         assert catalog_binding is not None
-        problem = annual_gdp_candidate_problem()
         source_requirement = build_fabric_measurement_requirement(
             catalog=owner.graph,
             catalog_binding=catalog_binding,
@@ -3514,39 +3647,49 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         producer_replay_fetch_count = source_read_fetch_count - capture_fetch_count
         assert producer_replay_fetch_count == 1
 
-        scope_profile = {
-            "profile_id": "scope:n7-file-gdp-usa-2024:v1",
-            "jurisdiction": "USA",
-            "population": "national_economy",
-            "entity_scope": "country",
-            "time_window": {"start": "2024-01-01", "end": "2024-12-31"},
-            "time_role": "observation_time",
-            "granularity": "annual",
-            "required_constructs": ["economic.gdp"],
-            "candidate_construct_proposals": [],
-        }
-        base_spec = _compiled_requirement_specs()[0]
-        compiled_spec = base_spec.model_copy(
-            update={
-                "requirement_id": "data-requirement:n7-file-gdp",
-                "claim_id": "claim-n7-file-gdp",
-                "required_data_families": ("economic.gdp",),
-                "scope": DataRequirementScope(
-                    population="national_economy",
-                    geography="country",
-                    time="annual",
-                    time_role="observation_time",
-                    jurisdiction="USA",
-                ),
-                "metadata": {
-                    "scope_profile": scope_profile,
-                },
+        if scenario == "fiscal_prior_observation":
+            compiled_spec = compiled_candidate_requirement
+            assert compiled_spec is not None
+            assert compiled_spec.scope.population == "general government"
+            assert source_requirement.scope.population == "Ukrainian fiscal analysts"
+            assert compiled_spec.requirement_id != source_requirement.requirement_id
+        else:
+            scope_profile = {
+                "profile_id": "scope:n7-file-gdp-usa-2024:v1",
+                "jurisdiction": "USA",
+                "population": "national_economy",
+                "entity_scope": "country",
+                "time_window": {"start": "2024-01-01", "end": "2024-12-31"},
+                "time_role": "observation_time",
+                "granularity": "annual",
+                "required_constructs": ["economic.gdp"],
+                "candidate_construct_proposals": [],
             }
-        )
+            base_spec = _compiled_requirement_specs()[0]
+            compiled_spec = base_spec.model_copy(
+                update={
+                    "requirement_id": "data-requirement:n7-file-gdp",
+                    "claim_id": "claim-n7-file-gdp",
+                    "required_data_families": ("economic.gdp",),
+                    "scope": DataRequirementScope(
+                        population="national_economy",
+                        geography="country",
+                        time="annual",
+                        time_role="observation_time",
+                        jurisdiction="USA",
+                    ),
+                    "metadata": {
+                        "scope_profile": scope_profile,
+                    },
+                }
+            )
         spec_payload = compiled_spec.model_dump(mode="json")
         gap = requirement_gaps_from_compiled_specs(data_requirement_specs=(spec_payload,))[0]
+        selected_run_id = (
+            "run-n7-file-gdp-direct" if scenario == "annual_gdp" else "run-n7-file-fiscal-direct"
+        )
         report = plan_requirement_gap_acquisition(
-            run_id="run-n7-file-gdp-direct",
+            run_id=selected_run_id,
             requirement_gaps=(gap,),
             generated_at=datetime(2026, 12, 2, tzinfo=UTC),
         )
@@ -3578,6 +3721,40 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
                 or binding_with_selected_snapshot,
             )
 
+        if scenario == "fiscal_prior_observation":
+            wrong_population_request = (
+                "Use a prior observed economic.fiscal_balance for Ukrainian fiscal analysts "
+                "in Ukraine from 2023-01-01 through 2023-12-31 as annual observation time, "
+                "in USD, on a calendar year basis at country level."
+            )
+            wrong_population_requirement, _ = compile_candidate_scope(
+                selected_scenario_id="n7_file_fiscal_wrong_population",
+                selected_request=wrong_population_request,
+                selected_population="Ukrainian fiscal analysts",
+            )
+            wrong_population_payload = wrong_population_requirement.model_dump(mode="json")
+            wrong_population_gap = requirement_gaps_from_compiled_specs(
+                data_requirement_specs=(wrong_population_payload,)
+            )[0]
+            wrong_population_report = plan_requirement_gap_acquisition(
+                run_id="run-n7-fiscal-wrong-population",
+                requirement_gaps=(wrong_population_gap,),
+                generated_at=datetime(2026, 12, 2, tzinfo=UTC),
+            )
+            with (
+                tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+                pytest.raises(AcquisitionPlannerBindingError) as wrong_population,
+            ):
+                fresh_gateway().acquire(
+                    record=wrong_population_report.acquisition_records[0],
+                    compiled_requirement_spec=wrong_population_payload,
+                )
+            assert (
+                wrong_population.value.source_refusal_code
+                == "measurement_requirement_population_mismatch"
+            )
+            assert len(fetch_calls) == source_read_fetch_count
+
         with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
             candidate = fresh_gateway().acquire(
                 record=report.acquisition_records[0],
@@ -3588,6 +3765,15 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         assert owner_response["owner_response_kind"] == "fabric_selected_measurement_root_snapshot"
         assert owner_response["candidate_only"] is True
         assert owner_response["source_agreement_status"] == "not_replayed_at_n7_consumption"
+        if scenario == "fiscal_prior_observation":
+            assert (
+                "model_port_unit_binding_not_established"
+                in owner_response["observation_match_limitations"]
+            )
+            assert (
+                "model_port_period_basis_binding_not_established"
+                in owner_response["observation_match_limitations"]
+            )
         assert owner_response["selected_data_snapshot_ref"]["artifact_id"] == str(
             snapshot_ref.artifact_id
         )
@@ -3636,9 +3822,7 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
             incomplete_result = retained_capture.receipt.result.model_copy(update=update)
             incomplete_capture = replace(
                 retained_capture,
-                receipt=retained_capture.receipt.model_copy(
-                    update={"result": incomplete_result}
-                ),
+                receipt=retained_capture.receipt.model_copy(update={"result": incomplete_result}),
                 result=retained_capture.result.model_copy(update=update),
             )
 

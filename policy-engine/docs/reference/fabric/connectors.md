@@ -83,6 +83,20 @@ the full connector entry-point table in one TOML configuration file, and the
 built-in class list in one Python component module. They describe code and
 registration surfaces, not live-provider reachability or source truth.
 
+### Bounded local capture
+
+Runtime binds the selected Catalog plan, profile and returned receipt to its
+current capture. Fabric checks the active preflight against its canonical
+connector registration and resolves the effective location under the approved
+root. The actual registered class must match at instantiation and pooled
+connection use. The bounded capture pool has its own purpose.
+
+The captured result records Catalog selection and returned-byte custody. A
+measurement that requires live source agreement needs its own currentness
+check. The local capture profile checks the resolved path before transport.
+It relies on the approved filesystem tree remaining under the same owner
+through the connector read.
+
 ### GeoJSON output identity and validation
 
 `GeoJSONConnector.fetch()` accepts a `FeatureCollection` whose features and

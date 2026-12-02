@@ -72,7 +72,6 @@ if TYPE_CHECKING:
         ResolvedAcquisitionAuthority,
     )
     from polisyos.fabric.retrieval.service import (
-        FetchCaptureLocatorView,
         FetchCapturePostflightView,
         FetchCapturePreflightView,
     )
@@ -2349,10 +2348,8 @@ class RealAcquisitionOwnerGateway:
                         )
                         if runtime_binding_fingerprint != view.catalog_binding_fingerprint:
                             raise ValueError("fabric_fetch_capture_catalog_binding_mismatch")
-                        _validate_local_fabric_capture_route(
-                            view=view,
-                            catalog=graph,
-                            approved_root=self._repo_root,
+                        RetrievalService.require_bounded_capture_route(
+                            service, view, approved_root=self._repo_root
                         )
                         preflight_views.append(view)
 
@@ -4286,92 +4283,6 @@ def _fabric_fetch_capture_enabled(spec: Mapping[str, Any]) -> bool:
         and metadata.get(_FABRIC_CAPTURE_MODE_METADATA_KEY)
         == _FABRIC_CAPTURE_MODE_PERSISTED_PAYLOAD
     )
-
-
-def _validate_local_fabric_capture_route(
-    *,
-    view: FetchCapturePreflightView,
-    catalog: object,
-    approved_root: Path,
-) -> None:
-    """Check one owner snapshot against the candidate-only local file policy."""
-
-    from polisyos.data_forge.read_api import catalog as catalog_read_api
-    from polisyos.fabric.connectors import FileTabularConnector
-    from polisyos.fabric.retrieval.service import FetchCapturePreflightView
-
-    if not isinstance(view, FetchCapturePreflightView):
-        raise ValueError("fabric_fetch_capture_owner_view_missing")
-    if not isinstance(catalog, catalog_read_api.DatasetCatalogGraph):
-        raise ValueError("fabric_fetch_capture_catalog_owner_missing")
-    connector_id = FileTabularConnector.connector_id
-    if view.connector_id != connector_id or view.target_connector_id != connector_id:
-        raise ValueError("fabric_fetch_capture_connector_not_local_tabular")
-    if view.target_profile_id != view.profile_id:
-        raise ValueError("fabric_fetch_capture_binding_plan_mismatch")
-    if not view.target_distribution_id:
-        raise ValueError("fabric_fetch_capture_target_not_local_tabular")
-    if view.connector_class is not FileTabularConnector:
-        raise ValueError("fabric_fetch_capture_connector_registration_mismatch")
-    if view.connector_instance_class not in {None, FileTabularConnector}:
-        raise ValueError("fabric_fetch_capture_connector_instance_mismatch")
-    actual_path = _resolve_local_fabric_capture_path(
-        view.effective_locator,
-        approved_root=approved_root,
-        allow_relative=False,
-    )
-    if not view.connector_params_mappable:
-        raise ValueError("fabric_fetch_capture_connector_params_missing")
-    for _locator_key, locator_view in view.connector_param_locators:
-        if (
-            not locator_view.is_text
-            or not locator_view.present
-            or locator_view.classification in {"missing", "malformed"}
-        ):
-            raise ValueError("fabric_fetch_capture_catalog_locator_malformed")
-        configured_path = _resolve_local_fabric_capture_path(
-            locator_view,
-            approved_root=approved_root,
-        )
-        if configured_path != actual_path:
-            raise ValueError("fabric_fetch_capture_catalog_config_mismatch")
-
-
-def _resolve_local_fabric_capture_path(
-    locator: FetchCaptureLocatorView,
-    *,
-    approved_root: Path,
-    allow_relative: bool = True,
-) -> Path:
-    from polisyos.fabric.retrieval.service import FetchCaptureLocatorView
-
-    if not isinstance(locator, FetchCaptureLocatorView) or not locator.present:
-        raise ValueError("fabric_fetch_capture_local_locator_missing")
-    if locator.classification == "remote":
-        raise ValueError("fabric_fetch_capture_remote_locator")
-    if locator.classification == "nonlocal":
-        raise ValueError("fabric_fetch_capture_nonlocal_locator")
-    if locator.classification == "malformed" or not locator.is_text:
-        raise ValueError("fabric_fetch_capture_local_locator_missing")
-    if locator.classification == "missing" or locator.local_path is None:
-        raise ValueError("fabric_fetch_capture_local_locator_missing")
-    candidate = Path(locator.local_path)
-    root = approved_root.resolve(strict=True)
-    if not candidate.is_absolute():
-        if not allow_relative:
-            raise ValueError("fabric_fetch_capture_effective_config_relative")
-        candidate = root / candidate
-    try:
-        resolved = candidate.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise ValueError("fabric_fetch_capture_local_path_unreadable") from exc
-    try:
-        resolved.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("fabric_fetch_capture_local_path_outside_root") from exc
-    if not resolved.is_file():
-        raise ValueError("fabric_fetch_capture_local_path_not_file")
-    return resolved
 
 
 def _captured_fabric_fetches(

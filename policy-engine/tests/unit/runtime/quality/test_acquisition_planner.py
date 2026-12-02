@@ -2489,63 +2489,6 @@ def test_real_owner_gateway_rejects_malformed_catalog_run_profile() -> None:
     assert refusal.value.code == "unsupported_run_profile"
 
 
-@pytest.mark.parametrize(
-    ("case", "accepted", "allow_relative"),
-    [
-        ("file_uri_inside", True, False),
-        ("relative_catalog_inside", True, True),
-        ("relative_effective_inside", False, False),
-        ("absolute_outside", False, False),
-        ("symlink_escape", False, False),
-        ("remote_scheme", False, False),
-        ("non_file_scheme", False, False),
-    ],
-)
-def test_local_fabric_capture_path_boundary_matrix(
-    tmp_path: Path,
-    case: str,
-    accepted: bool,
-    allow_relative: bool,
-) -> None:
-    from polisyos.fabric.retrieval.service import _capture_locator_view
-
-    approved_root = tmp_path / "approved"
-    approved_root.mkdir()
-    inside = approved_root / "inside.csv"
-    inside.write_text("value\n1\n", encoding="utf-8")
-    outside = tmp_path / "outside.csv"
-    outside.write_text("value\n2\n", encoding="utf-8")
-    symlink = approved_root / "escape.csv"
-    if case == "symlink_escape":
-        try:
-            symlink.symlink_to(outside)
-        except OSError as exc:
-            pytest.skip(f"symlinks unavailable: {exc}")
-
-    locator = {
-        "file_uri_inside": inside.as_uri(),
-        "relative_catalog_inside": "inside.csv",
-        "relative_effective_inside": "inside.csv",
-        "absolute_outside": str(outside),
-        "symlink_escape": str(symlink),
-        "remote_scheme": "https://remote.invalid/inside.csv",
-        "non_file_scheme": "s3://bucket/inside.csv",
-    }[case]
-    locator_view = _capture_locator_view(locator)
-    if accepted:
-        assert (
-            acquisition_owner._resolve_local_fabric_capture_path(
-                locator_view, approved_root=approved_root, allow_relative=allow_relative
-            )
-            == inside.resolve()
-        )
-    else:
-        with pytest.raises(ValueError, match="fabric_fetch_capture_"):
-            acquisition_owner._resolve_local_fabric_capture_path(
-                locator_view, approved_root=approved_root, allow_relative=allow_relative
-            )
-
-
 def test_real_owner_gateway_capture_requires_runtime_store_before_factory_or_catalog(
     tmp_path: Path,
 ) -> None:
@@ -3026,7 +2969,7 @@ def test_real_owner_gateway_capture_rejects_remote_effective_connector_before_ex
             execute_calls.append((args, kwargs))
             raise AssertionError("remote capture must be refused before execution")
 
-        service.execute_persisted_fetch_capture = _network_execute_trap  # type: ignore[method-assign]
+        service.execute_fetch_plans = _network_execute_trap  # type: ignore[method-assign]
 
         base_spec = _compiled_requirement_specs()[0].model_dump(mode="json")
         base_spec.update(
@@ -3096,11 +3039,25 @@ def test_real_owner_gateway_capture_uses_owner_bound_profile_route_without_catal
             providers=owner.providers,
         )
         original_read = file_tabular.read_location_bytes
+        original_health_check = file_tabular.FileTabularConnector.health_check
+        health_urls: list[str] = []
+        checking_health = False
+
+        async def _record_health_check(connector, handle):
+            nonlocal checking_health
+            assert not checking_health
+            checking_health = True
+            try:
+                return await original_health_check(connector, handle)
+            finally:
+                checking_health = False
 
         async def _record_effective_route(config, *args, **kwargs):
-            observed_urls.append(config.url)
+            destination = health_urls if checking_health else observed_urls
+            destination.append(config.url)
             return await original_read(config, *args, **kwargs)
 
+        monkeypatch.setattr(file_tabular.FileTabularConnector, "health_check", _record_health_check)
         monkeypatch.setattr(file_tabular, "read_location_bytes", _record_effective_route)
         base_spec = _compiled_requirement_specs()[0].model_dump(mode="json")
         base_spec.update(
@@ -3134,7 +3091,11 @@ def test_real_owner_gateway_capture_uses_owner_bound_profile_route_without_catal
         )
 
         assert artifact is not None
+        assert health_urls == [str(alternate_path)]
         assert observed_urls == [str(alternate_path), str(alternate_path)]
+        preview, full = owner.requests
+        assert preview.page_size is not None and preview.page_size > 0
+        assert full.page_size is None
         raw_response = artifact.payload["owner_response"]
         assert raw_response["captured_fetch_count"] == 1
         captured = raw_response["captured_fetches"][0]
@@ -3187,7 +3148,7 @@ def test_real_owner_gateway_capture_refuses_present_route_that_conflicts_with_pr
             execute_calls.append((args, kwargs))
             raise AssertionError("conflicting selected route must refuse before execution")
 
-        service.execute_persisted_fetch_capture = _execute_trap  # type: ignore[method-assign]
+        service.execute_fetch_plans = _execute_trap  # type: ignore[method-assign]
         base_spec = _compiled_requirement_specs()[0].model_dump(mode="json")
         base_spec.update(
             {
@@ -3255,7 +3216,7 @@ def test_real_owner_gateway_capture_refuses_present_null_url_even_with_path_alia
             execute_calls.append((args, kwargs))
             raise AssertionError("a present malformed route must refuse before execution")
 
-        service.execute_persisted_fetch_capture = _execute_trap  # type: ignore[method-assign]
+        service.execute_fetch_plans = _execute_trap  # type: ignore[method-assign]
         base_spec = _compiled_requirement_specs()[0].model_dump(mode="json")
         base_spec.update(
             {
@@ -3374,7 +3335,7 @@ def test_real_owner_gateway_capture_rejects_effective_route_resolved_differently
             execute_calls.append((args, kwargs))
             raise AssertionError("a route that resolves against CWD must fail before fetch")
 
-        service.execute_persisted_fetch_capture = _cwd_execute_trap  # type: ignore[method-assign]
+        service.execute_fetch_plans = _cwd_execute_trap  # type: ignore[method-assign]
         base_spec = _compiled_requirement_specs()[0].model_dump(mode="json")
         base_spec.update(
             {

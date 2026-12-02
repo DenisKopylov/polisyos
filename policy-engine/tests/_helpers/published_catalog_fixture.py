@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
     from polisyos.data_forge.domains.catalog.knowledge.search import DatasetCatalogGraph
     from polisyos.data_forge.domains.catalog.knowledge.types import DatasetRecord
+    from polisyos.fabric.connectors.profiles import SourceProfile
     from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
 
 CORE_SOURCES = (
@@ -418,7 +419,10 @@ def _write_registry(
 
 
 def _install_fixture_profiles(
-    monkeypatch: MonkeyPatch, *, excluded_profile_input: bool = False
+    monkeypatch: MonkeyPatch,
+    *,
+    excluded_profile_input: bool = False,
+    additional_profiles: tuple[SourceProfile, ...] = (),
 ) -> SourceProfileRegistry:
     from polisyos.fabric.connectors.profiles.builtin_profiles import BUILTIN_PROFILES
     from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
@@ -445,8 +449,16 @@ def _install_fixture_profiles(
         elif connection.headers:
             raise AssertionError(f"fixture source profile has unexpected headers: {profile_id}")
         registry.register(profile)
+    additional_profile_ids = tuple(profile.profile_id for profile in additional_profiles)
+    if len(set(PROFILE_IDS).union(additional_profile_ids)) != len(PROFILE_IDS) + len(
+        additional_profile_ids
+    ):
+        raise AssertionError("additional fixture profile ids must be unique")
+    for profile in additional_profiles:
+        registry.register(profile)
     monkeypatch.setattr(SourceProfileRegistry, "_instance", registry)
-    if tuple(profile.profile_id for profile in registry.list_all()) != tuple(sorted(PROFILE_IDS)):
+    expected_profile_ids = tuple(sorted((*PROFILE_IDS, *additional_profile_ids)))
+    if tuple(profile.profile_id for profile in registry.list_all()) != expected_profile_ids:
         raise AssertionError("fixture profile selection differs from the frozen profile inventory")
     return registry
 
@@ -863,12 +875,16 @@ def build_published_catalog_fixture(
     monkeypatch: MonkeyPatch,
     *,
     excluded_profile_input: bool = False,
+    additional_profiles: tuple[SourceProfile, ...] = (),
+    additional_records: tuple[DatasetRecord, ...] = (),
 ) -> PublishedFixture:
     """Run bounded real catalog producers over local deterministic fetch-edge inputs.
 
     The fixture includes all twelve default publish-blocking source identities and their
-    four required seed parents. Its results establish only fixture-scoped producer
-    currentness and consumer behavior; they are not empirical or production claims.
+    four required seed parents. Optional records and profiles extend only this isolated
+    producer input; defaults and their persisted bytes remain unchanged. Results establish
+    only fixture-scoped producer currentness and consumer behavior, not empirical or
+    production claims.
     """
     import pytest
 
@@ -918,7 +934,9 @@ def build_published_catalog_fixture(
             raise AssertionError("producer selection changed the owner-derived source set")
 
         profile_registry = _install_fixture_profiles(
-            monkeypatch, excluded_profile_input=excluded_profile_input
+            monkeypatch,
+            excluded_profile_input=excluded_profile_input,
+            additional_profiles=additional_profiles,
         )
         _patch_connector_edges(connector_edge_patch)
         config = DatasetBatchConfig(
@@ -948,10 +966,31 @@ def build_published_catalog_fixture(
                 f"selected fixture harvest sources returned no raw rows: {missing_raw}"
             )
 
-        graph_stats = build_graph(
-            records=iter(_graph_records(base_url, registry_entries)),
-            db_path=config.db_path,
+        graph_records = _graph_records(base_url, registry_entries)
+        graph_record_ids = {record.id for record in graph_records}
+        additional_record_ids = [record.id for record in additional_records]
+        if len(set(additional_record_ids)) != len(
+            additional_record_ids
+        ) or graph_record_ids.intersection(additional_record_ids):
+            raise AssertionError("additional fixture record ids must be unique")
+        selected_profile_ids = set(PROFILE_IDS) | {
+            profile.profile_id for profile in additional_profiles
+        }
+        unregistered_profile_ids = sorted(
+            {
+                distribution.profile_id
+                for record in additional_records
+                for distribution in record.distributions
+                if distribution.profile_id and distribution.profile_id not in selected_profile_ids
+            }
         )
+        if unregistered_profile_ids:
+            raise AssertionError(
+                "additional fixture record profiles must be selected and registered: "
+                f"{unregistered_profile_ids}"
+            )
+        graph_records.extend(additional_records)
+        graph_stats = build_graph(records=iter(graph_records), db_path=config.db_path)
         if graph_stats.datasets < 19 or graph_stats.metric_bindings < 11:
             raise AssertionError(
                 f"graph producer returned incomplete fixture artifacts: {graph_stats}"

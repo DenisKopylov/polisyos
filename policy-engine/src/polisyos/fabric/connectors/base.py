@@ -67,6 +67,13 @@ if TYPE_CHECKING:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _LocalCapturePolicy:
+    """Code-owned Catalog locator fields for a root-bounded file transport."""
+
+    locator_keys: tuple[str, ...]
+
+
 def _safe_local_path(location: str, *, scheme: str) -> Path:
     """Return the lexical local path used by Fabric's file connectors.
 

@@ -60,6 +60,7 @@ class _FetchExecutionBinding:
     connection_config: ConnectionConfig
     config_fingerprint: str
     registration_binding: _ConnectorRegistrationBinding
+    require_exact_registered_class: bool = False
 
 
 def _fetch_plan_fingerprint(plan: FetchPlan) -> str:
@@ -412,14 +413,17 @@ class FetchExecutor:
             connector = self._registry.get(plan.connector_id, enable_cache=False)
             config = self._resolve_config(plan)
             registration_binding = None
+            require_exact_registered_class = False
         else:
             config = self._validate_execution_binding(plan, execution_binding)
             registration_binding = execution_binding.registration_binding
+            require_exact_registered_class = execution_binding.require_exact_registered_class
             try:
                 connector = self._registry.get(
                     plan.connector_id,
                     enable_cache=False,
                     _registration_binding=registration_binding,
+                    _require_exact_registered_class=require_exact_registered_class,
                 )
             except RegistryError as exc:
                 raise ValueError("fabric_fetch_execution_registration_mismatch") from exc
@@ -431,6 +435,7 @@ class FetchExecutor:
                     plan.connector_id,
                     config,
                     _registration_binding=registration_binding,
+                    _require_exact_registered_class=require_exact_registered_class,
                 )
         except RegistryError as exc:
             raise ValueError("fabric_fetch_execution_registration_mismatch") from exc

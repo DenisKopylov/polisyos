@@ -34,7 +34,7 @@ from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.fabric._adapters.observability import FABRIC_TRACE_NAMES
 from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver
 from polisyos.fabric.catalog.source_bindings import SourceBinding
-from polisyos.fabric.connectors.base import _safe_local_path
+from polisyos.fabric.connectors.base import _LocalCapturePolicy, _safe_local_path
 
 from .executor import ExecutePlanResult, FetchExecutor, _fetch_request
 from .explore_lane import (
@@ -53,6 +53,7 @@ if TYPE_CHECKING:
         CatalogSourceRegistrySpec,
     )
     from polisyos.fabric.connectors._registry_models import _ConnectorRegistrationBinding
+    from polisyos.fabric.connectors.components import ConnectorComponent
     from polisyos.fabric.connectors.profiles import SourceProfileRegistry
     from polisyos.fabric.connectors.registry import ConnectorRegistry
 
@@ -154,6 +155,15 @@ class FetchCapturePreflightView:
     connector_instance_class: type[object] | None
 
 
+@dataclass(slots=True)
+class _CapturePreflightScope:
+    view: FetchCapturePreflightView
+    registration: _ConnectorRegistrationBinding
+    component: ConnectorComponent | None
+    policy: _LocalCapturePolicy | None
+    require_exact_registered_class: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class FetchCaptureArtifactReferenceView:
     """Scalar artifact-reference identity without a mutable CAS model object."""
@@ -249,6 +259,41 @@ def _capture_locator_view(value: object, *, present: bool = True) -> FetchCaptur
         classification="local",
         local_path=local_path,
     )
+
+
+def _resolve_local_fabric_capture_path(
+    locator: FetchCaptureLocatorView,
+    *,
+    approved_root: Path,
+    allow_relative: bool = True,
+) -> Path:
+    if not isinstance(locator, FetchCaptureLocatorView) or not locator.present:
+        raise ValueError("fabric_fetch_capture_local_locator_missing")
+    if locator.classification == "remote":
+        raise ValueError("fabric_fetch_capture_remote_locator")
+    if locator.classification == "nonlocal":
+        raise ValueError("fabric_fetch_capture_nonlocal_locator")
+    if locator.classification == "malformed" or not locator.is_text:
+        raise ValueError("fabric_fetch_capture_local_locator_missing")
+    if locator.classification == "missing" or locator.local_path is None:
+        raise ValueError("fabric_fetch_capture_local_locator_missing")
+    candidate = Path(locator.local_path)
+    root = approved_root.resolve(strict=True)
+    if not candidate.is_absolute():
+        if not allow_relative:
+            raise ValueError("fabric_fetch_capture_effective_config_relative")
+        candidate = root / candidate
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("fabric_fetch_capture_local_path_unreadable") from exc
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("fabric_fetch_capture_local_path_outside_root") from exc
+    if not resolved.is_file():
+        raise ValueError("fabric_fetch_capture_local_path_not_file")
+    return resolved
 
 
 def _capture_binding_fingerprint(binding: object) -> str:
@@ -558,6 +603,9 @@ class RetrievalService:
         self._state_lock = threading.RLock()
         self._capture_deferred_promotions: ContextVar[list[tuple[FetchPlan, float]] | None] = (
             ContextVar(f"fabric-capture-promotions-{id(self)}", default=None)
+        )
+        self._capture_preflight_scope: ContextVar[_CapturePreflightScope | None] = ContextVar(
+            f"fabric-capture-preflight-{id(self)}", default=None
         )
 
     @property
@@ -1434,6 +1482,63 @@ class RetrievalService:
             )
         return execute_outcome
 
+    def require_bounded_capture_route(
+        self,
+        view: FetchCapturePreflightView,
+        *,
+        approved_root: Path,
+    ) -> None:
+        """Require the active capture's registered transport within the approved root.
+
+        Args:
+            view: The exact snapshot passed to this service's current preflight.
+            approved_root: The filesystem authority selected by the capture caller.
+
+        Raises:
+            ValueError: If the snapshot, component registration, or locators do
+                not establish the bounded transport route.
+        """
+        scope = self._capture_preflight_scope.get() if isinstance(self, RetrievalService) else None
+        if scope is None or scope.view is not view:
+            raise ValueError("fabric_fetch_capture_owner_view_missing")
+        if scope.component is None or scope.policy is None:
+            raise ValueError("fabric_fetch_capture_connector_not_local_tabular")
+        connector_class = scope.component.connector_class
+        connector_id = scope.component.metadata.component_id.base_id
+        registration = scope.registration
+        if (
+            connector_class.connector_id != connector_id
+            or registration.runtime_connector_id != connector_id
+            or view.connector_id != connector_id
+            or view.target_connector_id != connector_id
+        ):
+            raise ValueError("fabric_fetch_capture_connector_not_local_tabular")
+        if view.target_profile_id != view.profile_id:
+            raise ValueError("fabric_fetch_capture_binding_plan_mismatch")
+        if registration.connector_class is not connector_class:
+            raise ValueError("fabric_fetch_capture_connector_registration_mismatch")
+        if registration.instance is not None and type(registration.instance) is not connector_class:
+            raise ValueError("fabric_fetch_capture_connector_instance_mismatch")
+        if not view.target_distribution_id:
+            raise ValueError("fabric_fetch_capture_target_not_local_tabular")
+
+        actual_path = _resolve_local_fabric_capture_path(
+            view.effective_locator, approved_root=approved_root, allow_relative=False
+        )
+        if not view.connector_params_mappable:
+            raise ValueError("fabric_fetch_capture_connector_params_missing")
+        for _, locator in view.connector_param_locators:
+            if (
+                not locator.is_text
+                or not locator.present
+                or locator.classification in {"missing", "malformed"}
+            ):
+                raise ValueError("fabric_fetch_capture_catalog_locator_malformed")
+            catalog_path = _resolve_local_fabric_capture_path(locator, approved_root=approved_root)
+            if catalog_path != actual_path:
+                raise ValueError("fabric_fetch_capture_catalog_config_mismatch")
+        scope.require_exact_registered_class = True
+
     def execute_persisted_fetch_capture(
         self,
         plans: Sequence[FetchPlan],
@@ -1454,7 +1559,8 @@ class RetrievalService:
 
         Args:
             plans: The single resolved plan to execute and persist.
-            preflight: Runtime-owned route validation; raise to refuse before fetch.
+            preflight: Caller-owned admission checks; may require bounded route
+                verification from this owner. Raise to refuse before fetch.
             postflight: Runtime-owned persisted-result validation; raise to refuse
                 returning the outcome.
 
@@ -1509,11 +1615,28 @@ class RetrievalService:
         execution_binding = executor._bind_execution(checked)
         executor._validate_execution_binding(checked, execution_binding)
         registration = execution_binding.registration_binding
+        from polisyos.fabric.connectors.components import _builtin_components
+
+        component_id = registration.entry.metadata.fully_qualified_id
+        component = next(
+            (
+                candidate
+                for candidate in _builtin_components()
+                if str(candidate.metadata.component_id) == component_id
+            ),
+            None,
+        )
+        declared_policy = (
+            getattr(component.connector_class, "_local_capture_policy", None)
+            if component is not None
+            else None
+        )
+        policy = declared_policy if isinstance(declared_policy, _LocalCapturePolicy) else None
         connector_params = target.connector_params
         connector_params_mappable = isinstance(connector_params, Mapping)
         connector_param_locators = tuple(
             (name, _capture_locator_view(connector_params[name]))
-            for name in ("url", "path")
+            for name in (("url", "path") if policy is None else policy.locator_keys)
             if connector_params_mappable and name in connector_params
         )
         instance = getattr(registration, "instance", None)
@@ -1561,8 +1684,18 @@ class RetrievalService:
             ):
                 raise ValueError("fabric_fetch_capture_catalog_binding_changed")
 
-        if preflight(view) is not None:
+        preflight_scope = _CapturePreflightScope(
+            view=view, registration=registration, component=component, policy=policy
+        )
+        preflight_token = self._capture_preflight_scope.set(preflight_scope)
+        try:
+            preflight_result = preflight(view)
+        finally:
+            self._capture_preflight_scope.reset(preflight_token)
+        if preflight_result is not None:
             raise ValueError("fabric_fetch_capture_preflight_must_return_none")
+        if preflight_scope.require_exact_registered_class:
+            execution_binding = replace(execution_binding, require_exact_registered_class=True)
         validate_captured_owner_state()
         deferred_promotions: list[tuple[FetchPlan, float]] = []
         promotion_token = self._capture_deferred_promotions.set(deferred_promotions)

@@ -18,6 +18,7 @@ from polisyos.fabric.connectors.base import (
     _ConnectionStateKey,
     _is_string_keyed_dict,
     _is_string_map_of_string_keyed_dicts,
+    _LocalCapturePolicy,
 )
 from polisyos.fabric.connectors.contracts import make_schema_id
 from polisyos.fabric.connectors.sources._file_common import (
@@ -112,6 +113,9 @@ class FileTabularConnector(BaseConnector[Any]):
     _STATE_KEY: ClassVar[str] = "tabular_file"
     _SUPPORTED_SCHEMES: ClassVar[frozenset[str]] = frozenset({"", "file", "http", "https"})
     _HEADER_PREFIXES: ClassVar[tuple[str, ...]] = ("X-File-",)
+    _local_capture_policy: ClassVar[_LocalCapturePolicy] = _LocalCapturePolicy(
+        locator_keys=("url", "path")
+    )
 
     def _lineage_metadata(
         self,

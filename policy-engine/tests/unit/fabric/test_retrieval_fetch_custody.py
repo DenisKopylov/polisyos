@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,6 +54,7 @@ def build_real_fetch_owner(
     artifact_store=None,
     artifact_store_config=None,
     catalog_updated_at: datetime | None = None,
+    catalog_graph: catalog_api.DatasetCatalogGraph | None = None,
 ):
     """Use a real graph, with only the connector transport controlled.
 
@@ -69,39 +70,45 @@ def build_real_fetch_owner(
         DistributionRecord,
     )
 
-    graph_path = tmp_path / "catalog.duckdb"
-    records = [
-        DatasetRecord(
-            id=f"catalog-{name}",
-            title=f"Recorded {name}",
-            dataset_id=name,
-            source_dataset_id=name,
-            polisyos_metrics=[metric_id],
-            execution_tier="transport_ready",
-            distributions=[
-                DistributionRecord(
-                    id=f"distribution-{name}",
-                    connector_type=connector_id,
-                    source_locator=name,
-                    parser_supported=True,
-                    machine_readable=True,
-                    connector_params={"url": source_location} if source_location else {},
-                )
-            ],
-        )
-        for name in dataset_names
-    ]
-    build_graph(records=records if dataset_records is None else dataset_records, db_path=graph_path)
-    if catalog_updated_at is not None:
-        # Complete fixture construction before opening any Catalog read owner.
-        with duckdb.connect(str(graph_path)) as fixture_writer:
-            fixture_writer.execute(
-                "UPDATE ds_datasets SET updated_at = ?",
-                [catalog_updated_at.astimezone(UTC).replace(tzinfo=None)],
+    if catalog_graph is not None:
+        graph = catalog_graph
+        graph_path = graph.database_path
+        overlay_path = graph.overlay_path
+    else:
+        graph_path = tmp_path / "catalog.duckdb"
+        records = [
+            DatasetRecord(
+                id=f"catalog-{name}",
+                title=f"Recorded {name}",
+                dataset_id=name,
+                source_dataset_id=name,
+                polisyos_metrics=[metric_id],
+                execution_tier="transport_ready",
+                distributions=[
+                    DistributionRecord(
+                        id=f"distribution-{name}",
+                        connector_type=connector_id,
+                        source_locator=name,
+                        parser_supported=True,
+                        machine_readable=True,
+                        connector_params={"url": source_location} if source_location else {},
+                    )
+                ],
             )
-    overlay_path = tmp_path / "overlay.duckdb"
-    index_dir = tmp_path
-    graph = catalog_api.DatasetCatalogGraph(graph_path, index_dir, overlay_path=overlay_path)
+            for name in dataset_names
+        ]
+        build_graph(
+            records=records if dataset_records is None else dataset_records, db_path=graph_path
+        )
+        if catalog_updated_at is not None:
+            # Complete fixture construction before opening any Catalog read owner.
+            with duckdb.connect(str(graph_path)) as fixture_writer:
+                fixture_writer.execute(
+                    "UPDATE ds_datasets SET updated_at = ?",
+                    [catalog_updated_at.astimezone(UTC).replace(tzinfo=None)],
+                )
+        overlay_path = tmp_path / "overlay.duckdb"
+        graph = catalog_api.DatasetCatalogGraph(graph_path, tmp_path, overlay_path=overlay_path)
     rows = [{"row_id": f"r-{index}", "value": index + 0.5, "optional": None} for index in range(12)]
     requests = []
     preview_reject = set()
@@ -264,7 +271,8 @@ def build_real_fetch_owner(
             result_updates=result_updates,
         )
     finally:
-        graph.close()
+        if catalog_graph is None:
+            graph.close()
 
 
 @contextmanager
@@ -272,16 +280,19 @@ def build_recorded_file_fetch_owner(
     tmp_path,
     *,
     canonicalize_catalog_source=False,
+    catalog_connector_id: str = "files.tabular",
     catalog_source_locator=None,
     catalog_connector_params=None,
     profile_base_url=None,
     with_catalog_profile=False,
+    publish_current_catalog: bool = False,
     catalog_updated_at: datetime | None = None,
 ):
     """Use the real FileTabularConnector and exact catalog binding for custody tests.
 
-    The test-only recorded_file_local profile binds executor configuration only. This fixture
-    does not claim catalog-publisher currentness.
+    With publication enabled, the maintained producer writes a real current
+    Catalog containing these rows and this profile. The default transport
+    fixture scopes the profile to executor configuration.
     """
     from polisyos.data_forge.domains.catalog.knowledge.types import (
         DatasetRecord,
@@ -323,7 +334,9 @@ def build_recorded_file_fetch_owner(
         if isinstance(configured_locator, str) and configured_locator.strip():
             assert Path(configured_locator).resolve(strict=True) == canonical_catalog_locator
     profiles = SourceProfileRegistry()
-    selected_profile_id = "recorded_file_local" if with_catalog_profile else None
+    selected_profile_id = (
+        "recorded_file_local" if with_catalog_profile or publish_current_catalog else None
+    )
     if selected_profile_id is not None:
         profiles.register(
             SourceProfile(
@@ -352,7 +365,7 @@ def build_recorded_file_fetch_owner(
             distributions=[
                 DistributionRecord(
                     id=f"distribution-{name}",
-                    connector_type="files.tabular",
+                    connector_type=catalog_connector_id,
                     source_locator=(
                         str(catalog_locator) if name == "primary" and catalog_locator else name
                     ),
@@ -378,31 +391,62 @@ def build_recorded_file_fetch_owner(
             requests.append(request)
             return await super().fetch(handle, request)
 
-    registry = ConnectorRegistry()
-    registry.register(RecordingFileTabularConnector, config=ConnectionConfig(url=str(csv_path)))
-    providers = RetrievalProviders(
-        registry=registry,
-        profiles=profiles,
-        tracer=SimpleNamespace(start_as_current_span=lambda *a, **k: nullcontext()),
-        metrics=SimpleNamespace(
-            record_fabric_query=lambda **kwargs: None,
-            record_fabric_connector_fetch=lambda **kwargs: None,
-        ),
-    )
-    with build_real_fetch_owner(
-        tmp_path,
-        connector_id="files.tabular",
-        providers_override=providers,
-        source_location=str(csv_path),
-        patch_fastlane=False,
-        dataset_records=dataset_records,
-        catalog_updated_at=catalog_updated_at,
-    ) as owner:
+    with ExitStack() as stack:
+        connector_class = RecordingFileTabularConnector
+        index_dir = tmp_path
+        graph = None
+        if publish_current_catalog:
+            from tests._helpers.published_catalog_fixture import build_published_catalog_fixture
+
+            patch = stack.enter_context(pytest.MonkeyPatch.context())
+            published = build_published_catalog_fixture(
+                tmp_path / "current-catalog",
+                patch,
+                additional_profiles=tuple(profiles.list_all()),
+                additional_records=tuple(dataset_records),
+            )
+            graph = published.producer_graph
+            stack.callback(published.close)
+            stack.callback(graph.close)
+            index_dir = published.database_path.parent.parent
+            profiles = published.profile_registry
+            original_fetch = FileTabularConnector.fetch
+
+            async def record_fetch(connector, handle, request):
+                requests.append(request)
+                return await original_fetch(connector, handle, request)
+
+            patch.setattr(FileTabularConnector, "fetch", record_fetch)
+            connector_class = FileTabularConnector
+
+        registry = ConnectorRegistry()
+        registry.register(connector_class, config=ConnectionConfig(url=str(csv_path)))
+        providers = RetrievalProviders(
+            registry=registry,
+            profiles=profiles,
+            tracer=SimpleNamespace(start_as_current_span=lambda *a, **k: nullcontext()),
+            metrics=SimpleNamespace(
+                record_fabric_query=lambda **kwargs: None,
+                record_fabric_connector_fetch=lambda **kwargs: None,
+            ),
+        )
+        owner = stack.enter_context(
+            build_real_fetch_owner(
+                tmp_path,
+                connector_id=catalog_connector_id,
+                providers_override=providers,
+                source_location=str(csv_path),
+                patch_fastlane=False,
+                dataset_records=dataset_records,
+                catalog_updated_at=catalog_updated_at,
+                catalog_graph=graph,
+            )
+        )
         owner.csv_path = csv_path
         owner.frame = frame
         owner.rows = frame.to_dict(orient="records")
         owner.requests = requests
-        owner.index_dir = tmp_path
+        owner.index_dir = index_dir
         if selected_profile_id is not None:
             # Match the graph-owned request id derived from this distribution source locator.
             admitted_dataset_id = (
@@ -700,20 +744,35 @@ def test_persisted_fetch_carries_complete_payload_and_actual_catalog(real_fetch_
     assert resolved.payload_ref == executed.metric.payload_ref == executed.payload_ref
 
 
-def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(tmp_path):
+def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     from polisyos.core import canon
+    from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
+    from polisyos.fabric.retrieval.custody import FabricFetchCustodyError, read_captured_fetch
     from polisyos.fabric.retrieval.service import (
         FetchCapturePostflightView,
         FetchCapturePreflightView,
         RetrievalService,
     )
 
-    runtime_store = FileSystemCAS(tmp_path / "persisted-capture-operation-cas")
+    cas_root = tmp_path / "persisted-capture-operation-cas"
+    runtime_store = FileSystemCAS(cas_root).for_tenant("capture-tenant", cell_id="capture-cell")
     with build_recorded_file_fetch_owner(
         tmp_path,
         canonicalize_catalog_source=True,
         with_catalog_profile=True,
     ) as owner:
+        owner.providers.registry.register(
+            FileTabularConnector, config=ConnectionConfig(url=str(owner.csv_path)), override=True
+        )
+        real_fetch = FileTabularConnector.fetch
+
+        async def record_fetch(connector, handle, request):
+            owner.requests.append(request)
+            return await real_fetch(connector, handle, request)
+
+        monkeypatch.setattr(FileTabularConnector, "fetch", record_fetch)
         service = RetrievalService(
             curated_dir=tmp_path,
             artifact_store=runtime_store,
@@ -752,6 +811,7 @@ def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(tmp_pa
             assert view.connector_param_locators[0][1].classification == "local"
             assert view.effective_locator.local_path == str(owner.csv_path)
             assert str(owner.csv_path) not in repr(view)
+            service.require_bounded_capture_route(view, approved_root=tmp_path)
 
         def postflight(view: FetchCapturePostflightView) -> None:
             callback_order.append("postflight")
@@ -782,6 +842,183 @@ def test_persisted_fetch_capture_owner_runs_safe_preflight_and_postflight(tmp_pa
         assert metric.fetch_receipt_ref is not None
         assert runtime_store.has(metric.payload_ref.artifact_id)
         assert runtime_store.has(metric.fetch_receipt_ref.artifact_id)
+
+        fresh_store = FileSystemCAS(cas_root).for_tenant("capture-tenant", cell_id="capture-cell")
+        retained = read_captured_fetch(
+            store=fresh_store, fetch_receipt_ref=metric.fetch_receipt_ref, catalog=owner.graph
+        )
+        assert retained.catalog_binding.target.distribution_id == "distribution-primary"
+        assert retained.result.row_count == 12
+        assert retained.payload_ref == metric.payload_ref
+        assert retained.result.data.to_dict(orient="records") == owner.rows
+        with pytest.raises(FabricFetchCustodyError, match="fabric_fetch_profile_unverified"):
+            read_captured_fetch(
+                store=fresh_store,
+                fetch_receipt_ref=metric.fetch_receipt_ref.model_copy(
+                    update={"manifest_profile_sha256": None}
+                ),
+                catalog=owner.graph,
+            )
+        foreign_store = FileSystemCAS(cas_root).for_tenant("other-tenant", cell_id="capture-cell")
+        assert not foreign_store.has(metric.fetch_receipt_ref)
+        assert len(owner.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("mutation", "refusal"),
+    [
+        ("path", "fabric_fetch_capture_catalog_config_mismatch"),
+        ("view", "fabric_fetch_capture_owner_view_missing"),
+        ("connector_alias", "fabric_fetch_capture_connector_not_local_tabular"),
+        ("registration", "fabric_fetch_execution_registration_mismatch"),
+        ("registered_class", "fabric_fetch_capture_connector_registration_mismatch"),
+        ("factory_instance", "fabric_fetch_capture_plan_metric_cardinality_mismatch"),
+        ("pool_instance", "fabric_fetch_capture_plan_metric_cardinality_mismatch"),
+    ],
+)
+def test_bounded_capture_refuses_changed_route_before_transport(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str, refusal: str
+) -> None:
+    from dataclasses import replace
+
+    from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
+    from polisyos.fabric.retrieval.service import FetchCapturePreflightView
+
+    class OtherFileConnector(FileTabularConnector):
+        """Keep the same connector ID while violating nominal ownership."""
+
+    selected_connector_id = (
+        "tabular" if mutation == "connector_alias" else FileTabularConnector.connector_id
+    )
+    with build_recorded_file_fetch_owner(
+        tmp_path,
+        canonicalize_catalog_source=True,
+        catalog_connector_id=selected_connector_id,
+        with_catalog_profile=True,
+    ) as owner:
+        registry = owner.providers.registry
+        config = ConnectionConfig(url=str(owner.csv_path))
+        factory_calls: list[type[FileTabularConnector]] = []
+        connection_calls: list[object] = []
+
+        def factory() -> FileTabularConnector:
+            wrong_class = mutation == "factory_instance" or (
+                mutation == "pool_instance" and len(factory_calls) == 1
+            )
+            klass = OtherFileConnector if wrong_class else FileTabularConnector
+            factory_calls.append(klass)
+            return klass()
+
+        async def unexpected_connect(connector, config):
+            connection_calls.append((connector, config))
+            raise AssertionError("refused capture reached the connector")
+
+        monkeypatch.setattr(FileTabularConnector, "connect", unexpected_connect)
+        registered_class = (
+            OtherFileConnector if mutation == "registered_class" else FileTabularConnector
+        )
+        if mutation == "connector_alias":
+            monkeypatch.setattr(FileTabularConnector, "connector_id", selected_connector_id)
+        registry.register(registered_class, config=config, override=True, factory=factory)
+        assert registry._capture_registration_binding(selected_connector_id).connector_class is (
+            registered_class
+        )
+
+        service = RetrievalService(
+            curated_dir=tmp_path,
+            artifact_store=owner.store,
+            dataset_catalog=owner.graph,
+            providers=owner.providers,
+        )
+        plan = _recorded_file_bound_plan(owner)
+        if mutation == "path":
+            other_path = tmp_path / "same-bytes-different-path.csv"
+            other_path.write_bytes(owner.csv_path.read_bytes())
+            profile = owner.providers.profiles.get(plan.profile_id)
+            assert profile is not None
+            owner.providers.profiles.register(
+                profile.model_copy(update={"base_url": str(other_path)}), override=True
+            )
+
+        def preflight(view: FetchCapturePreflightView) -> None:
+            selected = replace(view) if mutation == "view" else view
+            service.require_bounded_capture_route(selected, approved_root=tmp_path)
+            if mutation == "registration":
+                registry.register(FileTabularConnector, config=config, override=True)
+
+        def unexpected_postflight(view: object) -> None:
+            raise AssertionError(f"refused capture reached postflight: {view}")
+
+        with pytest.raises(ValueError, match=refusal):
+            service.execute_persisted_fetch_capture(
+                [plan], preflight=preflight, postflight=unexpected_postflight
+            )
+        assert connection_calls == []
+        assert owner.requests == []
+        assert owner.store.iter_artifact_ids() == []
+        if mutation == "factory_instance":
+            assert factory_calls == [OtherFileConnector]
+        elif mutation == "pool_instance":
+            assert factory_calls == [FileTabularConnector, OtherFileConnector]
+        else:
+            assert factory_calls == []
+
+
+@pytest.mark.parametrize(
+    ("case", "accepted", "allow_relative"),
+    [
+        ("file_uri_inside", True, False),
+        ("relative_catalog_inside", True, True),
+        ("relative_effective_inside", False, False),
+        ("absolute_outside", False, False),
+        ("symlink_escape", False, False),
+        ("remote_scheme", False, False),
+        ("non_file_scheme", False, False),
+    ],
+)
+def test_local_fabric_capture_path_boundary_matrix(
+    tmp_path: Path, case: str, accepted: bool, allow_relative: bool
+) -> None:
+    from polisyos.fabric.retrieval.service import (
+        _capture_locator_view,
+        _resolve_local_fabric_capture_path,
+    )
+
+    approved_root = tmp_path / "approved"
+    approved_root.mkdir()
+    inside = approved_root / "inside.csv"
+    inside.write_text("value\n1\n", encoding="utf-8")
+    outside = tmp_path / "outside.csv"
+    outside.write_text("value\n2\n", encoding="utf-8")
+    symlink = approved_root / "escape.csv"
+    if case == "symlink_escape":
+        try:
+            symlink.symlink_to(outside)
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+
+    locator = {
+        "file_uri_inside": inside.as_uri(),
+        "relative_catalog_inside": "inside.csv",
+        "relative_effective_inside": "inside.csv",
+        "absolute_outside": str(outside),
+        "symlink_escape": str(symlink),
+        "remote_scheme": "https://remote.invalid/inside.csv",
+        "non_file_scheme": "s3://bucket/inside.csv",
+    }[case]
+    locator_view = _capture_locator_view(locator)
+    if accepted:
+        assert (
+            _resolve_local_fabric_capture_path(
+                locator_view, approved_root=approved_root, allow_relative=allow_relative
+            )
+            == inside.resolve()
+        )
+    else:
+        with pytest.raises(ValueError, match="fabric_fetch_capture_"):
+            _resolve_local_fabric_capture_path(
+                locator_view, approved_root=approved_root, allow_relative=allow_relative
+            )
 
 
 def test_persisted_fetch_capture_owner_rejects_non_none_preflight_result(tmp_path):

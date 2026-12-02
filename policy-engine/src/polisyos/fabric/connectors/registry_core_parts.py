@@ -204,6 +204,7 @@ def create_selected_connector(
     *,
     expected_binding: _ConnectorRegistrationBinding | None = None,
     require_exact_live_class: bool = False,
+    require_exact_registered_class: bool = False,
 ) -> SourceConnectorValue[Any]:
     """Invoke only the factory captured for this exact registration."""
     binding = _require_expected_registration_binding(registry, entry, expected_binding)
@@ -214,13 +215,21 @@ def create_selected_connector(
         )
     connector = binding.factory()
     _require_expected_registration_binding(registry, entry, binding)
-    if require_exact_live_class and (
-        getattr(binding.connector_class, "live_acquisition_transport", None) is None
-        or type(connector) is not binding.connector_class
+    if (
+        require_exact_live_class
+        and getattr(binding.connector_class, "live_acquisition_transport", None) is None
+    ) or (
+        (require_exact_live_class or require_exact_registered_class)
+        and type(connector) is not binding.connector_class
     ):
+        reason = (
+            "Live connector factory class differs from its registered transport owner"
+            if require_exact_live_class
+            else "Connector factory class differs from its registered capture owner"
+        )
         raise ConnectorConfigError(
             connector_id=entry.fqid,
-            reason="Live connector factory class differs from its registered transport owner",
+            reason=reason,
         )
     return require_selected_connector_owner(
         entry,
@@ -415,6 +424,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
         enable_cache: bool = True,
         _registration_binding: _ConnectorRegistrationBinding | None = None,
         _require_exact_live_class: bool = False,
+        _require_exact_registered_class: bool = False,
     ) -> SourceConnectorValue[Any]:
         """
         Get connector instance by ID.
@@ -457,6 +467,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
                         selected_owner_id,
                         expected_binding=binding,
                         require_exact_live_class=_require_exact_live_class,
+                        require_exact_registered_class=_require_exact_registered_class,
                     )
                     with self._instance_lock:
                         current_binding = self._registered_owner_bindings.get(id(entry))
@@ -493,10 +504,17 @@ class ConnectorRegistry(RegistryLifecycleMixin):
                 connector_id=fqid,
                 reason="Registered connector has no registry-admitted instance",
             )
-        if _require_exact_live_class and type(connector) is not binding.connector_class:
+        if (_require_exact_live_class or _require_exact_registered_class) and type(
+            connector
+        ) is not binding.connector_class:
+            reason = (
+                "Live connector instance class differs from its registered transport owner"
+                if _require_exact_live_class
+                else "Connector instance class differs from its registered capture owner"
+            )
             raise ConnectorConfigError(
                 connector_id=fqid,
-                reason="Live connector instance class differs from its registered transport owner",
+                reason=reason,
             )
         connector = require_selected_connector_owner(
             entry,
@@ -1093,6 +1111,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
         config: ConnectionConfig | None = None,
         *,
         _registration_binding: _ConnectorRegistrationBinding | None = None,
+        _require_exact_registered_class: bool = False,
     ) -> ConnectionHandle:
         """Get a normally validated connection from the configured pool."""
 
@@ -1100,6 +1119,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
             connector_id,
             config,
             _registration_binding=_registration_binding,
+            _require_exact_registered_class=_require_exact_registered_class,
         )
         handle = await pool.acquire()
         handle.set_state(_POOL_KEY_STATE_KEY, pool_key)
@@ -1146,6 +1166,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
         *,
         _registration_binding: _ConnectorRegistrationBinding | None = None,
         _require_exact_live_class: bool = False,
+        _require_exact_registered_class: bool = False,
     ) -> tuple[ConnectionPool[SourceConnectorValue[Any]], tuple[str, str, int]]:
         """Resolve or create the one pool owned for this connector/config/loop."""
 
@@ -1174,7 +1195,11 @@ class ConnectorRegistry(RegistryLifecycleMixin):
             )
 
         fingerprint = self._config_fingerprint(effective_config)
-        pool_purpose = "protected-live" if _require_exact_live_class else "ordinary"
+        pool_purpose = "ordinary"
+        if _require_exact_live_class:
+            pool_purpose = "protected-live"
+        elif _require_exact_registered_class:
+            pool_purpose = "bounded-capture"
         registration_fingerprint = (
             f"{fingerprint}:registration:{binding.registration_generation}:purpose:{pool_purpose}"
         )
@@ -1239,6 +1264,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
                     selected_owner_id,
                     expected_binding=binding,
                     require_exact_live_class=_require_exact_live_class,
+                    require_exact_registered_class=_require_exact_registered_class,
                 ),
                 config=effective_config,
                 pool_config=pool_config,

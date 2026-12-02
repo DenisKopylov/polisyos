@@ -431,7 +431,24 @@ def test_decision_packet_causal_preview_binds_the_selected_report(
         assert denied.decision_packet_preview.causal_projection_status == "not_established"
 
 
-def test_candidate_causal_preview_requires_exact_selected_method_inputs(tmp_path) -> None:
+@pytest.mark.parametrize("measurement_profile", ["legacy", "valid", "wrong_fqn", "invalid_panel"])
+def test_candidate_causal_preview_requires_exact_selected_method_inputs(
+    tmp_path, measurement_profile
+) -> None:
+    from decimal import Decimal
+
+    from polisyos.core.contracts import VariableRepresentation
+    from polisyos.foundry.methods.causal import PanelObservationalData
+    from polisyos.ir.observation.bundles import (
+        OBSERVATION_METHOD_INPUT_SCHEMA_NAME,
+        OBSERVATION_METHOD_INPUT_SCHEMA_VERSION,
+        ObservationMethodInputEnvelope,
+    )
+    from tests._helpers.artifacts import (
+        make_variable_semantic_definition,
+        put_selected_variable_contract,
+    )
+
     store = FileSystemCAS(tmp_path)
     report = CausalEffectReport(
         method=CausalMethod.DIFFERENCE_IN_DIFFERENCES,
@@ -445,16 +462,60 @@ def test_candidate_causal_preview_requires_exact_selected_method_inputs(tmp_path
         n_control=2,
         pre_periods=1,
         post_periods=2,
+        method_params={
+            "null_statistic": "centered_studentized_scalar",
+            "null_effect": -1000.0,
+            "null_rejected": False,
+        }
+        if measurement_profile != "legacy"
+        else {},
     )
-    source = store.put_json(
-        {
-            "outcome": [[1, 4, 5], [2, 5, 6], [1, 1, 2], [2, 2, 3]],
-            "treatment": [1, 1, 0, 0],
-            "time_treatment": 1,
-        },
-        PutOptions(kind="ir.observational_data", media_type="application/json"),
-        return_selected_profile=True,
-    )
+    panel = {
+        "outcome": [[1, 4, 5], [2, 5, 6], [1, 1, 2], [2, 2, 3]],
+        "treatment": [1, 1, 0, 0],
+        "time_treatment": 1,
+    }
+    if measurement_profile != "legacy":
+        definition, _ = make_variable_semantic_definition(store, "fixture.synthetic_mass")
+        representation = put_selected_variable_contract(
+            store,
+            VariableRepresentation(
+                representation_id="fixture.grams",
+                revision="1",
+                semantic_definition_ref=definition,
+                quantity_kind="outcome",
+                measure_form="absolute",
+                unit_id="g",
+                scale_to_unit=Decimal("0.001"),
+            ),
+            inputs=[input_ref_from_artifact_ref(definition, role="semantic_definition")],
+        )
+        panel_fqn = f"{PanelObservationalData.__module__}.{PanelObservationalData.__name__}"
+        if measurement_profile == "wrong_fqn":
+            panel_fqn = f"{PanelObservationalData.__module__}.RDDObservationalData"
+        if measurement_profile == "invalid_panel":
+            panel["treatment"] = [1, 0]
+        data = ObservationMethodInputEnvelope(
+            contract_target={
+                "contract_id": PanelObservationalData.contract_id,
+                "contract_fqn": panel_fqn,
+            },
+            contract_payload=panel,
+        ).model_dump(mode="json")
+        data_options = PutOptions(
+            kind="ir.observation_method_input",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name=OBSERVATION_METHOD_INPUT_SCHEMA_NAME,
+                version=OBSERVATION_METHOD_INPUT_SCHEMA_VERSION,
+            ),
+            inputs=[input_ref_from_artifact_ref(representation, role="outcome_representation")],
+        )
+    else:
+        representation = None
+        data = panel
+        data_options = PutOptions(kind="ir.observational_data", media_type="application/json")
+    source = store.put_json(data, data_options, return_selected_profile=True)
     method_output = store.put_json(
         {"report": report.model_dump(mode="json")},
         PutOptions(
@@ -508,6 +569,25 @@ def test_candidate_causal_preview_requires_exact_selected_method_inputs(tmp_path
         return_selected_profile=True,
     )
     reader = FileSystemCAS(store.root)
+    if measurement_profile in ("wrong_fqn", "invalid_panel"):
+        from polisyos.runtime.http.services.artifact_inspector import (
+            _decision_packet_causal_projection,
+        )
+
+        status, causal = _decision_packet_causal_projection(
+            reader,
+            reader.get_manifest(packet),
+            payload,
+            can_read_source=lambda _source_id: True,
+            require_selected_method_result=True,
+        )
+        assert status == "reconciled" and causal is not None
+        assert causal["point_estimate"] == 3.0
+        assert causal["confidence_interval"] == [2.0, 4.0]
+        assert causal["observational_source_ref"] == source.model_dump(mode="json")
+        assert causal["measurement_status"] == "not_established"
+        assert causal["outcome_representation"] is None
+        return
     service = ArtifactInspectorService(store=reader, lineage_service=LineageService(store=reader))
     with pytest.raises(ArtifactSurfaceAdmissionError):
         service.get_content_preview(packet.artifact_id, manifest=reader.get_manifest(packet))
@@ -518,7 +598,10 @@ def test_candidate_causal_preview_requires_exact_selected_method_inputs(tmp_path
             can_read_causal_report=lambda _source_id: True,
             candidate_causal_preview=True,
         )
-    for unavailable in (None, source.artifact_id, method_output.artifact_id):
+    unavailable_links = (None, source.artifact_id, method_output.artifact_id)
+    if representation is not None:
+        unavailable_links += (representation.artifact_id,)
+    for unavailable in unavailable_links:
         preview = service.get_content_preview(
             packet.artifact_id,
             manifest=reader.get_manifest(packet),
@@ -527,16 +610,30 @@ def test_candidate_causal_preview_requires_exact_selected_method_inputs(tmp_path
         )
         assert preview.preview is None and preview.decision_packet_preview is not None
         sidecar = preview.decision_packet_preview
-        if unavailable is None:
-            assert sidecar.causal_projection_status == "reconciled"
-            assert sidecar.causal is not None
-            assert sidecar.causal["confidence_level"] == 0.8
-            assert sidecar.causal["observational_source_ref"] == source.model_dump(mode="json")
-            assert sidecar.causal["method_result_ref"] == method_output.model_dump(mode="json")
-            assert "policy_answer" not in sidecar.model_dump()
-        else:
+        if unavailable in (source.artifact_id, method_output.artifact_id):
             assert sidecar.causal_projection_status == "not_established"
             assert sidecar.causal is None
+            continue
+        assert sidecar.causal_projection_status == "reconciled"
+        assert sidecar.causal is not None
+        assert sidecar.causal["point_estimate"] == 3.0
+        assert sidecar.causal["confidence_interval"] == [2.0, 4.0]
+        assert sidecar.causal["confidence_level"] == 0.8
+        assert sidecar.causal["observational_source_ref"] == source.model_dump(mode="json")
+        assert sidecar.causal["method_result_ref"] == method_output.model_dump(mode="json")
+        assert "policy_answer" not in sidecar.model_dump()
+        measurement = sidecar.causal["outcome_representation"]
+        if measurement_profile == "valid" and unavailable is None:
+            assert representation is not None
+            assert sidecar.causal["measurement_status"] == "source_declared"
+            assert measurement["representation_ref"] == representation.model_dump(mode="json")
+            assert measurement["unit_id"] == "g"
+            assert measurement["scale_to_unit"] == "0.001"
+            assert measurement["null_effect"] == -1000.0
+            assert measurement["null_rejected"] is False
+        else:
+            assert sidecar.causal["measurement_status"] == "not_established"
+            assert measurement is None
 
 
 def test_bounded_json_inspection_refuses_before_reading_over_cap_bytes(

@@ -59,6 +59,17 @@ the causal estimate, reported interval, cohort counts, period counts, method, ex
 artifact profiles and methodological limitations. Missing or inconsistent selected
 evidence yields `not_established` and withholds the estimate.
 
+A typed observational input can declare its outcome through an exact
+`outcome_representation` edge to a Catalog `VariableRepresentation`. Runtime
+materializes the selected panel through the Foundry contract owner and checks
+the stable contract ID and canonical fully qualified name before reading its
+outcome representation and semantic definition. The candidate
+projection retains the declared unit, decimal scale and available population
+and period axes. It also carries a Staggered DiD null value when the selected
+method result records it on that scale. Legacy, invalid or unavailable measurement
+profiles leave the unit and threshold unknown and preserve the reconciled
+numerical report.
+
 The composed candidate admission checks the selected packet and response for
 restrictions. Only the missing base authority signal can be carried as a downgrade.
 The candidate response withholds raw bytes and the other packet sections, and uses

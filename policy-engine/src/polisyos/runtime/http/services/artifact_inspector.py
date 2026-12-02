@@ -64,7 +64,7 @@ from polisyos.runtime.quality.authority import (
 from polisyos.runtime.quality.technical_inspection_evidence import TECHNICAL_INSPECTION_PURPOSE
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactManifest
+    from polisyos.core.artifacts import ArtifactManifest, CoreJsonArtifactBoundedRead
     from polisyos.core.artifacts.ids import ArtifactID
     from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.contracts import DistributionalHistogramPreview
@@ -766,12 +766,12 @@ class _SelectedCausalReportBytes:
         return self.payload
 
 
-def _read_selected_causal_input(
+def _selected_causal_input_manifest(
     store: ArtifactStore,
     manifest: ArtifactManifest,
     role: str,
     can_read_source: Callable[[ArtifactID], bool],
-) -> tuple[CoreJsonManifestBoundedRead, dict[str, Any]]:
+) -> CoreJsonManifestBoundedRead:
     edges = [edge for edge in manifest.inputs if edge.role == role]
     if (
         len(edges) != 1
@@ -779,9 +779,18 @@ def _read_selected_causal_input(
         or not can_read_source(edges[0].artifact_id)
     ):
         raise ValueError("selected_causal_input_unavailable")
-    selected = read_core_input_manifest_profile_bounded(
+    return read_core_input_manifest_profile_bounded(
         store, edges[0], max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
     )
+
+
+def _read_selected_causal_input(
+    store: ArtifactStore,
+    manifest: ArtifactManifest,
+    role: str,
+    can_read_source: Callable[[ArtifactID], bool],
+) -> tuple[CoreJsonManifestBoundedRead, dict[str, Any]]:
+    selected = _selected_causal_input_manifest(store, manifest, role, can_read_source)
     read = _read_inspector_semantic_json(
         store,
         selected.effective_ref,
@@ -792,6 +801,91 @@ def _read_selected_causal_input(
     if not isinstance(value, dict):
         raise ValueError("selected_causal_input_not_an_object")
     return selected, value
+
+
+def _selected_causal_outcome_representation(
+    store: ArtifactStore,
+    source: CoreJsonManifestBoundedRead,
+    source_payload: dict[str, Any],
+    report: CausalEffectReport,
+    can_read_source: Callable[[ArtifactID], bool],
+) -> dict[str, Any] | None:
+    """Read the declared outcome measurement attached to the actual method input."""
+    from polisyos.ir.observation import (
+        OBSERVATION_METHOD_INPUT_KIND,
+        ObservationMethodInputEnvelope,
+    )
+
+    if source.manifest.kind != OBSERVATION_METHOD_INPUT_KIND:
+        return None
+
+    from polisyos.core.artifacts import validate_core_model_bounded_read
+    from polisyos.core.contracts import (
+        VariableRepresentation,
+        VariableSemanticDefinition,
+        variable_representation_manifest_inputs,
+    )
+    from polisyos.foundry.data_plane import materialize_method_contract
+    from polisyos.foundry.methods.causal import PanelObservationalData
+
+    envelope = ObservationMethodInputEnvelope.model_validate(source_payload)
+    if envelope.contract_target.contract_id != PanelObservationalData.contract_id:
+        return None
+    data = materialize_method_contract(
+        contract_target=envelope.contract_target,
+        contract_payload=envelope.contract_payload,
+    )
+    if not isinstance(data, PanelObservationalData):
+        return None
+
+    def read_selected(manifest: ArtifactManifest, role: str) -> CoreJsonArtifactBoundedRead:
+        selected = _selected_causal_input_manifest(store, manifest, role, can_read_source)
+        return read_core_json_artifact_bounded(
+            store,
+            selected.effective_ref,
+            limits=CoreJsonReadLimits(
+                max_bytes=_MAX_CAUSAL_REPORT_PREVIEW_BYTES,
+                max_depth=INSPECTOR_JSON_MAX_DEPTH,
+                max_elements=INSPECTOR_JSON_MAX_ELEMENTS,
+                max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES,
+            ),
+            manifest_read=selected,
+        )
+
+    selected_representation = read_selected(source.manifest, "outcome_representation")
+    representation = validate_core_model_bounded_read(
+        VariableRepresentation, selected_representation
+    )
+    selected_manifest = selected_representation.manifest
+    if (
+        tuple(selected_manifest.inputs) != variable_representation_manifest_inputs(representation)
+        or representation.quantity_kind != "outcome"
+        or representation.unit_id is None
+        or representation.scale_to_unit is None
+    ):
+        return None
+
+    selected_definition = read_selected(selected_manifest, "semantic_definition")
+    validate_core_model_bounded_read(VariableSemanticDefinition, selected_definition)
+
+    native_null = report.method_params.get("null_effect")
+    native_rejection = report.method_params.get("null_rejected")
+    has_null = (
+        report.method_params.get("null_statistic") == "centered_studentized_scalar"
+        and isinstance(native_null, float)
+        and math.isfinite(native_null)
+    )
+    return {
+        "representation_ref": selected_representation.effective_ref.model_dump(mode="json"),
+        "semantic_definition_ref": selected_definition.effective_ref.model_dump(mode="json"),
+        "unit_id": representation.unit_id,
+        "scale_to_unit": str(representation.scale_to_unit),
+        "population_ref": representation.population_ref,
+        "time_support": representation.time_support,
+        "temporal_granularity": representation.temporal_granularity,
+        "null_effect": native_null if has_null else None,
+        "null_rejected": native_rejection if has_null and type(native_rejection) is bool else None,
+    }
 
 
 def _selected_did_report_basis(
@@ -820,13 +914,21 @@ def _selected_did_report_basis(
         report.model_dump(mode="json", exclude={"metadata", "sutva_violation_risk"})
     ):
         raise ValueError("selected_causal_method_result_mismatch")
-    source, _ = _read_selected_causal_input(
+    source, source_payload = _read_selected_causal_input(
         store, method_result.manifest, "input:causal_observational_data", can_read_source
     )
+    try:
+        measurement = _selected_causal_outcome_representation(
+            store, source, source_payload, report, can_read_source
+        )
+    except (OSError, KeyError, TypeError, ValueError):
+        measurement = None
     return {
         "report_manifest_profile_sha256": selected_report.effective_ref.manifest_profile_sha256,
         "method_result_ref": method_result.effective_ref.model_dump(mode="json"),
         "observational_source_ref": source.effective_ref.model_dump(mode="json"),
+        "measurement_status": "source_declared" if measurement is not None else "not_established",
+        "outcome_representation": measurement,
         "confidence_level": report.confidence_level,
         "n_treated": report.n_treated,
         "n_control": report.n_control,

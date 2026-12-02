@@ -6982,12 +6982,12 @@ class _LockedNativeValidatorObservation:
         }
 
 
-def _observe_locked_native_validator(
-    capture: Any,  # noqa: ANN401
+def _observe_locked_native_member(
+    capture: Any,  # noqa: ANN401 - native record from the anchored recorder
     session: dict[str, object],
-) -> _LockedNativeValidatorObservation | None:
-    """Bind the retained native module's class to a loaded ledger validator."""
-    module_name = "pydantic_core._pydantic_core"
+    module_name: str,
+) -> tuple[types.FunctionType, tuple[str, str, str, str, str], Any] | None:
+    """Reopen an actual native execution against its held wheel member."""
     member = _passive_capture_lookup(session, "locked_native_member")
     host = _passive_capture_lookup(sys.modules, "_polisyos_early_host")
     if (
@@ -7008,13 +7008,29 @@ def _observe_locked_native_validator(
         ):
             return None
         execution = capture.completed_native(module_name)
-        facade = capture.completed("pydantic_core").module
-        capture.assert_retained(frozenset({"pydantic_core"}))
         if (
-            type(facade) is not types.ModuleType
-            or type(execution.module) is not types.ModuleType
+            type(execution.module) is not types.ModuleType
             or (execution.relative_path, execution.file_sha256) != selected[1:3]
         ):
+            return None
+        return member, selected, execution
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _observe_locked_native_validator(
+    capture: Any,  # noqa: ANN401
+    session: dict[str, object],
+) -> _LockedNativeValidatorObservation | None:
+    """Bind the retained native module's class to a loaded ledger validator."""
+    observed = _observe_locked_native_member(capture, session, "pydantic_core._pydantic_core")
+    if observed is None:
+        return None
+    member, selected, execution = observed
+    try:
+        facade = capture.completed("pydantic_core").module
+        capture.assert_retained(frozenset({"pydantic_core"}))
+        if type(facade) is not types.ModuleType:
             return None
         validator_type = _passive_capture_lookup(vars(execution.module), "SchemaValidator")
         consumer_model = RationalSpec
@@ -8570,8 +8586,10 @@ class _N5LockedOptionalImports:
             for (module, export), edges in sorted(self.first_party_direct_rows.items())
         )
 
-    def _locked_source(self, module: str) -> tuple[_LockedPythonMember, ast.Module]:
-        if module not in self.members:
+    def _locked_source(
+        self, module: str, *, refresh: bool = False
+    ) -> tuple[_LockedPythonMember, ast.Module]:
+        if refresh or module not in self.members:
             member = self.member(module)
             if member is None:
                 raise ValueError("n5_optional_locked_python_member_not_established")
@@ -14860,7 +14878,10 @@ def _source_facade_runtime_projection(
                         if (
                             type(expected_type) is not _SourceResolvedAnnotation
                             or not _source_resolved_annotation_matches(
-                                provider_value, expected_type
+                                provider_value,
+                                expected_type,
+                                recorded_imports=source_index.n5_recorded_optional_imports,
+                                selected_export=(provider_name, attribute),
                             )
                         ):
                             raise ConfidenceLedgerError(
@@ -26611,7 +26632,12 @@ def _source_module_direct_binding_route(
                 )
                 if type(expected_type) is _SourceResolvedAnnotation:
                     actual = _passive_capture_lookup(vars(module), export_name)
-                    if not _source_resolved_annotation_matches(actual, expected_type):
+                    if not _source_resolved_annotation_matches(
+                        actual,
+                        expected_type,
+                        recorded_imports=source_index.n5_recorded_optional_imports,
+                        selected_export=(module_name, export_name),
+                    ):
                         raise ConfidenceLedgerError(
                             "canonical_loaded_runtime_mismatch",
                             f"selected source type metadata differs: {module_name}.{export_name}",
@@ -27936,10 +27962,130 @@ class _SourceFieldInfoProvider:
     attributes: dict[str, object]
 
 
+def _source_pydantic_locked_session(
+    analysis: _IntegrityAnalysisContext, recorded: _N5LockedOptionalImports
+) -> dict[str, object] | None:
+    """Require the current wheel reader and the active source snapshot."""
+    if (
+        type(recorded) is not _N5LockedOptionalImports
+        or recorded.analysis is not analysis
+        or _active_integrity_analysis() is not analysis
+    ):
+        return None
+    try:
+        live = _retained_n5_host_capture()
+        host = _passive_capture_lookup(sys.modules, "_polisyos_early_host")
+        if (
+            live is not None
+            and recorded.capture is live[0].capture
+            and recorded.member is live[0].locked_python_member
+            and recorded.member is _passive_capture_lookup(live[1], "locked_python_member")
+            and type(recorded.member) is types.FunctionType
+            and type(host) is types.ModuleType
+            and recorded.member.__globals__ is vars(host)
+            and recorded.member.__code__.co_qualname == "_child_main.<locals>.locked_python_member"
+            and _code_tree_contains(
+                _passive_capture_lookup(live[1], "host_code"), recorded.member.__code__
+            )
+        ):
+            return live[1]
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+    return None
+
+
+def _source_pydantic_python_origins(
+    module: object, name: str, recorded: _N5LockedOptionalImports | None
+) -> tuple[str, ...] | None:
+    """Read the native loader metadata or the qualified wheel member coordinates."""
+    if recorded is None:
+        return _source_loaded_module_origin_fields(module, expected_name=name)
+    try:
+        capture = recorded.capture
+        execution = capture.completed(name)
+        if execution.module is not module:
+            return None
+        member, _ = _N5LockedOptionalImports._locked_source(recorded, name, refresh=True)
+        if member[:3] != (
+            name,
+            execution.relative_path,
+            execution.source_sha256,
+        ) or recorded.analysis.bind_source_path(
+            recorded.root / member[1]
+        ) != recorded.analysis.bind_source_path(Path(execution.origin)):
+            return None
+        return (execution.origin,)
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError, SyntaxError):
+        return None
+
+
+def _source_pydantic_native_origin_matches(
+    module: types.ModuleType,
+    path: Path,
+    analysis: _IntegrityAnalysisContext,
+    *,
+    recorded: _N5LockedOptionalImports | None,
+    session: dict[str, object] | None,
+) -> bool:
+    """Reconcile the exact extension file under either loader profile."""
+    name = "pydantic_core._pydantic_core"
+    native_path = analysis.bind_source_path(path)
+    if recorded is not None:
+        if session is None:
+            return False
+        observed = _observe_locked_native_member(recorded.capture, session, name)
+        return (
+            observed is not None
+            and observed[2].module is module
+            and analysis.bind_source_path(recorded.root / observed[1][1]) == native_path
+        )
+
+    native_spec = _source_native_module_spec_namespace(module)
+    native_file = _passive_capture_lookup(vars(module), "__file__")
+    if native_spec is None or type(native_file) is not str:
+        return False
+    machinery = _passive_capture_lookup(sys.modules, "importlib.machinery")
+    if type(machinery) is not types.ModuleType:
+        return False
+    loader_type = _passive_capture_lookup(vars(machinery), "ExtensionFileLoader")
+    loader = _passive_capture_lookup(native_spec, "loader")
+    origin = _passive_capture_lookup(native_spec, "origin")
+    spec_name = _passive_capture_lookup(native_spec, "name")
+    if (
+        type(loader_type) is not type
+        or type(loader) is not loader_type
+        or type(origin) is not str
+        or type(spec_name) is not str
+        or spec_name != name
+    ):
+        return False
+    loader_fields = _source_native_instance_namespace(loader, loader_type)
+    if loader_fields is None:
+        return False
+    loader_name = _passive_capture_lookup(loader_fields, "name")
+    loader_path = _passive_capture_lookup(loader_fields, "path")
+    return (
+        type(loader_name) is str
+        and loader_name == name
+        and type(loader_path) is str
+        and all(
+            analysis.bind_source_path(Path(item)) == native_path
+            for item in (native_file, origin, loader_path)
+        )
+    )
+
+
 def _source_pydantic_fieldinfo_provider(
     analysis: _IntegrityAnalysisContext,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> _SourceFieldInfoProvider | None:
     """Reconcile Pydantic's finite discriminator-field ABI without invoking it."""
+    session = None
+    if recorded_imports is not None:
+        session = _source_pydantic_locked_session(analysis, recorded_imports)
+        if session is None:
+            return None
     package = _passive_capture_lookup(sys.modules, "pydantic")
     fields_module = _passive_capture_lookup(sys.modules, "pydantic.fields")
     core_package = _passive_capture_lookup(sys.modules, "pydantic_core")
@@ -27952,11 +28098,11 @@ def _source_pydantic_fieldinfo_provider(
     namespace = vars(fields_module)
     if len(namespace) > 10000 or any(type(key) is not str for key in namespace):
         return None
-    package_origins = _source_loaded_module_origin_fields(package, expected_name="pydantic")
-    field_origins = _source_loaded_module_origin_fields(
-        fields_module, expected_name="pydantic.fields"
+    package_origins = _source_pydantic_python_origins(package, "pydantic", recorded_imports)
+    field_origins = _source_pydantic_python_origins(
+        fields_module, "pydantic.fields", recorded_imports
     )
-    core_origins = _source_loaded_module_origin_fields(core_package, expected_name="pydantic_core")
+    core_origins = _source_pydantic_python_origins(core_package, "pydantic_core", recorded_imports)
     if package_origins is None or field_origins is None or core_origins is None:
         return None
     package_file = analysis.bind_source_path(Path(package_origins[0]))
@@ -27977,38 +28123,12 @@ def _source_pydantic_fieldinfo_provider(
     # The native undefined singleton is an explicitly bounded CPython backend
     # assumption; bind its package, extension origin, exact class and identity.
     native_namespace = vars(core_native)
-    native_spec = _source_native_module_spec_namespace(core_native)
-    native_file = _passive_capture_lookup(native_namespace, "__file__")
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    if native_spec is None or type(native_file) is not str or type(suffix) is not str:
+    if type(suffix) is not str:
         return None
-    machinery = _passive_capture_lookup(sys.modules, "importlib.machinery")
-    if type(machinery) is not types.ModuleType:
-        return None
-    loader_type = _passive_capture_lookup(vars(machinery), "ExtensionFileLoader")
-    loader = _passive_capture_lookup(native_spec, "loader")
-    origin = _passive_capture_lookup(native_spec, "origin")
-    spec_name = _passive_capture_lookup(native_spec, "name")
-    if (
-        type(loader_type) is not type
-        or type(loader) is not loader_type
-        or type(origin) is not str
-        or type(spec_name) is not str
-        or spec_name != "pydantic_core._pydantic_core"
-    ):
-        return None
-    loader_fields = _source_native_instance_namespace(loader, loader_type)
-    if loader_fields is None:
-        return None
-    loader_name = _passive_capture_lookup(loader_fields, "name")
-    loader_path = _passive_capture_lookup(loader_fields, "path")
     logical_native = core_file.parent / ("_pydantic_core" + suffix)
-    native_path = analysis.bind_source_path(logical_native)
-    if type(loader_name) is not str or loader_name != spec_name or type(loader_path) is not str:
-        return None
-    if any(
-        analysis.bind_source_path(Path(item)) != native_path
-        for item in (native_file, origin, loader_path)
+    if not _source_pydantic_native_origin_matches(
+        core_native, logical_native, analysis, recorded=recorded_imports, session=session
     ):
         return None
     analysis.source_bytes(logical_native)
@@ -28062,8 +28182,8 @@ def _source_pydantic_fieldinfo_provider(
         or type(repr_module) is not types.ModuleType
     ):
         return None
-    repr_origins = _source_loaded_module_origin_fields(
-        repr_module, expected_name="pydantic._internal._repr"
+    repr_origins = _source_pydantic_python_origins(
+        repr_module, "pydantic._internal._repr", recorded_imports
     )
     repr_path = analysis.bind_source_path(package_file.parent / "_internal" / "_repr.py")
     if repr_origins is None or any(
@@ -28340,10 +28460,14 @@ def _source_pydantic_fieldinfo_provider(
 
 
 def _source_pydantic_discriminator_field_matches(
-    actual: object, discriminator: str, analysis: _IntegrityAnalysisContext
+    actual: object,
+    discriminator: str,
+    analysis: _IntegrityAnalysisContext,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Match every slot of the one-literal discriminator FieldInfo profile."""
-    provider = _source_pydantic_fieldinfo_provider(analysis)
+    provider = _source_pydantic_fieldinfo_provider(analysis, recorded_imports=recorded_imports)
     if (
         provider is None
         or type(actual) is not provider.field_type
@@ -28547,6 +28671,7 @@ def _source_annotated_state_matches(
     *,
     remaining: list[int],
     depth: int,
+    recorded_imports: _N5LockedOptionalImports | None,
 ) -> bool:
     """Read exact alias storage and every FieldInfo slot with no provider calls."""
     field = expected.reference
@@ -28594,11 +28719,16 @@ def _source_annotated_state_matches(
         ):
             return False
         if not _source_pydantic_discriminator_field_matches(
-            metadata[0], field.discriminator, analysis
+            metadata[0], field.discriminator, analysis, recorded_imports=recorded_imports
         ):
             return False
         if not _source_type_state_matches(
-            origin, expected.arguments[0], provider, remaining=remaining, depth=depth + 1
+            origin,
+            expected.arguments[0],
+            provider,
+            remaining=remaining,
+            depth=depth + 1,
+            recorded_imports=recorded_imports,
         ):
             return False
         if token is not None:
@@ -28612,18 +28742,26 @@ def _source_annotated_state_matches(
 
 
 def _source_pydantic_model_provider_matches(
-    base_model: object, analysis: _IntegrityAnalysisContext
+    base_model: object,
+    analysis: _IntegrityAnalysisContext,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Bind current class and metaclass identities to installed Pydantic source."""
+    if (
+        recorded_imports is not None
+        and _source_pydantic_locked_session(analysis, recorded_imports) is None
+    ):
+        return False
     package = _passive_capture_lookup(sys.modules, "pydantic")
     main = _passive_capture_lookup(sys.modules, "pydantic.main")
     construction = _passive_capture_lookup(sys.modules, "pydantic._internal._model_construction")
     if any(type(mod) is not types.ModuleType for mod in (package, main, construction)):
         return False
-    package_origins = _source_loaded_module_origin_fields(package, expected_name="pydantic")
-    main_origins = _source_loaded_module_origin_fields(main, expected_name="pydantic.main")
-    construction_origins = _source_loaded_module_origin_fields(
-        construction, expected_name="pydantic._internal._model_construction"
+    package_origins = _source_pydantic_python_origins(package, "pydantic", recorded_imports)
+    main_origins = _source_pydantic_python_origins(main, "pydantic.main", recorded_imports)
+    construction_origins = _source_pydantic_python_origins(
+        construction, "pydantic._internal._model_construction", recorded_imports
     )
     if package_origins is None or main_origins is None or construction_origins is None:
         return False
@@ -28719,6 +28857,74 @@ def _source_pydantic_model_provider_matches(
     return True
 
 
+def _source_retained_type_import_matches(
+    reference: ast.Name,
+    module_name: str,
+    tree: ast.Module,
+    *,
+    provider: str,
+    export: str,
+    resolved: object,
+    recorded: _N5LockedOptionalImports,
+) -> bool:
+    """Bind a selected type operand to its sole earlier initializer import."""
+    try:
+        match _module_scope_direct_binding_sites(tree, reference.id):
+            case (("import_from", ast.ImportFrom(level=0) as statement, alias),) if (
+                statement.module == provider
+                and alias is not None
+                and alias.name == export
+                and statement in tree.body
+                and (statement.lineno, statement.col_offset)
+                < (reference.lineno, reference.col_offset)
+            ):
+                pass
+            case _:
+                return False
+        if provider != "pydantic":
+            _N5LockedOptionalImports._initializer_edge(
+                recorded,
+                module_name,
+                provider,
+                statement,
+                alias,
+                expected_export=resolved,
+                exact_fromlist=True,
+            )
+            return True
+        # The selected Pydantic facade exposes these names lazily. Use the
+        # anchored import event and the independently qualified live operand.
+        if export not in {"Field", "BaseModel", "ConfigDict"}:
+            return False
+        capture = recorded.capture
+        capture.assert_retained(frozenset({module_name, provider}))
+        importer = capture.completed(module_name)
+        facade = capture.completed(provider).module
+        fromlist = tuple(item.name for item in statement.names)
+        matches = [
+            event
+            for event in recorded.events.get((module_name, provider), ())
+            if event.caller_code is importer.code
+            and statement.lineno <= event.caller_line <= (statement.end_lineno or statement.lineno)
+            and event.requested_exports == fromlist
+        ]
+        if len(matches) != 1:
+            return False
+        event = matches[0]
+        capture._check_import_event_anchor(event)
+        return (
+            event.route == "builtin_import"
+            and event.importer is importer.module
+            and event.provider is event.returned is facade
+            and export not in event.unresolved_exports
+            and _passive_capture_lookup(event.retained_exports, export) is resolved
+            and _passive_capture_lookup(vars(facade), export) is resolved
+            and _passive_capture_lookup(vars(importer.module), reference.id) is resolved
+        )
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 def _source_pydantic_model_reference_supported(
     *,
     repo_root: Path,
@@ -28728,6 +28934,7 @@ def _source_pydantic_model_reference_supported(
     declaration: ast.ClassDef,
     actual: object,
     analysis: _IntegrityAnalysisContext,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Establish a narrow model type reference, never compiled validation semantics."""
     if (
@@ -28751,11 +28958,37 @@ def _source_pydantic_model_reference_supported(
         return False
     parent_rel = _repository_module_source(repo_root, parent_module)
     parent_owner = _passive_capture_lookup(sys.modules, parent_module)
-    parent_origins = _source_loaded_module_origin_fields(parent_owner, expected_name=parent_module)
-    if parent_rel is None or type(parent_owner) is not types.ModuleType or parent_origins is None:
+    if parent_rel is None or type(parent_owner) is not types.ModuleType:
         return False
     parent_path = analysis.bind_source_path(repo_root / parent_rel)
-    if any(analysis.bind_source_path(Path(p)) != parent_path for p in parent_origins):
+    if recorded_imports is None:
+        parent_origins = _source_loaded_module_origin_fields(
+            parent_owner, expected_name=parent_module
+        )
+        if parent_origins is None or any(
+            analysis.bind_source_path(Path(p)) != parent_path for p in parent_origins
+        ):
+            return False
+    elif not (
+        _source_optional_repository_origin_matches(
+            repo_root,
+            parent_owner,
+            parent_module,
+            parent_rel,
+            analysis,
+            recorded_imports=recorded_imports,
+            require_current_host=True,
+        )
+        and _source_retained_type_import_matches(
+            declaration.bases[0],
+            module_name,
+            tree,
+            provider=parent_module,
+            export=parent_name,
+            resolved=parent,
+            recorded=recorded_imports,
+        )
+    ):
         return False
     parent_tree = analysis.source_tree(parent_path)
     parents = [n for n in parent_tree.body if isinstance(n, ast.ClassDef) and n.name == parent_name]
@@ -28778,7 +29011,7 @@ def _source_pydantic_model_reference_supported(
     )
     package = _passive_capture_lookup(sys.modules, "pydantic")
     if type(package) is not types.ModuleType or not _source_pydantic_model_provider_matches(
-        base_model, analysis
+        base_model, analysis, recorded_imports=recorded_imports
     ):
         return False
     parent_body = [
@@ -28808,6 +29041,27 @@ def _source_pydantic_model_reference_supported(
             repo_root=repo_root,
         )
         is _passive_capture_lookup(vars(package), "ConfigDict")
+    ):
+        return False
+    if recorded_imports is not None and not (
+        _source_retained_type_import_matches(
+            parent_node.bases[0],
+            parent_module,
+            parent_tree,
+            provider="pydantic",
+            export="BaseModel",
+            resolved=base_model,
+            recorded=recorded_imports,
+        )
+        and _source_retained_type_import_matches(
+            assignment.value.func,
+            parent_module,
+            parent_tree,
+            provider="pydantic",
+            export="ConfigDict",
+            resolved=_passive_capture_lookup(vars(package), "ConfigDict"),
+            recorded=recorded_imports,
+        )
     ):
         return False
     declared_config = {}
@@ -28886,7 +29140,9 @@ def _source_pydantic_model_reference_supported(
     annotations = _passive_capture_lookup(namespace, "__annotations__")
     actual_doc = _passive_capture_lookup(namespace, "__doc__")
     fields = _passive_capture_lookup(namespace, "__pydantic_fields__")
-    field_provider = _source_pydantic_fieldinfo_provider(analysis)
+    field_provider = _source_pydantic_fieldinfo_provider(
+        analysis, recorded_imports=recorded_imports
+    )
     if not (
         type(annotations) is dict
         and all(type(k) is str and type(v) is str for k, v in annotations.items())
@@ -29188,6 +29444,7 @@ def _source_type_expression_projection(
                 declaration=declaration,
                 actual=value,
                 analysis=analysis,
+                recorded_imports=recorded_imports,
             ):
                 return _SourceTypeState("class", value)
             return _SOURCE_DERIVATION_FAILED
@@ -29196,7 +29453,7 @@ def _source_type_expression_projection(
                 return _SOURCE_DERIVATION_FAILED
             expected = read(declaration.value, owner_name, seen | {key}, depth + 1)
             if type(expected) is _SourceTypeState and _source_type_state_matches(
-                value, expected, provider
+                value, expected, provider, recorded_imports=recorded_imports
             ):
                 return expected
         return _SOURCE_DERIVATION_FAILED
@@ -29253,7 +29510,9 @@ def _source_type_expression_projection(
                 owner, _, owner_tree = owner_context
                 try:
                     annotation_provider = _source_typing_annotated_provider(analysis)
-                    field_provider = _source_pydantic_fieldinfo_provider(analysis)
+                    field_provider = _source_pydantic_fieldinfo_provider(
+                        analysis, recorded_imports=recorded_imports
+                    )
                     if annotation_provider is None or field_provider is None:
                         return _SOURCE_DERIVATION_FAILED
                     annotated = _source_import_binding(
@@ -29273,6 +29532,27 @@ def _source_type_expression_projection(
                     if (
                         annotated is not annotation_provider.constructor
                         or field is not field_provider.field
+                    ):
+                        return _SOURCE_DERIVATION_FAILED
+                    if recorded_imports is not None and not (
+                        _source_retained_type_import_matches(
+                            expression.value,
+                            owner_name,
+                            owner_tree,
+                            provider="typing",
+                            export="Annotated",
+                            resolved=annotated,
+                            recorded=recorded_imports,
+                        )
+                        and _source_retained_type_import_matches(
+                            call.func,
+                            owner_name,
+                            owner_tree,
+                            provider="pydantic",
+                            export="Field",
+                            resolved=field,
+                            recorded=recorded_imports,
+                        )
                     ):
                         return _SOURCE_DERIVATION_FAILED
                 except (
@@ -29359,6 +29639,7 @@ def _source_type_state_matches(
     *,
     remaining: list[int] | None = None,
     depth: int = 0,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Match admitted native fields only; never invoke an alias, class, or equality hook."""
 
@@ -29376,7 +29657,12 @@ def _source_type_state_matches(
         return actual is expected.reference
     if expected.kind == "annotated":
         return _source_annotated_state_matches(
-            actual, expected, provider, remaining=remaining, depth=depth
+            actual,
+            expected,
+            provider,
+            remaining=remaining,
+            depth=depth,
+            recorded_imports=recorded_imports,
         )
     if expected.kind == "union":
         if type(actual) is not provider.union_type:
@@ -29399,7 +29685,14 @@ def _source_type_state_matches(
         and len(arguments) == len(expected.arguments)
         and len(arguments) <= remaining[0]
         and all(
-            _source_type_state_matches(value, state, provider, remaining=remaining, depth=depth + 1)
+            _source_type_state_matches(
+                value,
+                state,
+                provider,
+                remaining=remaining,
+                depth=depth + 1,
+                recorded_imports=recorded_imports,
+            )
             for value, state in zip(arguments, expected.arguments, strict=True)
         )
     )
@@ -30159,13 +30452,29 @@ def _source_derived_decorator_environment(
 def _source_resolved_annotation_matches(
     actual: object,
     expected: _SourceResolvedAnnotation,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None = None,
+    selected_export: tuple[str, str] | None = None,
 ) -> bool:
     """Match only source-resolved class identities and their supported union forms."""
 
     if type(expected.type_state) is _SourceTypeState:
         provider = _native_type_metadata_provider()
-        return provider is not None and _source_type_state_matches(
-            actual, expected.type_state, provider
+        if provider is None or not _source_type_state_matches(
+            actual, expected.type_state, provider, recorded_imports=recorded_imports
+        ):
+            return False
+        if (
+            recorded_imports is None
+            or selected_export is None
+            or expected.type_state.kind != "annotated"
+        ):
+            return True
+        module, name = selected_export
+        capture = recorded_imports.capture
+        return (
+            _passive_capture_lookup(capture.completed(module).watched_exports, name) is actual
+            and capture.completed_binding(module, name) is actual
         )
     members = expected.members
     if type(members) is not tuple or not members:

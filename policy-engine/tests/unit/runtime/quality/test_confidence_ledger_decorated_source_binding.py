@@ -7891,6 +7891,141 @@ def test_native_type_metadata_binds_actual_registry_annotated_alias():
     assert profile["pydantic_compiled_validator_schema_coherence"] == "not_established"
 
 
+@pytest.mark.integration
+def test_retained_registry_fragment_binds_real_builder_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reopen the typed source alias consumed by the real registry builder."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    owner = importlib.import_module("polisyos.ir.registry.registry_fragments")
+    parent = importlib.import_module("polisyos.ir.kernel.base")
+    consumer = importlib.import_module("polisyos.core.registry.builder_from_fragments")
+    export = "RegistryFragment"
+    alias = owner.RegistryFragment
+    assert consumer.RegistryFragment is alias
+    adapter = consumer.TypeAdapter(consumer.RegistryFragment)
+    raw = {
+        "kind": "units",
+        "meta": {"fragment_id": "roads.base", "namespace": "roads"},
+        "payload": {"units": {}},
+    }
+    parsed = adapter.validate_python(raw)
+    assert type(parsed) is owner.UnitsFragment and parsed.meta.fragment_id == "roads.base"
+    with pytest.raises(sys.modules["pydantic"].ValidationError, match="union_tag_invalid"):
+        adapter.validate_python({**raw, "kind": "unregistered"})
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        observed = ledger._n5_locked_optional_imports(root, analysis)
+        assert observed is not None
+        capture = observed.capture
+        for module in (owner, parent, consumer):
+            relative = Path(module.__file__).relative_to(root)
+            assert observed.retains_repository_source(module, module.__name__, relative)
+        [event] = [
+            item
+            for item in observed.events[(consumer.__name__, owner.__name__)]
+            if item.caller_code is capture.completed(consumer.__name__).code
+            and export in item.requested_exports
+        ]
+        capture.assert_import_binding(event, provider_export=export, importer_attribute=export)
+        assert capture.completed_binding(owner.__name__, export) is alias
+
+        def route() -> tuple[str, str, str | None] | None:
+            return ledger._source_module_import_route(
+                root,
+                consumer.__name__,
+                export,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=observed
+                ),
+            )
+
+        expected_route = ("symbol", owner.__name__, export)
+        assert route() == expected_route
+        tree = analysis.source_tree(Path(owner.__file__))
+        [(_, declaration, _)] = ledger._module_scope_direct_binding_sites(tree, export)
+        assert isinstance(declaration, ast.Assign)
+        expected = ledger._source_type_expression_projection(
+            declaration.value,
+            repo_root=root,
+            tree=tree,
+            module=owner,
+            module_name=owner.__name__,
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=observed
+            ),
+        )
+        assert type(expected) is ledger._SourceResolvedAnnotation
+        state = expected.type_state
+        assert state is not None and state.kind == "annotated"
+        [inner] = state.arguments
+        assert inner.kind == "union" and len(inner.arguments) == 14
+        assert ledger._source_resolved_annotation_matches(
+            alias, expected, recorded_imports=observed, selected_export=(owner.__name__, export)
+        )
+
+        source_refusal = (
+            r"side-effecting direct source assignment is unresolved: .*RegistryFragment"
+        )
+        for provider in ("pydantic", parent.__name__):
+            with monkeypatch.context() as mutation:
+                mutation.delitem(observed.events, (owner.__name__, provider))
+                with pytest.raises(ledger.ConfidenceLedgerError, match=source_refusal):
+                    route()
+
+        def unexpected_field(**_kwargs: object) -> object:
+            pytest.fail("source proof invoked a replacement Field")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(owner, "Field", unexpected_field)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=source_refusal):
+                route()
+        session = sys.__dict__["_polisyos_loaded_host_v1"]
+        with monkeypatch.context() as mutation:
+            mutation.delitem(session, "locked_native_member")
+            with pytest.raises(ledger.ConfidenceLedgerError, match=source_refusal):
+                route()
+
+        selector = session["external_source_selector"]
+        assert "pydantic.fields" in observed.members and "pydantic.fields" in selector._selected
+        with monkeypatch.context() as mutation:
+            mutation.delitem(selector._selected, "pydantic.fields")
+            with pytest.raises(ledger.ConfidenceLedgerError, match=source_refusal):
+                route()
+            assert not ledger._source_resolved_annotation_matches(
+                alias, expected, recorded_imports=observed, selected_export=(owner.__name__, export)
+            )
+
+        runtime_refusal = r"selected source type metadata differs: .*RegistryFragment"
+        metadata = vars(alias)["__metadata__"][0]
+        with monkeypatch.context() as mutation:
+            mutation.setattr(metadata, "discriminator", "renamed")
+            with pytest.raises(ledger.ConfidenceLedgerError, match=runtime_refusal):
+                route()
+
+        replacement = owner.Annotated[vars(alias)["__origin__"], owner.Field(discriminator="kind")]
+        assert replacement is not alias
+        assert ledger._source_resolved_annotation_matches(
+            replacement, expected, recorded_imports=observed
+        )
+        with monkeypatch.context() as mutation:
+            mutation.setattr(owner, export, replacement)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=runtime_refusal):
+                route()
+        assert route() == expected_route
+        assert capture.diagnostic().phase == "collecting"
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 def test_native_annotated_fieldinfo_binds_full_actual_registry_metadata():
     from polisyos.ir.registry import registry_fragments
 
@@ -8092,8 +8227,8 @@ def test_native_annotated_rejects_slot_replacement_between_provider_and_read(mon
         callbacks.append("property")
         raise AssertionError("property executed")
 
-    def change_after_provider(analysis):
-        provider = original(analysis)
+    def change_after_provider(analysis, **kwargs):
+        provider = original(analysis, **kwargs)
         assert provider is not None
         monkeypatch.setattr(FieldInfo, "alias", property(hostile))
         return provider

@@ -12,7 +12,7 @@ import shutil
 import stat
 import threading
 import weakref
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -573,7 +573,7 @@ def _normal_cell_id(value: str | None) -> str | None:
 
 
 def _record_matches_owner(
-    record: dict[str, Any],
+    record: Mapping[str, Any],
     *,
     tenant_id: str,
     cell_id: str | None,
@@ -587,7 +587,7 @@ def _record_matches_owner(
 
 
 def _record_matches_view_owner(
-    record: dict[str, Any],
+    record: Mapping[str, Any],
     *,
     manifest_profile_sha256: str,
     tenant_id: str,
@@ -1961,6 +1961,39 @@ class ArtifactOwnershipIndex:
             )
         return evidence
 
+    def _capture_scoped_manifest_ownership(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+    ) -> tuple[Callable[[ArtifactID, str | None], bool], str]:
+        """Bind inventory visibility and its token to a fresh verified generation."""
+        tenant = _normal_tenant_id(tenant_id)
+        cell = _normal_cell_id(cell_id)
+        with self._lock:
+            snapshot = self._load_snapshot_for_claim_query()
+            generation = self._generation_token_for_snapshot(snapshot)
+            claims: Mapping[str, Sequence[Mapping[str, Any]]] = (
+                snapshot.payload["artifacts"]
+                if isinstance(snapshot, _CachedOwnershipSnapshot)
+                else _artifacts_mapping(snapshot.payload)
+            )
+
+        def includes(artifact_id: ArtifactID, profile: str | None) -> bool:
+            rows = claims.get(str(artifact_id), ())
+            if profile is None:
+                return any(
+                    _record_matches_owner(row, tenant_id=tenant, cell_id=cell) for row in rows
+                )
+            return any(
+                _record_matches_view_owner(
+                    row, manifest_profile_sha256=profile, tenant_id=tenant, cell_id=cell
+                )
+                for row in rows
+            )
+
+        return includes, generation
+
     def _current_generation_token(self) -> str:
         """Return a fresh token for the current validated owner-index state.
 
@@ -1977,31 +2010,35 @@ class ArtifactOwnershipIndex:
             ValueError: The current pointer, generation, or signature is invalid.
         """
         with self._lock:
-            snapshot = self._load_snapshot_for_claim_query()
-            if snapshot.source_format == OWNERSHIP_INDEX_POINTER_SCHEMA_VERSION:
-                if snapshot.generation_sha256 is None:
-                    raise ValueError("ownership_index_generation_invalid")
-                return snapshot.generation_sha256
+            return self._generation_token_for_snapshot(self._load_snapshot_for_claim_query())
 
-            payload_sha256 = snapshot.payload_sha256 or _digest_payload(snapshot.payload)
-            signature_sha256 = snapshot.signature_sha256
-            if signature_sha256 is None:
-                signature = snapshot.signature
-                if signature is None:
-                    if snapshot.source_format != "ephemeral_empty_v2":
-                        raise ValueError("ownership_index_signature_invalid")
-                    signature = self._signature_payload(
-                        snapshot.payload,
-                        digest=payload_sha256,
-                    )
-                signature_sha256 = _digest_payload(signature)
+    def _generation_token_for_snapshot(
+        self, snapshot: _OwnershipSnapshot | _CachedOwnershipSnapshot
+    ) -> str:
+        if snapshot.source_format == OWNERSHIP_INDEX_POINTER_SCHEMA_VERSION:
+            if snapshot.generation_sha256 is None:
+                raise ValueError("ownership_index_generation_invalid")
+            return snapshot.generation_sha256
 
-            token_input = f"{payload_sha256}:{signature_sha256}"
-            if snapshot.source_format == "ephemeral_empty_v2":
-                # A missing index is distinct from a persisted empty signed
-                # pair with the same projected payload.
-                token_input = "ephemeral_empty_v2:" + token_input
-            return "sha256:" + hashlib.sha256(token_input.encode()).hexdigest()
+        payload_sha256 = snapshot.payload_sha256 or _digest_payload(snapshot.payload)
+        signature_sha256 = snapshot.signature_sha256
+        if signature_sha256 is None:
+            signature = snapshot.signature
+            if signature is None:
+                if snapshot.source_format != "ephemeral_empty_v2":
+                    raise ValueError("ownership_index_signature_invalid")
+                signature = self._signature_payload(
+                    snapshot.payload,
+                    digest=payload_sha256,
+                )
+            signature_sha256 = _digest_payload(signature)
+
+        token_input = f"{payload_sha256}:{signature_sha256}"
+        if snapshot.source_format == "ephemeral_empty_v2":
+            # A missing index is distinct from a persisted empty signed
+            # pair with the same projected payload.
+            token_input = "ephemeral_empty_v2:" + token_input
+        return "sha256:" + hashlib.sha256(token_input.encode()).hexdigest()
 
     def _pre_v3_history_status(self, generation_sha256: str) -> str:
         """Classify only the pre-v3 history proven by the retained parent chain."""
@@ -2475,6 +2512,56 @@ class ArtifactOwnershipIndex:
         }
         signature = _digest_payload(signed_statement)
         return {**signed_statement, "signature": signature}
+
+
+# Include the full receiver dispatch of the per-view reader and generation token.
+# A pointer generation can also validate its embedded historical pair.
+_STOCK_MANIFEST_OWNERSHIP_READERS = tuple(
+    (name, vars(ArtifactOwnershipIndex)[name])
+    for name in (
+        "evidence",
+        "is_owned_by",
+        "is_view_owned_by",
+        "owners_for",
+        "_claim_rows_for_query",
+        "_capture_scoped_manifest_ownership",
+        "_current_generation_token",
+        "_generation_token_for_snapshot",
+        "_load_snapshot_for_claim_query",
+        "_load_generation_snapshot",
+        "_generation_path",
+        "_parse_generation",
+        "_validate_payload",
+        "_validate_v2_payload",
+        "_validate_v3_payload",
+        "_signature_payload",
+        "_validate_legacy_source",
+        "_parse_legacy_pair",
+        "_validate_legacy_claims_preserved",
+    )
+)
+
+
+def _capture_stock_scoped_manifest_ownership(
+    index: ArtifactOwnershipIndex,
+    *,
+    tenant_id: str,
+    cell_id: str | None,
+) -> tuple[Callable[[ArtifactID, str | None], bool], str] | None:
+    """Use one generation when the complete ownership read path is stock."""
+    if type(index) is not ArtifactOwnershipIndex:
+        return None
+    class_members = vars(ArtifactOwnershipIndex)
+    if (
+        ArtifactOwnershipIndex.__getattribute__ is not object.__getattribute__
+        or "__getattr__" in class_members
+    ):
+        return None
+    instance_members = vars(index)
+    for name, original in _STOCK_MANIFEST_OWNERSHIP_READERS:
+        if name in instance_members or class_members.get(name) is not original:
+            return None
+    return index._capture_scoped_manifest_ownership(tenant_id=tenant_id, cell_id=cell_id)
 
 
 def _coerce_artifact_id(value: ArtifactID | str) -> ArtifactID:

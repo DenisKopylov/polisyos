@@ -166,6 +166,7 @@ from .ownership import (
     ArtifactReadOnlyUnavailableError,
     ArtifactTransactionPendingError,
     _ArtifactTransactionLease,
+    _capture_stock_scoped_manifest_ownership,
     _normal_cell_id,
     _normal_tenant_id,
 )
@@ -5923,6 +5924,41 @@ class FileSystemCAS:
 
         return tuple(sorted(names)), members
 
+    def _capture_inventory_ownership(
+        self,
+        *,
+        tenant_id: str | None,
+        cell_id: str | None,
+        root_exclusive: bool,
+    ) -> tuple[Callable[[ArtifactID, str | None], bool], str | None]:
+        """Select visibility under the capture's existing lease and owner scope."""
+        owner_index = self._ownership_index
+        if (
+            root_exclusive
+            and self._ownership_enforced
+            and tenant_id
+            and FileSystemCAS.has_stock_component_types(self)
+            and owner_index._coordinator is self._coordinator
+        ):
+            captured = _capture_stock_scoped_manifest_ownership(
+                owner_index, tenant_id=tenant_id, cell_id=cell_id
+            )
+            if captured is not None:
+                return captured
+
+        def includes(artifact_id: ArtifactID, profile: str | None) -> bool:
+            if not self._ownership_enforced:
+                return True
+            if tenant_id is None:
+                return not owner_index.has_any_tenant_claim(artifact_id)
+            if profile is None:
+                return owner_index.is_owned_by(artifact_id, tenant_id=tenant_id, cell_id=cell_id)
+            return owner_index.is_view_owned_by(
+                artifact_id, profile, tenant_id=tenant_id, cell_id=cell_id
+            )
+
+        return includes, None
+
     def _capture_default_inventory_state(
         self,
         *,
@@ -5940,21 +5976,16 @@ class FileSystemCAS:
             ):
                 default_ids.add(artifact_hex)
         tenant_id, cell_id = owner_scope
-        visible_ids: list[ArtifactID] = []
         _probe_batch_stop(stop_probe)
+        includes, generation = self._capture_inventory_ownership(
+            tenant_id=tenant_id, cell_id=cell_id, root_exclusive=True
+        )
+        visible_ids: list[ArtifactID] = []
         for artifact_hex in sorted(default_ids):
             _probe_batch_stop(stop_probe)
             artifact_id = ArtifactID.model_validate("sha256:" + artifact_hex)
-            if self._ownership_enforced:
-                if tenant_id is None:
-                    if self._ownership_index.has_any_tenant_claim(artifact_id):
-                        continue
-                elif not self._ownership_index.is_owned_by(
-                    artifact_id,
-                    tenant_id=tenant_id,
-                    cell_id=cell_id,
-                ):
-                    continue
+            if not includes(artifact_id, None):
+                continue
             _probe_batch_stop(stop_probe)
             visible_ids.append(artifact_id)
         visible_hex: set[str] = set()
@@ -5971,7 +6002,9 @@ class FileSystemCAS:
                 selected_names.append(path.relative_to(self.base).as_posix())
         _probe_batch_stop(stop_probe)
         default_names = tuple(sorted(selected_names))
-        return default_names, tuple(visible_ids), self._owner_generation_token()
+        if generation is None:
+            generation = self._owner_generation_token()
+        return default_names, tuple(visible_ids), generation
 
     def _authenticated_default_inventory_cursor(
         self, *, stop_probe: Callable[[], None] | None = None
@@ -6055,6 +6088,9 @@ class FileSystemCAS:
         cell_id: str | None = None
         if self._ownership_enforced:
             tenant_id, cell_id = self._resolve_owner(required=self._ownership_requires_scope)
+        includes, generation = self._capture_inventory_ownership(
+            tenant_id=tenant_id, cell_id=cell_id, root_exclusive=not subject_only
+        )
 
         selected_artifact_id = artifact_id
         for (artifact_hex, selector_kind), manifest_path in sorted(members.items()):
@@ -6065,24 +6101,8 @@ class FileSystemCAS:
                 continue
             member_artifact_id = ArtifactID.model_validate("sha256:" + artifact_hex)
             profile_sha256 = None if selector == "default" else f"sha256:{selector}"
-            if self._ownership_enforced:
-                if tenant_id is None:
-                    if self._ownership_index.has_any_tenant_claim(member_artifact_id):
-                        continue
-                elif profile_sha256 is None:
-                    if not self._ownership_index.is_owned_by(
-                        member_artifact_id,
-                        tenant_id=tenant_id,
-                        cell_id=cell_id,
-                    ):
-                        continue
-                elif not self._ownership_index.is_view_owned_by(
-                    member_artifact_id,
-                    profile_sha256,
-                    tenant_id=tenant_id,
-                    cell_id=cell_id,
-                ):
-                    continue
+            if not includes(member_artifact_id, profile_sha256):
+                continue
             manifest_bytes = manifest_path.read_bytes()
             manifest = ArtifactManifest.model_validate_json(manifest_bytes)
             _validate_manifest_identity(member_artifact_id, manifest)
@@ -6099,7 +6119,9 @@ class FileSystemCAS:
                 )
             )
 
-        return names, tuple(visible_views), self._owner_generation_token()
+        if generation is None:
+            generation = self._owner_generation_token()
+        return names, tuple(visible_views), generation
 
     def inventory_snapshot(
         self,

@@ -8955,6 +8955,20 @@ export interface components {
     DecisionPacketPreview: {
       /** Blocks */
       blocks?: components["schemas"]["DecisionPacketAuthoredBlock"][];
+      /** Causal */
+      causal?: {
+        [key: string]: unknown;
+      } | null;
+      /**
+       * Causal Projection Status
+       * @default absent
+       * @enum {string}
+       */
+      causal_projection_status:
+        | "absent"
+        | "reconciled"
+        | "legacy_default"
+        | "not_established";
       /** Document Outline */
       document_outline?: components["schemas"]["DecisionPacketOutlineEntry"][];
       /** Evidence Summary Blocks */

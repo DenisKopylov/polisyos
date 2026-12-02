@@ -499,9 +499,9 @@ describe("DecisionCardView", () => {
     expect(screen.queryByText(/Budget envelope/)).toBeNull();
   });
 
-  it.each(["typed", "raw"] as const)(
+  it.each(["reconciled", "legacy_default"] as const)(
     "keeps the reported estimate and diagnostic limitation in the %s card",
-    (source) => {
+    (status) => {
       const limitation =
         "Non-rejection cannot establish untreated potential-outcome parallel trends.";
       const kind = "scientist.decision_packet";
@@ -522,8 +522,11 @@ describe("DecisionCardView", () => {
       };
       const payload = resolveArtifactPreviewPayload({
         kind,
-        preview: source === "raw" ? preview : { ...preview, causal: undefined },
-        decision_packet_preview: source === "typed" ? preview : undefined,
+        preview: { ...preview, causal: undefined },
+        decision_packet_preview: {
+          ...preview,
+          causal_projection_status: status,
+        },
       });
 
       renderWithProviders(
@@ -543,6 +546,42 @@ describe("DecisionCardView", () => {
           limitation,
         ),
       ).toBeVisible();
+    },
+  );
+
+  it.each(["no_sidecar", "unbound_sidecar", "refused_sidecar"] as const)(
+    "does not supply unverified causal values from %s",
+    (source) => {
+      const kind = "scientist.decision_packet";
+      const preview = {
+        governance: { issues: [], verdict: "review" },
+        run_id: "night-n11-redaction",
+        causal: { status: "input_invalid", point_estimate: 0 },
+      };
+      const typed =
+        source === "no_sidecar"
+          ? undefined
+          : {
+              ...preview,
+              causal_projection_status:
+                source === "refused_sidecar" ? "not_established" : undefined,
+            };
+      const payload = resolveArtifactPreviewPayload({
+        kind,
+        preview,
+        decision_packet_preview: typed,
+      });
+
+      renderWithProviders(
+        <DecisionCardView artifactKind={kind} payload={payload} />,
+      );
+
+      expect(
+        screen.queryByRole("region", { name: "Causal report" }),
+      ).toBeNull();
+      expect(
+        screen.getByTestId("decision-packet-print-target"),
+      ).not.toHaveTextContent(/Reported point estimate/);
     },
   );
 

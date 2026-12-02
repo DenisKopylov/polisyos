@@ -1,0 +1,40 @@
+id = "2026-12-02-e02-causal-packet-preview"
+title = "Verify the selected causal report in decision packet previews"
+type = "fixed"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "Runtime checks the packet's reported estimate and diagnostics against the selected causal report before displaying them in DecisionCard and its reading view."
+evidence = [
+  "tests/unit/runtime/http/test_artifact_inspector_service.py",
+  "tests/unit/runtime/http/test_artifact_inspector_api.py",
+  "apps/runtime-dashboard/src/features/artifacts/components/DecisionCardView.test.tsx",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "The decision packet sidecar adds optional causal and causal_projection_status fields. Raw packet data and artifact references remain available under existing permissions."
+migration = "Use the regenerated Runtime client and Dashboard API types to consume the checked sidecar."
+api = "GET /api/v1/artifacts/{artifact_id}/content includes the causal projection status for decision packet previews."
+limitations = "A reconciled preview describes the selected numerical report. Causal identification requires its own verified claim. Legacy report bindings carry a distinct status."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "runtime-decision-packet-causal-preview"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "public_stable: Runtime API v1 decision packet preview"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "The decision packet preview can report its checked causal estimate and the status of the report binding."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "runtime-decision-packet-causal-preview-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "public_stable: Runtime client and Dashboard API types"
+owner = "team-frontend"
+version_owner = "team-frontend"
+deprecation_window = "not_applicable"
+release_note = "Generated types expose the optional causal preview and its report binding status."
+generated_client_compatibility = "requires_regeneration"

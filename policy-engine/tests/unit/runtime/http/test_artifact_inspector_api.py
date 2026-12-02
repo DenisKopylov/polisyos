@@ -27,6 +27,8 @@ from polisyos.core.artifacts import (
     PutOptions,
     SchemaInfo,
     artifact_manifest_profile_sha256,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
     profile_bound_ref,
 )
 from polisyos.core.artifacts.ids import ArtifactID
@@ -40,6 +42,12 @@ from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.ir.analytics.causal import (
+    CausalEffectReport,
+    CausalMethod,
+    EstimationStatus,
+    persist_causal_effect_report,
+)
 from polisyos.pdc import AuthorityBoundary
 from polisyos.runtime.quality.authority import authority_surface_decision
 from polisyos.runtime.quality.evaluation_safety import (
@@ -170,6 +178,115 @@ def _put_controlled_authority_profile_view(
         )
         assert str(ref.artifact_id) == payload_ref
         return profile_bound_ref(store, ref), envelope_ref
+
+
+def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = runtime_api_env["app"].state.runtime_api_ctx
+    client = runtime_api_env["client"]
+    tenant, cell = runtime_api_env["tenant_a"], runtime_api_env["cell_a"]
+    report = CausalEffectReport(
+        method=CausalMethod.DIFFERENCE_IN_DIFFERENCES,
+        status=EstimationStatus.INPUT_INVALID,
+        status_reason="no control group",
+        estimand="ATT",
+        confidence_level=None,
+        inference_method="none",
+        sample_size=16,
+        n_treated=4,
+        n_control=0,
+        pre_periods=2,
+        post_periods=2,
+    )
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        ref = persist_causal_effect_report(
+            ensure_ir_artifact_store(ctx.store), report, return_selected_profile=True
+        )
+    report_ref = ArtifactRef.model_validate(ref.model_dump(mode="json"))
+    report_id = str(report_ref.artifact_id)
+    edge = input_ref_from_artifact_ref(report_ref, role="artifact.causal_report_ref")
+
+    def packet(point, name):
+        return _put_controlled_authority_profile_view(
+            ctx.store,
+            {
+                "artifacts": {"causal_report_ref": report_id},
+                "causal": {
+                    "report_ref": report_id,
+                    "point_estimate": point,
+                    "method": report.method.value,
+                    "status": report.status.value,
+                    "status_reason": report.status_reason,
+                    "estimand": report.estimand,
+                    "confidence_interval": None,
+                    "inference_method": report.inference_method,
+                    "diagnostics": [],
+                },
+            },
+            boundary_id=f"night-n11-{name}",
+            kind="scientist.decision_packet",
+            schema_name="scientist.decision_packet",
+            producer=ProducerInfo(component="test.night_n11", version="1"),
+            tenant_id=tenant,
+            cell_id=cell,
+            inputs=(edge,),
+        )
+
+    selected, selected_authority = packet(None, "selected")
+    changed, changed_authority = packet(0, "changed")
+    _record_fixture_owner(
+        ctx.store,
+        report_ref,
+        selected,
+        selected_authority,
+        changed,
+        changed_authority,
+        tenant_id=tenant,
+        cell_id=cell,
+        runtime_api_env=runtime_api_env,
+    )
+
+    def url(ref: ArtifactRef) -> str:
+        return f"/api/v1/artifacts/{ref.artifact_id}/content?manifest_profile_sha256={ref.manifest_profile_sha256}"
+
+    first = _runtime_api_request(runtime_api_env, client.get, url(selected))
+    assert first.status_code == 200, first.text
+    assert first.headers["cache-control"] == "no-store"
+    actual = first.json()["artifact"]["decision_packet_preview"]
+    assert actual["causal_projection_status"] == "reconciled"
+    assert actual["causal"]["point_estimate"] is None
+
+    mutated = _runtime_api_request(runtime_api_env, client.get, url(changed))
+    assert mutated.status_code == 200, mutated.text
+    visible = mutated.json()["artifact"]
+    assert visible["preview"]["causal"]["point_estimate"] == 0
+    assert visible["decision_packet_preview"]["causal"] is None
+    assert visible["decision_packet_preview"]["causal_projection_status"] == "not_established"
+
+    get_artifact_tenants = ctx.run_index.get_artifact_tenants
+
+    def omit_report_access(artifact_id: str) -> frozenset[str]:
+        if artifact_id == report_id:
+            return frozenset({runtime_api_env["tenant_b"]})
+        return get_artifact_tenants(artifact_id)
+
+    monkeypatch.setattr(ctx.run_index, "get_artifact_tenants", omit_report_access)
+    stale = _runtime_api_request(
+        runtime_api_env,
+        client.get,
+        url(selected),
+        headers={
+            "If-None-Match": first.headers["etag"],
+            "If-Modified-Since": first.headers["last-modified"],
+        },
+    )
+    assert stale.status_code == 200, stale.text
+    assert stale.headers["cache-control"] == "no-store"
+    visible = stale.json()["artifact"]
+    assert visible["preview"]["causal"]["point_estimate"] is None
+    assert visible["decision_packet_preview"]["causal"] is None
+    assert visible["decision_packet_preview"]["causal_projection_status"] == "not_established"
 
 
 def test_eval_safety_projection_is_informational_only(runtime_api_env) -> None:

@@ -15,8 +15,20 @@ export function resolveArtifactPreviewPayload(
     return null;
   }
 
-  if (isDecisionPacketKind(artifact.kind) && artifact.decision_packet_preview) {
-    return artifact.decision_packet_preview;
+  if (isDecisionPacketKind(artifact.kind)) {
+    const typed = artifact.decision_packet_preview;
+    const payload = typed ?? artifact.preview;
+    if (
+      typed?.causal_projection_status !== "reconciled" &&
+      typed?.causal_projection_status !== "legacy_default" &&
+      typeof payload === "object" &&
+      payload !== null &&
+      "causal" in payload
+    ) {
+      return { ...payload, causal: null };
+    }
+
+    return payload ?? null;
   }
 
   return artifact.preview ?? null;

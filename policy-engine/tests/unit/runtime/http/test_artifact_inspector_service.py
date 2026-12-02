@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from copy import deepcopy
+
+import pytest
+
 from polisyos.core.artifacts import (
     CanonInfo,
     FileSystemCAS,
     PutOptions,
     SchemaInfo,
+    ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.canonical_profile import (
@@ -14,6 +19,13 @@ from polisyos.core.artifacts.canonical_profile import (
 )
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.canon.canon_json import CORE_TAG_POLICY_ID, CanonSpec
+from polisyos.ir.analytics.causal import (
+    CausalEffectReport,
+    CausalMethod,
+    DiagnosticTest,
+    EstimationStatus,
+    persist_causal_effect_report,
+)
 from polisyos.runtime.http.services.artifact_inspector import ArtifactInspectorService
 from polisyos.runtime.http.services.lineage import LineageService
 
@@ -282,6 +294,8 @@ def test_decision_packet_preview_adds_typed_sidecar(tmp_path) -> None:
     preview = service.get_content_preview(ref.artifact_id)
 
     assert preview.decision_packet_preview is not None
+    assert preview.decision_packet_preview.causal_projection_status == "absent"
+    assert preview.decision_packet_preview.causal is None
     assert preview.decision_packet_preview.document_outline[0].section_type == "policy"
     structured_effect = preview.decision_packet_preview.metric_significance_by_metric[
         "gdp_change"
@@ -290,6 +304,128 @@ def test_decision_packet_preview_adds_typed_sidecar(tmp_path) -> None:
     assert structured_effect.point == 0.23
     assert structured_effect.ci_95 == (0.12, 0.34)
     assert structured_effect.method == "analytic"
+
+
+@pytest.mark.parametrize("mutation", ["unknown_number", "false_causal_authority", "foreign_report"])
+@pytest.mark.parametrize("selected_profile", [True, False], ids=["selected", "legacy_default"])
+def test_decision_packet_causal_preview_binds_the_selected_report(
+    tmp_path, mutation: str, selected_profile: bool
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    missing = mutation == "unknown_number"
+    report = CausalEffectReport(
+        method=CausalMethod.DIFFERENCE_IN_DIFFERENCES,
+        status=EstimationStatus.INPUT_INVALID if missing else EstimationStatus.SUCCESS,
+        status_reason="no control group" if missing else None,
+        estimand="ATT",
+        point_estimate=None if missing else 0.0,
+        confidence_interval=None if missing else (-0.5, 0.5),
+        confidence_level=None if missing else 0.95,
+        inference_method="none" if missing else "asymptotic",
+        diagnostics=[]
+        if missing
+        else [
+            DiagnosticTest(
+                test_name="pre_trend_parallelism",
+                statistic=0.0,
+                p_value=1.0,
+                passed=True,
+                details={
+                    "identification_authority": False,
+                    "limitation": "Non-rejection cannot establish untreated potential-outcome parallel trends.",
+                },
+            )
+        ],
+        sample_size=96,
+        n_treated=12 if missing else 6,
+        n_control=0 if missing else 6,
+        pre_periods=4,
+        post_periods=4,
+    )
+    ref = persist_causal_effect_report(
+        ensure_ir_artifact_store(store), report, return_selected_profile=selected_profile
+    )
+    source = str(ref.artifact_id)
+    fields = {
+        "method",
+        "status",
+        "status_reason",
+        "estimand",
+        "point_estimate",
+        "confidence_interval",
+        "inference_method",
+        "diagnostics",
+        "p_value",
+        "placebo_p_value",
+    }
+    causal = {**report.model_dump(mode="json", include=fields), "report_ref": source}
+    changed = deepcopy(causal)
+    if mutation == "unknown_number":
+        changed["point_estimate"] = 0.0
+    elif mutation == "false_causal_authority":
+        changed["diagnostics"][0]["details"]["identification_authority"] = True
+    else:
+        foreign = persist_causal_effect_report(
+            ensure_ir_artifact_store(store),
+            report.model_copy(update={"metadata": {"other_result": True}}),
+            return_selected_profile=True,
+        )
+        changed["report_ref"] = str(foreign.artifact_id)
+
+    def put_packet(section):
+        return store.put_json(
+            {
+                "authority_boundary": _authority_boundary(),
+                "artifacts": {"causal_report_ref": source},
+                "causal": section,
+            },
+            PutOptions(
+                kind="scientist.decision_packet",
+                media_type="application/json",
+                inputs=[input_ref_from_artifact_ref(ref, role="artifact.causal_report_ref")],
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+
+    baseline_ref, changed_ref = put_packet(causal), put_packet(changed)
+    reader = FileSystemCAS(tmp_path)
+    service = ArtifactInspectorService(store=reader, lineage_service=LineageService(store=reader))
+
+    def can_read(source_id):
+        return str(source_id) == source
+
+    baseline = service.get_content_preview(
+        baseline_ref.artifact_id,
+        manifest=reader.get_manifest(baseline_ref),
+        can_read_causal_report=can_read,
+    )
+    disputed = service.get_content_preview(
+        changed_ref.artifact_id,
+        manifest=reader.get_manifest(changed_ref),
+        can_read_causal_report=can_read,
+    )
+
+    assert baseline.decision_packet_preview is not None
+    assert baseline.decision_packet_preview.model_dump(mode="json")["causal"] == causal
+    assert baseline.decision_packet_preview.causal_projection_status == (
+        "reconciled" if selected_profile else "legacy_default"
+    )
+    assert disputed.preview["causal"] == changed
+    assert disputed.decision_packet_preview is not None
+    assert disputed.decision_packet_preview.model_dump(mode="json")["causal"] is None
+    assert disputed.decision_packet_preview.causal_projection_status == "not_established"
+
+    for callback in (None, lambda _source_id: False):
+        denied = service.get_content_preview(
+            baseline_ref.artifact_id,
+            manifest=reader.get_manifest(baseline_ref),
+            can_read_causal_report=callback,
+        )
+        assert denied.preview["causal"] == causal
+        assert denied.decision_packet_preview is not None
+        assert denied.decision_packet_preview.causal is None
+        assert denied.decision_packet_preview.causal_projection_status == "not_established"
 
 
 def test_bounded_json_inspection_refuses_before_reading_over_cap_bytes(

@@ -10839,6 +10839,11 @@ class DecisionPacketAuthoredBlock(BaseModel):
     reviewed_by_human: bool | None = None
 
 
+DecisionPacketCausalProjectionStatus = Literal[
+    "absent", "reconciled", "legacy_default", "not_established"
+]
+
+
 class DecisionPacketPreview(BaseModel):
     """Typed additive sidecar for decision-packet artifact previews."""
 
@@ -10854,9 +10859,18 @@ class DecisionPacketPreview(BaseModel):
     blocks: list[DecisionPacketAuthoredBlock] = Field(default_factory=list)
     narrative_blocks: list[DecisionPacketAuthoredBlock] = Field(default_factory=list)
     evidence_summary_blocks: list[DecisionPacketAuthoredBlock] = Field(default_factory=list)
+    causal: dict[str, Any] | None = None
+    causal_projection_status: DecisionPacketCausalProjectionStatus = "absent"
     hte: DirectMethodExecutionHTESummary | None = None
     hte_projection_status: Literal["absent", "typed", "legacy_limited", "invalid"] = "absent"
     hte_legacy_limited: DecisionPacketLegacyHTEPreview | None = None
+
+    @model_validator(mode="after")
+    def _require_causal_projection_shape(self) -> DecisionPacketPreview:
+        has_report = self.causal_projection_status in {"reconciled", "legacy_default"}
+        if has_report != (self.causal is not None):
+            raise ValueError("decision_packet_causal_projection_invalid")
+        return self
 
     @model_validator(mode="after")
     def _require_hte_projection_shape(self) -> DecisionPacketPreview:

@@ -15986,6 +15986,29 @@
             "title": "Blocks",
             "type": "array"
           },
+          "causal": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Causal"
+          },
+          "causal_projection_status": {
+            "default": "absent",
+            "enum": [
+              "absent",
+              "reconciled",
+              "legacy_default",
+              "not_established"
+            ],
+            "title": "Causal Projection Status",
+            "type": "string"
+          },
           "document_outline": {
             "items": {
               "$ref": "#/components/schemas/DecisionPacketOutlineEntry"

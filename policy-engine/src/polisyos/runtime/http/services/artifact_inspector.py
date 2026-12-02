@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import ValidationError
 
@@ -26,6 +27,7 @@ from polisyos.core.artifacts import (
     CoreJsonReadLimits,
     artifact_manifest_profile_sha256,
     artifact_ref_for_manifest,
+    read_core_input_manifest_profile_bounded,
     read_core_json_artifact_bounded,
     read_core_manifest_profile,
     read_core_manifest_profile_bounded,
@@ -43,6 +45,7 @@ from polisyos.core.contracts.runtime import (
     ArtifactSchemaView,
     CanonReadStatus,
     DecisionPacketAuthoredBlock,
+    DecisionPacketCausalProjectionStatus,
     DecisionPacketEffectSize,
     DecisionPacketMetricComparisonRow,
     DecisionPacketMetricSignificance,
@@ -64,6 +67,8 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts.ids import ArtifactID
     from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.contracts import DistributionalHistogramPreview
+    from polisyos.ir import ArtifactSelector
+    from polisyos.ir import ArtifactStore as IRArtifactStore
 
     from .lineage import LineageService
 
@@ -71,6 +76,21 @@ RedactionHook = Callable[[Any, PreviewMode], Any]
 _SENSITIVE_KIND_MARKERS = ("secret", "token", "credential", "password", "key_material")
 _REDACTED_PREVIEW = "[REDACTED]"
 _MAX_PREDICTIVE_COVERAGE_SOURCE_BYTES = 2_000_000
+_MAX_CAUSAL_REPORT_PREVIEW_BYTES = 2_000_000
+_CAUSAL_REPORT_PREVIEW_FIELDS = frozenset(
+    {
+        "method",
+        "status",
+        "status_reason",
+        "estimand",
+        "point_estimate",
+        "confidence_interval",
+        "inference_method",
+        "diagnostics",
+        "p_value",
+        "placebo_p_value",
+    }
+)
 _DISTRIBUTIONAL_HISTOGRAM_SCAN_SCOPE = "dashboard/public/export packets"
 INSPECTOR_JSON_MAX_DEPTH = 128
 INSPECTOR_JSON_MAX_ELEMENTS = 100_000
@@ -720,10 +740,125 @@ def _is_modern_hte_summary(payload: Mapping[str, object]) -> bool:
     )
 
 
-def _build_decision_packet_preview(payload: object) -> DecisionPacketPreview | None:
+@dataclass(frozen=True, slots=True)
+class _SelectedCausalReportBytes:
+    """Supply just one bounded capture to the IR report reader."""
+
+    header: CoreJsonManifestBoundedRead
+    payload: bytes
+
+    def _require_selection(self, selector: ArtifactSelector) -> None:
+        if selector != self.header.effective_ref.model_dump(mode="json"):
+            raise ValueError("decision_packet_causal_report_selection_mismatch")
+
+    def get_manifest_bytes(self, selector: ArtifactSelector) -> bytes:
+        self._require_selection(selector)
+        return self.header.raw_manifest_bytes
+
+    def get_manifest(self, selector: ArtifactSelector) -> ArtifactManifest:
+        self._require_selection(selector)
+        return self.header.manifest
+
+    def get_bytes(self, selector: ArtifactSelector) -> bytes:
+        self._require_selection(selector)
+        return self.payload
+
+
+def _decision_packet_causal_projection(
+    store: ArtifactStore,
+    manifest: ArtifactManifest,
+    payload: object,
+    *,
+    can_read_source: Callable[[ArtifactID], bool] | None,
+) -> tuple[DecisionPacketCausalProjectionStatus, dict[str, Any] | None]:
+    """Reconcile report fields selected by the packet.
+
+    Ancillary causal refs, refutations, and transport remain in the raw preview.
+    """
+    if not isinstance(payload, dict) or payload.get("causal") is None:
+        return "absent", None
+    causal = payload["causal"]
+    if not isinstance(causal, dict):
+        return "not_established", None
+    if causal.get("report_ref") is None and not _CAUSAL_REPORT_PREVIEW_FIELDS.intersection(causal):
+        return "absent", None
+
+    edges = [edge for edge in manifest.inputs if edge.role == "artifact.causal_report_ref"]
+    if len(edges) != 1 or causal.get("report_ref") != str(edges[0].artifact_id):
+        return "not_established", None
+    edge = edges[0]
+    artifacts = payload.get("artifacts")
+    if isinstance(artifacts, dict) and (
+        "causal_report_ref" in artifacts and artifacts["causal_report_ref"] != str(edge.artifact_id)
+    ):
+        return "not_established", None
+    if can_read_source is None or not can_read_source(edge.artifact_id):
+        return "not_established", None
+
+    from polisyos.ir import CausalEffectReportRef, load_causal_effect_report
+
+    try:
+        if edge.manifest_profile_sha256 is not None:
+            source = read_core_input_manifest_profile_bounded(
+                store, edge, max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
+            )
+        else:
+            default = read_core_manifest_profile_bounded(
+                store, edge.artifact_id, max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
+            )
+            source = read_core_manifest_profile_bounded(
+                store, default.effective_ref, max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
+            )
+            if source.manifest != default.manifest:
+                return "not_established", None
+        selected = source.effective_ref
+        report_ref = CausalEffectReportRef.model_validate(selected.model_dump(mode="json"))
+        bounded = _read_inspector_semantic_json(
+            store,
+            selected,
+            max_payload_bytes=_MAX_CAUSAL_REPORT_PREVIEW_BYTES,
+            manifest_read=source,
+        )
+        # The public loader's store type also covers writes. Its read path uses
+        # only the three reader methods and never reopens the live CAS here.
+        report = load_causal_effect_report(
+            cast("IRArtifactStore", _SelectedCausalReportBytes(source, bounded.raw_payload_bytes)),
+            report_ref,
+        )
+    except (OSError, KeyError, TypeError, ValueError):
+        return "not_established", None
+
+    # Diagnostic details and successful estimation carry no identification grant.
+    authority_markers = (
+        causal.get("identification_authority"),
+        *(item.details.get("identification_authority") for item in report.diagnostics),
+    )
+    if (report.status.value == "input_invalid" and report.point_estimate is not None) or any(
+        marker is not None and marker is not False for marker in authority_markers
+    ):
+        return "not_established", None
+
+    reported = report.model_dump(mode="json", include=_CAUSAL_REPORT_PREVIEW_FIELDS)
+    offered = {key: causal.get(key) for key in reported}
+    if json.dumps(offered, sort_keys=True) != json.dumps(reported, sort_keys=True):
+        return "not_established", None
+    status: DecisionPacketCausalProjectionStatus = (
+        "reconciled" if edge.manifest_profile_sha256 is not None else "legacy_default"
+    )
+    return status, {"report_ref": str(edge.artifact_id), **reported}
+
+
+def _build_decision_packet_preview(
+    payload: object,
+    *,
+    causal_projection_status: DecisionPacketCausalProjectionStatus = "absent",
+    causal_projection: dict[str, Any] | None = None,
+) -> DecisionPacketPreview | None:
     if not isinstance(payload, dict):
         return None
     normalized = dict(payload)
+    normalized["causal_projection_status"] = causal_projection_status
+    normalized["causal"] = causal_projection
     hte_projection_status: Literal["absent", "typed", "legacy_limited", "invalid"] = "absent"
     typed_hte: DirectMethodExecutionHTESummary | None = None
     limited_hte = None
@@ -921,6 +1056,7 @@ class ArtifactInspectorService:
         distributional_histogram_projection: DistributionalHistogramPreview | None = None,
         allow_candidate_distributional_histogram_surface: bool = False,
         technical_inspection_evidence_ref: ArtifactRef | None = None,
+        can_read_causal_report: Callable[[ArtifactID], bool] | None = None,
     ) -> ArtifactContentPreview:
         """Return a bounded, redacted content preview for an artifact payload.
 
@@ -944,6 +1080,8 @@ class ArtifactInspectorService:
                 surface signal. Defaults off.
             technical_inspection_evidence_ref: Exact selected evidence for the fixed
                 technical-inspection purpose, reverified at this read.
+            can_read_causal_report: Caller-supplied access check for the selected
+                linked report before it is opened for the packet sidecar.
 
         Returns:
             A content preview DTO with mode, truncation metadata, and sanitized
@@ -1085,11 +1223,14 @@ class ArtifactInspectorService:
             )
             else None
         )
-        decision_packet_preview = (
-            _build_decision_packet_preview(preview)
-            if manifest.kind == "scientist.decision_packet" and mode == "json"
-            else None
-        )
+        decision_packet_preview = None
+        if manifest.kind == "scientist.decision_packet" and mode == "json":
+            causal_status, causal_projection = _decision_packet_causal_projection(
+                self._store, manifest, preview, can_read_source=can_read_causal_report
+            )
+            decision_packet_preview = _build_decision_packet_preview(
+                preview, causal_projection_status=causal_status, causal_projection=causal_projection
+            )
 
         return ArtifactContentPreview(
             artifact_id=str(artifact_id),

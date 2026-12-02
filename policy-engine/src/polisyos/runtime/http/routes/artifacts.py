@@ -57,6 +57,7 @@ from polisyos.runtime.http.dependencies import (
     set_authz_resource,
 )
 from polisyos.runtime.http.errors import (
+    RuntimeHTTPError,
     bad_request,
     conflict,
     not_acceptable,
@@ -807,6 +808,16 @@ if router is not None:
                     resolve_run_owner=resolve_distribution_run_owner,
                 )
                 histogram_candidate_admission = histogram.measurement_status == "measured"
+
+            def can_read_causal_report(source_id: ArtifactID) -> bool:
+                try:
+                    enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=source_id)
+                except RuntimeHTTPError as exc:
+                    if exc.status_code != 403:
+                        raise
+                    return False
+                return True
+
             view = ctx.artifacts.get_content_preview(
                 parsed_id,
                 max_bytes=max_bytes,
@@ -818,6 +829,16 @@ if router is not None:
                 ),
                 distributional_histogram_projection=histogram,
                 allow_candidate_distributional_histogram_surface=histogram_candidate_admission,
+                can_read_causal_report=can_read_causal_report,
+            )
+            packet_sidecar = view.decision_packet_preview
+            reads_linked_causal_report = (
+                packet_sidecar is not None and packet_sidecar.causal_projection_status != "absent"
+            )
+            causal_etag_part = (
+                (f"causal-report-preview@1:{packet_sidecar.causal_projection_status}",)
+                if packet_sidecar is not None
+                else ()
             )
             reader_policy = (
                 CORE_TAG_POLICY_ID
@@ -860,6 +881,7 @@ if router is not None:
                 ),
                 selected_profile or "unqualified",
                 *histogram_etag_part,
+                *causal_etag_part,
             )
             if (
                 view.distributional_histogram is not None
@@ -893,7 +915,11 @@ if router is not None:
                     last_modified=manifest.created_at,
                     profile_selected=manifest_profile_sha256 is not None,
                 )
-                if evidence_ref is None and view.distributional_histogram is None
+                if (
+                    evidence_ref is None
+                    and view.distributional_histogram is None
+                    and not reads_linked_causal_report
+                )
                 else None
             )
             if not_modified is not None:
@@ -918,7 +944,7 @@ if router is not None:
             last_modified=manifest.created_at,
             profile_selected=manifest_profile_sha256 is not None and evidence_ref is None,
         )
-        if view.distributional_histogram is not None:
+        if view.distributional_histogram is not None or reads_linked_causal_report:
             response.headers["Cache-Control"] = "no-store"
         add_artifact_link_relations(
             response,

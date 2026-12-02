@@ -215,11 +215,69 @@ def _import_cycles_summary(
     allowed_cycle_count = 0
     if lazy_path.exists():
         allowed_cycle_count = len(_services.read_toml(lazy_path).get("allowed_cycle", []))
+    unregistered_scc_messages = {
+        "new module-eager import cycle",
+        "new import cycle without deferred-cycle registration",
+    }
+    registered_scc_message = "registered deferred-cycle signature contains a module-eager cycle"
+    dispatch_message = "module-time source-known dispatch is not established"
+    incomplete_source_message = "selected source input is incomplete"
+    unregistered_scc_findings = [
+        finding
+        for finding in findings
+        if getattr(finding, "message", "") in unregistered_scc_messages
+    ]
+    registered_scc_findings = [
+        finding for finding in findings if getattr(finding, "message", "") == registered_scc_message
+    ]
+    dispatch_findings = [
+        finding for finding in findings if getattr(finding, "message", "") == dispatch_message
+    ]
+    incomplete_source_findings = [
+        finding
+        for finding in findings
+        if getattr(finding, "message", "") == incomplete_source_message
+    ]
+    classified_messages = unregistered_scc_messages | {
+        registered_scc_message,
+        dispatch_message,
+        incomplete_source_message,
+    }
+    other_findings = [
+        finding
+        for finding in findings
+        if getattr(finding, "message", "") not in classified_messages
+    ]
     return {
         "status": "fail_closed",
         "allowed_cycle_count": allowed_cycle_count,
+        # Kept as the historic aggregate consumed by existing gates and reports.
         "new_cycle_count": len(findings),
         "new_cycle_examples": [str(getattr(finding, "detail", "")) for finding in findings[:25]],
+        "new_cycle_count_semantics": (
+            "legacy aggregate of all fail-closed import-cycle findings; includes unresolved "
+            "dispatch and incomplete-source findings"
+        ),
+        "unregistered_scc_count": len(unregistered_scc_findings),
+        "unregistered_scc_examples": [
+            str(getattr(finding, "detail", "")) for finding in unregistered_scc_findings[:25]
+        ],
+        "registered_scc_violation_count": len(registered_scc_findings),
+        "registered_scc_violation_examples": [
+            str(getattr(finding, "detail", "")) for finding in registered_scc_findings[:25]
+        ],
+        "unresolved_dispatch_count": len(dispatch_findings),
+        "unresolved_dispatch_examples": [
+            str(getattr(finding, "detail", "")) for finding in dispatch_findings[:25]
+        ],
+        "incomplete_source_count": len(incomplete_source_findings),
+        "incomplete_source_examples": [
+            str(getattr(finding, "detail", "")) for finding in incomplete_source_findings[:25]
+        ],
+        "other_finding_count": len(other_findings),
+        "other_finding_examples": [
+            str(getattr(finding, "detail", "")) for finding in other_findings[:25]
+        ],
     }
 
 
@@ -361,10 +419,35 @@ def _load_deep_import_baseline(
             continue
         baseline[f"{source_module}->{target_module}"] = {
             "source_module": source_module,
+            "source_root": str(item.get("source_root") or _root_for_import_module(source_module)),
             "source_file": str(item.get("source_file", "")),
             "target_module": target_module,
+            "target_root": str(item.get("target_root") or _root_for_import_module(target_module)),
         }
     return baseline
+
+
+def _root_for_import_module(module: str) -> str:
+    """Return the first PolicyOS package root recorded by an import edge."""
+    parts = module.split(".")
+    if len(parts) < 2 or parts[0] != "polisyos":
+        return ""
+    return parts[1]
+
+
+def _import_edge_comparison_scope(edge: dict[str, Any]) -> str:
+    """Classify an import edge against the root-scoped deep-import baseline."""
+    source_root = str(
+        edge.get("source_root") or _root_for_import_module(str(edge.get("source_module", "")))
+    )
+    target_root = str(
+        edge.get("target_root") or _root_for_import_module(str(edge.get("target_module", "")))
+    )
+    if not source_root or not target_root:
+        return "not_established"
+    if source_root == target_root:
+        return "same_root_uncompared"
+    return "root_comparable"
 
 
 def _read_import_exceptions(
@@ -563,11 +646,13 @@ def _collect_hidden_import_edges(
         if _services.dispatch("_is_public_target", target_module, target_package, public_packages):
             return
 
+        source_root = lint_imports.root_for_module(ref.source_module, config.internal_prefix)
         target_root = lint_imports.root_for_module(target_module, config.internal_prefix)
         key = f"{ref.source_module}->{target_module}"
         edge: dict[str, Any] = {
             "key": key,
             "source_module": ref.source_module,
+            "source_root": source_root or "",
             "source_package": source_package,
             "source_file": lint_imports.format_path(repo_root, ref.source_file),
             "lineno": ref.lineno,
@@ -1022,12 +1107,42 @@ def _build_import_boundary_summary(
         key: edge for key, edge in collected_edges.items() if key not in unresolved_edges
     }
     baseline_edges = _services.dispatch("_load_deep_import_baseline", repo_root)
-    comparable_baseline = {
+    baseline_candidates = {
         key: edge for key, edge in baseline_edges.items() if key not in unresolved_edges
     }
-    current_by_pair = _services.dispatch("_package_edge_sets", current_edges, package_modules)
+    current_root_edges = {
+        key: edge
+        for key, edge in current_edges.items()
+        if _import_edge_comparison_scope(edge) == "root_comparable"
+    }
+    current_same_root_edges = {
+        key: edge
+        for key, edge in current_edges.items()
+        if _import_edge_comparison_scope(edge) == "same_root_uncompared"
+    }
+    current_unknown_scope_edges = {
+        key: edge
+        for key, edge in current_edges.items()
+        if _import_edge_comparison_scope(edge) == "not_established"
+    }
+    comparable_baseline = {
+        key: edge
+        for key, edge in baseline_candidates.items()
+        if _import_edge_comparison_scope(edge) == "root_comparable"
+    }
+    baseline_out_of_scope = {
+        key: edge
+        for key, edge in baseline_candidates.items()
+        if _import_edge_comparison_scope(edge) != "root_comparable"
+    }
+    current_by_pair = _services.dispatch(
+        "_package_edge_sets", current_root_edges, package_modules
+    )
     baseline_by_pair = _services.dispatch(
         "_package_edge_sets", comparable_baseline, package_modules
+    )
+    same_root_by_pair = _services.dispatch(
+        "_package_edge_sets", current_same_root_edges, package_modules
     )
     all_pairs = sorted(set(current_by_pair) | set(baseline_by_pair))
 
@@ -1050,6 +1165,7 @@ def _build_import_boundary_summary(
             {
                 "source_package": source_package,
                 "target_package": target_package,
+                "comparison_scope": "cross_top_level_roots",
                 "baseline_hidden_edges": len(baseline),
                 "current_hidden_edges": len(current),
                 "delta_hidden_edges": len(current) - len(baseline),
@@ -1062,23 +1178,49 @@ def _build_import_boundary_summary(
             }
         )
 
-    unregistered_added_edges = sorted(
-        key
-        for key in (set(current_edges) - set(baseline_edges))
-        if not str(current_edges[key].get("registered_exception", ""))
-    )
     registered_added_edges = sorted(
         key
-        for key in (set(current_edges) - set(baseline_edges))
-        if str(current_edges[key].get("registered_exception", ""))
+        for key in (set(current_root_edges) - set(comparable_baseline))
+        if str(current_root_edges[key].get("registered_exception", ""))
     )
+    unregistered_added_edges = sorted(
+        key
+        for key in (set(current_root_edges) - set(comparable_baseline))
+        if not str(current_root_edges[key].get("registered_exception", ""))
+    )
+    same_root_package_edges = [
+        {
+            "source_package": source_package,
+            "target_package": target_package,
+            "edge_keys": sorted(keys),
+            "comparison_status": "not_established",
+            "comparison_reason": "deep_import_baseline_excludes_same_top_level_root_edges",
+            "current_hidden_edge_count": len(keys),
+        }
+        for (source_package, target_package), keys in sorted(same_root_by_pair.items())
+    ]
     return {
         "mode": "report_only",
         "baseline": "architecture/baselines/imports/deep_import.json",
+        "baseline_comparison_scope": "cross_top_level_roots_only",
+        "baseline_comparison_source": (
+            "tools/devx/architecture/guardrails.py::collect_deep_import_edges"
+        ),
         "rule": _services.dispatch(
             "_import_boundary_rule",
         ),
         "current_hidden_edge_count": len(current_edges),
+        "root_comparable_current_hidden_edge_count": len(current_root_edges),
+        "same_root_uncompared_hidden_edge_count": len(current_same_root_edges),
+        "same_root_comparator_status": (
+            "not_established" if current_same_root_edges else "no_uncompared_same_root_edges"
+        ),
+        "same_root_uncompared_hidden_edge_keys": sorted(current_same_root_edges),
+        "same_root_uncompared_package_edges": same_root_package_edges,
+        "unknown_scope_uncompared_hidden_edge_count": len(current_unknown_scope_edges),
+        "unknown_scope_uncompared_hidden_edge_keys": sorted(current_unknown_scope_edges),
+        "baseline_out_of_scope_edge_count": len(baseline_out_of_scope),
+        "baseline_out_of_scope_edge_keys": sorted(baseline_out_of_scope)[:100],
         "baseline_hidden_edge_count": len(comparable_baseline),
         "not_established_candidate_count": len(unresolved_edges),
         "not_established_candidates": [
@@ -1119,7 +1261,7 @@ def _import_boundary_findings(
                 "import-boundary",
                 "report_only",
                 f"{row['source_package']} -> {row['target_package']}",
-                "package-level hidden import delta",
+                "root-comparable package-level hidden import delta",
                 (
                     f"baseline={row['baseline_hidden_edges']} "
                     f"current={row['current_hidden_edges']} "
@@ -1127,6 +1269,47 @@ def _import_boundary_findings(
                     f"added={row['added_hidden_edges']} "
                     f"registered_added={row['registered_added_hidden_edges']} "
                     f"unregistered_added={row['unregistered_added_hidden_edges']}"
+                ),
+            )
+        )
+    if summary.get("same_root_uncompared_hidden_edge_count", 0):
+        examples = summary.get("same_root_uncompared_hidden_edge_keys", [])[:5]
+        findings.append(
+            _services.finding(
+                "import-boundary-comparison",
+                "report_only",
+                "architecture/baselines/imports/deep_import.json",
+                "same-root nested hidden imports are outside the baseline comparator",
+                (
+                    f"status=not_established count="
+                    f"{summary['same_root_uncompared_hidden_edge_count']} "
+                    f"examples={examples!r}"
+                ),
+            )
+        )
+    if summary.get("unknown_scope_uncompared_hidden_edge_count", 0):
+        findings.append(
+            _services.finding(
+                "import-boundary-comparison",
+                "report_only",
+                "architecture/baselines/imports/deep_import.json",
+                "hidden import root scope is not established",
+                (
+                    f"count={summary['unknown_scope_uncompared_hidden_edge_count']} "
+                    f"examples={summary.get('unknown_scope_uncompared_hidden_edge_keys', [])[:5]!r}"
+                ),
+            )
+        )
+    if summary.get("baseline_out_of_scope_edge_count", 0):
+        findings.append(
+            _services.finding(
+                "import-boundary-comparison",
+                "report_only",
+                "architecture/baselines/imports/deep_import.json",
+                "baseline contains edges outside its root-comparable scope",
+                (
+                    f"count={summary['baseline_out_of_scope_edge_count']} "
+                    f"examples={summary.get('baseline_out_of_scope_edge_keys', [])[:5]!r}"
                 ),
             )
         )
@@ -1206,6 +1389,46 @@ def _import_boundary_delta_errors(
                 key,
                 "cannot establish the effective from-list child target",
                 str(item.get("reason", "not_established")),
+            )
+        )
+    if summary.get("same_root_uncompared_hidden_edge_count", 0):
+        errors.append(
+            _services.finding(
+                "import-boundary-resolution",
+                "error",
+                "architecture/baselines/imports/deep_import.json",
+                "same-root nested hidden-import comparison is not established",
+                (
+                    f"count={summary['same_root_uncompared_hidden_edge_count']} "
+                    f"scope=cross_top_level_roots_only "
+                    f"examples={summary.get('same_root_uncompared_hidden_edge_keys', [])[:5]!r}"
+                ),
+            )
+        )
+    if summary.get("unknown_scope_uncompared_hidden_edge_count", 0):
+        errors.append(
+            _services.finding(
+                "import-boundary-resolution",
+                "error",
+                "architecture/baselines/imports/deep_import.json",
+                "hidden import root scope is not established",
+                (
+                    f"count={summary['unknown_scope_uncompared_hidden_edge_count']} "
+                    f"examples={summary.get('unknown_scope_uncompared_hidden_edge_keys', [])[:5]!r}"
+                ),
+            )
+        )
+    if summary.get("baseline_out_of_scope_edge_count", 0):
+        errors.append(
+            _services.finding(
+                "import-boundary-resolution",
+                "error",
+                "architecture/baselines/imports/deep_import.json",
+                "baseline contains edges outside the root-comparable scope",
+                (
+                    f"count={summary['baseline_out_of_scope_edge_count']} "
+                    f"examples={summary.get('baseline_out_of_scope_edge_keys', [])[:5]!r}"
+                ),
             )
         )
     return errors

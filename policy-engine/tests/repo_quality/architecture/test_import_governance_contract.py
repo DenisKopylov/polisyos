@@ -491,8 +491,51 @@ supported_entrypoints = ["polisyos.runtime.quality"]
         encoding="utf-8",
     )
     hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
-    assert "polisyos.runtime.consumer->polisyos.runtime.quality.private_child" in hidden_edges
+    nested_hidden_edge = "polisyos.runtime.consumer->polisyos.runtime.quality.private_child"
+    assert nested_hidden_edge in hidden_edges
     assert "polisyos.runtime.consumer->polisyos.runtime.quality.public_child" not in hidden_edges
+
+    # The legacy baseline producer scopes deep-import edges to cross-root
+    # imports. A matching root edge compares normally; a same-root nested
+    # package edge remains visible and fail-closed as an unestablished
+    # comparator, not as new growth.
+    root_hidden_edge = "polisyos.foundry.consumer->polisyos.calibration.private_child"
+    baseline_path = repo_root / "architecture/baselines/imports/deep_import.json"
+    baseline_path.parent.mkdir(parents=True, exist_ok=True)
+    baseline_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "edges": [
+                    {
+                        "source_module": "polisyos.foundry.consumer",
+                        "source_root": "foundry",
+                        "source_file": "src/polisyos/foundry/consumer.py",
+                        "target_module": "polisyos.calibration.private_child",
+                        "target_root": "calibration",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    scoped_summary = architecture_report_only_contracts._build_import_boundary_summary(repo_root)
+    assert scoped_summary["baseline_comparison_scope"] == "cross_top_level_roots_only"
+    assert scoped_summary["root_comparable_current_hidden_edge_count"] == 1
+    assert scoped_summary["unregistered_added_hidden_edge_count"] == 0
+    assert scoped_summary["same_root_uncompared_hidden_edge_count"] == 1
+    assert scoped_summary["same_root_comparator_status"] == "not_established"
+    assert nested_hidden_edge in scoped_summary["same_root_uncompared_hidden_edge_keys"]
+    assert root_hidden_edge not in scoped_summary["unregistered_added_edge_keys"]
+    assert nested_hidden_edge not in scoped_summary["unregistered_added_edge_keys"]
+    scoped_errors = architecture_report_only_contracts._import_boundary_delta_errors(
+        scoped_summary
+    )
+    assert any(
+        item.check == "import-boundary-resolution"
+        and "same-root nested hidden-import comparison is not established" in item.message
+        for item in scoped_errors
+    )
 
     # Direct and from-list forms identify one effective child edge regardless
     # of source order; the proven direct source edge is the strongest evidence.

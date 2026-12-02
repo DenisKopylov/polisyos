@@ -228,6 +228,65 @@ def test_phase6_1_import_subgates_read_only_the_selected_checkout(
         )
 
 
+def test_phase6_1_cycle_summary_separates_sccs_from_dispatch_without_breaking_aggregate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lazy_path = tmp_path / "architecture/imports/lazy.toml"
+    lazy_path.parent.mkdir(parents=True)
+    lazy_path.write_text("[lazy_imports]\n", encoding="utf-8")
+    findings = [
+        decomposition_preflight.Finding(
+            "import_cycles_gate",
+            "new import cycle without deferred-cycle registration",
+            "polisyos.scientist.a, polisyos.scientist.b",
+        ),
+        decomposition_preflight.Finding(
+            "import_cycles_gate",
+            "registered deferred-cycle signature contains a module-eager cycle",
+            "polisyos.scientist.c, polisyos.scientist.d",
+        ),
+        decomposition_preflight.Finding(
+            "import_cycles_gate",
+            "module-time source-known dispatch is not established",
+            "src/polisyos/foundry/loader.py:12:4 target [source_possible_unknown_target]",
+        ),
+        decomposition_preflight.Finding(
+            "import_cycles_gate",
+            "selected source input is incomplete",
+            "src/polisyos/foundry/missing.py [root_unavailable]",
+        ),
+    ]
+    monkeypatch.setattr(
+        decomposition_preflight,
+        "validate_import_cycles",
+        lambda **_: findings,
+    )
+
+    cycle_summary = contracts._import_cycles_summary(tmp_path)
+
+    assert cycle_summary["new_cycle_count"] == 4
+    assert cycle_summary["unregistered_scc_count"] == 1
+    assert cycle_summary["registered_scc_violation_count"] == 1
+    assert cycle_summary["unresolved_dispatch_count"] == 1
+    assert cycle_summary["incomplete_source_count"] == 1
+    assert cycle_summary["new_cycle_count_semantics"].startswith("legacy aggregate")
+
+    gate_summary = {key: {} for key in check_package_import_gates.REQUIRED_SUMMARY_KEYS}
+    gate_summary["import_boundary"] = {
+        "public_surface_import_contract": {"drift_count": 0, "inventory_drift_count": 0}
+    }
+    gate_summary["import_cycles"] = cycle_summary
+    blockers = check_package_import_gates._check_summary_blockers(gate_summary)
+    blocker = next(item for item in blockers if item.check == "import-cycle")
+    assert blocker.message == "import-cycle gate has fail-closed findings"
+    assert blocker.detail == (
+        "legacy_gate_finding_count=4 unregistered_scc=1 "
+        "registered_scc_violation=1 dispatch_not_established=1 "
+        "incomplete_source=1 other=0"
+    )
+
+
 def test_phase6_1_dynamic_import_gate_resolves_selected_provider_without_loading_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

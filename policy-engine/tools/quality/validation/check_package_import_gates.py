@@ -384,12 +384,22 @@ def _check_summary_blockers(summary: dict[str, Any]) -> list[Finding]:
     import_cycles = summary["import_cycles"]
     new_cycles = _as_int(import_cycles.get("new_cycle_count"))
     if new_cycles:
+        cycle_detail = [f"legacy_gate_finding_count={new_cycles}"]
+        for field, label in (
+            ("unregistered_scc_count", "unregistered_scc"),
+            ("registered_scc_violation_count", "registered_scc_violation"),
+            ("unresolved_dispatch_count", "dispatch_not_established"),
+            ("incomplete_source_count", "incomplete_source"),
+            ("other_finding_count", "other"),
+        ):
+            if field in import_cycles:
+                cycle_detail.append(f"{label}={_as_int(import_cycles.get(field))}")
         findings.append(
             Finding(
                 "import-cycle",
                 "architecture/imports/lazy.toml",
-                "new import cycles outside the allow-list",
-                str(new_cycles),
+                "import-cycle gate has fail-closed findings",
+                " ".join(cycle_detail),
             )
         )
 

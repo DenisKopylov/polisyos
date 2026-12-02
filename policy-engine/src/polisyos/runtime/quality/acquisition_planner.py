@@ -47,6 +47,7 @@ from polisyos.data_requirement import (
     DataRequirementCompilationReport,
     DataRequirementSpec,
     data_requirement_compilation_event_ref,
+    verify_candidate_scope_occurrence_profile,
 )
 from polisyos.pdc import (
     SearchTerminalKind,
@@ -76,6 +77,7 @@ if TYPE_CHECKING:
         FetchCapturePreflightView,
     )
     from polisyos.runtime.quality.acquisition_executor import LiveCatalogExecutionConstraints
+    from polisyos.runtime.quality.cycle_substrate import VerifiedNLJobScope
     from polisyos.runtime.quality.design_problem import DesignProblem
     from polisyos.runtime.quality.production_grounding_calibration import (
         ProductionCG2CalibrationSource,
@@ -3509,6 +3511,7 @@ def run_acquisition_closed_loop(
     | None = None,
     design_problem: DesignProblem | None = None,
     owner_gateway: AcquisitionOwnerGateway | None = None,
+    verified_nl_job_scope: VerifiedNLJobScope | None = None,
     network_counter: AcquisitionNetworkCallCounter | None = None,
     useful_design_rate_before: float = 0.0,
     generated_at: datetime | None = None,
@@ -3528,6 +3531,54 @@ def run_acquisition_closed_loop(
     """
 
     request = dict(acquisition_request)
+    candidate_selected_snapshot_read = request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY)
+    candidate_selected_requirement_ref = request.get(
+        _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY
+    )
+    if _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY in request and (
+        candidate_selected_snapshot_read is not True
+    ):
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_request_unbound"
+        )
+    if (
+        _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY in request
+        and candidate_selected_snapshot_read is not True
+    ):
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_request_unbound"
+        )
+    candidate_only_retained_read = candidate_selected_snapshot_read is True
+    gateway = owner_gateway or RecordedAcquisitionOwnerGateway(artifacts_by_requirement={})
+    if candidate_only_retained_read:
+        if (
+            request.get("n7_source_join_rule") is not None
+            or "requirement_gap" in request
+            or "n7_derivation_bundle_ref" in request
+            or "n7_derivation_bundle" in request
+            or planner_report is None
+            or planner_report_ref is None
+            or requirement_basis_binding is None
+            or artifact_store is None
+        ):
+            raise AcquisitionPlannerBindingError(
+                "n7_candidate_selected_snapshot_request_unbound"
+            )
+        if not isinstance(candidate_selected_requirement_ref, str):
+            raise AcquisitionPlannerBindingError(
+                "candidate_acquisition_intent_requirement_not_unique"
+            )
+        _require_candidate_selected_snapshot_gateway(
+            owner_gateway=gateway,
+            design_problem=design_problem,
+            verified_nl_job_scope=verified_nl_job_scope,
+            selected_requirement_ref=candidate_selected_requirement_ref,
+            artifact_store=artifact_store,
+        )
+    elif candidate_selected_requirement_ref is not None:
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_request_unbound"
+        )
     if request.get("n7_source_join_rule") == _N7_CANDIDATE_N5_L1_OBLIGATIONS_RULE:
         # This legacy loop dispatches every report row against compiler specs.
         # The accompanying COV row is an independent, still-unsatisfied
@@ -3567,10 +3618,18 @@ def run_acquisition_closed_loop(
         design_problem=design_problem,
         generated_at=planning_generated_at,
     )
-    gaps = requirement_gaps_from_compiled_specs(
+    complete_gaps = requirement_gaps_from_compiled_specs(
         data_requirement_specs=spec_rows,
         capability_requirement_resolutions=resolution_rows,
     )
+    if candidate_only_retained_read:
+        gaps = _candidate_selected_snapshot_requirement_gaps(
+            data_requirement_specs=spec_rows,
+            complete_gap_projection=complete_gaps,
+            selected_requirement_ref=candidate_selected_requirement_ref,
+        )
+    else:
+        gaps = complete_gaps
     normalized_planner_ref = (
         planner_report_ref
         if isinstance(planner_report_ref, artifacts.ArtifactRef)
@@ -3615,6 +3674,18 @@ def run_acquisition_closed_loop(
             )
         ):
             raise AcquisitionPlannerBindingError("acquisition_planner_report_binding_mismatch")
+        if candidate_only_retained_read:
+            expected_candidate_report = plan_requirement_gap_acquisition(
+                run_id=run_id,
+                requirement_gaps=gaps,
+                generated_at=planning_generated_at,
+                planning_context_hash=planning_context_hash,
+                requirement_basis_binding=requirement_basis_binding,
+            )
+            if planner_report != expected_candidate_report:
+                raise AcquisitionPlannerBindingError(
+                    "n7_candidate_selected_snapshot_plan_mismatch"
+                )
         # Refuse a blocked or inconsistent supplied plan before looking for a
         # dispatch gateway. Denial does not rely on this report as authority.
         if (
@@ -3644,7 +3715,16 @@ def run_acquisition_closed_loop(
         source_rule = request.get("n7_source_join_rule")
         if source_rule is not None and source_rule not in _N7_SOURCE_JOIN_RULES:
             raise AcquisitionPlannerBindingError("n7_candidate_source_not_established")
-        if source_rule is not None or actual_records != expected_records or source_semantic_row:
+        if candidate_only_retained_read:
+            if (
+                source_rule is not None
+                or actual_records != expected_records
+                or len(planner_report.acquisition_records) != 1
+            ):
+                raise AcquisitionPlannerBindingError(
+                    "n7_candidate_selected_snapshot_plan_mismatch"
+                )
+        elif source_rule is not None or actual_records != expected_records or source_semantic_row:
             # A source-semantic candidate action is not a compiled-only gap.
             # It may use a Recorded gateway only after reading the actual
             # candidate port output and cycle checkpoint from this CAS.
@@ -3734,17 +3814,55 @@ def run_acquisition_closed_loop(
         )
         if basis_issues:
             raise AcquisitionPlannerBindingError(json.dumps(basis_issues, sort_keys=True))
+        if candidate_only_retained_read:
+            from polisyos.core.artifacts import load_core_json_artifact
+
+            try:
+                persisted_compiler_report = DataRequirementCompilationReport.model_validate(
+                    load_core_json_artifact(
+                        artifact_store,
+                        requirement_basis_binding.compiler_report_ref,
+                    )
+                )
+                typed_specs = tuple(
+                    DataRequirementSpec.model_validate(_spec_payload(spec))
+                    for spec in spec_rows
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                raise AcquisitionPlannerBindingError(
+                    "n7_compiler_report_candidate_projection_refused"
+                ) from exc
+            if (
+                persisted_compiler_report.scenario_id != design_problem.design_problem_id
+                or persisted_compiler_report.specs != typed_specs
+                or persisted_compiler_report.capability_requirement_resolutions
+                != resolution_rows
+            ):
+                raise AcquisitionPlannerBindingError(
+                    "n7_compiler_report_candidate_projection_mismatch"
+                )
     if (
         planner_report.status == "blocked"
         or planner_report.basis_limitation_code in _N7_BLOCKING_BASIS_LIMITATION_CODES
         or _n7_report_basis_issue(planner_report) is not None
     ):
         raise AcquisitionPlannerBindingError("n7_basis_refusal_must_not_dispatch_owner")
-    gateway = owner_gateway or RecordedAcquisitionOwnerGateway(artifacts_by_requirement={})
     counter = network_counter or getattr(gateway, "network_counter", None)
     if not isinstance(counter, AcquisitionNetworkCallCounter):
         counter = AcquisitionNetworkCallCounter()
     spec_by_ref = {_requirement_id(spec): spec for spec in specs}
+    candidate_network_calls_before = counter.network_calls
+    if candidate_only_retained_read:
+        candidate_record = planner_report.acquisition_records[0]
+        candidate_spec = spec_by_ref.get(str(candidate_selected_requirement_ref), {})
+        if (
+            candidate_record.terminal_disposition is not AcquisitionDisposition.ACQUIRE
+            or _owner_component_for_record(candidate_record, candidate_spec)
+            != "fabric.retrieval"
+        ):
+            raise AcquisitionPlannerBindingError(
+                "n7_candidate_selected_snapshot_gateway_not_established"
+            )
     owner_artifacts: list[AcquisitionOwnerArtifact] = []
     journal_entries: list[AcquisitionJournalEntry] = []
     fail_closed: list[str] = []
@@ -3811,6 +3929,11 @@ def run_acquisition_closed_loop(
                 artifact_content_hash=artifact.content_hash,
                 message="owner artifact journaled before receipt validation",
             )
+        )
+
+    if candidate_only_retained_read and counter.network_calls != candidate_network_calls_before:
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_provider_call_not_established"
         )
 
     projection = _project_owner_artifacts_into_world(
@@ -6025,6 +6148,181 @@ def requirement_gaps_from_compiled_specs(
     return tuple(gaps)
 
 
+def _candidate_selected_snapshot_requirement_gaps(
+    *,
+    data_requirement_specs: Sequence[BaseModel | Mapping[str, Any]],
+    complete_gap_projection: Sequence[AcquisitionRequirementGap],
+    selected_requirement_ref: object,
+) -> tuple[AcquisitionRequirementGap, ...]:
+    """Project one compiler-bound candidate observation from the complete basis.
+
+    This projection is only a dispatch view. Callers retain the complete typed
+    compiler report and resolution vector in their planning hash and receipt.
+    The caller must independently establish the verified selected-snapshot
+    owner before using this read-only route.
+    """
+
+    selected_ref = selected_requirement_ref
+    if not isinstance(selected_ref, str) or not selected_ref.strip():
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        )
+    if len(data_requirement_specs) != 1:
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        )
+    try:
+        spec = DataRequirementSpec.model_validate(_spec_payload(data_requirement_specs[0]))
+    except (TypeError, ValueError) as exc:
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        ) from exc
+    if (
+        spec.schema_version != "policyos.data_requirement_spec.v1"
+        or spec.requirement_id != selected_ref
+        or len(spec.required_data_families) != 1
+    ):
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        )
+    scope_profile = spec.metadata.get("scope_profile")
+    if not isinstance(scope_profile, Mapping):
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        )
+    try:
+        occurrence = verify_candidate_scope_occurrence_profile(scope_profile)
+    except (TypeError, ValueError) as exc:
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        ) from exc
+    if occurrence is None or not spec.requirement_id.endswith(
+        f":candidate:{occurrence.need_id}:{occurrence.scope_content_sha256}"
+    ):
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        )
+
+    selected_gaps = tuple(
+        gap
+        for gap in complete_gap_projection
+        if gap.compiled_requirement_ref == selected_ref
+        and gap.requirement_schema_version == "policyos.data_requirement_spec.v1"
+        and gap.requirement_family is RequirementGapFamily.DATA
+    )
+    if len(selected_gaps) != 1:
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        )
+    return selected_gaps
+
+
+def _require_candidate_selected_snapshot_gateway(
+    *,
+    owner_gateway: object,
+    design_problem: DesignProblem | None,
+    verified_nl_job_scope: VerifiedNLJobScope | None,
+    selected_requirement_ref: str,
+    artifact_store: ArtifactStore | None,
+) -> None:
+    """Require the exact current Fabric snapshot owner before subset dispatch."""
+
+    from polisyos.core.contracts import DataSnapshotRef
+    from polisyos.runtime.quality.cycle_substrate import (
+        VerifiedNLJobScope,
+        _current_job_scope,
+    )
+    from polisyos.runtime.quality.data_forge_binding import (
+        MeasurementRootExecutionBinding,
+        _require_measurement_root_execution_binding,
+    )
+    from polisyos.runtime.quality.design_problem import DesignProblem
+    from polisyos.runtime.quality.substrate_registry import (
+        CatalogServingSourcePaths,
+        SubstrateRegistryError,
+        require_active_catalog_source,
+    )
+
+    if (
+        type(owner_gateway) is not RealAcquisitionOwnerGateway
+        or type(design_problem) is not DesignProblem
+        or type(verified_nl_job_scope) is not VerifiedNLJobScope
+        or not verified_nl_job_scope._was_issued_by_verified_nl_execution_owner
+        or artifact_store is None
+    ):
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_gateway_not_established"
+        )
+    gateway = owner_gateway
+    binding = gateway._measurement_root_execution_binding
+    selected_ref = gateway._selected_data_snapshot_ref
+    source = gateway._catalog_serving_source
+    if (
+        type(binding) is not MeasurementRootExecutionBinding
+        or not binding.authority_eligible
+        or type(selected_ref) is not DataSnapshotRef
+        or selected_ref != binding.selected_data_snapshot_ref
+        or selected_ref.kind != "fabric.data_snapshot"
+        or selected_ref.media_type != "application/json"
+        or selected_ref.manifest_profile_sha256 is None
+        or type(source) is not CatalogServingSourcePaths
+        or gateway._artifact_store is not artifact_store
+    ):
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_gateway_not_established"
+        )
+    try:
+        _require_measurement_root_execution_binding(binding)
+    except (TypeError, ValueError, RuntimeError) as exc:
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_gateway_not_established"
+        ) from exc
+    try:
+        require_active_catalog_source(source)
+    except SubstrateRegistryError as exc:
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_gateway_not_established"
+        ) from exc
+    source_context = design_problem.nl_provenance.source_context
+    job = binding.admission.job
+    scope = binding.admission.scope
+    try:
+        _current_job_scope(
+            current_job=job,
+            verified_nl_job_scope=verified_nl_job_scope,
+        )
+    except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_gateway_not_established"
+        ) from exc
+    if (
+        scope.tenant_id != verified_nl_job_scope.tenant_id
+        or scope.cell_id != verified_nl_job_scope.cell_id
+        or scope.actor_subject != verified_nl_job_scope.actor_subject
+        or scope.actor_authenticated is not True
+        or scope.status != "established"
+    ):
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_gateway_not_established"
+        )
+    if any(
+        source_context.get(field_name) != expected
+        for field_name, expected in (
+            ("job_id", job.job_id),
+            ("run_id", job.run_id),
+            ("tenant_id", scope.tenant_id),
+            ("cell_id", scope.cell_id),
+        )
+    ):
+        raise AcquisitionPlannerBindingError(
+            "n7_candidate_selected_snapshot_gateway_not_established"
+        )
+    if not selected_requirement_ref.strip():
+        raise AcquisitionPlannerBindingError(
+            "candidate_acquisition_intent_requirement_not_unique"
+        )
+
+
 def _n7_requirement_family(requirement: AcquisitionRequirementGap) -> str | None:
     """Return one exact source-declared family for a typed internal gap."""
 
@@ -6407,6 +6705,8 @@ _N7_SOURCE_JOIN_RULE = "policyos.runtime.n7_source_compiler_join.v1"
 _N7_SOURCE_DESCRIPTOR_JOIN_RULE = "policyos.runtime.n7_source_compiler_descriptor_join.v1"
 _N7_CANDIDATE_N5_L1_OBLIGATIONS_RULE = "policyos.runtime.n7_candidate_n5_l1_obligations.v1"
 _N7_CANDIDATE_INPUT_OBLIGATIONS_RULE = "policyos.runtime.n7_candidate_input_obligations.v1"
+_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY = "n7_candidate_selected_snapshot_read"
+_N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY = "n7_candidate_selected_requirement_ref"
 _N7_SOURCE_JOIN_RULES = (
     _N7_SOURCE_JOIN_RULE,
     _N7_SOURCE_DESCRIPTOR_JOIN_RULE,

@@ -179,6 +179,8 @@ from polisyos.runtime.quality._generation_cycle_history_schema import (
 from polisyos.runtime.quality.acquisition_planner import (
     _N7_BLOCKING_BASIS_LIMITATION_CODES,
     _N7_CANDIDATE_N5_L1_OBLIGATIONS_RULE,
+    _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY,
+    _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY,
     _N7_SOURCE_DESCRIPTOR_JOIN_RULE,
     _N7_SOURCE_JOIN_RULE,
     AcquisitionActionRecord,
@@ -195,6 +197,7 @@ from polisyos.runtime.quality.acquisition_planner import (
     N7SourceRouteDiagnostic,
     RealAcquisitionOwnerGateway,
     RequirementGapFamily,
+    _candidate_selected_snapshot_requirement_gaps,
     _n7_bind_configured_candidate_report,
     _n7_candidate_n5_l1_obligation_gaps,
     _n7_candidate_n5_l1_planner_records_match,
@@ -601,6 +604,7 @@ GENERATION_CYCLE_CONTROLLER_REF = (
     "polisyos.runtime.quality.generation_cycle.GenerationCycleController"
 )
 _N7_ACQ01_ROUTE_SCHEMA_VERSION = "policyos.runtime.acq01_route.v1"
+_N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON = "generic_cycle_simulation_candidate_only"
 # Reader-first rollout: enable only after cross-version and consumer controls.
 _N7_SOURCE_SEMANTIC_EMISSION_ENABLED = False
 _N7_CANDIDATE_ACQUISITION_SCOPE_REFUSALS = frozenset(
@@ -614,6 +618,8 @@ _N7_CANDIDATE_ACQUISITION_SCOPE_REFUSALS = frozenset(
         "candidate_acquisition_intent_not_selected",
         "candidate_acquisition_intent_need_not_required",
         "candidate_acquisition_intent_scope_incomplete",
+        "candidate_acquisition_intent_requirement_not_unique",
+        "candidate_selected_snapshot_input_not_established",
     }
 )
 ENGINE_SIMPLE_OWNER_REF = (
@@ -644,6 +650,11 @@ _N7_ROUTING_FAILURE_CODES = frozenset(
         "n7_candidate_recorded_gateway_required",
         "n7_candidate_source_context_missing",
         "n7_candidate_source_not_established",
+        "n7_candidate_selected_snapshot_request_unbound",
+        "n7_candidate_selected_snapshot_gateway_not_established",
+        "n7_candidate_selected_snapshot_plan_mismatch",
+        "n7_candidate_selected_snapshot_provider_call_not_established",
+        "n7_candidate_selected_snapshot_world_mismatch",
         "n7_mixed_obligation_dispatch_not_established",
     }
 )
@@ -755,6 +766,7 @@ class _N7PlannedRoute:
     cost_basis: AcquisitionCostBasisRecord | None
     report_ref: CASArtifactRef
     planner_input_values: AcquisitionRetainedPlannerInputs | None = None
+    candidate_only_retained_read: bool = False
 
 
 _SIMULATION_AUTHORITY_LIMITATIONS = frozenset(
@@ -12623,21 +12635,59 @@ class GenerationCycleController:
                 blocked_reason=blocked_reason,
             )
             acquisition_receipt: AcquisitionReceipt | None = None
-            if n9_terminal_disposition(terminal_status) is not (
-                N9TerminalDisposition.TERMINAL_BLOCKED
+            blocked_candidate_snapshot_read = (
+                n9_terminal_disposition(terminal_status)
+                is N9TerminalDisposition.TERMINAL_BLOCKED
+                and _n7_candidate_blocked_retained_read_selected(
+                    cycle,
+                    blocked_reason=blocked_reason,
+                )
+                and self._n7_candidate_selected_snapshot_read_eligible(
+                    current_problem,
+                    cycle=cycle,
+                )
+            )
+            if (
+                n9_terminal_disposition(terminal_status)
+                is not N9TerminalDisposition.TERMINAL_BLOCKED
+                or blocked_candidate_snapshot_read
             ):
+                candidate_read_limitation = None
+                if (
+                    cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value
+                    and current_problem.candidate_acquisition_intents is not None
+                ):
+                    candidate_read_limitation = (
+                        self._n7_candidate_selected_snapshot_read_limitation(
+                            current_problem,
+                            cycle=cycle,
+                        )
+                    )
+                candidate_read_attempt = candidate_read_limitation is None and (
+                    cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value
+                    and current_problem.candidate_acquisition_intents is not None
+                )
                 try:
                     planned_route = self._plan_n7_requirement_gap_if_requested(
                         current_problem,
                         cycle=cycle,
+                        allow_candidate_selected_snapshot_read=True,
                     )
                     if planned_route is not None:
-                        cycle = _cycle_with_acquisition_routing_report(
-                            cycle,
-                            report=planned_route.report,
-                            report_ref=planned_route.report_ref,
-                            cost_basis=planned_route.cost_basis,
-                        )
+                        if (
+                            blocked_candidate_snapshot_read
+                            and not planned_route.candidate_only_retained_read
+                        ):
+                            raise GenerationCycleError(
+                                "n7_candidate_selected_snapshot_request_unbound"
+                            )
+                        if not planned_route.candidate_only_retained_read:
+                            cycle = _cycle_with_acquisition_routing_report(
+                                cycle,
+                                report=planned_route.report,
+                                report_ref=planned_route.report_ref,
+                                cost_basis=planned_route.cost_basis,
+                            )
                         acquisition_receipt = self._run_n7_acquisition_if_requested(
                             current_problem,
                             cycle=cycle,
@@ -12645,18 +12695,45 @@ class GenerationCycleController:
                             planner_report_ref=planned_route.report_ref,
                             planned_route=planned_route,
                         )
+                        if (
+                            planned_route.candidate_only_retained_read
+                            and acquisition_receipt is None
+                        ):
+                            cycle = _cycle_with_n7_candidate_read_limitation(
+                                cycle,
+                                limitation=(
+                                    planned_route.basis.routing_limitation_code
+                                    or planned_route.report.basis_limitation_code
+                                    or "candidate_selected_snapshot_read_not_consumed"
+                                ),
+                            )
                     else:
-                        acquisition_receipt = self._run_n7_acquisition_if_requested(
-                            current_problem,
-                            cycle=cycle,
-                        )
+                        if candidate_read_limitation is not None:
+                            cycle = _cycle_with_n7_candidate_read_limitation(
+                                cycle,
+                                limitation=candidate_read_limitation,
+                            )
+                        elif blocked_candidate_snapshot_read:
+                            cycle = _cycle_with_n7_candidate_read_limitation(
+                                cycle,
+                                limitation="candidate_selected_snapshot_plan_not_established",
+                            )
+                        else:
+                            acquisition_receipt = self._run_n7_acquisition_if_requested(
+                                current_problem,
+                                cycle=cycle,
+                            )
                 except GenerationCycleError as exc:
                     if exc.code not in _N7_ROUTING_FAILURE_CODES:
                         raise
                     reason = exc.code
                     if exc.source_refusal_code is not None:
                         reason = f"{reason}.{exc.source_refusal_code}"
-                    cycle = _cycle_with_n7_route_failure(cycle, reason=reason)
+                    cycle = (
+                        _cycle_with_n7_candidate_read_limitation(cycle, limitation=reason)
+                        if candidate_read_attempt
+                        else _cycle_with_n7_route_failure(cycle, reason=reason)
+                    )
             if acquisition_receipt is not None:
                 try:
                     cycle, cycle_summaries = self._reenter_cycle_after_n7_acquisition(
@@ -12668,12 +12745,23 @@ class GenerationCycleController:
                         stable_design_problem_ref=stable_design_problem_ref,
                     )
                 except GenerationCycleError as exc:
-                    terminal_status = "blocked"
-                    blocked_reason = exc.code
-                    cycle = _cycle_with_n7_acquisition_receipt(
-                        _blocked_cycle(cycle, reason=blocked_reason),
-                        acquisition_receipt.model_dump(mode="json"),
-                    )
+                    if (
+                        acquisition_receipt.acquisition_request.get(
+                            _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY
+                        )
+                        is True
+                    ):
+                        cycle = _cycle_with_n7_candidate_read_limitation(
+                            cycle,
+                            limitation=exc.code,
+                        )
+                    else:
+                        terminal_status = "blocked"
+                        blocked_reason = exc.code
+                        cycle = _cycle_with_n7_acquisition_receipt(
+                            _blocked_cycle(cycle, reason=blocked_reason),
+                            acquisition_receipt.model_dump(mode="json"),
+                        )
             cycles.append(cycle)
             summaries.extend(cycle_summaries)
             last_cycle_problem = current_problem
@@ -14563,7 +14651,21 @@ class GenerationCycleController:
         planner_report_ref: CASArtifactRef | None = None,
         planned_route: _N7PlannedRoute | None = None,
     ) -> AcquisitionReceipt | None:
-        if cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value:
+        candidate_only_retained_read = (
+            planned_route is not None and planned_route.candidate_only_retained_read
+        )
+        if candidate_only_retained_read != (
+            planned_route is not None
+            and planned_route.acquisition_request.get(
+                _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY
+            )
+            is True
+        ):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_request_unbound")
+        if cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value and not (
+            candidate_only_retained_read
+            and self._n7_candidate_selected_snapshot_read_eligible(problem, cycle=cycle)
+        ):
             return None
         if planned_route is None:
             planned_route = self._plan_n7_requirement_gap_if_requested(problem, cycle=cycle)
@@ -14614,6 +14716,18 @@ class GenerationCycleController:
         owner_gateway = self._n7_owner_gateway(problem)
         if owner_gateway is None:
             raise GenerationCycleError("n7_runtime_store_not_supplied")
+        if candidate_only_retained_read:
+            binding = self._measurement_root_execution_binding
+            if (
+                not isinstance(owner_gateway, RealAcquisitionOwnerGateway)
+                or binding is None
+                or owner_gateway._measurement_root_execution_binding is not binding
+                or owner_gateway._selected_data_snapshot_ref
+                != binding.selected_data_snapshot_ref
+            ):
+                raise GenerationCycleError(
+                    "n7_candidate_selected_snapshot_gateway_not_established"
+                )
         artifact_store = self._n7_runtime_artifact_store()
         if planner_report is not None and (planner_report_ref is None or artifact_store is None):
             raise GenerationCycleError("n7_planner_report_persistence_unavailable")
@@ -14636,8 +14750,17 @@ class GenerationCycleController:
                     requirement_basis_binding=basis_binding,
                     design_problem=problem,
                     owner_gateway=owner_gateway,
-                    useful_design_rate_before=float(
-                        problem.runtime_hints.get("n7_useful_design_rate_before") or 0.0
+                    verified_nl_job_scope=(
+                        self._candidate_cycle_verified_nl_job_scope
+                        if candidate_only_retained_read
+                        else None
+                    ),
+                    useful_design_rate_before=(
+                        0.0
+                        if candidate_only_retained_read
+                        else float(
+                            problem.runtime_hints.get("n7_useful_design_rate_before") or 0.0
+                        )
                     ),
                     generated_at=(
                         planner_report.generated_at
@@ -14661,6 +14784,11 @@ class GenerationCycleController:
                 "n7_candidate_source_context_missing",
                 "n7_candidate_source_not_established",
                 "n7_mixed_obligation_dispatch_not_established",
+                "n7_candidate_selected_snapshot_request_unbound",
+                "n7_candidate_selected_snapshot_gateway_not_established",
+                "n7_candidate_selected_snapshot_plan_mismatch",
+                "n7_candidate_selected_snapshot_provider_call_not_established",
+                "candidate_acquisition_intent_requirement_not_unique",
             }:
                 raise GenerationCycleError(str(exc), str(exc)) from exc
             error_code = (
@@ -14711,10 +14839,19 @@ class GenerationCycleController:
         problem: DesignProblem,
         *,
         cycle: GenerationCycleRecord,
+        allow_candidate_selected_snapshot_read: bool = False,
     ) -> _N7PlannedRoute | None:
         """Persist the compiler basis and plan before any N7 owner dispatch."""
 
-        if cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value:
+        candidate_only_retained_read = (
+            cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value
+            and allow_candidate_selected_snapshot_read
+            and self._n7_candidate_selected_snapshot_read_eligible(problem, cycle=cycle)
+        )
+        if (
+            cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value
+            and not candidate_only_retained_read
+        ):
             return None
         strategy_payload = cycle.revision_request.strategy_payload
         if "acquisition_request" in strategy_payload:
@@ -14724,6 +14861,17 @@ class GenerationCycleController:
             acquisition_request = raw_request
         else:
             acquisition_request = {}
+        if (
+            _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY in acquisition_request
+            or _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY in acquisition_request
+        ):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_request_unbound")
+        if candidate_only_retained_read and {
+            "n7_source_join_rule",
+            "n7_derivation_bundle_ref",
+            "n7_derivation_bundle",
+        }.intersection(acquisition_request):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_request_unbound")
         source_rule = acquisition_request.get("n7_source_join_rule")
         candidate_l1_join = source_rule == _N7_CANDIDATE_N5_L1_OBLIGATIONS_RULE
         if {"n7_derivation_bundle_ref", "n7_derivation_bundle"}.intersection(
@@ -14748,6 +14896,8 @@ class GenerationCycleController:
             **acquisition_request,
             "cycle_index": cycle.cycle_index,
         }
+        if candidate_only_retained_read:
+            normalized_request[_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY] = True
         if (
             source_semantic
             and _cycle_acquisition_requirement(cycle.grounding, cycle.value_port) is not None
@@ -14770,9 +14920,23 @@ class GenerationCycleController:
             )
         basis = self._n7_data_requirement_basis_with_report(
             problem,
-            acquisition_request=normalized_request,
+            acquisition_request={
+                key: value
+                for key, value in normalized_request.items()
+                if key != _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY
+            },
             cycle=cycle,
+            candidate_only_retained_read=candidate_only_retained_read,
         )
+        if candidate_only_retained_read and basis.routing_limitation_code is None:
+            if len(basis.routed_compiler_gaps) == 1:
+                normalized_request[_N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY] = (
+                    basis.routed_compiler_gaps[0].compiled_requirement_ref
+                )
+            else:
+                raise GenerationCycleError(
+                    "candidate_acquisition_intent_requirement_not_unique"
+                )
         candidate_scope_refusal = (
             basis.routing_limitation_code
             if basis.routing_limitation_code in _N7_CANDIDATE_ACQUISITION_SCOPE_REFUSALS
@@ -15031,7 +15195,241 @@ class GenerationCycleController:
             cost_basis=cost_basis,
             report_ref=report_ref,
             planner_input_values=planner_input_values,
+            candidate_only_retained_read=candidate_only_retained_read,
         )
+
+    def _n7_candidate_selected_snapshot_read_eligible(
+        self,
+        problem: DesignProblem,
+        *,
+        cycle: GenerationCycleRecord,
+    ) -> bool:
+        """Require one completed N5 and this job's selected retained snapshot."""
+
+        return self._n7_candidate_selected_snapshot_read_limitation(
+            problem,
+            cycle=cycle,
+        ) is None
+
+    def _n7_candidate_selected_snapshot_read_limitation(
+        self,
+        problem: DesignProblem,
+        *,
+        cycle: GenerationCycleRecord,
+    ) -> str | None:
+        """Explain why an ordinary job cannot read its selected candidate snapshot."""
+
+        ordinary_candidate_terminal = cycle.terminal_kind in {
+            SearchTerminalKind.FRONTIER_STABLE.value,
+            SearchTerminalKind.GROUNDED_ADMISSIBLE.value,
+            SearchTerminalKind.GROUNDED_PARTIAL_ADMISSIBLE.value,
+        }
+        blocked_simulation_candidate_terminal = (
+            cycle.terminal_kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED.value
+            and _n7_candidate_blocked_retained_read_selected(
+                cycle,
+                blocked_reason=_N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON,
+            )
+        )
+        if (
+            not (ordinary_candidate_terminal or blocked_simulation_candidate_terminal)
+            or cycle.simulation.status != "joint_simulated"
+            or cycle.simulation.simulation_result_ref is None
+            or cycle.simulation.generic_n5_execution_ref is None
+            or _cycle_acquisition_requirement(cycle.grounding, cycle.value_port) is not None
+            or problem.candidate_acquisition_intents is None
+        ):
+            return "candidate_selected_snapshot_n5_or_intent_not_established"
+
+        from polisyos.runtime.quality.cycle_substrate import (
+            CycleSubstrateContextOwnerError,
+            VerifiedNLJobScope,
+            _current_job_scope,
+        )
+
+        verified_scope = self._candidate_cycle_verified_nl_job_scope
+        if (
+            type(verified_scope) is not VerifiedNLJobScope
+            or not verified_scope._was_issued_by_verified_nl_execution_owner
+        ):
+            return "candidate_selected_snapshot_scope_not_established"
+        binding = self._measurement_root_execution_binding
+        if type(binding) is not MeasurementRootExecutionBinding or not binding.authority_eligible:
+            return "candidate_selected_snapshot_input_not_established"
+        selected_ref = binding.selected_data_snapshot_ref
+        from polisyos.core.contracts import DataSnapshotRef
+
+        if (
+            type(selected_ref) is not DataSnapshotRef
+            or selected_ref.kind != "fabric.data_snapshot"
+            or selected_ref.media_type != "application/json"
+            or selected_ref.manifest_profile_sha256 is None
+        ):
+            return "candidate_selected_snapshot_input_not_established"
+
+        from polisyos.runtime.quality.data_forge_binding import (
+            FabricMeasurementRootBindingError,
+            _require_measurement_root_execution_binding,
+        )
+
+        try:
+            _require_measurement_root_execution_binding(binding)
+            _current_job_scope(
+                current_job=binding.admission.job,
+                verified_nl_job_scope=verified_scope,
+            )
+        except (CycleSubstrateContextOwnerError, FabricMeasurementRootBindingError):
+            return "candidate_selected_snapshot_scope_mismatch"
+
+        scope = binding.admission.scope
+        if (
+            scope.tenant_id != verified_scope.tenant_id
+            or scope.cell_id != verified_scope.cell_id
+            or scope.actor_subject != verified_scope.actor_subject
+            or scope.actor_authenticated is not True
+            or scope.status != "established"
+        ):
+            return "candidate_selected_snapshot_scope_mismatch"
+        provenance = problem.nl_provenance.source_context
+        if any(
+            provenance.get(field_name) != expected
+            for field_name, expected in (
+                ("job_id", verified_scope.job_id),
+                ("run_id", verified_scope.run_id),
+                ("tenant_id", verified_scope.tenant_id),
+                ("cell_id", verified_scope.cell_id),
+            )
+        ):
+            return "candidate_selected_snapshot_problem_scope_mismatch"
+        return None
+
+    def _verify_n7_candidate_selected_snapshot_receipt(
+        self,
+        problem: DesignProblem,
+        *,
+        cycle: GenerationCycleRecord,
+        receipt: AcquisitionReceipt,
+    ) -> None:
+        """Verify candidate-only N7 readback against the active job and selected ref."""
+
+        from polisyos.core.contracts import DataSnapshotRef
+        from polisyos.runtime.quality.cycle_substrate import VerifiedNLJobScope
+
+        if not self._n7_candidate_selected_snapshot_read_eligible(problem, cycle=cycle):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_scope_mismatch")
+        binding = self._measurement_root_execution_binding
+        if type(binding) is not MeasurementRootExecutionBinding:
+            raise GenerationCycleError("n7_candidate_selected_snapshot_input_not_established")
+        verified_scope = self._candidate_cycle_verified_nl_job_scope
+        admission = binding.admission
+        if (
+            type(verified_scope) is not VerifiedNLJobScope
+            or not verified_scope._was_issued_by_verified_nl_execution_owner
+            or receipt.status != "completed_no_results"
+            or not receipt.no_result_costed_gap
+            or receipt.network_call_count != 0
+            or receipt.real_grounding_result_count != 0
+            or receipt.grounding_rederivations
+            or receipt.grown_world_before_ref != receipt.grown_world_after_ref
+            or receipt.grown_world_added_slots
+            or receipt.acquisition_request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY)
+            is not True
+            or len(receipt.owner_artifacts) != 1
+            or receipt.useful_design_rate_before != 0.0
+            or receipt.useful_design_rate_after != 0.0
+        ):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_effect_not_empty")
+
+        owner_artifact = receipt.owner_artifacts[0]
+        no_result_rows = receipt.world_write_outcomes
+        matching_records = tuple(
+            row
+            for row in receipt.planner_report.acquisition_records
+            if row.compiled_requirement_ref == owner_artifact.requirement_ref
+        )
+        matching_journal_entries = tuple(
+            row
+            for row in receipt.journal_entries
+            if row.owner_component == owner_artifact.owner_component
+            and row.requirement_ref == owner_artifact.requirement_ref
+            and row.artifact_ref == owner_artifact.artifact_ref
+            and row.artifact_content_hash == owner_artifact.content_hash
+            and row.status == "journaled"
+        )
+        if (
+            len(no_result_rows) != 1
+            or len(matching_records) != 1
+            or len(matching_journal_entries) != 1
+        ):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_effect_not_empty")
+        no_result = no_result_rows[0]
+        if (
+            no_result.status != "no_result"
+            or no_result.reason != "owner_response_no_substrate_registrations"
+            or no_result.owner_component != owner_artifact.owner_component
+            or no_result.requirement_ref != owner_artifact.requirement_ref
+            or no_result.artifact_ref != owner_artifact.artifact_ref
+            or no_result.source_id is not None
+            or no_result.family_id is not None
+            or no_result.substrate_version_after is not None
+            or no_result.registry_content_hash_after is not None
+            or no_result.world_ref_after is not None
+        ):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_effect_not_empty")
+        payload = owner_artifact.payload
+        owner_response = payload.get("owner_response")
+        if (
+            owner_artifact.owner_component != "fabric.retrieval"
+            or owner_artifact.requirement_ref
+            != receipt.acquisition_request.get(_N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY)
+            or len(receipt.compiled_requirement_specs) != 1
+            or receipt.compiled_requirement_specs[0].get("requirement_id")
+            != owner_artifact.requirement_ref
+            or not isinstance(payload.get("acquired_substrate_registrations"), list)
+            or payload["acquired_substrate_registrations"]
+            or not isinstance(payload.get("candidate_bindings"), list)
+            or payload["candidate_bindings"]
+            or not isinstance(owner_response, Mapping)
+            or owner_response.get("owner_response_kind")
+            != "fabric_selected_measurement_root_snapshot"
+            or owner_response.get("candidate_only") is not True
+            or owner_response.get("authority_scope") != "selected_measurement_root_custody_only"
+            or owner_response.get("source_agreement_status")
+            != "not_replayed_at_n7_consumption"
+        ):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_owner_mismatch")
+
+        selected_ref_payload = owner_response.get("selected_data_snapshot_ref")
+        try:
+            selected_ref = DataSnapshotRef.model_validate(selected_ref_payload)
+        except (TypeError, ValueError) as exc:
+            raise GenerationCycleError(
+                "n7_candidate_selected_snapshot_receipt_binding_mismatch"
+            ) from exc
+        if selected_ref != binding.selected_data_snapshot_ref:
+            raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_binding_mismatch")
+
+        job = admission.job
+        scope = admission.scope
+        expected_consumer_binding = {
+            "job_id": job.job_id,
+            "run_id": job.run_id,
+            "tenant_id": scope.tenant_id,
+            "cell_id": scope.cell_id,
+        }
+        if owner_response.get("consumer_binding") != expected_consumer_binding:
+            raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_consumer_mismatch")
+        current_plan = owner_response.get("current_plan")
+        current_profile_id = owner_response.get("current_profile_id")
+        if (
+            not isinstance(current_plan, Mapping)
+            or not isinstance(current_profile_id, str)
+            or not current_profile_id.strip()
+            or current_plan.get("profile_id") != current_profile_id
+            or selected_ref.manifest_profile_sha256
+            != binding.selected_data_snapshot_ref.manifest_profile_sha256
+        ):
+            raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_profile_mismatch")
 
     def _n7_data_requirement_specs(
         self,
@@ -15122,6 +15520,7 @@ class GenerationCycleController:
         *,
         acquisition_request: Mapping[str, Any],
         cycle: GenerationCycleRecord | None = None,
+        candidate_only_retained_read: bool = False,
     ) -> _N7DataRequirementBasis:
         """Retain the exact compiler output alongside the selected candidate inputs."""
 
@@ -15160,7 +15559,15 @@ class GenerationCycleController:
             selected_request = cycle.revision_request.strategy_payload.get("acquisition_request")
             acquisition_request = selected_request if isinstance(selected_request, Mapping) else {}
             unbound_input_fields = ("acquisition_request", *unbound_input_fields)
-        if cycle is not None or raw_gap_present:
+        if candidate_only_retained_read:
+            if (
+                cycle is None
+                or not self._n7_candidate_selected_snapshot_read_eligible(problem, cycle=cycle)
+                or raw_gap_present
+                or "driver" in acquisition_request
+            ):
+                routing_limitation_code = "candidate_selected_snapshot_input_not_established"
+        elif cycle is not None or raw_gap_present:
             source_gap, routing_limitation_code = _n7_cycle_source_gap(
                 problem,
                 cycle=cycle,
@@ -15204,6 +15611,25 @@ class GenerationCycleController:
                     request_binding_refused=request_binding_refused,
                 )
             )
+        if candidate_only_retained_read and candidate_scope_profile is not None:
+            constructs = candidate_scope_profile.get("required_constructs")
+            if (
+                not isinstance(constructs, Sequence)
+                or isinstance(constructs, str | bytes | bytearray)
+                or len(constructs) != 1
+                or not isinstance(constructs[0], str)
+                or not constructs[0].strip()
+            ):
+                candidate_intent_limitation = (
+                    "candidate_acquisition_intent_scope_incomplete"
+                )
+            else:
+                selected_construct = constructs[0].strip()
+                if families and families != (selected_construct,):
+                    candidate_intent_limitation = (
+                        "candidate_acquisition_intent_scope_override_refused"
+                    )
+                families = (selected_construct,)
         context_profile_supplied = isinstance(raw_context, Mapping) and any(
             key in raw_context for key in ("scenario_profile", "pilot_profile", "scope_profile")
         )
@@ -15350,11 +15776,80 @@ class GenerationCycleController:
                         specs=tuple(report.specs),
                         capability_resolutions=report.capability_requirement_resolutions,
                     )
-            elif cycle is None:
+            elif cycle is None or candidate_only_retained_read:
                 routed_compiler_gaps = requirement_gaps_from_compiled_specs(
                     data_requirement_specs=tuple(report.specs),
                     capability_requirement_resolutions=report.capability_requirement_resolutions,
                 )
+                if candidate_only_retained_read and candidate_intent_limitation is None:
+                    from polisyos.data_requirement import (
+                        verify_candidate_scope_occurrence_profile,
+                    )
+
+                    expected_occurrence = verify_candidate_scope_occurrence_profile(
+                        candidate_scope_profile
+                    )
+                    selected_need_id = (
+                        expected_occurrence.need_id if expected_occurrence is not None else None
+                    )
+                    selected_construct = candidate_scope_profile["required_constructs"][0]
+
+                    def matches_selected_occurrence(spec: object) -> bool:
+                        if not isinstance(spec, BaseModel):
+                            return False
+                        payload = spec.model_dump(mode="json")
+                        metadata = payload.get("metadata")
+                        if not isinstance(metadata, Mapping):
+                            return False
+                        scope_profile = metadata.get("scope_profile")
+                        if not isinstance(scope_profile, Mapping):
+                            return False
+                        try:
+                            occurrence = verify_candidate_scope_occurrence_profile(scope_profile)
+                        except (TypeError, ValueError):
+                            return False
+                        if occurrence is None or occurrence != expected_occurrence:
+                            return False
+                        if (
+                            tuple(payload.get("required_data_families", ()))
+                            != (selected_construct,)
+                            or occurrence.need_id != selected_need_id
+                        ):
+                            return False
+                        return all(
+                            scope_profile.get(key) == value
+                            for key, value in candidate_scope_profile.items()
+                            if key != "candidate_occurrence"
+                        )
+
+                    matching_specs = tuple(
+                        spec for spec in report.specs if matches_selected_occurrence(spec)
+                    )
+                    if (
+                        selected_need_id is None
+                        or len(report.specs) != 1
+                        or len(matching_specs) != 1
+                    ):
+                        routed_compiler_gaps = ()
+                        routing_limitation_code = (
+                            "candidate_acquisition_intent_requirement_not_unique"
+                        )
+                    else:
+                        try:
+                            routed_compiler_gaps = (
+                                _candidate_selected_snapshot_requirement_gaps(
+                                    data_requirement_specs=tuple(report.specs),
+                                    complete_gap_projection=routed_compiler_gaps,
+                                    selected_requirement_ref=matching_specs[0].requirement_id,
+                                )
+                            )
+                        except (TypeError, ValueError):
+                            routed_compiler_gaps = ()
+                            routing_limitation_code = (
+                                "candidate_acquisition_intent_requirement_not_unique"
+                            )
+        if candidate_only_retained_read and candidate_intent_limitation is not None:
+            routed_compiler_gaps = ()
         return _N7DataRequirementBasis(
             specs=tuple(report.specs),
             capability_resolutions=report.capability_requirement_resolutions,
@@ -15556,6 +16051,67 @@ class GenerationCycleController:
         acquisition_request: Mapping[str, Any],
         specs: Sequence[object],
     ) -> AcquisitionWorldSnapshot:
+        candidate_only_selected_read = (
+            acquisition_request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY) is True
+        )
+        if candidate_only_selected_read:
+            from polisyos.runtime.quality.cycle_substrate import (
+                CycleSubstrateContext,
+                revalidate_cycle_substrate_context,
+            )
+            from polisyos.runtime.quality.substrate_registry import (
+                CatalogServingSourcePaths,
+                SubstrateRegistryError,
+                require_active_catalog_source,
+                require_catalog_serving_source_unchanged,
+            )
+
+            raw_context = self._cycle_substrate_context
+            if type(raw_context) is not CycleSubstrateContext:
+                raise GenerationCycleError("n7_candidate_source_context_missing")
+            try:
+                context = revalidate_cycle_substrate_context(raw_context)
+            except ValueError as exc:
+                raise GenerationCycleError(
+                    "n7_cycle_substrate_context_invalid",
+                    str(exc),
+                ) from exc
+            if (
+                context.design_problem_ref != _problem_ref(problem)
+                or context.domain != problem.domain
+            ):
+                raise GenerationCycleError("n7_cycle_substrate_context_mismatch")
+
+            world_ref = context.world_model_record_content_hash
+            simulation = getattr(cycle, "simulation", None)
+            if (
+                simulation is None
+                or simulation.k_world_ref_before != world_ref
+                or simulation.k_world_ref_after != world_ref
+            ):
+                raise GenerationCycleError("n7_candidate_selected_snapshot_world_mismatch")
+
+            catalog_source = self._catalog_serving_source
+            if type(catalog_source) is not CatalogServingSourcePaths:
+                raise GenerationCycleError("n7_candidate_source_context_missing")
+            try:
+                require_active_catalog_source(catalog_source)
+                require_catalog_serving_source_unchanged(catalog_source)
+            except SubstrateRegistryError as exc:
+                raise GenerationCycleError(
+                    "n7_catalog_source_refused",
+                    str(exc),
+                    source_refusal_code=exc.code,
+                ) from exc
+
+            # This route only reads an already selected observation. Keep the
+            # immutable N5 world identity and omit its write-capable registry;
+            # the Catalog owner separately verifies the retained source bytes.
+            return AcquisitionWorldSnapshot(
+                world_ref=world_ref,
+                world_model_record_ref=world_ref,
+            )
+
         hinted = problem.runtime_hints.get("n7_world_snapshot")
         if hinted is not None:
             snapshot = (
@@ -17635,6 +18191,16 @@ class GenerationCycleController:
                 "n7_receipt_invalid",
                 json.dumps(receipt_issues, sort_keys=True),
             )
+        request = acquisition_receipt.acquisition_request
+        candidate_only_retained_read = request.get(
+            _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY
+        )
+        if _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY in request and (
+            candidate_only_retained_read is not True
+        ):
+            raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
+        if candidate_only_retained_read is True and acquisition_receipt.planner_report_ref is None:
+            raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
         if acquisition_receipt.planner_report_ref is not None:
             cycle_has_route_carrier = (
                 cycle.acquisition_routing_report is not None
@@ -17655,7 +18221,15 @@ class GenerationCycleController:
                 )
             ):
                 raise GenerationCycleError("n7_planner_report_cycle_binding_mismatch")
-            request = acquisition_receipt.acquisition_request
+            basis_request = {
+                key: value
+                for key, value in request.items()
+                if key
+                not in {
+                    _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY,
+                    _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY,
+                }
+            }
             source_rule = request.get("n7_source_join_rule")
             if source_rule is not None and source_rule not in {
                 _N7_SOURCE_JOIN_RULE,
@@ -17665,8 +18239,9 @@ class GenerationCycleController:
                 raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
             basis = self._n7_data_requirement_basis_with_report(
                 problem,
-                acquisition_request=request,
+                acquisition_request=basis_request,
                 cycle=cycle,
+                candidate_only_retained_read=candidate_only_retained_read is True,
             )
             if basis.unbound_input_fields or basis.routing_limitation_code not in {
                 None,
@@ -17681,10 +18256,39 @@ class GenerationCycleController:
                     for spec in specs
                 )
                 != acquisition_receipt.compiled_requirement_specs
+                or (
+                    candidate_only_retained_read is True
+                    and capability_resolutions
+                    != acquisition_receipt.capability_requirement_resolutions
+                )
             ):
                 raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
             source_gap = basis.routed_source_gap
             replay_gaps = basis.routed_compiler_gaps
+            if candidate_only_retained_read is True:
+                selected_requirement_ref = request.get(
+                    _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY
+                )
+                try:
+                    replay_gaps = _candidate_selected_snapshot_requirement_gaps(
+                        data_requirement_specs=specs,
+                        complete_gap_projection=requirement_gaps_from_compiled_specs(
+                            data_requirement_specs=specs,
+                            capability_requirement_resolutions=capability_resolutions,
+                        ),
+                        selected_requirement_ref=selected_requirement_ref,
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise GenerationCycleError(
+                        "n7_planner_report_request_basis_mismatch"
+                    ) from exc
+                if (
+                    len(basis.routed_compiler_gaps) != 1
+                    or basis.routed_compiler_gaps != replay_gaps
+                    or selected_requirement_ref
+                    != replay_gaps[0].compiled_requirement_ref
+                ):
+                    raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
             if source_gap is not None:
                 # This path only interprets an already verified emitted receipt;
                 # the marker selects its recorded matching law, not provenance.
@@ -17797,6 +18401,31 @@ class GenerationCycleController:
                 planning_context_hash=expected_context_hash,
             ):
                 raise GenerationCycleError("n7_planner_report_context_binding_mismatch")
+        if candidate_only_retained_read is True:
+            self._verify_n7_candidate_selected_snapshot_receipt(
+                problem,
+                cycle=cycle,
+                receipt=acquisition_receipt,
+            )
+            if _n7_rederived_grounding_for_candidate(
+                acquisition_receipt,
+                candidate_id=cycle.selected_candidate_ref,
+                candidate_content_hash=cycle.selected_candidate_content_hash,
+                prior_candidate=self._n7_candidate_bindings.get(
+                    (cycle.selected_candidate_ref, cycle.selected_candidate_content_hash)
+                ),
+                allow_grounding_unavailable=True,
+            ) is not None:
+                raise GenerationCycleError(
+                    "n7_candidate_selected_snapshot_receipt_grounding_mismatch"
+                )
+            return (
+                _cycle_with_n7_acquisition_receipt(
+                    cycle,
+                    acquisition_receipt.model_dump(mode="json"),
+                ),
+                cycle_summaries,
+            )
         if self._authority_scope != "contract_testing":
             # This local receipt is not Data Forge native admission evidence:
             # it carries no independently resolved OverlayAdmissionReceipt,
@@ -27577,6 +28206,34 @@ def _blocked_cycle(cycle: GenerationCycleRecord, *, reason: str) -> GenerationCy
     )
 
 
+def _n7_candidate_blocked_retained_read_selected(
+    cycle: GenerationCycleRecord,
+    *,
+    blocked_reason: str | None,
+) -> bool:
+    """Select only the exact benign shadow-bound simulation-only blocked leaf."""
+
+    grounding = cycle.grounding
+    value_port = cycle.value_port
+    return (
+        blocked_reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        and cycle.terminal_kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED.value
+        and cycle.voi_decision.next_action == "blocked"
+        and cycle.voi_decision.reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        and grounding.status == "grounded_shadow"
+        and grounding.grounding_source == "cgf_firewall"
+        and grounding.grounding_disposition == "shadow_bound"
+        and grounding.current_valid is False
+        and grounding.report_ref is not None
+        and bool(grounding.cgf_certificate_refs)
+        and grounding.quarantine_action == "none"
+        and grounding.adversarial_validation_ref is None
+        and value_port.status == "value_conditional"
+        and value_port.evaluation_mode == "simulate_only"
+        and value_port.decision_grade == "low"
+    )
+
+
 def _reconcile_blocked_voi_action(
     cycle: GenerationCycleRecord,
     *,
@@ -27640,6 +28297,29 @@ def _cycle_with_n7_route_failure(
             "acquisition_receipt": None,
         }
     )
+
+
+def _cycle_with_n7_candidate_read_limitation(
+    cycle: GenerationCycleRecord,
+    *,
+    limitation: str,
+) -> GenerationCycleRecord:
+    """Expose a candidate-read limitation without changing completed N5 status."""
+
+    if not isinstance(limitation, str) or not limitation.strip():
+        raise GenerationCycleError("n7_candidate_selected_snapshot_limitation_invalid")
+    diagnostic = cycle.counterexample.diagnostic
+    marker = f"Candidate-only retained measurement read limitation: {limitation}."
+    if marker in diagnostic.message:
+        return cycle
+    counterexample = cycle.counterexample.model_copy(
+        update={
+            "diagnostic": diagnostic.model_copy(
+                update={"message": f"{diagnostic.message.rstrip()} {marker}"}
+            )
+        }
+    )
+    return cycle.model_copy(update={"counterexample": counterexample})
 
 
 def _cycle_with_n7_acquisition_receipt(

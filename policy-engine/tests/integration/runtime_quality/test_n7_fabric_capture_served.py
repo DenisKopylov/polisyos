@@ -7,6 +7,120 @@ from typing import Any
 import pytest
 
 
+def test_candidate_snapshot_world_carrier_is_read_only_and_legacy_registry_stays_bound(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Candidate reads keep the N5 world while legacy registry admission stays strict."""
+
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from polisyos.runtime.quality.acquisition_planner import (
+        AcquisitionPlannerBindingError,
+        RecordedAcquisitionOwnerGateway,
+        _require_candidate_selected_snapshot_gateway,
+    )
+    from polisyos.runtime.quality.generation_cycle import (
+        _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY,
+        GenerationCycleController,
+        GenerationCycleError,
+        _n7_substrate_registry,
+    )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_substrate_route_inputs,
+        complete_candidate_cycle_catalog_source,
+    )
+
+    inputs = build_candidate_cycle_substrate_route_inputs(tmp_path / "source")
+    with pytest.raises(AcquisitionPlannerBindingError) as wrong_gateway:
+        _require_candidate_selected_snapshot_gateway(
+            owner_gateway=RecordedAcquisitionOwnerGateway(artifacts_by_requirement={}),
+            design_problem=inputs.problem,
+            verified_nl_job_scope=None,
+            selected_requirement_ref="data-requirement:untrusted",
+            artifact_store=None,
+        )
+    assert (
+        str(wrong_gateway.value)
+        == "n7_candidate_selected_snapshot_gateway_not_established"
+    )
+    with complete_candidate_cycle_catalog_source(inputs.root, monkeypatch) as prepared:
+        _selection, catalog_source, _catalog_registry = prepared
+        controller = GenerationCycleController(
+            repo_root=inputs.root,
+            cycle_substrate_context=inputs.seed_context,
+            catalog_serving_source=catalog_source,
+        )
+        with catalog_serving_source_scope(catalog_source):
+            snapshot = controller._n7_world_snapshot(
+                inputs.problem,
+                cycle=SimpleNamespace(
+                    simulation=SimpleNamespace(
+                        k_world_ref_before=inputs.seed_context.world_model_record_content_hash,
+                        k_world_ref_after=inputs.seed_context.world_model_record_content_hash,
+                    )
+                ),
+                acquisition_request={_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY: True},
+                specs=(),
+            )
+            assert snapshot.substrate_registry is None
+            assert snapshot.known_slots == ()
+            assert snapshot.dependency_index == {}
+            assert snapshot.design_revalidation_stages == {}
+            assert snapshot.world_ref == inputs.seed_context.world_model_record_content_hash
+            assert snapshot.world_model_record_ref == snapshot.world_ref
+
+            with pytest.raises(GenerationCycleError) as world_mismatch:
+                controller._n7_world_snapshot(
+                    inputs.problem,
+                    cycle=SimpleNamespace(
+                        simulation=SimpleNamespace(
+                            k_world_ref_before=snapshot.world_ref,
+                            k_world_ref_after="sha256:" + "0" * 64,
+                        )
+                    ),
+                    acquisition_request={_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY: True},
+                    specs=(),
+                )
+            assert world_mismatch.value.code == "n7_candidate_selected_snapshot_world_mismatch"
+
+            with pytest.raises(GenerationCycleError) as refusal:
+                _n7_substrate_registry(
+                    inputs.problem,
+                    families=(),
+                    repo_root=inputs.root,
+                    cycle_substrate_context=inputs.seed_context,
+                    catalog_serving_source=catalog_source,
+                )
+            assert refusal.value.code == "n7_catalog_source_refused"
+            assert (
+                refusal.value.source_refusal_code
+                == "catalog_source_registry_readmission_required"
+            )
+
+        original_catalog_source = controller._catalog_serving_source
+        controller._catalog_serving_source = replace(catalog_source)
+        try:
+            with pytest.raises(GenerationCycleError) as wrong_catalog:
+                controller._n7_world_snapshot(
+                    inputs.problem,
+                    cycle=SimpleNamespace(
+                        simulation=SimpleNamespace(
+                            k_world_ref_before=inputs.seed_context.world_model_record_content_hash,
+                            k_world_ref_after=inputs.seed_context.world_model_record_content_hash,
+                        )
+                    ),
+                    acquisition_request={_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY: True},
+                    specs=(),
+                )
+        finally:
+            controller._catalog_serving_source = original_catalog_source
+        assert wrong_catalog.value.code == "n7_catalog_source_refused"
+        assert wrong_catalog.value.source_refusal_code == "catalog_source_context_mismatch"
+
+
 class _ServedAcquisitionGrounding:
     """Issue one controlled acquisition gap from the actual selected candidate."""
 

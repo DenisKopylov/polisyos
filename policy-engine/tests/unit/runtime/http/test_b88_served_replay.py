@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 import pytest
@@ -53,15 +54,23 @@ _URL = "https://b88-replay.invalid/rows"
 
 
 @pytest.fixture
-def ingestion_runtime_env(tmp_path):
-    """Use the real direct-dataset API without the unrelated catalog benchmark.
+def ingestion_runtime_env(
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Use the served-ingestion API with an explicitly owned Catalog source."""
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
 
-    The full catalog-to-served-replay oracle retains ``runtime_api_env``. This
-    fixture qualifies selected ingestion references, tenant custody and HTTP.
-    """
-    from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
-
-    env = build_runtime_api_env(tmp_path / "direct-ingestion", include_test_client=True)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path / "direct-ingestion",
+        include_test_client=True,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
     try:
         yield env
     finally:

@@ -109,9 +109,15 @@ def test_disallowed_production_approval_is_denied_and_audited_with_principal_ide
         iat=1,
         jti="jwt-viewer-reviewer",
     )
+    catalog_config = runtime_api_env["app"].state.runtime_container.config
+    catalog_selection = catalog_config.catalog_source_selection
+    assert catalog_selection is not None and catalog_config.repo_root is not None
     app = create_runtime_api_app(
         cas_root=runtime_api_env["cas_root"],
         core_runs_root=runtime_api_env["cas_root"] / "runs",
+        repo_root=catalog_config.repo_root,
+        catalog_run_profile=catalog_config.catalog_run_profile,
+        catalog_source_selection=catalog_selection,
         enable_security_middlewares=True,
         identity_provider=_IdentityProvider(claims),
         cell_registry=registry,
@@ -188,9 +194,15 @@ def test_cross_tenant_run_denial_is_persisted_under_request_principal(
         iat=1,
         jti="jwt-tenant-a-requester",
     )
+    catalog_config = runtime_api_env["app"].state.runtime_container.config
+    catalog_selection = catalog_config.catalog_source_selection
+    assert catalog_selection is not None and catalog_config.repo_root is not None
     app = create_runtime_api_app(
         cas_root=runtime_api_env["cas_root"],
         core_runs_root=runtime_api_env["cas_root"] / "runs",
+        repo_root=catalog_config.repo_root,
+        catalog_run_profile=catalog_config.catalog_run_profile,
+        catalog_source_selection=catalog_selection,
         enable_security_middlewares=True,
         identity_provider=_IdentityProvider(claims),
         cell_registry=registry,

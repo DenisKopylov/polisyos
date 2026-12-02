@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
-from _helpers.runtime_http import _runtime_api_request
-from polisyos_tests_runtime_http_conftest import build_runtime_api_env
+import pytest
+from _helpers.runtime_http import _runtime_api_request, build_runtime_api_env_with_fixture_catalog
 
 from polisyos.core.artifacts.canonical_profile import artifact_ref_for_manifest
 from polisyos.core.artifacts.manifest import ArtifactRef
@@ -84,12 +85,16 @@ def _remove_required_canon_field(store, selected_ref: ArtifactRef) -> None:
 
 
 def test_all_attractor_semantic_gets_consume_selected_profiles_and_refuse_malformed_ones(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config
 ) -> None:
-    env = build_runtime_api_env(
+    env = build_runtime_api_env_with_fixture_catalog(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"allow_unscoped_artifacts": True},
+        app_kwargs={
+            "allow_unscoped_artifacts": True,
+            "repo_root": Path(pytestconfig.rootpath).resolve(strict=True),
+        },
+        monkeypatch=monkeypatch,
     )
     client = env["client"]
     store = env["app"].state.runtime_api_ctx.store

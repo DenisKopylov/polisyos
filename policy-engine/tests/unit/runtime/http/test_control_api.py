@@ -167,11 +167,16 @@ def _secure_control_client(
     case_id: str,
 ):
     bearer = _fixture_bearer(f"control-{case_id}")
+    runtime_config = runtime_api_env["app"].state.runtime_container.config
+    if runtime_config.repo_root is None or runtime_config.catalog_source_selection is None:
+        raise AssertionError("secure_control_client_requires_selected_catalog_source")
     client, cell, provider = _build_secure_client(
         runtime_api_env,
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=False,
+        repo_root=runtime_config.repo_root,
+        catalog_source_selection=runtime_config.catalog_source_selection,
     )
     provider.put_claim(
         bearer,

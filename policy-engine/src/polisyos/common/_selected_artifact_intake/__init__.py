@@ -1,4 +1,8 @@
-"""Compatibility import path for the public selected-artifact intake helper."""
+"""Preserve reads through the historical selected-artifact import path.
+
+The canonical reader distinguishes an absent selector from an expected
+read failure after selection. The latter raises a typed refusal.
+"""
 
 from __future__ import annotations
 

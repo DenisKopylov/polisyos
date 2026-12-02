@@ -67,6 +67,10 @@ follow the [measurement register decision](../../../docs/superpowers/specs/2026-
   core-tag-policy@1 and ir-tag-policy@1 remain separate owner identities.
   This context does not attest a producer or establish schema, authority, or
   currentness; Core and IR keep their distinct tags and admission rules. The reader identity is materialization context only and never a substitute for the caller's expected artifact contract.
+- `polisyos.common.canonical_profile.read_optional_selected_artifact` returns
+  `None` for an omitted selector and raises a typed refusal for expected
+  failures after selection. The historical `_selected_artifact_intake` import
+  exposes the same reader and refusal type.
 - Lazy facade exports from `src/polisyos/common/__init__.py` remain:
   `async_tools`, `config`, `jax_env`, `logger`, `migrations`,
   `producer_request`, `serialization`, `text`, `timestamps`.

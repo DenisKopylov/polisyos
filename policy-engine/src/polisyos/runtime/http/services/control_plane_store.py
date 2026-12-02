@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -19,6 +18,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ContextManager, Literal, cast, get_args
 
+from polisyos.runtime.http.services._control_job_lease_sql import (
+    _control_sqlite_connection,
+    _control_sqlite_timeout,
+    _control_sqlite_write,
+    _existing_control_sqlite_path,
+    _iso,
+    _LeaseWrite,
+    _renew_control_job_lease,
+    _utc_now,
+)
 from polisyos.runtime.http.services.run_operation_idempotency import (
     RuntimeOperationIntentClaim,
     RuntimeOperationIntentKey,
@@ -212,19 +221,9 @@ def _completed_hte_source_invalidation_dedupe_key(
     return f"hte_completed_source_run_update:{hashlib.sha256(raw).hexdigest()}"
 
 
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(microsecond=0)
-
-
 def _protected_promotion_now() -> datetime:
     """Compare signed permit boundaries at their original subsecond precision."""
     return datetime.now(timezone.utc)
-
-
-def _iso(dt: datetime | None) -> str | None:
-    if dt is None:
-        return None
-    return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat()
 
 
 def _human_decision_iso(dt: datetime) -> str:
@@ -2643,18 +2642,13 @@ class ControlPlaneStore:
         # Controlled documentation fixtures may provide stable event IDs. The
         # production path keeps UUIDv4 IDs unless this private seam is set.
         self._pre_admission_event_id_factory: Callable[[], str] | None = None
-        self._sqlite_timeout_seconds = max(
-            float(os.getenv("POLISYOS_CONTROL_SQLITE_TIMEOUT_SECONDS", "0.5")),
-            0.05,
-        )
+        self._sqlite_timeout_seconds = _control_sqlite_timeout()
         if self.backend == "sqlite":
             if _bootstrap_schema:
                 self._sqlite_path.parent.mkdir(parents=True, exist_ok=True)
                 self._ensure_sqlite_schema()
             else:
-                self._sqlite_path = self._sqlite_path.resolve(strict=True)
-                if not self._sqlite_path.is_file():
-                    raise ValueError("control lease renewal requires an existing SQLite file")
+                self._sqlite_path = _existing_control_sqlite_path(self._sqlite_path)
         elif self.backend == "postgres":
             if not self._postgres_dsn:
                 raise RuntimeError("PostgreSQL control-plane store requires a DSN")
@@ -3198,7 +3192,9 @@ class ControlPlaneStore:
         with self._job_transaction():
             current = self._read_protected_promotion_head(scope, lock=True)
             if expected_generation != (None if current is None else current.authority_generation):
-                raise ProtectedPromotionRefusalError("protected_promotion_authority_generation_changed")
+                raise ProtectedPromotionRefusalError(
+                    "protected_promotion_authority_generation_changed"
+                )
             head = ProtectedPromotionHead(
                 appointment=appointment,
                 selected_source_ref=selected_source_ref,
@@ -3215,7 +3211,9 @@ class ControlPlaneStore:
                     (scope.scope_ref, head.model_dump_json()),
                 )
                 if count != 1:
-                    raise ProtectedPromotionRefusalError("protected_promotion_authority_generation_changed")
+                    raise ProtectedPromotionRefusalError(
+                        "protected_promotion_authority_generation_changed"
+                    )
             else:
                 self._update_protected_promotion_head(head)
             return head
@@ -3227,7 +3225,9 @@ class ControlPlaneStore:
         with self._job_transaction():
             head = self._read_protected_promotion_head(scope, lock=True)
             if head is None or head.authority_generation != expected_generation or head.revoked:
-                raise ProtectedPromotionRefusalError("protected_promotion_authority_generation_changed")
+                raise ProtectedPromotionRefusalError(
+                    "protected_promotion_authority_generation_changed"
+                )
             revoked = head.model_copy(
                 update={"authority_generation": head.authority_generation + 1, "revoked": True}
             )
@@ -12286,60 +12286,26 @@ class ControlPlaneStore:
         An independent renewer may additionally fence the update on the owning
         process lifetime and cap the committed expiry at its dispatch deadline.
         """
-        attempt_clause = ""
-        attempt_params: tuple[Any, ...] = ()
-        if expected_attempt is not None:
-            if type(expected_attempt) is not int or expected_attempt < 1:
-                raise ValueError("control job attempt must be a positive integer")
-            attempt_clause = " AND attempt = ?"
-            attempt_params = (expected_attempt,)
-        if renewal_deadline is not None:
-            if renewal_deadline.utcoffset() is None:
-                raise ValueError("control lease renewal deadline must be timezone-aware")
-            renewal_deadline = renewal_deadline.replace(microsecond=0)
 
-        def require_active() -> None:
-            if still_active is not None and not still_active():
-                raise ControlJobLeaseLostError("control lease renewal owner is no longer active")
-            if renewal_deadline is not None and _utc_now() >= renewal_deadline:
-                raise ControlJobLeaseLostError("control lease renewal deadline has passed")
+        @contextmanager
+        def transaction(commit_admission: Callable[[], None] | None) -> Iterator[_LeaseWrite]:
+            with self._job_transaction(commit_admission=commit_admission):
+                yield self._execute
 
-        where = (
-            "job_id = ? AND state = 'running' AND lease_owner = ? "
-            f"AND lease_expires_at IS NOT NULL{attempt_clause}"
-        )
-        identity = (job_id, worker_id, *attempt_params)
         try:
-            with self._job_transaction(
-                commit_admission=(
-                    require_active
-                    if still_active is not None or renewal_deadline is not None
-                    else None
-                ),
-            ):
-                if (
-                    self.backend == "postgres"
-                    and self._fetchone(
-                        f"SELECT job_id FROM control_jobs WHERE {where} FOR UPDATE", identity
-                    )
-                    is None
-                ):
-                    return False
-                require_active()
-                now = _utc_now()
-                lease_expires_at = now + timedelta(seconds=max(lease_seconds, 1))
-                if renewal_deadline is not None:
-                    if renewal_deadline <= now:
-                        return False
-                    lease_expires_at = min(lease_expires_at, renewal_deadline)
-                affected_rows = self._execute(
-                    f"UPDATE control_jobs SET lease_expires_at = ? "
-                    f"WHERE {where} AND lease_expires_at > ?",
-                    (_iso(lease_expires_at), *identity, _iso(now)),
-                )
+            return _renew_control_job_lease(
+                job_id=job_id,
+                worker_id=worker_id,
+                lease_seconds=lease_seconds,
+                expected_attempt=expected_attempt,
+                still_active=still_active,
+                renewal_deadline=renewal_deadline,
+                transaction=transaction,
+                clock=_utc_now,
+                lock_row=self._fetchone if self.backend == "postgres" else None,
+            )
         except ControlJobLeaseLostError:
             return False
-        return affected_rows == 1
 
     def heartbeat_worker(
         self,
@@ -15017,17 +14983,11 @@ class ControlPlaneStore:
             return
         if self.backend == "sqlite":
             with self._lock, self._sqlite_connection() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                self._human_decision_transaction.sqlite_connection = conn
                 try:
-                    with self._bound_transaction_admission(conn, purpose=purpose):
-                        yield
-                    if commit_admission is not None:
-                        commit_admission()
-                    conn.commit()
-                except BaseException:
-                    conn.rollback()
-                    raise
+                    with _control_sqlite_write(conn, commit_admission=commit_admission):
+                        self._human_decision_transaction.sqlite_connection = conn
+                        with self._bound_transaction_admission(conn, purpose=purpose):
+                            yield
                 finally:
                     self._human_decision_transaction.sqlite_connection = None
             return
@@ -15142,23 +15102,12 @@ class ControlPlaneStore:
 
     @contextmanager
     def _sqlite_connection(self) -> Iterator[sqlite3.Connection]:
-        database = (
-            f"{self._sqlite_path.as_uri()}?mode=rw"
-            if self._sqlite_existing_only
-            else str(self._sqlite_path)
-        )
-        conn = sqlite3.connect(
-            database,
+        with _control_sqlite_connection(
+            self._sqlite_path,
             timeout=self._sqlite_timeout_seconds,
-            uri=self._sqlite_existing_only,
-        )
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
-        try:
+            existing_only=self._sqlite_existing_only,
+        ) as conn:
             yield conn
-        finally:
-            conn.close()
 
     def close(self) -> None:
         """Release backend resources. SQLite uses short-lived connections, so this is a no-op."""

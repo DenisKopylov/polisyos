@@ -13,11 +13,22 @@ import sysconfig
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+from typing import TYPE_CHECKING
 
-from .control_plane_store import ControlJobLeaseLostError, ControlPlaneStore
+from ._control_job_lease_sql import (
+    _control_sqlite_timeout,
+    _existing_control_sqlite_path,
+    _existing_sqlite_lease_transaction,
+    _renew_control_job_lease,
+    _utc_now,
+)
+
+if TYPE_CHECKING:
+    from .control_plane_store import ControlPlaneStore
 
 _DURATION_ENV = "POLISYOS_CONTROL_SQLITE_LEASE_RENEWAL_MAX_SECONDS"
 _PEER_BOOTSTRAP = (
@@ -88,6 +99,8 @@ class _SQLiteLeasePulse:
         heartbeat_interval_s: float,
         claimed_expires_at: datetime,
     ) -> None:
+        from .control_plane_store import ControlJobLeaseLostError
+
         self._config = config
         self._deadline = claimed_expires_at + timedelta(seconds=config.duration_s - lease_seconds)
         remaining_s = (self._deadline - datetime.now(UTC)).total_seconds()
@@ -136,6 +149,8 @@ class _SQLiteLeasePulse:
 
     def require_ready(self) -> None:
         """Wait for the first actual, committed lease renewal before running the handler."""
+        from .control_plane_store import ControlJobLeaseLostError
+
         output = self._process.stdout
         if output is None:
             raise ControlJobLeaseLostError("independent SQLite pulse readiness pipe is absent")
@@ -201,18 +216,25 @@ def _run_peer(raw: str) -> int:
 
     if not remains_active():
         return 1
-    store = ControlPlaneStore.open_existing_sqlite_for_lease_renewal(path)
+    transaction = partial(
+        _existing_sqlite_lease_transaction,
+        _existing_control_sqlite_path(path),
+        timeout=_control_sqlite_timeout(),
+    )
+    contention_store: ControlPlaneStore | None = None
     first = True
     retried_contention = False
     while remains_active():
         try:
-            renewed = store.renew_job_lease(
+            renewed = _renew_control_job_lease(
                 job_id=request["job_id"],
                 worker_id=request["worker_id"],
                 expected_attempt=request["attempt"],
                 lease_seconds=request["lease_seconds"],
                 still_active=remains_active,
                 renewal_deadline=deadline,
+                transaction=transaction,
+                clock=_utc_now,
             )
         except sqlite3.OperationalError as exc:
             code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
@@ -220,9 +242,15 @@ def _run_peer(raw: str) -> int:
                 raise
             if not remains_active():
                 return 0
+            # Reuse the existing typed fence for the exceptional retry path.
+            from .control_plane_store import ControlJobLeaseLostError, ControlPlaneStore
+
+            if not remains_active():
+                return 0
+            if contention_store is None:
+                contention_store = ControlPlaneStore.open_existing_sqlite_for_lease_renewal(path)
             try:
-                # The stock factory checks the persisted lease when invoked.
-                store.job_execution_fence(
+                contention_store.job_execution_fence(
                     job_id=request["job_id"],
                     worker_id=request["worker_id"],
                     attempt=request["attempt"],

@@ -9,7 +9,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import Context
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, cast
@@ -18,6 +18,8 @@ import pytest
 
 from polisyos.common.job_execution_interrupt import require_current_job_execution_owner
 from polisyos.runtime.http.resilience import guard_runtime_control_store
+from polisyos.runtime.http.services import _control_lease_pulse as pulse_module
+from polisyos.runtime.http.services import control_plane_store as store_module
 from polisyos.runtime.http.services.control_plane_store import (
     ControlJobLeaseLostError,
     ControlPlaneStore,
@@ -93,6 +95,53 @@ def test_dispatch_lease_through_interpreter_stall(
     else:
         assert observed.lease_expires_at <= datetime.now(UTC)
         assert final.state == "running"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Independent pulse is POSIX only")
+def test_peer_renews_with_stdlib_and_releases_a_reclaimed_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The actual stdlib peer acknowledges committed renewal and refuses its old row."""
+    monkeypatch.setenv(_DURATION_ENV, "15")
+    store_now = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1)
+    monkeypatch.setattr(store_module, "_utc_now", lambda: store_now)
+    store = _create_store(tmp_path / "control.sqlite3")
+    worker_id = "same-worker"
+    first = store.lease_next_job(worker_id=worker_id, lease_seconds=3)
+    assert first is not None and first.attempt == 1 and first.lease_expires_at is not None
+
+    get_path = pulse_module.sysconfig.get_path
+
+    def isolated_import_path(name: str, *args, **kwargs) -> str:
+        if name in {"purelib", "platlib"}:
+            return str(tmp_path / "no-site-packages")
+        return get_path(name, *args, **kwargs)
+
+    monkeypatch.setattr(pulse_module.sysconfig, "get_path", isolated_import_path)
+    config = pulse_module._SQLiteLeasePulseConfig.from_store(store, lease_seconds=3)
+    assert config is not None
+    pulse = pulse_module._SQLiteLeasePulse(
+        config=config,
+        job_id=first.job_id,
+        worker_id=worker_id,
+        attempt=first.attempt,
+        lease_seconds=3,
+        heartbeat_interval_s=1.0,
+        claimed_expires_at=first.lease_expires_at,
+    )
+    try:
+        pulse.require_ready()
+        committed = store.get_job(first.job_id)
+        assert committed is not None and committed.lease_expires_at is not None
+        assert committed.lease_expires_at > first.lease_expires_at
+        # Claim again under the same worker ID, so the attempt protects the new row.
+        store_now = committed.lease_expires_at + timedelta(seconds=1)
+        reclaimed = store.lease_next_job(worker_id=worker_id, lease_seconds=6)
+        assert reclaimed is not None and reclaimed.attempt == 2
+        assert pulse._process.wait(timeout=3) == 1
+        assert store.get_job(first.job_id) == reclaimed
+    finally:
+        pulse.close()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Independent pulse is POSIX only")

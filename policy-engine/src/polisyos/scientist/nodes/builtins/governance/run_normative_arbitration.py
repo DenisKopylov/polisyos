@@ -210,6 +210,11 @@ class RunNormativeArbitrationNode:
         metrics = _load_metrics(ctx, state)
         simulation_result = _load_simulation_result(ctx, state)
         distributional_report = _load_distributional(ctx, state)
+        distributional_ref = (
+            state.artifacts_index.get(ARTIFACT_DISTRIBUTIONAL_REPORT_REF)
+            if distributional_report is not None
+            else None
+        )
         _load_legal_report(ctx, state)
 
         if (
@@ -358,9 +363,7 @@ class RunNormativeArbitrationNode:
             ),
             provenance=NormativeProvenance(
                 trinity_bundle_ref=str(trinity_ref.artifact_id),
-                distributional_report_ref=_ref_id(
-                    state.artifacts_index.get(ARTIFACT_DISTRIBUTIONAL_REPORT_REF)
-                ),
+                distributional_report_ref=_ref_id(distributional_ref),
                 legal_report_ref=_ref_id(state.reports_index.get(REPORT_LEGAL_REPORT_REF)),
                 metrics_ref=_ref_id(state.artifacts_index.get(ARTIFACT_METRICS_REF)),
                 simulation_result_ref=_ref_id(
@@ -385,7 +388,11 @@ class RunNormativeArbitrationNode:
             },
         )
 
-        inputs = _build_inputs(state, simulation_result=simulation_result)
+        inputs = _build_inputs(
+            state,
+            simulation_result=simulation_result,
+            distributional_ref=distributional_ref,
+        )
         result_ref = persist_normative_arbitration_result(
             _ensure_ir_artifact_store(ctx.store), result, inputs=inputs
         )
@@ -461,7 +468,7 @@ def _load_distributional(
     try:
         return load_distributional_report(
             _ensure_ir_artifact_store(ctx.store),
-            DistributionalReportRef(artifact_id=ref.artifact_id),
+            DistributionalReportRef.model_validate(ref.model_dump(mode="json")),
         )
     except _NORMATIVE_ARTIFACT_ERRORS as exc:
         emit_degraded_path(
@@ -594,14 +601,12 @@ def _build_inputs(
     state: ExperimentState,
     *,
     simulation_result: SimulationResult | None,
+    distributional_ref: ArtifactRef | None,
 ) -> list[InputRef]:
     refs: list[InputRef] = []
     ref_map: tuple[tuple[str, ArtifactRef | None], ...] = (
         ("trinity_bundle", state.inputs.get(INPUT_TRINITY_BUNDLE_REF)),
-        (
-            "distributional_report",
-            state.artifacts_index.get(ARTIFACT_DISTRIBUTIONAL_REPORT_REF),
-        ),
+        ("distributional_report", distributional_ref),
         ("legal_report", state.reports_index.get(REPORT_LEGAL_REPORT_REF)),
         ("metrics", state.artifacts_index.get(ARTIFACT_METRICS_REF)),
         (
@@ -611,7 +616,17 @@ def _build_inputs(
     )
     for role, ref in ref_map:
         if ref is not None:
-            refs.append(InputRef(artifact_id=str(ref.artifact_id), role=role))
+            refs.append(
+                InputRef(
+                    artifact_id=str(ref.artifact_id),
+                    role=role,
+                    manifest_profile_sha256=(
+                        ref.manifest_profile_sha256
+                        if role in {"trinity_bundle", "distributional_report"}
+                        else None
+                    ),
+                )
+            )
     if simulation_result is not None and simulation_result.uncertainty_envelopes is not None:
         if simulation_result.propagation_report_ref is not None:
             refs.append(

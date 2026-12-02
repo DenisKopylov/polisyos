@@ -1,9 +1,9 @@
 # PolicyOS Scientist — Pipeline Architecture
 
 Owner: `@scientist-owners`
-Source of truth: `src/polisyos/scientist/**`, `src/polisyos/foundry/**`, `src/polisyos/fabric/connectors/**`, `src/polisyos/ir/analytics/**`, and `tests/unit/scientist/**`
+Source of truth: `src/polisyos/scientist/**`, `src/polisyos/foundry/**`, `src/polisyos/fabric/connectors/**`, `src/polisyos/ir/analytics/**`, `tests/unit/scientist/**`, and `tests/integration/scientist/test_modeled_cohort_arbitration.py`
 Source pin: `codex/docs-refresh-e02-20261014` at `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`; diagram content remains the dated 2026-03-21 snapshot.
-Evidence level: historical diagram was not revalidated; current path/status handoff to `current-workflows.md` was inspected at this source pin; no tests were executed for this docs update.
+Evidence level: the diagram and path handoff describe the historical source pin. The selected modeled-cohort handoff below has a local integration test.
 
 > Date: 2026-03-21
 > Status: dated architecture snapshot as of 2026-03-21; do not use it as the current path map or as evidence of end-to-end readiness
@@ -687,6 +687,21 @@ All three workflows use `error_policy = "continue"`:
 | **legal_check**               | `scientist.node_legal_check@1.0.0`               | Evaluate legality: NormPack → LegalReport + ChangeProposal (compliance grade).                                        |
 | **run_normative_arbitration** | `scientist.node_run_normative_arbitration@1.0.0` | Normative trade-offs: stakeholder utilities, outcomes, and rights audit.                                              |
 | **run_governance**            | `scientist.node_run_governance@1.0.0`            | Governance pipeline: quality → safety → alignment → consistency → tradeoff. Verdict: APPROVED/NEEDS_REVISION/BLOCKED. |
+
+#### Selected modeled-cohort handoff
+
+In the current artifact handoff, `run_normative_arbitration` reads the
+`DistributionalReport` at its selected CAS manifest profile. Its result records
+that profile and the selected Trinity profile containing the declared welfare
+weights. An unavailable selected report leaves the corresponding cohort
+bindings missing, distinct from a reported zero.
+
+The local integration test recomputes the average modeled gain and verifies an
+adverse low-income quintile in the same persisted report. The equal and
+alternative declared weights yield different weighted choices. Both results
+keep the adverse cohort and the Pareto assessment. This is a modeled comparison
+with an explicit value choice. The artifact itself grants no institutional
+decision authority.
 
 ### Decide Nodes
 

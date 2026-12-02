@@ -40,7 +40,7 @@ from polisyos.ir.governance.problem_frame import (
 )
 from polisyos.ir.model_layer.model_spec import FidelityLevel, ModelSpec
 from polisyos.ir.model_layer.types import EntityType, OptimizationDirection
-from polisyos.ir.trinity import TrinityBundle
+from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
 from polisyos.scientist.nodes.builtins.governance.run_normative_arbitration import (
     RunNormativeArbitrationNode,
     _load_metrics,
@@ -290,7 +290,8 @@ def test_normative_arbitration_uses_branch_state_for_artifact_output(tmp_path) -
             ],
         ),
     )
-    trinity_ref = store.put_json(
+    trinity_ref = persist_trinity_bundle_artifact(
+        _ensure_ir_artifact_store(store),
         TrinityBundle(
             problem_frame=problem_frame,
             policy_spec=PolicySpec(policy_id="policy", interventions=[]),
@@ -299,11 +300,6 @@ def test_normative_arbitration_uses_branch_state_for_artifact_output(tmp_path) -
                 data_snapshot_ref="sha256:" + "0" * 64,
                 fidelity_level=FidelityLevel.HYBRID,
             ),
-        ),
-        PutOptions(
-            kind="ir.trinity_bundle",
-            media_type="application/json",
-            schema=SchemaInfo(name="polisyos.ir.TrinityBundle", version="1.0"),
         ),
     )
     distributional_ref = persist_distributional_report(
@@ -484,7 +480,8 @@ def _execute_node(
         stakeholders=stakeholders,
         normative_frame=normative_frame,
     )
-    trinity_ref = store.put_json(
+    trinity_ref = persist_trinity_bundle_artifact(
+        _ensure_ir_artifact_store(store),
         TrinityBundle(
             problem_frame=problem_frame,
             policy_spec=PolicySpec(policy_id="policy", interventions=[]),
@@ -493,11 +490,6 @@ def _execute_node(
                 data_snapshot_ref="sha256:" + "0" * 64,
                 fidelity_level=FidelityLevel.HYBRID,
             ),
-        ),
-        PutOptions(
-            kind="ir.trinity_bundle",
-            media_type="application/json",
-            schema=SchemaInfo(name="polisyos.ir.TrinityBundle", version="1.0"),
         ),
     )
 

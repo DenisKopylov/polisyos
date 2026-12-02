@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from _helpers.runtime_http import _runtime_api_request, build_runtime_api_env_with_fixture_catalog
 
+from polisyos.core.artifacts import write_bytes_atomic
 from polisyos.core.artifacts.canonical_profile import artifact_ref_for_manifest
 from polisyos.core.artifacts.manifest import ArtifactRef
 
@@ -71,17 +74,23 @@ def _selected_profile(env, store, ref: ArtifactRef) -> ArtifactRef:
     return selected
 
 
-def _remove_required_canon_field(store, selected_ref: ArtifactRef) -> None:
+@contextmanager
+def _without_required_canon_field(store, selected_ref: ArtifactRef) -> Iterator[None]:
     profile_path = store._manifest_path_for_ref(
         selected_ref.artifact_id,
         selected_ref.manifest_profile_sha256,
     )
-    manifest = json.loads(profile_path.read_bytes())
+    original = profile_path.read_bytes()
+    manifest = json.loads(original)
     canon = manifest.get("canon")
     assert isinstance(canon, dict)
     assert "separators" in canon
     canon.pop("separators")
-    profile_path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+    try:
+        write_bytes_atomic(profile_path, json.dumps(manifest, sort_keys=True).encode("utf-8"))
+        yield
+    finally:
+        write_bytes_atomic(profile_path, original)
 
 
 def test_all_attractor_semantic_gets_consume_selected_profiles_and_refuse_malformed_ones(
@@ -130,8 +139,8 @@ def test_all_attractor_semantic_gets_consume_selected_profiles_and_refuse_malfor
             for consumed in consumed_refs
         )
 
-        _remove_required_canon_field(store, selected_ref)
-        response = _runtime_api_request(env, client.get, url)
+        with _without_required_canon_field(store, selected_ref):
+            response = _runtime_api_request(env, client.get, url)
 
         assert response.status_code == 409, response.text
         assert response.headers["content-type"].startswith("application/problem+json")

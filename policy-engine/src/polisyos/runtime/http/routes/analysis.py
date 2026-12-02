@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
+from polisyos.core.artifacts import ArtifactOwnershipError
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.contracts.foundry import (
     AttractorAnalysisRequest,
@@ -217,7 +218,9 @@ if router is not None:
         ctx: RuntimeApiContext = _RUNTIME_CONTEXT_DEPENDENCY,
     ) -> BasinMap:
         parsed_id = _parse_artifact_id(basin_id)
+        parent_id = _parse_artifact_id(analysis_id)
         tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parent_id)
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -225,9 +228,13 @@ if router is not None:
             artifact_id=str(parsed_id),
         )
         try:
-            basin_map, _ref = ctx.analysis.load_basin_map(parsed_id)
-        except FileNotFoundError as exc:
-            raise not_found(str(exc), code="basin_map_not_found") from exc
+            basin_map = ctx.analysis.load_analysis_basin_map(
+                analysis_id=parent_id, basin_id=parsed_id
+            )
+        except (FileNotFoundError, ArtifactOwnershipError) as exc:
+            raise not_found(
+                "Basin map is unavailable for the selected analysis", code="basin_map_not_found"
+            ) from exc
         except CanonicalProfileRefusalError:
             raise
         except ValueError as exc:

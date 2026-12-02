@@ -81,6 +81,14 @@ journal. If a required profile or the journal is withdrawn, the response omits
 the diagnostic and continues to report the inventory with its applicable
 statuses. The diagnostic carries `diagnostic_candidate_only` authority purpose.
 
+## Selected attractor basin maps
+
+`GET /api/v1/analysis/{analysis_id}/basin/{basin_id}` reads the exact
+persisted parent analysis and uses its recorded basin reference and manifest
+profile. The caller needs access to both artifacts. A missing, unrelated or
+foreign parent cannot select the basin, even when another analysis uses the
+same logical analysis ID or reports the same estimates.
+
 ## Human-decision gate and evidence reads
 
 Both routes require `runs.review` in the authenticated tenant and cell. Issuing

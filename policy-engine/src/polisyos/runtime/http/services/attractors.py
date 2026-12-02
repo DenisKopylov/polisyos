@@ -141,7 +141,7 @@ class AttractorAnalysisService:
 
         return persist_basin_map(self._store, basin_map)
 
-    def load_basin_map(self, artifact_id: ArtifactID) -> tuple[BasinMap, BasinMapRef]:
+    def load_basin_map(self, artifact_id: ArtifactID | BasinMapRef) -> tuple[BasinMap, BasinMapRef]:
         """Load a basin-map sidecar artifact."""
 
         manifest, _declaration = read_core_manifest_profile(self._store, artifact_id)
@@ -149,6 +149,29 @@ class AttractorAnalysisService:
             raise ValueError("artifact is not a foundry.basin_map")
         ref = _typed_analysis_ref_for_manifest(manifest, BasinMapRef)
         return load_basin_map(self._store, ref), ref
+
+    def load_analysis_basin_map(
+        self,
+        *,
+        analysis_id: ArtifactID,
+        basin_id: ArtifactID,
+    ) -> BasinMap:
+        """Read the basin view recorded by one persisted attractor analysis."""
+        analysis, _ = self.load_analysis(analysis_id)
+        recorded_refs = [
+            ref
+            for attractor in analysis.attractors
+            if (ref := attractor.basin.basin_map_ref) is not None and ref.artifact_id == basin_id
+        ]
+        if not recorded_refs:
+            raise FileNotFoundError("Basin map is unavailable for the selected analysis")
+        selected_ref = recorded_refs[0]
+        if any(ref != selected_ref for ref in recorded_refs[1:]):
+            raise ValueError("Selected analysis records conflicting basin map views")
+        basin_map, _ = self.load_basin_map(selected_ref)
+        if basin_map.analysis_id != analysis.analysis_id:
+            raise ValueError("Basin map does not record the selected analysis")
+        return basin_map
 
     def persist_continuation_branch(self, branch: ContinuationBranch) -> ContinuationBranchRef:
         """Persist a continuation-branch sidecar artifact."""

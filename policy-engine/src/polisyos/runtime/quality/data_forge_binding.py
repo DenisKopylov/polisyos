@@ -1405,6 +1405,30 @@ def _validate_fabric_measurement_observation_rows(
         raise FabricMeasurementRootBindingError(
             "measurement_requirement_observation_roles_unresolved"
         )
+    required_unit = None
+    scope_profile = requirement.metadata.get("scope_profile")
+    if isinstance(scope_profile, Mapping) and scope_profile.get("candidate_occurrence") is not None:
+        from polisyos.data_requirement import verify_candidate_scope_occurrence_profile
+
+        try:
+            occurrence = verify_candidate_scope_occurrence_profile(scope_profile)
+        except (TypeError, ValueError) as exc:
+            raise FabricMeasurementRootBindingError(
+                "measurement_requirement_scope_occurrence_invalid"
+            ) from exc
+        if occurrence is None:
+            raise FabricMeasurementRootBindingError(
+                "measurement_requirement_scope_occurrence_invalid"
+            )
+        period_basis = occurrence.period_basis
+        if (
+            period_basis is not None
+            and "_".join(period_basis.casefold().split()) != roles.period_basis
+        ):
+            raise FabricMeasurementRootBindingError("measurement_requirement_period_basis_mismatch")
+        if occurrence.measurement_unit is not None:
+            required_unit = normalize_unit_id(occurrence.measurement_unit)
+
     if isinstance(data, pd.DataFrame):
         rows = data.to_dict(orient="records")
     elif isinstance(data, pa.Table):
@@ -1446,7 +1470,10 @@ def _validate_fabric_measurement_observation_rows(
     if not expected_metric:
         raise FabricMeasurementRootBindingError("measurement_requirement_metric_unresolved")
     values_by_year: dict[int, bool] = {}
-    observed_units: set[str] = set()
+    source_units: set[str] = set()
+    declared_unit = schema.get_field(roles.value_field).unit
+    if declared_unit is not None:
+        source_units.add(normalize_unit_id(declared_unit.unit_id))
     unit_missing = False
     for row in rows:
         if not isinstance(row, Mapping):
@@ -1496,16 +1523,11 @@ def _validate_fabric_measurement_observation_rows(
                 if not normalized_unit:
                     unit_missing = True
                 else:
-                    observed_units.add(normalized_unit)
-        elif not schema.get_field(roles.value_field).unit:
+                    source_units.add(normalized_unit)
+        elif declared_unit is None:
             unit_missing = True
-    if len(observed_units) > 1:
-        raise FabricMeasurementRootBindingError("measurement_requirement_unit_mismatch")
-    declared_unit = schema.get_field(roles.value_field).unit
-    if (
-        declared_unit is not None
-        and observed_units
-        and normalize_unit_id(declared_unit.unit_id) not in observed_units
+    if len(source_units) > 1 or (
+        required_unit is not None and source_units and required_unit not in source_units
     ):
         raise FabricMeasurementRootBindingError("measurement_requirement_unit_mismatch")
     required_years = last - first + 1

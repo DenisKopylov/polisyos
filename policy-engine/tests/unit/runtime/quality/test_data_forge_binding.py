@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -16,6 +17,9 @@ from polisyos.runtime.quality.data_forge_binding import (
     official_data_forge_snapshot_for_claim,
 )
 from polisyos.runtime.quality.scorecard import build_quality_scorecard, normalize_quality_evidence
+
+if TYPE_CHECKING:
+    from polisyos.fabric import ConnectorSchemaContract
 
 
 @pytest.fixture
@@ -1185,9 +1189,12 @@ def test_snapshot_json_profileless_refuses_before_payload_or_integrity_reads(tmp
     assert reads == ["raw_manifest"]
 
 
-def test_declared_fabric_observation_roles_bind_metric_geography_period_and_unit() -> None:
-    from polisyos.core.contracts.control import DataNeed
-    from polisyos.data_requirement.compiler import DataRequirementCompiler
+def _annual_measurement_contract(
+    *,
+    declared_unit: str | None = "usd",
+    unit_field: str | None = "unit",
+    population_field: str | None = None,
+) -> ConnectorSchemaContract:
     from polisyos.fabric.connectors.contracts import (
         ConnectorSchemaContract,
         DataSchema,
@@ -1199,30 +1206,30 @@ def test_declared_fabric_observation_roles_bind_metric_geography_period_and_unit
         TimeGranularity,
     )
     from polisyos.ir.kernel.units import UnitRef
-    from polisyos.runtime.quality.data_forge_binding import (
-        FabricMeasurementRootBindingError,
-        _validate_fabric_measurement_observation_rows,
-    )
 
-    contract = ConnectorSchemaContract(
+    fields = (
+        FieldSpec(name="country_code", data_type=SchemaType.STRING, nullable=False),
+        FieldSpec(name="year", data_type=SchemaType.INT64, nullable=False),
+        FieldSpec(name="metric_id", data_type=SchemaType.STRING, nullable=False),
+        FieldSpec(
+            name="value",
+            data_type=SchemaType.FLOAT64,
+            nullable=False,
+            unit=UnitRef(unit_id=declared_unit) if declared_unit is not None else None,
+        ),
+    )
+    for name in (unit_field, population_field):
+        if name is not None:
+            fields += (FieldSpec(name=name, data_type=SchemaType.STRING, nullable=False),)
+
+    return ConnectorSchemaContract(
         contract_id="fixture.measurement.annual",
         connector_id="fixture.file",
         dataset_id="*",
         schema=DataSchema(
             schema_id="fixture.measurement.annual",
             version=SchemaVersion(1, 0, 0),
-            fields=(
-                FieldSpec(name="country_code", data_type=SchemaType.STRING, nullable=False),
-                FieldSpec(name="year", data_type=SchemaType.INT64, nullable=False),
-                FieldSpec(name="metric_id", data_type=SchemaType.STRING, nullable=False),
-                FieldSpec(
-                    name="value",
-                    data_type=SchemaType.FLOAT64,
-                    nullable=False,
-                    unit=UnitRef(unit_id="usd"),
-                ),
-                FieldSpec(name="unit", data_type=SchemaType.STRING, nullable=False),
-            ),
+            fields=fields,
             primary_key=("country_code", "year", "metric_id"),
             time_dimension="year",
             time_granularity=TimeGranularity.ANNUAL,
@@ -1234,11 +1241,23 @@ def test_declared_fabric_observation_roles_bind_metric_geography_period_and_unit
             metric_field="metric_id",
             metric_value_source="catalog_metric_id",
             geography_code_system="iso3166_alpha2",
-            unit_field="unit",
+            unit_field=unit_field,
+            population_field=population_field,
             time_role="observation_time",
             period_basis="calendar_year",
         ),
     )
+
+
+def test_declared_fabric_observation_roles_bind_metric_geography_period_and_unit() -> None:
+    from polisyos.core.contracts.control import DataNeed
+    from polisyos.data_requirement import DataRequirementCompiler
+    from polisyos.runtime.quality.data_forge_binding import (
+        FabricMeasurementRootBindingError,
+        _validate_fabric_measurement_observation_rows,
+    )
+
+    contract = _annual_measurement_contract()
     report = DataRequirementCompiler().compile_for_scenario(
         {
             "scenario_id": "typed-measurement-role-test",
@@ -1279,8 +1298,23 @@ def test_declared_fabric_observation_roles_bind_metric_geography_period_and_unit
         need=need,
         request_dataset_id="fixture.dataset",
     )
-    assert "model_port_representation_binding_not_established" in limitations
-    assert "model_port_unit_binding_not_established" in limitations
+    assert limitations == (
+        "source_role_declarations_are_not_source_truth",
+        "model_port_representation_binding_not_established",
+        "model_port_unit_binding_not_established",
+        "model_port_period_basis_binding_not_established",
+        "measurement_population_not_established",
+    )
+    assert (
+        _validate_fabric_measurement_observation_rows(
+            [{**row, "unit": "EUR"} for row in rows],
+            contract=_annual_measurement_contract(declared_unit="eur"),
+            requirement=requirement,
+            need=need,
+            request_dataset_id="fixture.dataset",
+        )
+        == limitations
+    )
 
     for altered, reason in (
         ([{**rows[0], "country_code": "CA"}, *rows[1:]], "scope_mismatch"),
@@ -1295,3 +1329,118 @@ def test_declared_fabric_observation_roles_bind_metric_geography_period_and_unit
                 need=need,
                 request_dataset_id="fixture.dataset",
             )
+
+
+@pytest.mark.parametrize(
+    ("period_basis", "declared_unit", "row_unit", "refusal"),
+    [
+        pytest.param("calendar_year", "usd", "USD", None, id="matching-row-unit"),
+        pytest.param(
+            "calendar_year",
+            "eur",
+            "EUR",
+            "measurement_requirement_unit_mismatch",
+            id="coherent-wrong-row-and-schema-unit",
+        ),
+        pytest.param("calendar_year", "usd", None, None, id="matching-static-unit"),
+        pytest.param(
+            "calendar_year",
+            "eur",
+            None,
+            "measurement_requirement_unit_mismatch",
+            id="wrong-static-unit",
+        ),
+        pytest.param("calendar_year", "usd", "", None, id="missing-row-unit"),
+        pytest.param(
+            "fiscal_year",
+            "usd",
+            "USD",
+            "measurement_requirement_period_basis_mismatch",
+            id="wrong-period-basis",
+        ),
+    ],
+)
+def test_compiled_fabric_observation_scope_checks_requested_unit_and_period_basis(
+    period_basis: str,
+    declared_unit: str,
+    row_unit: str | None,
+    refusal: str | None,
+) -> None:
+    from polisyos.data_requirement import DataRequirementCompiler
+    from polisyos.fabric import project_data_requirement_to_catalog_needs
+    from polisyos.runtime.quality.data_forge_binding import (
+        FabricMeasurementRootBindingError,
+        _validate_fabric_measurement_observation_rows,
+    )
+
+    metric = "economic.fiscal_balance"
+    population = "general government"
+    report = DataRequirementCompiler().compile_for_scenario(
+        {
+            "scenario_id": "annual-fiscal-observation",
+            "text": f"Measure {metric} for Ukraine's {population} in 2023 in USD.",
+            "domain": "fiscal",
+            "expected_evidence_contract": {"admissible_data_source_families": [metric]},
+            "scenario_profile": {
+                "profile_id": "candidate_acquisition_intent_annual-fiscal-observation_balance",
+                "jurisdiction": "UA",
+                "population": population,
+                "time_window": {"start": "2023", "end": "2023"},
+                "time_role": "observation_time",
+                "granularity": "annual",
+                "required_constructs": [metric],
+                "candidate_occurrence": {
+                    "schema_version": "policyos.data_requirement.candidate_scope_occurrence.v1",
+                    "need_id": "balance",
+                    "measurement_unit": "usd",
+                    "period_basis": period_basis,
+                },
+            },
+        }
+    )
+    (requirement,) = tuple(
+        spec for spec in report.specs if spec.required_data_families == (metric,)
+    )
+    (need,), projection = project_data_requirement_to_catalog_needs(
+        compiled_requirement_spec=requirement
+    )
+    assert projection["disposition"] == "candidate_only"
+    assert report.requirement_basis.basis_grade == "consumer_asserted"
+
+    contract = _annual_measurement_contract(
+        declared_unit=declared_unit,
+        unit_field="unit" if row_unit is not None else None,
+        population_field="cohort_code",
+    )
+    row = {
+        "country_code": "UA",
+        "cohort_code": population,
+        "year": 2023,
+        "metric_id": metric,
+        "value": 17.5,
+    }
+    if row_unit is not None:
+        row["unit"] = row_unit
+
+    def observed_limitations() -> tuple[str, ...]:
+        return _validate_fabric_measurement_observation_rows(
+            [row],
+            contract=contract,
+            requirement=requirement,
+            need=need,
+            request_dataset_id="fixture.dataset",
+        )
+
+    if refusal is not None:
+        with pytest.raises(FabricMeasurementRootBindingError, match=refusal):
+            observed_limitations()
+    else:
+        expected = (
+            "source_role_declarations_are_not_source_truth",
+            "model_port_representation_binding_not_established",
+            "model_port_unit_binding_not_established",
+            "model_port_period_basis_binding_not_established",
+        )
+        if row_unit == "":
+            expected += ("measurement_source_unit_not_established",)
+        assert observed_limitations() == expected

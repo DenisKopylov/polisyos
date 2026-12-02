@@ -97,7 +97,12 @@ source selection and row completeness against the current Catalog/profile
 before using its retained rows. It does not substitute another snapshot or
 refetch the external source. Missing, mismatched or incomplete source evidence
 is refused once this lineage selects the path; other snapshot lineages do not
-select it.
+select it. When the selected compiler requirement declares an observation unit or
+period basis, Runtime checks those coordinates against the returned rows and
+the connector schema. A known mismatch refuses the selected binding. Missing
+source unit evidence remains an explicit candidate limitation. The check
+establishes candidate observation scope and retained custody. Use in a model
+still requires its own unit, period, and representation bindings.
 
 An NL request may also set `memory_use_intent` to
 `"advisory_run_memory.v1"` as an explicit opt-in. The route requires an

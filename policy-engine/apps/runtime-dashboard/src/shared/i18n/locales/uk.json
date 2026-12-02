@@ -4248,7 +4248,11 @@
     "dashboard": {
       "widgets": {
         "unknownType": "Невідомий тип віджета: {type}",
-        "dragToReorder": "Перетягніть, щоб змінити порядок"
+        "dragToReorder": "Перетягніть, щоб змінити порядок",
+        "moveEarlier": "Перемістити віджет «{title}» вище",
+        "moveLater": "Перемістити віджет «{title}» нижче",
+        "movedEarlier": "Віджет «{title}» переміщено вище, позиція {position}",
+        "movedLater": "Віджет «{title}» переміщено нижче, позиція {position}"
       },
       "dataFreshness": {
         "empty": "Інформація про актуальність джерел даних недоступна.",

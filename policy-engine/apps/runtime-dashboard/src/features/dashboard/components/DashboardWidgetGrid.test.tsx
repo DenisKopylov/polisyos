@@ -33,6 +33,7 @@ async function renderDashboardWidgets(store: DashboardLayoutStore) {
       <DashboardToolbar store={store} />
       <DashboardWidgetGrid panels={panels} store={store} />
     </>,
+    { interactiveProviders: true },
   );
   await waitFor(() =>
     expect(
@@ -116,6 +117,96 @@ describe("DashboardWidgetGrid keyboard layout", () => {
     expect(reopened.getState().widgets).toEqual(
       store.getState().savedViews[0]?.widgets,
     );
+  });
+
+  it("moves widgets with accessible controls and retains focus at the boundary", async () => {
+    const user = userEvent.setup();
+    const store = createDashboardLayoutStore(scope);
+    const editor = await renderDashboardWidgets(store);
+    await user.click(screen.getByRole("button", { name: "Customize" }));
+    const grid = screen.getByTestId("dashboard-widget-grid");
+    const order = () =>
+      within(grid)
+        .getAllByRole("region")
+        .map((widget) => widget.getAttribute("aria-label"));
+    const initialOrder = order();
+    const initialVisibleIds = store
+      .getState()
+      .widgets.filter(({ visible }) => visible)
+      .map(({ id }) => id);
+    const moveEarlier = within(grid).getByRole("button", {
+      name: "Move Action queue earlier",
+    });
+    const moveLater = within(grid).getByRole("button", {
+      name: "Move Action queue later",
+    });
+
+    expect(moveEarlier).toHaveAttribute("aria-disabled", "true");
+    expect(moveLater).toHaveAttribute("aria-disabled", "false");
+    await user.click(moveEarlier);
+    expect(order()).toEqual(initialOrder);
+    expect(moveEarlier).toHaveFocus();
+
+    const failedWrite = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("Full storage", "QuotaExceededError");
+      });
+    await user.click(moveLater);
+    failedWrite.mockRestore();
+    expect(order()).toEqual(initialOrder);
+    await new Promise<void>((resolve) => {
+      globalThis.setTimeout(resolve, 25);
+    });
+    expect(screen.getByTestId("live-announcer-polite")).toBeEmptyDOMElement();
+
+    await user.click(moveLater);
+    const expectedMovedIds = [
+      initialVisibleIds[1],
+      initialVisibleIds[0],
+      ...initialVisibleIds.slice(2),
+    ];
+    await waitFor(() =>
+      expect(order().slice(0, 2)).toEqual([initialOrder[1], initialOrder[0]]),
+    );
+    expect(moveLater).toHaveFocus();
+    const reopenedAfterMove = createDashboardLayoutStore(scope);
+    expect(
+      reopenedAfterMove
+        .getState()
+        .widgets.filter(({ visible }) => visible)
+        .map(({ id }) => id),
+    ).toEqual(expectedMovedIds);
+    await waitFor(() =>
+      expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
+        "Action queue moved later to position 2",
+      ),
+    );
+
+    const movedEarlier = within(grid).getByRole("button", {
+      name: "Move Action queue earlier",
+    });
+    movedEarlier.focus();
+    await user.tab();
+    await user.tab({ shift: true });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(order()).toEqual(initialOrder));
+    expect(movedEarlier).toHaveFocus();
+    expect(movedEarlier).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() =>
+      expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
+        "Action queue moved earlier to position 1",
+      ),
+    );
+
+    editor.unmount();
+    const reopened = createDashboardLayoutStore(scope);
+    expect(
+      reopened
+        .getState()
+        .widgets.filter(({ visible }) => visible)
+        .map(({ id }) => id),
+    ).toEqual(initialVisibleIds);
   });
 
   it("withholds anonymous or malformed layouts and retains state when saving fails", () => {

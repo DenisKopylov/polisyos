@@ -148,6 +148,7 @@ function renderAnalystHome() {
     <WorkspaceBoundary workspaceKey="commandCenter">
       <ModeAwareHome />
     </WorkspaceBoundary>,
+    { interactiveProviders: true },
   );
 }
 

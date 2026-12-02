@@ -4245,7 +4245,11 @@
     "dashboard": {
       "widgets": {
         "unknownType": "Unknown widget type: {type}",
-        "dragToReorder": "Drag to reorder"
+        "dragToReorder": "Drag to reorder",
+        "moveEarlier": "Move {title} earlier",
+        "moveLater": "Move {title} later",
+        "movedEarlier": "{title} moved earlier to position {position}",
+        "movedLater": "{title} moved later to position {position}"
       },
       "dataFreshness": {
         "empty": "No data source freshness information available.",

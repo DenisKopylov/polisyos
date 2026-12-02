@@ -18,6 +18,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useStore } from "zustand";
 
+import { useLiveAnnouncer } from "@/shared/a11y";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
 
@@ -37,11 +38,19 @@ function SortableWidget({
   id,
   isEditing,
   onHide,
+  canMoveEarlier,
+  canMoveLater,
+  onMoveEarlier,
+  onMoveLater,
   children,
 }: {
   id: WidgetId;
   isEditing: boolean;
   onHide: () => void;
+  canMoveEarlier: boolean;
+  canMoveLater: boolean;
+  onMoveEarlier: () => void;
+  onMoveLater: () => void;
   children: ReactNode;
 }) {
   const { t } = useI18n();
@@ -71,6 +80,10 @@ function SortableWidget({
         dragHandleListeners={listeners}
         setDragHandleNodeRef={setActivatorNodeRef}
         onHide={onHide}
+        canMoveEarlier={canMoveEarlier}
+        canMoveLater={canMoveLater}
+        onMoveEarlier={onMoveEarlier}
+        onMoveLater={onMoveLater}
       >
         {children}
       </WidgetContainer>
@@ -84,6 +97,8 @@ export function DashboardWidgetGrid({
 }: DashboardWidgetGridProps) {
   const { widgets, isEditing, reorderWidget, toggleWidgetVisibility } =
     useStore(store);
+  const { t } = useI18n();
+  const { announce } = useLiveAnnouncer();
   const visibleWidgets = widgets.filter((widget) => widget.visible);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -114,16 +129,58 @@ export function DashboardWidgetGrid({
           className="grid gap-5 md:grid-cols-2"
           data-testid="dashboard-widget-grid"
         >
-          {visibleWidgets.map(({ id }) => (
-            <SortableWidget
-              key={id}
-              id={id}
-              isEditing={isEditing}
-              onHide={() => toggleWidgetVisibility(id)}
-            >
-              {panels[id]}
-            </SortableWidget>
-          ))}
+          {visibleWidgets.map(({ id }, index) => {
+            const previousWidget = visibleWidgets[index - 1];
+            const nextWidget = visibleWidgets[index + 1];
+            const title = t(DASHBOARD_WIDGETS[id].titleKey);
+
+            return (
+              <SortableWidget
+                key={id}
+                id={id}
+                isEditing={isEditing}
+                onHide={() => toggleWidgetVisibility(id)}
+                canMoveEarlier={previousWidget !== undefined}
+                canMoveLater={nextWidget !== undefined}
+                onMoveEarlier={() => {
+                  if (!previousWidget) return;
+                  reorderWidget(id, previousWidget.id);
+                  const position =
+                    store
+                      .getState()
+                      .widgets.filter((widget) => widget.visible)
+                      .findIndex((widget) => widget.id === id) + 1;
+                  if (position !== index) return;
+                  announce(
+                    t("features.dashboard.widgets.movedEarlier", {
+                      title,
+                      position,
+                    }),
+                    "polite",
+                  );
+                }}
+                onMoveLater={() => {
+                  if (!nextWidget) return;
+                  reorderWidget(id, nextWidget.id);
+                  const position =
+                    store
+                      .getState()
+                      .widgets.filter((widget) => widget.visible)
+                      .findIndex((widget) => widget.id === id) + 1;
+                  if (position !== index + 2) return;
+                  announce(
+                    t("features.dashboard.widgets.movedLater", {
+                      title,
+                      position,
+                    }),
+                    "polite",
+                  );
+                }}
+              >
+                {panels[id]}
+              </SortableWidget>
+            );
+          })}
         </div>
       </SortableContext>
     </DndContext>

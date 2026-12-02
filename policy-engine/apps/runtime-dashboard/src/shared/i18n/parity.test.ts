@@ -724,6 +724,10 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "shared.ui.quantity.aria.reportedProvenanceStatus",
   "shared.ui.reasoningChain.collapseAll",
   "shared.ui.reasoningChain.expandAll",
+  "features.dashboard.widgets.moveEarlier",
+  "features.dashboard.widgets.moveLater",
+  "features.dashboard.widgets.movedEarlier",
+  "features.dashboard.widgets.movedLater",
   "shell.header.noRunsRequireReviewInSample",
   "shell.header.reviewSampleUnknown",
   "shell.header.runsInReviewSample",
@@ -843,6 +847,10 @@ const NON_COUNT_MESSAGE_COUNT =
     "pages.artifacts.readingView.populationSharesBasisUnknown",
     "pages.artifacts.simulation.distributionalPanel.populationShareBasis",
     "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown",
+    "features.dashboard.widgets.moveEarlier",
+    "features.dashboard.widgets.moveLater",
+    "features.dashboard.widgets.movedEarlier",
+    "features.dashboard.widgets.movedLater",
   ]).size +
   new Set([
     "pages.cycleBoard.acquisition.backlog.scoreCoverage",
@@ -890,6 +898,12 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{losers}",
   "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown#{winners}",
   "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown#{losers}",
+  "features.dashboard.widgets.moveEarlier#{title}",
+  "features.dashboard.widgets.moveLater#{title}",
+  "features.dashboard.widgets.movedEarlier#{title}",
+  "features.dashboard.widgets.movedEarlier#{position}",
+  "features.dashboard.widgets.movedLater#{title}",
+  "features.dashboard.widgets.movedLater#{position}",
 ]);
 const ACTIVE_VARIABLE_USE_COUNT =
   BASE_VARIABLE_USE_COUNT + ADDITIVE_VARIABLE_USE_IDENTITIES.size;
@@ -1071,6 +1085,17 @@ whatIf.parameterSlider.defaultValue#{value}`
       },
     ]),
 );
+
+for (const identity of [
+  "features.dashboard.widgets.movedEarlier#{position}",
+  "features.dashboard.widgets.movedLater#{position}",
+]) {
+  NUMERIC_INVARIANT_USE_DECLARATIONS.set(identity, {
+    classification: "invariant",
+    reason:
+      "The live announcement gives the widget's one-based position after an accessible reorder.",
+  });
+}
 
 NUMERIC_INVARIANT_USE_DECLARATIONS.set(
   "pages.runs.candidateSimulation.acquisitionRoute#{generation}",
@@ -3322,6 +3347,8 @@ describe("locale catalogs", () => {
       "pages.artifacts.readingView.cohortShareBasis#{denominator}",
       "pages.artifacts.readingView.populationSharesBasis#{denominator}",
       "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{denominator}",
+      "features.dashboard.widgets.movedEarlier#{position}",
+      "features.dashboard.widgets.movedLater#{position}",
     ]);
     const baseNumericInvariantUseKeys = [
       ...NUMERIC_INVARIANT_USE_DECLARATIONS.keys(),
@@ -3454,8 +3481,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(195);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(242);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(197);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(244);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3510,7 +3537,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 36 });
-    expect(allClassifications).toEqual({ pluralized: 11, invariant: 231 });
+    expect(allClassifications).toEqual({ pluralized: 11, invariant: 233 });
     expect(labelGuidedPaths.size).toBe(21);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

@@ -440,7 +440,6 @@ def _validate_runtime_shape(
         return []
 
     component_id = str(metadata.component_id)
-    issues: list[ComplianceIssue] = []
 
     try:
         created = component.create()
@@ -455,21 +454,25 @@ def _validate_runtime_shape(
         ]
 
     if metadata.kind == ComponentKind.IR_FRAGMENT:
-        from pydantic import TypeAdapter
+        return _validate_ir_fragment_shape(created, component_id=component_id)
+    return []
 
-        from polisyos.ir.registry.registry_fragments import RegistryFragment
 
-        try:
-            TypeAdapter(RegistryFragment).validate_python(created)
-        except ValidationError as exc:
-            issues.append(
-                ComplianceIssue(
-                    severity="error",
-                    code="runtime_shape.ir_fragment.invalid",
-                    message="ir_fragment component must create RegistryFragment",
-                    component_id=component_id,
-                    details={"error": str(exc)},
-                )
+def _validate_ir_fragment_shape(created: object, *, component_id: str) -> list[ComplianceIssue]:
+    from pydantic import TypeAdapter
+
+    from polisyos.ir.registry.registry_fragments import RegistryFragment
+
+    try:
+        TypeAdapter(RegistryFragment).validate_python(created)
+    except ValidationError as exc:
+        return [
+            ComplianceIssue(
+                severity="error",
+                code="runtime_shape.ir_fragment.invalid",
+                message="ir_fragment component must create RegistryFragment",
+                component_id=component_id,
+                details={"error": str(exc)},
             )
-
-    return issues
+        ]
+    return []

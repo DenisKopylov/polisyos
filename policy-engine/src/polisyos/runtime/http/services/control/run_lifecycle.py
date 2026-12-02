@@ -19606,6 +19606,19 @@ class ControlPlaneService(
                         pipeline_id=None,
                         payload_ref=None,
                     )
+                    failure = dict(preflight_report.failure or {})
+                    failure.setdefault("code", "llm_provider_preflight_failed")
+                    failure.setdefault("layer", "llm_gateway")
+                    failure.setdefault("phase", "provider_preflight")
+                    failure.setdefault("message", "LLM provider preflight failed.")
+                    failure.setdefault("retryable", bool(preflight_report.retryable))
+                    failure.setdefault("run_id", run_id)
+                    failure.setdefault("job_id", job_id)
+                    artifact_refs = failure.get("artifact_refs")
+                    if not isinstance(artifact_refs, dict):
+                        artifact_refs = {}
+                    artifact_refs["provider_preflight_ref"] = preflight_ref
+                    failure["artifact_refs"] = artifact_refs
                     self._control_store.create_job(
                         job_id=job_id,
                         kind="natural_language_run",
@@ -19635,13 +19648,16 @@ class ControlPlaneService(
                             execution_scope=execution_scope,
                         ),
                         initial_state="failed",
-                        initial_error_message="provider_preflight_refused",
+                        initial_error_message=str(
+                            failure.get("message") or "LLM provider preflight failed."
+                        ),
                         initial_progress={
                             "state": "failed",
                             "phase": "provider_preflight",
                             "run_id": run_id,
                             "provider_preflight_ref": preflight_ref,
                             "provider_preflight": provider_preflight_payload,
+                            "failure": failure,
                         },
                         pre_admission_attempt_id=pre_admission_attempt_id,
                         pre_admission_outcome="refused",
@@ -19658,34 +19674,6 @@ class ControlPlaneService(
                             if pre_admission_preflight_no_call
                             else None
                         ),
-                    )
-                    failure = dict(preflight_report.failure or {})
-                    failure.setdefault("code", "llm_provider_preflight_failed")
-                    failure.setdefault("layer", "llm_gateway")
-                    failure.setdefault("phase", "provider_preflight")
-                    failure.setdefault("message", "LLM provider preflight failed.")
-                    failure.setdefault("retryable", bool(preflight_report.retryable))
-                    failure.setdefault("run_id", run_id)
-                    failure.setdefault("job_id", job_id)
-                    artifact_refs = failure.get("artifact_refs")
-                    if not isinstance(artifact_refs, dict):
-                        artifact_refs = {}
-                    artifact_refs["provider_preflight_ref"] = preflight_ref
-                    failure["artifact_refs"] = artifact_refs
-                    self._control_store.fail_job(
-                        job_id=job_id,
-                        error_message=str(
-                            failure.get("message") or "LLM provider preflight failed."
-                        ),
-                        capability_manifest_ref=capability_manifest_ref,
-                        progress={
-                            "state": "failed",
-                            "phase": "provider_preflight",
-                            "run_id": run_id,
-                            "provider_preflight_ref": preflight_ref,
-                            "provider_preflight": provider_preflight_payload,
-                            "failure": failure,
-                        },
                     )
                     return RunLaunchResponse(
                         meta=_build_api_meta(request_id),

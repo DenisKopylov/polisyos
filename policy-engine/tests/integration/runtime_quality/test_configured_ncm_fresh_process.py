@@ -82,6 +82,15 @@ def test_configured_procurement_n5_survives_exit_and_reaches_fresh_api_and_condi
     _assert_semantic_controls(semantic)
 
 
+@pytest.mark.integration
+def test_interrupted_nl_n5_without_checkpoint_requires_current_owner(tmp_path: Path) -> None:
+    """Keep durably completed N5 from being run again under an unbound retry."""
+    interrupted = _child("interrupt_after_n5", tmp_path)
+    assert interrupted["expected_effect"] == 0.5
+    assert interrupted["physical_work_units"] == 2
+    assert interrupted["retry_error"] == "control_job_terminal_owner_binding_not_current"
+
+
 def _assert_fresh_projection(produced: dict[str, Any], consumed: dict[str, Any]) -> None:
     """Check the selected public projection and conditional limits independently."""
     from polisyos.core.artifacts import ArtifactRef, artifact_ref_identity_key

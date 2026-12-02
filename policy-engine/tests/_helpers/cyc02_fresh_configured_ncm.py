@@ -11,11 +11,15 @@ from __future__ import annotations
 import json
 import math
 import os
+import sqlite3
 import sys
+from collections.abc import Callable
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal, Never
 
 
 def _environment(root: Path) -> None:
@@ -134,7 +138,9 @@ def _absolute_approx(expected: float, bound: float) -> Any:
     return pytest.approx(expected, rel=0, abs=bound)
 
 
-def _produce(root: Path, *, late_fault: bool = False) -> dict[str, Any]:
+def _produce(
+    root: Path, *, after_n5: Literal["continue", "fail", "interrupt"] = "continue"
+) -> dict[str, Any]:
     import pytest
     from fastapi.testclient import TestClient
 
@@ -163,6 +169,7 @@ def _produce(root: Path, *, late_fault: bool = False) -> dict[str, Any]:
         synthetic_controlled_candidate_provider_profile,
     )
     from tests._helpers.generic_n4_served_replay import _declared_generic_component_knobs
+    from tests._helpers.run_lifecycle import ExpectedRunInterruption
     from tests._helpers.runtime_http import (
         _DeterministicSpanSupportClient,
         _valid_intake_for_mode,
@@ -251,7 +258,7 @@ def _produce(root: Path, *, late_fault: bool = False) -> dict[str, Any]:
             cycle_service, "build_design_problem_from_nl_request", compile_with_controlled_transport
         )
         late_observations: list[Any] = []
-        if late_fault:
+        if after_n5 != "continue":
             from polisyos.runtime.quality import generation_cycle as generation_module
             from polisyos.runtime.quality.generation_cycle import GenerationCycleError
 
@@ -268,6 +275,8 @@ def _produce(root: Path, *, late_fault: bool = False) -> dict[str, Any]:
                     assert simulation.simulation_result_ref is not None
                     assert simulation.diagnostics["candidate_simulation_execution_selected_ref"]
                     late_observations.append(simulation)
+                    if after_n5 == "interrupt":
+                        raise ExpectedRunInterruption
                     raise late_error from original_cause
                 return original_value(candidate_id, simulation)
 
@@ -310,23 +319,32 @@ def _produce(root: Path, *, late_fault: bool = False) -> dict[str, Any]:
             assert response.status_code == 200, response.text
             accepted = response.json()
             service = app.state._control_service
-            assert (
-                dispatch_one_control_job(
+
+            def dispatch() -> str | None:
+                return dispatch_one_control_job(
                     store=service._control_store,
                     handler=service._process_control_job,
                     expected_job_id=accepted["job_id"],
                 )
-                == accepted["job_id"]
-            )
+
+            if after_n5 == "interrupt":
+                with pytest.raises(ExpectedRunInterruption):
+                    dispatch()
+                (simulation,) = late_observations
+                return _interrupted_n5_retry(
+                    root, service, client, accepted, simulation, dispatch, patch, gateway
+                )
+
+            assert dispatch() == accepted["job_id"]
             job = service._control_store.get_job(accepted["job_id"])
-            expected_state = "failed" if late_fault else "completed"
+            expected_state = "failed" if after_n5 == "fail" else "completed"
             assert job is not None and job.state == expected_state, job
             scope = _control_job_execution_scope_from_event(
                 service._control_store.get_job_created_event_payload(job.job_id)
             )
             assert scope.status == "established" and scope.tenant_id and scope.cell_id
             with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
-                if late_fault:
+                if after_n5 == "fail":
                     assert job.error_message == str(late_error)
                     return _late_fault_handoff(
                         root, service, job, scope, late_observations, source_root, catalog_selection
@@ -370,6 +388,153 @@ def _produce(root: Path, *, late_fault: bool = False) -> dict[str, Any]:
                 handoff["witness"] = _witness(read)
                 handoff["simulation"] = cycle.simulation.model_dump(mode="json")
                 return handoff
+
+
+def _interrupted_n5_retry(
+    root: Path,
+    service: Any,
+    client: Any,
+    accepted: dict[str, Any],
+    simulation: Any,
+    dispatch: Callable[[], str | None],
+    patch: Any,
+    gateway: Any,
+) -> dict[str, Any]:
+    """Prove where the automatic expired-lease retry stops after a real N5."""
+    import pytest
+
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.http.services.adapters.core_run import (
+        derive_control_job_core_run_id,
+        load_terminal_core_run_source,
+    )
+    from polisyos.runtime.http.services.control_plane_store import (
+        ControlJobLeaseLostError,
+        _control_job_execution_scope_from_event,
+    )
+
+    store = service._control_store
+    job_id, run_id = accepted["job_id"], accepted["run_id"]
+    current = store.get_job(job_id)
+    assert current is not None and (current.state, current.attempt) == ("running", 1)
+    assert current.run_id == run_id and current.finished_at is None
+    owner = current.progress["execution_owner_binding"]
+    assert (owner["job_id"], owner["run_id"], owner["attempt"], owner["lease_owner"]) == (
+        job_id,
+        run_id,
+        1,
+        current.lease_owner,
+    )
+    created_event = store.get_job_created_event_payload(job_id)
+    scope = _control_job_execution_scope_from_event(created_event)
+    assert scope.status == "established" and scope.actor_authenticated
+    assert scope.tenant_id and scope.cell_id
+    assert (owner["tenant_id"], owner["cell_id"]) == (scope.tenant_id, scope.cell_id)
+
+    read_job = client.get(f"/api/v1/control/jobs/{job_id}")
+    assert read_job.status_code == 200, read_job.text
+    running_job = read_job.json()
+    assert (running_job["job_id"], running_job["run_id"], running_job["state"]) == (
+        job_id,
+        run_id,
+        "running",
+    )
+    result_fields = {
+        "checkpoint_ref",
+        "partial_candidate_simulation",
+        "core_manifest_artifact_ref",
+    }
+    assert result_fields.isdisjoint(current.progress)
+    assert result_fields.isdisjoint(running_job["progress"])
+    core_run_id = derive_control_job_core_run_id(job_id=job_id, control_run_id=run_id, attempt=1)
+    trace_path = root / ".polisyos" / "runs" / core_run_id / "trace.jsonl"
+    first_trace = trace_path.read_bytes()
+    trace_events = [json.loads(line)["event"] for line in first_trace.splitlines()]
+    assert trace_events.count("RUN_STARTED") == 1 and "RUN_FINALIZED" not in trace_events
+
+    # The hook's reference is a test witness. The job has not selected it.
+    handoff = {
+        "job_id": job_id,
+        "control_run_id": run_id,
+        "tenant_id": scope.tenant_id,
+        "cell_id": scope.cell_id,
+        "execution_ref": simulation.diagnostics["candidate_simulation_execution_selected_ref"],
+    }
+    with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+        read = _read_selected(service, handoff)
+        assert read.execution.n5_result_ref == simulation.simulation_result_ref
+        work = read.result.physical_work_observations
+        assert work and read.result.diagnostics["physical_work_units"] == len(work)
+        assert all(item.status == "completed" for item in work)
+        witness = _witness(read)
+
+    # Expire only the known running attempt in the fixture database. Dispatch
+    # below uses the real lease selection, advancement and handler fence.
+    db_path = root / "control.sqlite3"
+    assert store.sqlite_lease_renewal_path() == db_path
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        updated = conn.execute(
+            "UPDATE control_jobs SET lease_expires_at = ? "
+            "WHERE job_id = ? AND state = 'running' AND lease_owner = ? AND attempt = ?",
+            (
+                (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+                job_id,
+                current.lease_owner,
+                1,
+            ),
+        )
+        assert updated.rowcount == 1
+
+    compiler_reentries = 0
+
+    def reject_recompile(_context: object) -> Never:
+        nonlocal compiler_reentries
+        compiler_reentries += 1
+        raise AssertionError("expired-lease attempt reached a second NL compiler")
+
+    compiler_requests = gateway.compiler_request_bodies()
+    assert compiler_requests
+    patch.setattr(service, "_compile_control_nl_job", reject_recompile)
+    with pytest.raises(
+        ControlJobLeaseLostError, match=r"^control_job_terminal_owner_binding_not_current$"
+    ) as refusal:
+        dispatch()
+    assert compiler_reentries == 0
+    assert gateway.compiler_request_bodies() == compiler_requests
+    retried = store.get_job(job_id)
+    assert retried is not None and (retried.state, retried.attempt) == ("running", 2)
+    assert retried.finished_at is None and retried.error_message is None
+    assert (retried.run_id, retried.payload_ref) == (run_id, current.payload_ref)
+    assert retried.progress["execution_owner_binding"] == owner
+    assert result_fields.isdisjoint(retried.progress)
+    assert store.get_job_created_event_payload(job_id) == created_event
+    assert trace_path.read_bytes() == first_trace
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT event_type, payload_json FROM control_job_events WHERE job_id = ? "
+            "AND event_type IN ('job_running', 'job_completed', 'job_failed') ORDER BY event_id",
+            (job_id,),
+        ).fetchall()
+    lifecycle = [[event, json.loads(payload)["attempt"]] for event, payload in rows]
+    assert lifecycle == [["job_running", 1], ["job_running", 2]]
+    retry_core_id = derive_control_job_core_run_id(job_id=job_id, control_run_id=run_id, attempt=2)
+    with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+        assert _witness(_read_selected(service, handoff)) == witness
+        terminal = load_terminal_core_run_source(
+            store=service._artifact_store,
+            core_runs_root=root / ".polisyos" / "runs",
+            run_id=retry_core_id,
+        )
+        assert terminal.manifest.status == "error" and not terminal.manifest.outputs
+    return {
+        "control_run_id": run_id,
+        "job_id": job_id,
+        "result_ref": witness["result_ref"],
+        "expected_effect": witness["expected_effect"],
+        "physical_work_units": len(work),
+        "events": lifecycle,
+        "retry_error": str(refusal.value),
+    }
 
 
 def _consume(
@@ -988,7 +1153,9 @@ def _main() -> None:
         if sys.argv[1] == "produce":
             result = _produce(root)
         elif sys.argv[1] == "produce_late_fault":
-            result = _produce(root, late_fault=True)
+            result = _produce(root, after_n5="fail")
+        elif sys.argv[1] == "interrupt_after_n5":
+            result = _produce(root, after_n5="interrupt")
         elif sys.argv[1] == "consume":
             result = _consume(root, json.load(sys.stdin))
         elif sys.argv[1] == "consume_late_fault":

@@ -103,7 +103,11 @@ from polisyos.core.contracts.foundry import (
     StateSnapshot,
     StateSnapshotRef,
 )
-from polisyos.core.registry import RegistryBundleContent, load_registry_bundle_content
+from polisyos.core.registry import (
+    RegistryBundleContent,
+    load_registry_bundle_content,
+    load_registry_bundle_payload,
+)
 from polisyos.foundry.agent_sim.agents import AdaptiveAgentMechanism
 from polisyos.foundry.compile.randomization import (
     TREASURY_SALTS_PROFILE,
@@ -178,6 +182,7 @@ from polisyos.ir.kernel import (
     SelectorFieldRegistry,
     SlotRegistry,
     SlotScope,
+    UnitsRegistry,
     registered_method_metric_semantics_match,
 )
 
@@ -3700,6 +3705,7 @@ def execute_program_graph(
         model_state_context=model_state_context,
     )
     opening_model_state_context = model_state_context
+    units_registry = None
     if model_state_context is not None:
         selected_registry = model_state_context.registry
         mechanism_registry = selected_registry.mechanism_registry
@@ -3707,6 +3713,7 @@ def execute_program_graph(
         merge_registry = selected_registry.merge_registry
         selector_field_registry = selected_registry.selector_field_registry
         constraint_registry = selected_registry.constraint_registry
+        units_registry = selected_registry.units_registry
     program_graph = load_model(store, program_ref, ProgramGraph)
     _validate_program_graph_method_input_profile(program_graph)
     exec_plan = load_model(store, exec_plan_ref, ExecPlan)
@@ -3746,6 +3753,7 @@ def execute_program_graph(
         merge_registry = selected_registry.merge_registry
         selector_field_registry = selected_registry.selector_field_registry
         constraint_registry = selected_registry.constraint_registry
+        units_registry = selected_registry.units_registry
     treasury = _execution_treasury(store, program_ref, exec_plan_ref, program_graph, exec_plan)
     if (
         closed_world_inputs is not None
@@ -4300,11 +4308,26 @@ def execute_program_graph(
                             for item in lowered_ir.constraints
                             if item.constraint_id in constraint_ids
                         ]
+                        if (
+                            units_registry is None
+                            and registry_bundle_ref is not None
+                            and any(
+                                isinstance(item.expected, Mapping) for item in lowered_constraints
+                            )
+                        ):
+                            registry_payload = load_registry_bundle_payload(
+                                store, registry_bundle_ref
+                            )
+                            if registry_payload.units_registry is not None:
+                                units_registry = load_model(
+                                    store, registry_payload.units_registry, UnitsRegistry
+                                )
                         checked_constraints += len(lowered_constraints)
                         constraint_report = evaluate_lowered_constraints(
                             constraints=lowered_constraints,
                             slot_registry=slot_registry,
                             state=visible_state,
+                            units_registry=units_registry,
                         )
                     continue
                 raise ProgramNodeValidationError(

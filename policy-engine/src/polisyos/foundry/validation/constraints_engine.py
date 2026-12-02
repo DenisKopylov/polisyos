@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import ast
 import operator as op_module
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any
 
 import numpy as np
+from pydantic import ValidationError
 
 from polisyos.core.contracts.foundry import (
     CompositeConstraint,
@@ -23,8 +24,15 @@ from polisyos.foundry.runtime.numeric import (
     require_finite_numpy,
     validate_quantile,
 )
-from polisyos.ir.kernel import SlotRegistry
+from polisyos.ir.kernel import SlotRegistry, SlotSpec, UnitsRegistry
+from polisyos.ir.kernel.units import CountUnit, DurationUnit, MoneyUnit, RateUnit
 from polisyos.ir.kernel.values import CountValue, DurationValue, MoneyValue, RateValue
+
+_TypedThreshold = MoneyValue | RateValue | CountValue | DurationValue
+_THRESHOLD_MODELS = {
+    frozenset(model.model_fields): model
+    for model in (MoneyValue, RateValue, CountValue, DurationValue)
+}
 
 
 class AggregationFunction(str, Enum):
@@ -48,8 +56,22 @@ def check_constraints(
     constraints: Iterable[LoweredConstraint],
     slot_registry: SlotRegistry,
     state: Any,
+    units_registry: UnitsRegistry | None = None,
 ) -> ConstraintReport:
-    """Evaluate lowered slot constraints against execution state and return violations."""
+    """Evaluate lowered slot constraints against execution state.
+
+    Args:
+        constraints: Lowered constraints selected by the program graph.
+        slot_registry: Definitions of the state slots being evaluated.
+        state: Execution state containing the referenced slots.
+        units_registry: Selected unit definitions required for persisted typed thresholds.
+
+    Returns:
+        The report of evaluated constraints, including hard and soft violations.
+
+    Raises:
+        ValueError: A slot, threshold, unit, operator, or aggregation cannot be evaluated.
+    """
     verdicts: list[ConstraintViolation] = []
     hard_fail = False
     penalty_total = Decimal("0")
@@ -64,7 +86,7 @@ def check_constraints(
                 f"Constraint '{constraint.constraint_id}' references unknown slot '{constraint.slot_id}'"
             )
 
-        expected = _coerce_number(constraint.expected)
+        expected = _coerce_threshold(constraint, slot_spec, units_registry)
         if expected is None:
             raise ValueError(f"Constraint '{constraint.constraint_id}' has non-numeric value")
 
@@ -215,6 +237,66 @@ def _is_violated(operator: str, *, current: Decimal, expected: Decimal) -> bool:
     if operator == "!=":
         return current == expected
     raise ValueError(f"Unsupported constraint operator '{operator}'")
+
+
+def _decode_threshold(value: Mapping[object, object], constraint_id: str) -> _TypedThreshold:
+    """Restore the exact JSON encoding emitted by the lowering writer."""
+    message = f"Constraint '{constraint_id}' has invalid persisted threshold"
+    model = _THRESHOLD_MODELS.get(frozenset(value))
+    if model is None:
+        raise ValueError(message)
+    try:
+        threshold = model.model_validate(value)
+    except ValidationError as exc:
+        raise ValueError(message) from exc
+    if any(
+        type(value[key]) is not type(encoded) or value[key] != encoded
+        for key, encoded in threshold.model_dump(mode="json").items()
+    ):
+        raise ValueError(message)
+    return threshold
+
+
+def _coerce_threshold(
+    constraint: LoweredConstraint, slot: SlotSpec, units_registry: UnitsRegistry | None
+) -> Decimal | None:
+    value = constraint.expected
+    persisted = isinstance(value, Mapping)
+    if persisted:
+        value = _decode_threshold(value, constraint.constraint_id)
+    if not isinstance(value, _TypedThreshold) or (not persisted and units_registry is None):
+        return _coerce_number(value)
+
+    slot_unit_id = slot.unit.unit_id if slot.unit is not None else None
+    threshold_unit_id = slot_unit_id if constraint.unit_id is None else constraint.unit_id
+    if units_registry is None or slot_unit_id is None or threshold_unit_id is None:
+        raise ValueError(
+            f"Constraint '{constraint.constraint_id}' threshold unit is not established"
+        )
+    slot_unit = units_registry.units.get(slot_unit_id)
+    threshold_unit = units_registry.units.get(threshold_unit_id)
+    if slot_unit is None or threshold_unit is None:
+        raise ValueError(
+            f"Constraint '{constraint.constraint_id}' threshold unit is not established"
+        )
+    message = f"Constraint '{constraint.constraint_id}' threshold unit mismatch"
+    if slot_unit != threshold_unit:
+        raise ValueError(message)
+
+    match value, threshold_unit:
+        case MoneyValue() as money, MoneyUnit() as unit if (money.currency, money.nominal_year) == (
+            unit.currency,
+            unit.nominal_year,
+        ):
+            return money.amount
+        case RateValue() as rate, RateUnit() as unit if rate.base == unit.base:
+            return rate.value
+        case CountValue() as count, CountUnit() as unit if count.label == unit.label:
+            return Decimal(count.value)
+        case DurationValue() as duration, DurationUnit() as unit if duration.unit == unit.unit:
+            return Decimal(duration.value)
+        case _:
+            raise ValueError(message)
 
 
 def _coerce_number(value: Any) -> Decimal | None:

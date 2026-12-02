@@ -34,6 +34,15 @@ Native compiler/CAS/state-consumer tests and independent word-order/selected-vie
 controls establish bounded synthetic determinism. They do not establish family
 state activation, general randomness quality or economic validity on real data.
 
+## Typed constraint thresholds
+
+The `check_constraints` node reads the selected lowered constraints from CAS.
+For a persisted typed threshold it supplies the units registry from the selected
+execution bundle to the evaluator. The evaluator restores the original wrapper,
+checks its unit against the state slot, and writes the verdict through the
+existing constraint report. A missing or mismatched unit and a malformed wrapper
+fail validation before comparison. See the [Foundry compile and execute reference](../../../../../../docs/reference/foundry/compile-execute.md#typed-constraint-thresholds).
+
 ## Method-metric capture
 
 When the selected ExecPlan manifest contains one `method_metric_bindings` edge,

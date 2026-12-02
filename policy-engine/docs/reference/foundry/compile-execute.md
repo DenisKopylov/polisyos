@@ -9,11 +9,11 @@ and inputs. It is a model-conditioned simulation result, not an observed policy
 effect or causal-validity decision.
 
 Owner: @foundry-owners
-Source of truth: `src/polisyos/foundry/compile/**`, `src/polisyos/foundry/data_plane/bindings.py`, `src/polisyos/foundry/execute/**`, `src/polisyos/scientist/nodes/builtins/compile/compile_foundry.py`, `src/polisyos/scientist/nodes/builtins/simulate/run_simulation.py`, and the linked tests.
-Evidence level: implementation and linked test sources were inspected at the pinned revision; tests were not run for this docs-only update.
+Source of truth: `src/polisyos/foundry/compile/**`, `src/polisyos/foundry/data_plane/bindings.py`, `src/polisyos/foundry/execute/**`, `src/polisyos/foundry/validation/constraints_engine.py`, `src/polisyos/scientist/nodes/builtins/compile/compile_foundry.py`, `src/polisyos/scientist/nodes/builtins/simulate/run_simulation.py`, `tests/integration/foundry/test_typed_constraint_threshold_execution.py`, and the linked tests.
+Evidence level: pinned source inspection for the historical entries and local compiled-graph integration for typed constraint thresholds.
 
 Historical freshness receipt: 2026-04-17 (an earlier documentation pass; not a
-current verification receipt). Code inspection for this refresh is pinned to
+current verification receipt). Historical source inspection is pinned to
 [`bafca83bff9ff49eef1466bc491a8420b5cd1dbb`](https://github.com/DenisKopylov/polisyos/tree/bafca83bff9ff49eef1466bc491a8420b5cd1dbb).
 
 ## Runtime path
@@ -64,6 +64,24 @@ rejects `IDENTIFIED` certification without an admitted producer/verifier. None
 of these projections turns a Foundry run into an observed effect. See [Causal
 Engine](../../explanation/causal-engine.md) for the separate design-composition
 simulator and effect-grounding boundary.
+
+## Typed constraint thresholds
+
+`compile()` retains the full `MoneyValue`, `RateValue`, `CountValue`, or
+`DurationValue` encoding in `LoweredIR` 0.2. `execute()` reopens it from CAS and
+resolves the threshold and state slot units from the selected registry bundle.
+When the lowered constraint omits its unit, the declared slot unit supplies
+the binding. The evaluator checks matching currency and nominal year, rate
+base, count label, or duration unit before comparing numeric values in the
+slot's unit. A malformed encoding, an unresolved unit reference (including an
+empty ID), or a mismatch fails execution validation before the comparison.
+
+For a valid comparison, the `constraint_report` derived artifact records the
+actual and expected values and the verdict. A hard violation leaves the report
+available and returns no `simulation_result_ref`. The local
+`test_typed_constraint_threshold_execution.py` opens a fresh CAS reader for
+all four types, checks passing and violated constraints, and verifies refusal
+of EUR on a USD slot at compile time.
 
 ## Optional feedback and source capture
 

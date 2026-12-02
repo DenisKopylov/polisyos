@@ -6,7 +6,7 @@ import asyncio
 import threading
 import uuid
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import UTC, datetime
 from time import monotonic
 
@@ -213,20 +213,41 @@ class ControlWorker:
 
     def _dispatch_once(self) -> bool:
         self._heartbeat(state="idle")
+        if self._stop.is_set():
+            return False
         job = self._store.lease_next_job(
             worker_id=self._worker_id,
             lease_seconds=self._lease_seconds,
+            stop_requested=self._stop.is_set,
         )
         if job is None:
             return False
+        if self._stop.is_set():
+            self._withdraw_unstarted_job_lease(job)
+            return False
         logger.debug("Control worker %s picked job %s", self._worker_id, job.job_id)
-        self._emit_worker_diagnostic_event(
-            job=job,
-            phase="worker_dispatch",
-            state_after="leased",
-        )
-        self._run_with_lease_heartbeat(job)
-        return True
+        try:
+            self._emit_worker_diagnostic_event(
+                job=job,
+                phase="worker_dispatch",
+                state_after="leased",
+            )
+        except RuntimeError:
+            if self._stop.is_set():
+                self._withdraw_unstarted_job_lease(job)
+            raise
+        return self._run_with_lease_heartbeat(job)
+
+    def _withdraw_unstarted_job_lease(self, job: ControlJobRecord) -> None:
+        try:
+            self._store.withdraw_unstarted_job_lease(
+                job_id=job.job_id,
+                worker_id=self._worker_id,
+                attempt=job.attempt,
+            )
+        except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError) as exc:
+            # A closed guard leaves the original lease expiry in force.
+            logger.debug("Control job dispatch withdrawal could not be confirmed: %s", exc)
 
     def run_maintenance_once(self) -> bool:
         """Run one due maintenance callback without requiring a queued control request."""
@@ -260,7 +281,7 @@ class ControlWorker:
             with self._dispatch_lock:
                 self._release_worker_lease()
 
-    def _run_with_lease_heartbeat(self, job: ControlJobRecord) -> None:
+    def _run_with_lease_heartbeat(self, job: ControlJobRecord) -> bool:
         handler = self._handler
         if handler is None:
             raise RuntimeError("control worker has no job handler")
@@ -268,6 +289,7 @@ class ControlWorker:
         lost = threading.Event()
         execution_fence = getattr(self._store, "job_execution_fence", None)
         peer: _SQLiteLeasePulse | None = None
+        admitted = False
 
         def require_current_owner() -> None:
             try:
@@ -358,17 +380,19 @@ class ControlWorker:
                         exc,
                     )
 
-        self._heartbeat(
-            state="running",
-            active_job_id=job.job_id,
-            metadata={"job_kind": job.kind},
-        )
         heartbeat_thread = threading.Thread(
             target=_lease_pulse,
             name=f"{self._worker_id}-heartbeat",
             daemon=True,
         )
         try:
+            if self._stop.is_set():
+                return False
+            self._heartbeat(
+                state="running",
+                active_job_id=job.job_id,
+                metadata={"job_kind": job.kind},
+            )
             if self._sqlite_lease_pulse_config is not None:
                 with self._sqlite_lease_pulse_lock:
                     if self._stop.is_set() or job.lease_expires_at is None:
@@ -385,23 +409,29 @@ class ControlWorker:
                     self._active_sqlite_lease_pulse = peer
                 peer.require_ready()
             heartbeat_thread.start()
-            if callable(execution_fence):
-                with (
-                    execution_fence(
-                        job_id=job.job_id,
-                        worker_id=self._worker_id,
-                        attempt=job.attempt,
-                        **({"still_active": peer.is_active} if peer is not None else {}),
-                    ),
-                    clear_tenant_context(),
-                    job_execution_interrupt_scope(interrupt),
-                ):
-                    if peer is not None:
-                        require_current_owner()
-                    handler(job)
-            else:
-                with clear_tenant_context(), job_execution_interrupt_scope(interrupt):
-                    handler(job)
+            fence = (
+                execution_fence(
+                    job_id=job.job_id,
+                    worker_id=self._worker_id,
+                    attempt=job.attempt,
+                    **({"still_active": peer.is_active} if peer is not None else {}),
+                )
+                if callable(execution_fence)
+                else nullcontext()
+            )
+            with fence, clear_tenant_context(), job_execution_interrupt_scope(interrupt):
+                if peer is not None:
+                    require_current_owner()
+                # The last potentially blocking owner check has finished. A
+                # handler admitted here is covered by the existing drain lock.
+                if self._stop.is_set():
+                    return False
+                admitted = True
+                handler(job)
+        except ControlJobLeaseLostError:
+            if admitted or not self._stop.is_set():
+                raise
+            return False
         except JobExecutionInterrupted:
             if not interrupt.lost.is_set():
                 raise
@@ -425,8 +455,8 @@ class ControlWorker:
                 job.attempt,
             )
         finally:
+            stop_heartbeat.set()
             if peer is not None:
-                stop_heartbeat.set()
                 try:
                     peer.close()
                 except BaseException:
@@ -434,20 +464,22 @@ class ControlWorker:
                     raise
                 with self._sqlite_lease_pulse_lock:
                     self._active_sqlite_lease_pulse = None
+            with suppress(RuntimeError):
+                heartbeat_thread.join(timeout=max(self._heartbeat_interval_s * 2.0, 0.2))
+            if not admitted and self._stop.is_set():
+                self._withdraw_unstarted_job_lease(job)
             self._emit_worker_diagnostic_event(
                 job=job,
                 phase="worker_dispatch",
                 state_after="released",
             )
-            stop_heartbeat.set()
-            with suppress(RuntimeError):
-                heartbeat_thread.join(timeout=max(self._heartbeat_interval_s * 2.0, 0.2))
             try:
                 if not self._stop.is_set():
                     self._heartbeat(state="idle", metadata={"last_job_id": job.job_id})
             except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError):
                 if not self._stop.is_set():
                     raise
+        return admitted or not self._stop.is_set()
 
     def _heartbeat(
         self,

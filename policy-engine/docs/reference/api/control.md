@@ -26,6 +26,12 @@ policy-design chain, or publication authority.
 - Lex triggers return a similar accepted response with `pipeline_id` and `job_id`.
 - Durable job state is read through `GET /api/v1/control/jobs/{job_id}`.
 - When the resolved worker backend is `embedded`, `ControlWorker` leases jobs from the durable control store and renews heartbeats while processing them.
+- Shutdown before handler admission abandons a pending claim. A stop observed
+  inside the lease transaction rolls back the claim and its events. If the
+  claim has already committed, the owner may expire its exact current attempt
+  and record `control.job.dispatch_withdrawn`. Another worker can then reclaim
+  it normally. If withdrawal is unavailable, the lease expires in the usual
+  way. An admitted handler follows the existing drain and fence rules.
 - The independent SQLite renewal peer reports ready after its first renewal
   commits. A renewal must match the current worker, execution attempt and
   unexpired lease. When readiness fails, inspect the durable job and lease

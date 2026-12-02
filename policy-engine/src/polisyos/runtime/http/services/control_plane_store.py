@@ -1484,6 +1484,10 @@ class ControlJobLeaseLostError(RuntimeError):
     """Raised when a worker attempts to write outside its live job lease."""
 
 
+class _ControlJobDispatchStoppedError(Exception):
+    """Roll back a claim whose dispatcher stopped before commit."""
+
+
 class ControlJobCancellationConflictError(ControlJobLeaseLostError):
     """A cancellation request's optimistic identity conflicts with durable job state.
 
@@ -8533,45 +8537,96 @@ class ControlPlaneStore:
         *,
         worker_id: str,
         lease_seconds: int = 60,
+        stop_requested: Callable[[], bool] | None = None,
     ) -> ControlJobRecord | None:
-        """Lease the next pending/expired job for one worker and emit a running event."""
-        with self._job_transaction():
-            if self.backend == "sqlite":
-                record = self._lease_next_sqlite(worker_id=worker_id, lease_seconds=lease_seconds)
-            else:
-                record = self._lease_next_postgres(worker_id=worker_id, lease_seconds=lease_seconds)
-            if record is not None:
-                progress = append_evidence_spine_handoff(
-                    record.progress,
-                    control_plane_handoff(
-                        handoff_kind="control_plane_job_lease",
-                        job_id=record.job_id,
-                        producer_ref="runtime.control_plane_store",
-                        consumer_ref=f"runtime.control_worker:{worker_id}",
-                        input_refs=(f"control-job:{record.job_id}",),
-                        output_refs=(f"control-job:{record.job_id}:lease:{record.attempt}",),
-                        carrier_ref=_progress_carrier_ref(
-                            progress=record.progress,
+        """Lease the oldest eligible job unless the optional dispatch owner has stopped."""
+
+        def require_open_dispatch() -> None:
+            if stop_requested is not None and stop_requested():
+                raise _ControlJobDispatchStoppedError
+
+        try:
+            with self._job_transaction(
+                commit_admission=require_open_dispatch if stop_requested is not None else None,
+            ):
+                require_open_dispatch()
+                if self.backend == "sqlite":
+                    record = self._lease_next_sqlite(
+                        worker_id=worker_id, lease_seconds=lease_seconds
+                    )
+                else:
+                    record = self._lease_next_postgres(
+                        worker_id=worker_id, lease_seconds=lease_seconds
+                    )
+                if record is not None:
+                    progress = append_evidence_spine_handoff(
+                        record.progress,
+                        control_plane_handoff(
+                            handoff_kind="control_plane_job_lease",
                             job_id=record.job_id,
-                            payload_ref=record.payload_ref,
+                            producer_ref="runtime.control_plane_store",
+                            consumer_ref=f"runtime.control_worker:{worker_id}",
+                            input_refs=(f"control-job:{record.job_id}",),
+                            output_refs=(f"control-job:{record.job_id}:lease:{record.attempt}",),
+                            carrier_ref=_progress_carrier_ref(
+                                progress=record.progress,
+                                job_id=record.job_id,
+                                payload_ref=record.payload_ref,
+                            ),
                         ),
-                    ),
-                )
-                self.upsert_progress(job_id=record.job_id, progress=progress)
-                record = self.get_job(record.job_id) or record
-                payload = {
-                    "state": "running",
-                    "lease_owner": worker_id,
-                    "lease_expires_at": _iso(record.lease_expires_at),
-                    "attempt": record.attempt,
-                }
-                self.append_event(job_id=record.job_id, event_type="job_running", payload=payload)
-                self._emit_job_outbox_event(
-                    record=record,
-                    event_type="job_running",
-                    payload=payload,
-                )
-            return record
+                    )
+                    self.upsert_progress(job_id=record.job_id, progress=progress)
+                    record = self.get_job(record.job_id) or record
+                    payload = {
+                        "state": "running",
+                        "lease_owner": worker_id,
+                        "lease_expires_at": _iso(record.lease_expires_at),
+                        "attempt": record.attempt,
+                    }
+                    self.append_event(
+                        job_id=record.job_id, event_type="job_running", payload=payload
+                    )
+                    self._emit_job_outbox_event(
+                        record=record,
+                        event_type="job_running",
+                        payload=payload,
+                    )
+                return record
+        except _ControlJobDispatchStoppedError:
+            return None
+
+    def withdraw_unstarted_job_lease(self, *, job_id: str, worker_id: str, attempt: int) -> bool:
+        """Expire a dispatcher's exact unstarted claim for ordinary queue reclamation."""
+        with self._job_transaction():
+            now = _utc_now()
+            where, params = self._job_fence_where(
+                job_id=job_id, fence=(worker_id, attempt), now=now
+            )
+            expired_at = _iso(now)
+            updated = self._execute(
+                f"UPDATE control_jobs SET lease_expires_at = ? WHERE {where}",
+                (expired_at, *params),
+            )
+            if updated != 1:
+                return False
+            record = self.get_job(job_id)
+            if record is None:
+                raise ControlJobLeaseLostError(f"withdrawn dispatch is unavailable: {job_id}")
+            payload = {
+                "lease_owner": worker_id,
+                "attempt": attempt,
+                "lease_expires_at": expired_at,
+                "reason_code": "worker_stopped_before_handler",
+            }
+            self.append_event(job_id=job_id, event_type="job_dispatch_withdrawn", payload=payload)
+            self.enqueue_outbox_event(
+                topic="control.job.dispatch_withdrawn",
+                event_key=f"{job_id}:job_dispatch_withdrawn:attempt:{attempt}",
+                job_id=job_id,
+                run_id=record.run_id,
+                payload={**_control_job_outbox_identity_envelope(record), **payload},
+            )
+        return True
 
     def mark_running(self, *, job_id: str, worker_id: str, lease_seconds: int = 60) -> None:
         """Force a specific job into `running` state and assign a lease owner."""

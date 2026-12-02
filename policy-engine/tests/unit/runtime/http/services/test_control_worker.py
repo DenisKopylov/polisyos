@@ -1,6 +1,13 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
+from datetime import UTC, datetime
+from pathlib import Path
 from threading import Event
+from typing import Any
+
+import pytest
 
 from polisyos.common.job_execution_interrupt import require_current_job_execution_owner
 from polisyos.runtime.http.resilience import guard_runtime_control_store
@@ -9,6 +16,204 @@ from polisyos.runtime.http.services.control_plane_store import (
     ControlPlaneStore,
 )
 from polisyos.runtime.http.services.control_worker import ControlWorker
+
+
+def _queue_stop_test_job(store: ControlPlaneStore) -> str:
+    job_id = "job-pending-at-stop"
+    store.create_job(
+        job_id=job_id,
+        kind="workflow_run",
+        run_id="run-pending-at-stop",
+        pipeline_id=None,
+        requested_execution_profile=None,
+        effective_execution_profile="dev",
+        policy_flags={},
+        capability_manifest_ref=None,
+        payload_ref=None,
+        submitted_by="fixture",
+    )
+    return job_id
+
+
+@pytest.mark.parametrize(
+    ("boundary", "committed_attempt"),
+    [
+        ("before_lease", 0),
+        ("before_lease_commit", 0),
+        ("after_lease", 1),
+        ("before_handler", 1),
+    ],
+)
+def test_worker_stop_preserves_the_exact_unstarted_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: str,
+    committed_attempt: int,
+) -> None:
+    """Stop a real guarded worker while it owns no admitted handler."""
+    monkeypatch.delenv("POLISYOS_CONTROL_SQLITE_LEASE_RENEWAL_MAX_SECONDS", raising=False)
+    database = tmp_path / "control.sqlite3"
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=database)
+    guarded_store = guard_runtime_control_store(store)
+    observer = ControlPlaneStore(backend="sqlite", sqlite_path=database)
+    job_id = _queue_stop_test_job(store)
+    original_job = observer.get_job(job_id)
+    original_outbox = observer.list_outbox_events(state=None, limit=100)
+    reached, resume = Event(), Event()
+    dispatched: list[tuple[str | None, int]] = []
+
+    def pause() -> None:
+        reached.set()
+        assert resume.wait(5), "test did not release the dispatch boundary"
+
+    actual_heartbeat = store.heartbeat_worker
+    actual_lease = store.lease_next_job
+    actual_append = store.append_event
+    actual_fence = store.job_execution_fence
+
+    def heartbeat(**kwargs: Any) -> None:
+        actual_heartbeat(**kwargs)
+        if kwargs["worker_id"] == "stopped-worker" and kwargs["state"] == "idle":
+            pause()
+
+    def append_event(**kwargs: Any) -> None:
+        actual_append(**kwargs)
+        if kwargs["event_type"] == "job_running":
+            pause()
+
+    def lease(**kwargs: Any) -> ControlJobRecord | None:
+        job = actual_lease(**kwargs)
+        if kwargs["worker_id"] == "stopped-worker":
+            assert job is not None and job.attempt == 1
+            pause()
+        return job
+
+    def fence(**kwargs: Any) -> AbstractContextManager[None]:
+        identity = actual_fence(**kwargs)
+        if kwargs["worker_id"] == "stopped-worker":
+            pause()
+        return identity
+
+    method, wrapper = {
+        "before_lease": ("heartbeat_worker", heartbeat),
+        "before_lease_commit": ("append_event", append_event),
+        "after_lease": ("lease_next_job", lease),
+        "before_handler": ("job_execution_fence", fence),
+    }[boundary]
+    original_method = getattr(store, method)
+    monkeypatch.setattr(store, method, wrapper)
+
+    def handle(job: ControlJobRecord) -> None:
+        dispatched.append((job.lease_owner, job.attempt))
+        require_current_job_execution_owner(job.job_id)
+        if job.lease_owner == "successor" and committed_attempt:
+            owned = observer.get_job(job_id)
+            assert owned is not None and owned.attempt == committed_attempt + 1
+            assert not observer.withdraw_unstarted_job_lease(
+                job_id=job_id, worker_id="stopped-worker", attempt=owned.attempt
+            )
+            assert not observer.withdraw_unstarted_job_lease(
+                job_id=job_id, worker_id="successor", attempt=committed_attempt
+            )
+            assert observer.get_job(job_id) == owned
+        guarded_store.complete_job(job_id=job.job_id)
+
+    worker = ControlWorker(store=guarded_store, handler=handle, worker_id="stopped-worker")
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            work = executor.submit(worker.dispatch_once)
+            try:
+                assert reached.wait(5)
+                assert worker.stop(timeout=0) is False
+            finally:
+                resume.set()
+            did_dispatch = work.result(timeout=10)
+        assert dispatched == []
+        assert did_dispatch is False
+        assert worker.stop(timeout=0) is True
+        assert worker.dispatch_once() is False
+
+        held = observer.get_job(job_id)
+        assert held is not None
+        assert held.attempt == committed_attempt
+        withdrawals = [
+            event
+            for event in observer.list_outbox_events(state=None, limit=100)
+            if event.topic == "control.job.dispatch_withdrawn"
+        ]
+        if committed_attempt:
+            assert held.state == "running"
+            assert held.lease_owner == "stopped-worker"
+            assert held.lease_expires_at is not None
+            assert held.lease_expires_at <= datetime.now(UTC)
+            [withdrawal] = withdrawals
+            assert withdrawal.payload["lease_owner"] == held.lease_owner
+            assert withdrawal.payload["attempt"] == held.attempt
+            assert withdrawal.payload["reason_code"] == "worker_stopped_before_handler"
+            assert withdrawal.payload["lease_expires_at"] == held.lease_expires_at.isoformat()
+        else:
+            assert held == original_job
+            assert observer.list_outbox_events(state=None, limit=100) == original_outbox
+            assert withdrawals == []
+
+        monkeypatch.setattr(store, method, original_method)
+        successor = ControlWorker(store=guarded_store, handler=handle, worker_id="successor")
+        try:
+            assert successor.dispatch_once() is True
+        finally:
+            successor.stop()
+        assert dispatched == [("successor", committed_attempt + 1)]
+        final = observer.get_job(job_id)
+        assert final is not None and final.state == "completed"
+        assert final.attempt == committed_attempt + 1
+    finally:
+        worker.stop(timeout=0)
+        guarded_store.close()
+        observer.close()
+
+
+def test_stop_during_maintenance_with_closed_store_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The normal closed dependency guard cannot admit a late lease."""
+    monkeypatch.delenv("POLISYOS_CONTROL_SQLITE_LEASE_RENEWAL_MAX_SECONDS", raising=False)
+    database = tmp_path / "control.sqlite3"
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=database)
+    guarded_store = guard_runtime_control_store(store)
+    observer = ControlPlaneStore(backend="sqlite", sqlite_path=database)
+    job_id = _queue_stop_test_job(store)
+    original_job = observer.get_job(job_id)
+    original_outbox = observer.list_outbox_events(state=None, limit=100)
+    reached, resume = Event(), Event()
+    dispatched: list[str] = []
+
+    def maintain() -> None:
+        reached.set()
+        assert resume.wait(5), "test did not release maintenance"
+
+    worker = ControlWorker(
+        store=guarded_store,
+        handler=lambda job: dispatched.append(job.job_id),
+        maintenance_callback=maintain,
+        worker_id="closed-store-worker",
+    )
+    try:
+        worker.start()
+        assert reached.wait(5)
+        assert worker.stop(timeout=0) is False
+        guarded_store.close()
+        resume.set()
+        assert worker.stop(timeout=5) is True
+        assert worker.dispatch_once() is False
+        assert dispatched == []
+        assert observer.get_job(job_id) == original_job
+        assert observer.list_outbox_events(state=None, limit=100) == original_outbox
+        assert observer.list_diagnostic_events(job_id=job_id) == []
+    finally:
+        resume.set()
+        worker.stop(timeout=5)
+        guarded_store.close()
+        observer.close()
 
 
 def test_stop_during_maintenance_cannot_dispatch_a_pending_job(tmp_path, monkeypatch) -> None:

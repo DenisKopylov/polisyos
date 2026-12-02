@@ -65,6 +65,7 @@ __all__ = [
     "build_legal_authority_report",
     "build_legal_authority_requirement_artifact",
     "build_normative_applicability_report",
+    "build_runtime_normative_applicability_report",
     "diff_norm_packs",
     "evaluate_legality",
     "evaluate_transport_constraints",
@@ -129,6 +130,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "build_normative_applicability_report": (
         "polisyos.lex.normpack.applicability_report",
         "build_normative_applicability_report",
+    ),
+    "build_runtime_normative_applicability_report": (
+        "polisyos.lex.normpack.applicability_report",
+        "build_runtime_normative_applicability_report",
     ),
     "evaluate_legality": ("polisyos.lex.api", "evaluate_legality"),
     "evaluate_transport_constraints": (
@@ -357,6 +362,9 @@ if TYPE_CHECKING:
     )
     from polisyos.lex.normpack.applicability_report import (
         build_normative_applicability_report as build_normative_applicability_report,
+    )
+    from polisyos.lex.normpack.applicability_report import (
+        build_runtime_normative_applicability_report as build_runtime_normative_applicability_report,
     )
     from polisyos.lex.normpack.types import (
         ActiveVersionResult as ActiveVersionResult,

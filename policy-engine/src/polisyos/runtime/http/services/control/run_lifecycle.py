@@ -14979,11 +14979,382 @@ class ControlPlaneService(
             raise KeyError(job_id)
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
+        record = self._current_candidate_normative_applicability_job_record(record)
         record = self._current_normative_job_record(record)
         record = self._current_workflow_stress_job_record(
             record, include_scenario_evidence=include_stress_scenarios
         )
         return self._current_producer_cost_job_record(record).to_response(request_id=request_id)
+
+    @staticmethod
+    def _strip_candidate_normative_applicability_private_fields(value: object) -> object:
+        """Remove private candidate publication keys from recursively serialized views."""
+        if isinstance(value, Mapping):
+            return {
+                key: ControlPlaneService._strip_candidate_normative_applicability_private_fields(
+                    item
+                )
+                for key, item in value.items()
+                if not (
+                    isinstance(key, str) and key.startswith("candidate_normative_applicability_")
+                )
+            }
+        if isinstance(value, list):
+            return [
+                ControlPlaneService._strip_candidate_normative_applicability_private_fields(item)
+                for item in value
+            ]
+        return value
+
+    def _current_candidate_normative_applicability_job_record(
+        self, record: ControlJobRecord
+    ) -> ControlJobRecord:
+        """Reopen a selected candidate projection only for its current scoped reader."""
+        from polisyos.core.artifacts import ArtifactIntegrityError, ArtifactOwnershipError
+        from polisyos.core.security import get_current_access_scope_or_none
+        from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
+        from polisyos.runtime.http.services.control.job_nl_publication import (
+            CandidateNormativeApplicabilityProjectionV1,
+            CandidateNormativeApplicabilityPublicationV1,
+        )
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionScope,
+            ControlOutboxRecord,
+        )
+
+        field = "candidate_normative_applicability_publication"
+        private_progress = record.progress
+        progress = self._strip_candidate_normative_applicability_private_fields(private_progress)
+        if not isinstance(progress, dict):
+            progress = {}
+        safe_record = replace(record, progress=progress)
+        if (
+            record.kind != "natural_language_run"
+            or record.state != "completed"
+            or not record.run_id
+            or field not in private_progress
+        ):
+            return safe_record
+
+        access = get_current_access_scope_or_none()
+        if (
+            access is None
+            or not access.user_sub
+            or not access.tenant_id
+            or not access.cell_id
+            or RuntimePermission.RUNS_VIEW not in permissions_for_roles(access.roles)
+        ):
+            return safe_record
+
+        def unavailable(reason_code: str) -> ControlJobRecord:
+            outcome = CandidateNormativeApplicabilityPublicationV1(
+                status="unavailable", reason_code=reason_code
+            )
+            return replace(
+                safe_record,
+                progress={**safe_record.progress, field: outcome.model_dump(mode="json")},
+            )
+
+        try:
+            scope = self._control_store.historical_completed_job_execution_scope(
+                job_id=record.job_id, expected_run_id=record.run_id
+            )
+            created = self._control_store.get_job_created_outbox_event(record.job_id)
+            if (
+                created is None
+                or not isinstance(scope, ControlJobExecutionScope)
+                or not isinstance(created, ControlOutboxRecord)
+                or not isinstance(created.payload, Mapping)
+                or created.topic != "control.job.created"
+                or created.event_key != f"{record.job_id}:job_created"
+                or (created.job_id, created.run_id) != (record.job_id, record.run_id)
+                or created.payload.get("job_id") != record.job_id
+                or created.payload.get("run_id") != record.run_id
+                or created.payload.get("submitted_by") != record.submitted_by
+                or scope.status != "established"
+                or scope.actor_authenticated is not True
+                or not scope.actor_subject
+                or scope.actor_subject != record.submitted_by
+                or (scope.tenant_id, scope.cell_id) != (access.tenant_id, access.cell_id)
+            ):
+                return safe_record
+        except (OSError, RuntimeError, TypeError, ValueError):
+            # An unknown or malformed historical owner must be indistinguishable
+            # from a job with no private candidate publication.
+            return safe_record
+
+        try:
+            outcome = CandidateNormativeApplicabilityPublicationV1.model_validate(
+                private_progress[field], strict=True
+            )
+        except (TypeError, ValueError):
+            return unavailable("candidate_projection_publication_pointer_invalid")
+
+        try:
+            completed = self._control_store.get_job_completed_outbox_event(record.job_id)
+            if (
+                completed is None
+                or not isinstance(completed.payload, Mapping)
+                or completed.topic != "control.job.completed"
+                or completed.event_key != f"{record.job_id}:job_completed"
+                or (completed.job_id, completed.run_id) != (record.job_id, record.run_id)
+                or type(completed.payload.get("attempt")) is not int
+                or completed.payload.get("attempt") != record.attempt
+                or completed.payload.get("state") != "completed"
+            ):
+                return unavailable("completion_outbox_binding_not_established")
+
+            completed_progress = completed.payload.get("progress")
+            if not isinstance(completed_progress, Mapping):
+                return unavailable("completion_outbox_binding_not_established")
+
+            def completed_text_binding_matches(key: str, expected: str) -> bool:
+                current_value = private_progress.get(key)
+                completed_value = completed_progress.get(key)
+                return (
+                    bool(expected)
+                    and type(current_value) is str
+                    and type(completed_value) is str
+                    and current_value == expected
+                    and completed_value == expected
+                )
+
+            def completed_artifact_binding_matches(key: str) -> bool:
+                try:
+                    current_ref = ArtifactRef.model_validate(
+                        private_progress.get(key), strict=True
+                    )
+                    completed_ref = ArtifactRef.model_validate(
+                        completed_progress.get(key), strict=True
+                    )
+                except (TypeError, ValueError):
+                    return False
+                current_wire = private_progress.get(key)
+                completed_wire = completed_progress.get(key)
+                return (
+                    type(current_wire) is type(completed_wire)
+                    and current_wire == completed_wire
+                    and artifact_ref_identity_key(current_ref)
+                    == artifact_ref_identity_key(completed_ref)
+                )
+
+            try:
+                completed_outcome = CandidateNormativeApplicabilityPublicationV1.model_validate(
+                    completed_progress.get(field), strict=True
+                )
+            except (TypeError, ValueError):
+                return unavailable("completion_outbox_binding_not_established")
+
+            if (
+                outcome != completed_outcome
+                or type(private_progress[field]) is not type(completed_progress.get(field))
+                or private_progress[field] != completed_progress.get(field)
+                or not completed_text_binding_matches("state", "completed")
+                or not completed_text_binding_matches("phase", "natural_language_run")
+                or not completed_text_binding_matches("run_id", record.run_id)
+                or not completed_text_binding_matches(
+                    "compiled_recursive_generation_cycle_ref",
+                    str(private_progress.get("compiled_recursive_generation_cycle_ref") or ""),
+                )
+                or not completed_text_binding_matches(
+                    "core_run_id", str(private_progress.get("core_run_id") or "")
+                )
+                or not completed_text_binding_matches(
+                    "manifest_ref", str(private_progress.get("manifest_ref") or "")
+                )
+                or type(private_progress.get("core_run_attempt")) is not int
+                or type(completed_progress.get("core_run_attempt")) is not int
+                or private_progress.get("core_run_attempt") != record.attempt
+                or completed_progress.get("core_run_attempt") != record.attempt
+                or not completed_artifact_binding_matches(
+                    "compiled_recursive_generation_cycle_artifact_ref"
+                )
+                or not completed_artifact_binding_matches("core_manifest_artifact_ref")
+            ):
+                return unavailable("completion_outbox_binding_not_established")
+
+            try:
+                selected_compiled_ref = ArtifactRef.model_validate(
+                    private_progress.get("compiled_recursive_generation_cycle_artifact_ref"),
+                    strict=True,
+                )
+                selected_core_manifest_ref = ArtifactRef.model_validate(
+                    private_progress.get("core_manifest_artifact_ref"), strict=True
+                )
+            except (TypeError, ValueError):
+                return unavailable("completion_outbox_binding_not_established")
+            if (
+                private_progress.get("compiled_recursive_generation_cycle_ref")
+                != str(selected_compiled_ref.artifact_id)
+                or private_progress.get("manifest_ref")
+                != str(selected_core_manifest_ref.artifact_id)
+            ):
+                return unavailable("completion_outbox_binding_not_established")
+
+            if outcome.status == "unavailable":
+                return replace(
+                    safe_record,
+                    progress={**safe_record.progress, field: outcome.model_dump(mode="json")},
+                )
+
+            projection_ref = outcome.projection_ref
+            if (
+                projection_ref is None
+                or projection_ref.kind != "runtime.candidate_normative_applicability_projection"
+                or projection_ref.media_type != "application/json"
+                or projection_ref.manifest_profile_sha256 is None
+            ):
+                return unavailable("candidate_projection_ref_not_selected")
+
+            tenant_id = scope.tenant_id
+            cell_id = scope.cell_id
+            if not tenant_id or not cell_id:
+                return unavailable("candidate_projection_execution_scope_not_established")
+            with self._install_execution_scope(scope):
+                terminal = self.resolve_completed_control_job_core_run_source(
+                    record,
+                    expected_control_run_id=record.run_id,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                )
+            compiled_output_refs = [
+                reference
+                for reference in terminal.manifest.outputs
+                if reference.kind == "runtime.compiled_recursive_generation_cycle"
+            ]
+            try:
+                selected_compiled_ref = ArtifactRef.model_validate(
+                    private_progress.get("compiled_recursive_generation_cycle_artifact_ref"),
+                    strict=True,
+                )
+            except (TypeError, ValueError):
+                return unavailable("candidate_projection_compiled_ref_not_selected")
+            if (
+                len(compiled_output_refs) != 1
+                or artifact_ref_identity_key(selected_compiled_ref)
+                != artifact_ref_identity_key(compiled_output_refs[0])
+                or private_progress.get("compiled_recursive_generation_cycle_ref")
+                != str(compiled_output_refs[0].artifact_id)
+            ):
+                return unavailable("candidate_projection_compiled_terminal_not_selected")
+
+            if any(
+                key in private_progress
+                for key in (
+                    "normative_disposition_ref",
+                    "normative_disposition_artifact_ref",
+                )
+            ):
+                with self._install_execution_scope(scope):
+                    normative_compiled_ref, _normative_ref = self._normative_owned_job_source(
+                        record
+                    )
+                if artifact_ref_identity_key(normative_compiled_ref) != artifact_ref_identity_key(
+                    selected_compiled_ref
+                ):
+                    return unavailable("candidate_projection_normative_source_mismatch")
+
+            from polisyos.runtime.http.services.control.generation_cycle import (
+                CompiledRecursiveGenerationCycleRun,
+            )
+
+            with self._install_execution_scope(scope):
+                compiled_ref = selected_compiled_ref
+                compiled_read = read_core_json_artifact(self._artifact_store, compiled_ref)
+                compiled_manifest, _compiled_profile = read_core_manifest_profile(
+                    self._artifact_store, compiled_ref
+                )
+                compiled = CompiledRecursiveGenerationCycleRun.model_validate(compiled_read.value)
+                if not self._artifact_store.verify(projection_ref).ok:
+                    return unavailable("candidate_projection_integrity_not_established")
+                projection_read = read_core_json_artifact(self._artifact_store, projection_ref)
+                projection_manifest, _projection_profile = read_core_manifest_profile(
+                    self._artifact_store, projection_ref
+                )
+                projection = CandidateNormativeApplicabilityProjectionV1.model_validate(
+                    projection_read.value, strict=True
+                )
+                rebuilt, input_refs = self._build_candidate_normative_applicability_projection(
+                    job=record,
+                    compiled=compiled,
+                    compiled_ref=compiled_ref,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                )
+
+            expected_inputs = tuple(
+                (
+                    reference.artifact_id,
+                    "compiled_recursive_generation_cycle"
+                    if reference == compiled_ref
+                    else "verified_n4_generation_source",
+                    reference.manifest_profile_sha256,
+                )
+                for reference in input_refs
+            )
+            actual_inputs = tuple(
+                (item.artifact_id, item.role, item.manifest_profile_sha256)
+                for item in projection_manifest.inputs
+            )
+            projection_schema = projection_manifest.artifact_schema
+            projection_matches_rebuilt = (
+                projection.model_dump(mode="json", exclude={"report"})
+                == rebuilt.model_dump(mode="json", exclude={"report"})
+                and to_canonical_bytes(
+                    projection.report, CanonSpec(forbid_floats=False)
+                )
+                == to_canonical_bytes(rebuilt.report, CanonSpec(forbid_floats=False))
+            )
+            if (
+                compiled_ref.manifest_profile_sha256 is None
+                or compiled_manifest.kind != "runtime.compiled_recursive_generation_cycle"
+                or compiled_manifest.media_type != "application/json"
+                or projection_manifest.kind
+                != "runtime.candidate_normative_applicability_projection"
+                or projection_manifest.media_type != "application/json"
+                or projection_schema is None
+                or projection_schema.name
+                != "polisyos.runtime.CandidateNormativeApplicabilityProjection"
+                or projection_schema.version != "1.0"
+                or projection_manifest.tenant_context is None
+                or projection_manifest.tenant_context.tenant_id != scope.tenant_id
+                or projection_manifest.tenant_context.cell_id != scope.cell_id
+                or actual_inputs != expected_inputs
+                or not projection_matches_rebuilt
+                or projection.compiled_ref != compiled_ref
+                or (projection.job_id, projection.run_id) != (record.job_id, record.run_id)
+                or (projection.tenant_id, projection.cell_id) != (scope.tenant_id, scope.cell_id)
+                or projection.effective_execution_profile != record.effective_execution_profile
+            ):
+                return unavailable("candidate_projection_current_binding_not_established")
+
+            return replace(
+                safe_record,
+                progress={
+                    **safe_record.progress,
+                    field: outcome.model_dump(mode="json"),
+                    "candidate_normative_applicability_projection_artifact_ref": (
+                        projection_ref.model_dump(mode="json")
+                    ),
+                    "candidate_normative_applicability_projection": projection.model_dump(
+                        mode="json"
+                    ),
+                },
+            )
+        except ArtifactOwnershipError:
+            return unavailable("candidate_projection_owner_read_refused")
+        except FileNotFoundError:
+            return unavailable("candidate_projection_artifact_missing")
+        except ArtifactIntegrityError:
+            return unavailable("candidate_projection_integrity_not_established")
+        except OSError:
+            return unavailable("candidate_projection_store_unavailable")
+        except ControlJobExecutionAdmissionError:
+            return unavailable("candidate_projection_execution_scope_not_established")
+        except RuntimeError:
+            return unavailable("candidate_projection_durable_owner_unavailable")
+        except (KeyError, TypeError, ValueError):
+            return unavailable("candidate_projection_current_binding_not_established")
 
     def _current_workflow_stress_job_record(
         self, record: ControlJobRecord, *, include_scenario_evidence: bool = False
@@ -17638,7 +18009,9 @@ class ControlPlaneService(
                     state=item.state,
                     job_id=item.job_id,
                     run_id=item.run_id,
-                    payload=dict(item.payload),
+                    payload=self._strip_candidate_normative_applicability_private_fields(
+                        item.payload
+                    ),
                     created_at=item.created_at,
                     published_at=item.published_at,
                     attempt=item.attempt,

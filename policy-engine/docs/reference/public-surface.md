@@ -99,7 +99,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
-| `polisyos.lex` | `public_stable` | `lazy_facade` | 61 | `team-polisyos` | `src/polisyos/lex/README.md` |
+| `polisyos.lex` | `public_stable` | `lazy_facade` | 62 | `team-polisyos` | `src/polisyos/lex/README.md` |
 | `polisyos.scholar` | `public_experimental` | `lazy_facade` | 30 | `team-polisyos` | `src/polisyos/scholar/README.md` |
 | `polisyos.data_forge` | `public_experimental` | `lazy_facade` | 49 | `team-data-forge` | `src/polisyos/data_forge/README.md` |
 | `polisyos.berl` | `public_experimental` | `eager_exports` | 16 | `team-scientist` | `src/polisyos/berl/README.md` |
@@ -376,7 +376,7 @@ timestamps
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 136 |
-| `polisyos.core.artifacts` | `src/polisyos/core/artifacts/__init__.py` | `lazy_facade` | 147 |
+| `polisyos.core.artifacts` | `src/polisyos/core/artifacts/__init__.py` | `lazy_facade` | 148 |
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
@@ -550,7 +550,7 @@ security
 - Facade: `lazy_facade`
 - Summary: Publish the stable CAS artifact ABI used by manifests, lineage, and signing.
 
-<details><summary>Entrypoint exports (147)</summary>
+<details><summary>Entrypoint exports (148)</summary>
 
 ```text
 AUTHORITY_ENVELOPE_ARTIFACT_KIND
@@ -633,6 +633,7 @@ InputRef
 IntegrityInfo
 KeyPair
 NodeStatus
+OwnershipIndexPublicationIndeterminateError
 ProducerInfo
 PutOptions
 RawManifestBytesReader
@@ -10051,7 +10052,7 @@ write_authority_envelope_json_schema
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.lex` | `src/polisyos/lex/__init__.py` | `lazy_facade` | 61 |
+| `polisyos.lex` | `src/polisyos/lex/__init__.py` | `lazy_facade` | 62 |
 | `polisyos.lex.knowledge` | `src/polisyos/lex/knowledge/__init__.py` | `lazy_facade` | 15 |
 
 #### `polisyos.lex`
@@ -10060,7 +10061,7 @@ write_authority_envelope_json_schema
 - Facade: `lazy_facade`
 - Summary: Stable Lex facade for runtime legal evaluation, NormPack assembly, and interventions.
 
-<details><summary>Entrypoint exports (61)</summary>
+<details><summary>Entrypoint exports (62)</summary>
 
 ```text
 ActiveVersionResult
@@ -10116,6 +10117,7 @@ assemble_norm_pack
 build_legal_authority_report
 build_legal_authority_requirement_artifact
 build_normative_applicability_report
+build_runtime_normative_applicability_report
 diff_norm_packs
 evaluate_legality
 evaluate_transport_constraints
@@ -10156,7 +10158,7 @@ search_legal_knowledge
 
 </details>
 
-<details><summary>Supported exports (61)</summary>
+<details><summary>Supported exports (62)</summary>
 
 ```text
 ActiveVersionResult
@@ -10212,6 +10214,7 @@ assemble_norm_pack
 build_legal_authority_report
 build_legal_authority_requirement_artifact
 build_normative_applicability_report
+build_runtime_normative_applicability_report
 diff_norm_packs
 evaluate_legality
 evaluate_transport_constraints

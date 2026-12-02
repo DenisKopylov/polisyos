@@ -1780,6 +1780,17 @@ class ControlNLJobExecutionMixin:
                     job.job_id,
                     type(exc).__name__[:80],
                 )
+        candidate_publication = self._persist_candidate_normative_applicability_projection(
+            job=job,
+            compiled=compiled,
+            compiled_ref=compiled_artifact_ref,
+            execution_scope=execution_scope,
+        )
+        progress.update(
+            self._candidate_normative_applicability_publication_fields(
+                publication=candidate_publication
+            )
+        )
         self._control_store.complete_job(
             job_id=job.job_id,
             run_id=run_id,

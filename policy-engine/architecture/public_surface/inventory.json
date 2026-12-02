@@ -1465,8 +1465,8 @@
         {
           "module": "polisyos.core.artifacts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 147,
-          "known_export_count": 147,
+          "export_count": 148,
+          "known_export_count": 148,
           "exports": [
             "AUTHORITY_ENVELOPE_ARTIFACT_KIND",
             "AUTHORITY_ENVELOPE_SCHEMA_NAME",
@@ -1548,6 +1548,7 @@
             "IntegrityInfo",
             "KeyPair",
             "NodeStatus",
+            "OwnershipIndexPublicationIndeterminateError",
             "ProducerInfo",
             "PutOptions",
             "RawManifestBytesReader",
@@ -1640,8 +1641,8 @@
                 "path": "src/polisyos/core/artifacts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15638,
-                "sha256": "453fbf390cf306b90acd116ef60feb114aa9f39d9619e833ddbc89a1684ff222"
+                "bytes": 15738,
+                "sha256": "15ce4ce1b4603ed4bc4019170ddb9c1ffba61d494e3cbe422dd90ab2d92a6006"
               },
               {
                 "path": "src/polisyos/core/artifacts",
@@ -21147,8 +21148,8 @@
         "polisyos.lex.knowledge"
       ],
       "major_subsystem": true,
-      "export_count": 61,
-      "known_export_count": 61,
+      "export_count": 62,
+      "known_export_count": 62,
       "exports": [
         "ActiveVersionResult",
         "ActiveVersionStrategy",
@@ -21203,6 +21204,7 @@
         "build_legal_authority_report",
         "build_legal_authority_requirement_artifact",
         "build_normative_applicability_report",
+        "build_runtime_normative_applicability_report",
         "diff_norm_packs",
         "evaluate_legality",
         "evaluate_transport_constraints",
@@ -21221,8 +21223,8 @@
         {
           "module": "polisyos.lex",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 61,
-          "known_export_count": 61,
+          "export_count": 62,
+          "known_export_count": 62,
           "exports": [
             "ActiveVersionResult",
             "ActiveVersionStrategy",
@@ -21277,6 +21279,7 @@
             "build_legal_authority_report",
             "build_legal_authority_requirement_artifact",
             "build_normative_applicability_report",
+            "build_runtime_normative_applicability_report",
             "diff_norm_packs",
             "evaluate_legality",
             "evaluate_transport_constraints",
@@ -21310,8 +21313,8 @@
                 "path": "src/polisyos/lex/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 16034,
-                "sha256": "e04ea153ac980eb384cd23a14b9b79596ff76fdaa3de1d19b9f1450191e9354f"
+                "bytes": 16426,
+                "sha256": "ca0048da96a5add62de58c452805aa64e7c9429657ac77c83252dd3272f864cd"
               },
               {
                 "path": "src/polisyos/lex",

@@ -4043,13 +4043,21 @@ async def test_actual_child_provider_refuses_stale_subject_after_same_root_readm
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("recording_mode", "child_count", "ordered_alternatives", "supported_model_order"),
+    (
+        "recording_mode",
+        "child_count",
+        "ordered_alternatives",
+        "supported_model_order",
+        "candidate_sidecar_failure",
+    ),
     [
-        ("original_second_capture", 2, False, None),
-        ("served_tax_global_scalar", 1, False, None),
-        ("served_tax_global_scalar", 1, True, None),
-        ("served_tax_global_scalar", 1, False, "declared_first"),
-        ("served_tax_global_scalar", 1, False, "alternative_first"),
+        ("original_second_capture", 2, False, None, "none"),
+        ("served_tax_global_scalar", 1, False, None, "none"),
+        ("served_tax_global_scalar", 1, True, None, "none"),
+        ("served_tax_global_scalar", 1, False, "declared_first", "none"),
+        ("served_tax_global_scalar", 1, False, "alternative_first", "none"),
+        ("served_tax_global_scalar", 1, False, None, "ownership_refused"),
+        ("served_tax_global_scalar", 1, False, None, "owner_publication_indeterminate"),
     ],
     ids=[
         "employment-singleton",
@@ -4057,6 +4065,8 @@ async def test_actual_child_provider_refuses_stale_subject_after_same_root_readm
         "fiscal-cyclic-fallback",
         "fiscal-supported-models-declared-first",
         "fiscal-supported-models-alternative-first",
+        "fiscal-singleton-candidate-sidecar-write-failure",
+        "fiscal-singleton-owner-publication-indeterminate",
     ],
 )
 async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choices(
@@ -4069,6 +4079,9 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
     child_count: int,
     ordered_alternatives: bool,
     supported_model_order: Literal["declared_first", "alternative_first"] | None,
+    candidate_sidecar_failure: Literal[
+        "none", "ownership_refused", "owner_publication_indeterminate"
+    ],
 ) -> None:
     """The ordinary owner serves declared candidate models from ordered CAS input.
 
@@ -4085,10 +4098,16 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
     from polisyos.core.artifacts import (
         ArtifactID,
         ArtifactRef,
+        ArtifactTenantContextInfo,
         input_ref_from_artifact_ref,
         read_core_json_artifact,
     )
-    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.core.security import AccessScope
+    from polisyos.core.security.tenant_context import (
+        reset_current_access_scope,
+        set_current_access_scope,
+        tenant_scope,
+    )
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.http.app import create_runtime_api_app
     from polisyos.runtime.http.container import RuntimeContainerOverrides
@@ -4252,6 +4271,25 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
         assert response.status_code == 200, response.text
         accepted = response.json()
         service = app.state._control_service
+        candidate_sidecar_put_calls = 0
+        if candidate_sidecar_failure != "none":
+            from polisyos.core.artifacts import (
+                ArtifactOwnershipError,
+                OwnershipIndexPublicationIndeterminateError,
+            )
+
+            original_put_json_artifact_ref = service._put_json_artifact_ref
+
+            def refuse_candidate_sidecar_put(payload: object, *, kind: str, **kwargs: Any) -> Any:
+                nonlocal candidate_sidecar_put_calls
+                if kind == "runtime.candidate_normative_applicability_projection":
+                    candidate_sidecar_put_calls += 1
+                    if candidate_sidecar_failure == "owner_publication_indeterminate":
+                        raise OwnershipIndexPublicationIndeterminateError("a" * 64, None)
+                    raise ArtifactOwnershipError("controlled_optional_sidecar_write_refusal")
+                return original_put_json_artifact_ref(payload, kind=kind, **kwargs)
+
+            monkeypatch.setattr(service, "_put_json_artifact_ref", refuse_candidate_sidecar_put)
         assert (
             dispatch_one_control_job(
                 store=service._control_store,
@@ -4264,6 +4302,27 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
         assert job is not None
         assert job.state == "completed", {"state": job.state, "error": job.error_message}
         assert job.progress["execution_intent_band"] == "simulate_only_attempt"
+        assert candidate_sidecar_put_calls == int(candidate_sidecar_failure != "none")
+        stored_candidate_publication = job.progress.get(
+            "candidate_normative_applicability_publication"
+        )
+        assert isinstance(stored_candidate_publication, dict)
+        assert "candidate_normative_applicability_projection" not in job.progress
+        if candidate_sidecar_failure != "none":
+            expected_reason = (
+                "candidate_artifact_owner_publication_indeterminate"
+                if candidate_sidecar_failure == "owner_publication_indeterminate"
+                else "candidate_artifact_owner_write_refused"
+            )
+            assert stored_candidate_publication == {
+                "schema_version": "policyos.runtime.candidate_normative_publication.v1",
+                "status": "unavailable",
+                "projection_ref": None,
+                "reason_code": expected_reason,
+            }
+        else:
+            assert stored_candidate_publication["status"] == "published"
+            assert stored_candidate_publication["projection_ref"]
         run_id = job.progress["core_run_id"]
     # Recreate the actual reader/store/index, not only the app around the
     # producing in-memory API context. This remains a same-process witness.
@@ -4328,6 +4387,312 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
             )
         assert served_n4_source.run_id == served_source_run_id
         assert served_n4_source.problem == compiled.design_problem
+        assert served_n4_source.generation_result.status == "generated"
+        assert served_n4_source.trinity_bundle is not None
+
+        fresh_job_response = reader.get(f"/api/v1/control/jobs/{accepted['job_id']}")
+        assert fresh_job_response.status_code == 200, fresh_job_response.text
+        fresh_job_payload = fresh_job_response.json()
+        candidate_progress = fresh_job_payload["progress"]
+        fresh_service = reader.app.state._control_service
+        fresh_job = fresh_service._control_store.get_job(accepted["job_id"])
+        assert fresh_job is not None and fresh_job.state == "completed"
+        assert fresh_job.progress["normative_disposition_status"] == "not_run"
+        assert "normative_disposition" not in fresh_job.progress
+        assert "candidate_normative_applicability_publication" in fresh_job.progress
+        assert not any(
+            key.startswith("candidate_normative_applicability_projection")
+            for key in fresh_job.progress
+        )
+
+        outbox_response = reader.get("/api/v1/control/outbox?limit=500")
+        assert outbox_response.status_code in {200, 403}, outbox_response.text
+        assert "candidate_normative_applicability_" not in outbox_response.text
+        serialized_outbox = fresh_service.list_control_outbox(state=None, limit=500).model_dump(
+            mode="json"
+        )
+        assert "candidate_normative_applicability_" not in json.dumps(serialized_outbox)
+
+        authorized_scope = AccessScope.from_user_claims(claims)
+        malformed_pointer_job = replace(
+            fresh_job,
+            progress={
+                **fresh_job.progress,
+                "candidate_normative_applicability_publication": {
+                    "status": "published",
+                    "projection_ref": {"artifact_id": "malformed"},
+                },
+            },
+        )
+        mismatched_pointer_job = replace(
+            fresh_job,
+            progress={
+                **fresh_job.progress,
+                "candidate_normative_applicability_publication": {
+                    "schema_version": "policyos.runtime.candidate_normative_publication.v1",
+                    "status": "unavailable",
+                    "projection_ref": None,
+                    "reason_code": "controlled_later_pointer_change",
+                },
+            },
+        )
+        for restricted_scope in (
+            replace(authorized_scope, tenant_id="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
+            replace(authorized_scope, cell_id="different-cell"),
+            replace(authorized_scope, roles=frozenset()),
+        ):
+            token = set_current_access_scope(restricted_scope)
+            try:
+                restricted_record = fresh_service._current_candidate_normative_applicability_job_record(
+                    malformed_pointer_job
+                )
+            finally:
+                reset_current_access_scope(token)
+            assert not any(
+                key.startswith("candidate_normative_applicability_")
+                for key in restricted_record.progress
+            )
+
+        token = set_current_access_scope(authorized_scope)
+        try:
+            malformed_pointer_record = (
+                fresh_service._current_candidate_normative_applicability_job_record(
+                    malformed_pointer_job
+                )
+            )
+            mismatched_pointer_record = (
+                fresh_service._current_candidate_normative_applicability_job_record(
+                    mismatched_pointer_job
+                )
+            )
+            later_note_record = fresh_service._current_candidate_normative_applicability_job_record(
+                replace(
+                    fresh_job,
+                    progress={**fresh_job.progress, "later_review_note": "retained"},
+                )
+            )
+        finally:
+            reset_current_access_scope(token)
+        malformed_publication = malformed_pointer_record.progress[
+            "candidate_normative_applicability_publication"
+        ]
+        assert malformed_publication["status"] == "unavailable"
+        assert malformed_publication["reason_code"] == (
+            "candidate_projection_publication_pointer_invalid"
+        )
+        assert "candidate_normative_applicability_projection" not in (
+            malformed_pointer_record.progress
+        )
+        assert "candidate_normative_applicability_projection_artifact_ref" not in (
+            malformed_pointer_record.progress
+        )
+        assert mismatched_pointer_record.progress[
+            "candidate_normative_applicability_publication"
+        ] == {
+            "schema_version": "policyos.runtime.candidate_normative_publication.v1",
+            "status": "unavailable",
+            "projection_ref": None,
+            "reason_code": "completion_outbox_binding_not_established",
+        }
+        assert "candidate_normative_applicability_projection" not in (
+            mismatched_pointer_record.progress
+        )
+        assert later_note_record.progress["later_review_note"] == "retained"
+        assert later_note_record.progress["candidate_normative_applicability_publication"] == (
+            candidate_progress["candidate_normative_applicability_publication"]
+        )
+        if candidate_sidecar_failure == "none":
+            assert (
+                "candidate_normative_applicability_projection" in later_note_record.progress
+            )
+
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionAdmissionError,
+        )
+
+        def malformed_historical_owner(*, job_id: str, expected_run_id: str) -> Any:
+            del job_id, expected_run_id
+            raise ControlJobExecutionAdmissionError("control_job_execution_scope_not_established")
+
+        with monkeypatch.context() as owner_patch:
+            owner_patch.setattr(
+                fresh_service._control_store,
+                "historical_completed_job_execution_scope",
+                malformed_historical_owner,
+            )
+            token = set_current_access_scope(authorized_scope)
+            try:
+                ownerless_record = (
+                    fresh_service._current_candidate_normative_applicability_job_record(
+                        malformed_pointer_job
+                    )
+                )
+            finally:
+                reset_current_access_scope(token)
+        assert not any(
+            key.startswith("candidate_normative_applicability_")
+            for key in ownerless_record.progress
+        )
+
+        if candidate_sidecar_failure != "none":
+            assert candidate_progress["candidate_normative_applicability_publication"][
+                "status"
+            ] == ("unavailable")
+            assert (
+                candidate_progress["candidate_normative_applicability_publication"]["reason_code"]
+                == (
+                    "candidate_artifact_owner_publication_indeterminate"
+                    if candidate_sidecar_failure == "owner_publication_indeterminate"
+                    else "candidate_artifact_owner_write_refused"
+                )
+            )
+            assert "candidate_normative_applicability_projection" not in candidate_progress
+            assert (
+                "candidate_normative_applicability_projection_artifact_ref"
+                not in candidate_progress
+            )
+            assert candidate_progress["normative_disposition"]["authorization_status"] == "blocked"
+            assert candidate_progress["normative_disposition"]["ranked_recommendations"] == []
+        else:
+            candidate_projection = candidate_progress[
+                "candidate_normative_applicability_projection"
+            ]
+            assert candidate_projection["schema_version"] == (
+                "policyos.runtime.candidate_normative_applicability.v1"
+            )
+            assert candidate_projection["authority_purpose"] == "candidate_only"
+            assert candidate_projection["status"] == "not_established"
+            assert candidate_projection["legal_applicability_status"] == "not_established"
+            assert candidate_projection["currentness_status"] == "not_established"
+            assert candidate_projection["source_binding_status"] == "recomputed"
+            assert candidate_projection["selected_n4_source_ref"] == (
+                compiled.n4_recursive_source_ref.model_dump(mode="json")
+            )
+            candidate_report = candidate_projection["report"]
+            assert candidate_report["schema_version"] == (
+                "policyos.lex.normative_applicability_report.v1"
+            )
+            assert candidate_report["retrieval_status"] == "missing_store"
+            assert candidate_report["status"] == "fail"
+            assert candidate_report["selected_norms"] == []
+            assert candidate_report["applied_norms"] == []
+            assert "normative_applicability_report_ref" not in candidate_progress
+            assert "normative_evidence" not in candidate_projection
+            assert candidate_projection["source_refusal_code"] is None
+            assert candidate_progress["normative_disposition_status"] == "not_run"
+            # The ordinary fresh job reader independently recomputes the P20
+            # projection. The candidate report must leave that separate gate
+            # blocked rather than supplying an authorized recommendation.
+            normative_disposition = candidate_progress["normative_disposition"]
+            assert normative_disposition["authorization_status"] == "blocked"
+            assert normative_disposition["ranked_recommendations"] == []
+
+            candidate_projection_ref = ArtifactRef.model_validate(
+                candidate_progress["candidate_normative_applicability_projection_artifact_ref"]
+            )
+            assert candidate_projection_ref.kind == (
+                "runtime.candidate_normative_applicability_projection"
+            )
+            assert candidate_projection_ref.manifest_profile_sha256 is not None
+            candidate_content_response = reader.get(
+                f"/api/v1/artifacts/{candidate_projection_ref.artifact_id}/content",
+                params={
+                    "manifest_profile_sha256": candidate_projection_ref.manifest_profile_sha256
+                },
+            )
+            assert candidate_content_response.status_code == 403, candidate_content_response.text
+            assert candidate_content_response.json()["code"] == "artifact_tenant_unscoped"
+
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                served_candidate_content = read_core_json_artifact(
+                    fresh_service._artifact_store,
+                    candidate_projection_ref,
+                ).value
+            assert served_candidate_content == candidate_projection
+            compiled_ref = ArtifactRef.model_validate(projection["source_ref"])
+            recomputed_candidate_projection, candidate_input_refs = (
+                fresh_service._build_candidate_normative_applicability_projection(
+                    job=fresh_job,
+                    compiled=compiled,
+                    compiled_ref=compiled_ref,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                )
+            )
+            assert recomputed_candidate_projection.model_dump(mode="json") == candidate_projection
+            assert candidate_input_refs == (compiled_ref, compiled.n4_recursive_source_ref)
+
+            # The fresh selected-source reader refuses removal and an unbound
+            # same-tenant manifest profile instead of producing a legal result.
+            selected_n4_ref = compiled.n4_recursive_source_ref
+            assert selected_n4_ref is not None
+            source_blob, _source_manifest = fresh_service._artifact_store._paths(
+                selected_n4_ref.artifact_id
+            )
+            held_source_blob = source_blob.with_name(source_blob.name + ".held-for-fg03")
+            source_blob.rename(held_source_blob)
+            try:
+                removed_projection, _removed_inputs = (
+                    fresh_service._build_candidate_normative_applicability_projection(
+                        job=fresh_job,
+                        compiled=compiled,
+                        compiled_ref=compiled_ref,
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                    )
+                )
+                removed_source_response = reader.get(f"/api/v1/control/jobs/{accepted['job_id']}")
+            finally:
+                held_source_blob.rename(source_blob)
+            assert removed_projection.source_binding_status == "not_established"
+            assert removed_projection.selected_n4_source_ref is None
+            assert removed_projection.report is None
+            assert removed_projection.source_refusal_code == "n4_source_integrity_not_established"
+            assert removed_source_response.status_code == 200, removed_source_response.text
+            removed_source_progress = removed_source_response.json()["progress"]
+            assert (
+                removed_source_progress["candidate_normative_applicability_publication"]["status"]
+                == "unavailable"
+            )
+            assert "candidate_normative_applicability_projection" not in removed_source_progress
+            assert (
+                "candidate_normative_applicability_projection_artifact_ref"
+                not in removed_source_progress
+            )
+            assert removed_source_progress["normative_disposition"]["authorization_status"] == (
+                "blocked"
+            )
+
+            substituted_ref = fresh_service._put_json_artifact_ref(
+                served_n4_source.model_dump(mode="json"),
+                kind=selected_n4_ref.kind,
+                schema_name=served_n4_source.schema_version,
+                tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+            )
+            assert substituted_ref.manifest_profile_sha256 is not None
+            assert (
+                substituted_ref.manifest_profile_sha256 != selected_n4_ref.manifest_profile_sha256
+            )
+            substituted_compiled = compiled.model_copy(
+                update={"n4_recursive_source_ref": substituted_ref}
+            )
+            substituted_projection, substituted_inputs = (
+                fresh_service._build_candidate_normative_applicability_projection(
+                    job=fresh_job,
+                    compiled=substituted_compiled,
+                    compiled_ref=compiled_ref,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                )
+            )
+            assert substituted_projection.source_binding_status == "not_established"
+            assert substituted_projection.selected_n4_source_ref is None
+            assert substituted_projection.report is None
+            assert (
+                substituted_projection.source_refusal_code == "n4_source_selected_binding_refused"
+            )
+            assert substituted_inputs == (compiled_ref,)
+
         served_children = derive_n4_candidate_child_problems(
             served_n4_source.problem,
             served_n4_source.generation_result,

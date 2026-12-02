@@ -94,6 +94,7 @@ from .ownership import (
     ArtifactOwnershipIndex,
     ArtifactReadOnlyUnavailableError,
     ArtifactUnavailableError,
+    OwnershipIndexPublicationIndeterminateError,
     raise_artifact_read_access_error,
 )
 from .protocol import (
@@ -421,6 +422,7 @@ __all__ = [
     "IntegrityInfo",
     "KeyPair",
     "NodeStatus",
+    "OwnershipIndexPublicationIndeterminateError",
     "ProducerInfo",
     "PutOptions",
     "RawManifestBytesReader",

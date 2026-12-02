@@ -1009,3 +1009,141 @@ def test_initial_publication_remains_verifiable_after_actual_epoch_advance(case)
         configured.issue(
             decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
         )
+
+
+def test_signed_claim_supersession_does_not_issue_a_public_replacement(case) -> None:
+    """Read the original issuance after a real signed append on the same packet."""
+    from polisyos.core.artifacts.signing import Ed25519Verifier
+    from polisyos.scientist.evidence.claims.head_index import (
+        ClaimLedgerHeadAdvanced,
+        PacketBoundClaimLedgerSnapshot,
+        _RepositoryClaimLedgerOwner,
+    )
+    from polisyos.scientist.evidence.claims.lifecycle import ClaimLifecycleAction
+    from polisyos.scientist.evidence.claims.owner_events import (
+        ClaimSupersessionAppointment,
+        ClaimSupersessionAuthority,
+        persist_claim_supersession_appointment,
+        persist_claim_supersession_successor,
+        produce_claim_supersession_owner_event,
+    )
+    from polisyos.scientist.governance.continuous.monitors import (
+        GovernanceMonitorEvent,
+        LegalChangePerturbation,
+        persist_governance_monitor_event,
+    )
+
+    owner, _, packet_ref, institution, slot = case
+    configured, draft = appoint_synthetic_publication(owner, packet_ref, institution, slot)
+    decision = {"decision_id": "packet-snapshot", "decision_packet_ref": packet_ref}
+    record_id = configured.issue(**decision, issued_at=NOW)
+    original = configured.verify(record_id)
+    assert original.report_authentication == "verified"
+    assert original.public_document == draft.public_document
+    original_binding = configured.resolve_custody_binding(record_id)
+
+    store = configured.store
+    claim_owner = configured.claim_owner
+    assert isinstance(claim_owner, _RepositoryClaimLedgerOwner)
+    genesis = claim_owner.resolve_current_for_packet(decision_packet_ref=packet_ref)
+    assert isinstance(genesis, PacketBoundClaimLedgerSnapshot)
+    (predecessor,) = genesis.ledger.current_claims
+    assert original_binding.decision_packet_ref == genesis.decision_packet_ref
+    assert original_binding.affected_claim_ids == (predecessor.claim_id,)
+    assert genesis.head.statement.generation == 0
+
+    legal_ref = store.put_bytes(
+        b"Synthetic legal change reported for the previously published claim.",
+        ArtifactWriteOptions(kind="fixture.legal_change", media_type="text/plain"),
+    )
+    monitor = persist_governance_monitor_event(
+        store,
+        GovernanceMonitorEvent(
+            event_id="public-source-supersession",
+            decision_packet_ref=packet_ref,
+            event_type="policy_context_drift",
+            severity="block",
+            affected_claim_ids=[predecessor.claim_id],
+            reason="A later legal change calls for a different claim.",
+            perturbation=LegalChangePerturbation(legal_change_evidence_ref=legal_ref),
+        ),
+    )
+    successor = predecessor.model_copy(
+        update={"claim_id": "successor-candidate", "text": "The proposed replacement claim."}
+    )
+    successor_ref = persist_claim_supersession_successor(store=store, claim=successor)
+
+    grant_identity = "synthetic-claims-institution"
+    event_identity = "synthetic-claim-supersession-owner"
+    grant_key, event_key = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    grant_verifier, event_verifier = Ed25519Verifier(), Ed25519Verifier()
+    grant_verifier.add_trusted_key(grant_key.public_key(), identity=grant_identity)
+    event_verifier.add_trusted_key(event_key.public_key(), identity=event_identity)
+    event_signer = Ed25519Signer(event_key)
+    owner_key = genesis.head.statement.owner_key
+    effective_at = datetime.now(UTC)
+    appointment_ref = persist_claim_supersession_appointment(
+        store=store,
+        appointment=ClaimSupersessionAppointment(
+            owner_key=owner_key,
+            signer_key_id=event_signer.key_id,
+            signer_identity=event_identity,
+            valid_from=effective_at - timedelta(minutes=1),
+            valid_until=effective_at + timedelta(days=1),
+        ),
+        signer=Ed25519Signer(grant_key),
+        signer_identity=grant_identity,
+    )
+    appointed = replace(
+        claim_owner,
+        owner_event_authority=ClaimSupersessionAuthority(
+            appointment_ref=appointment_ref,
+            appointment_verifier=grant_verifier,
+            event_verifier=event_verifier,
+        ),
+    )
+    event_ref = produce_claim_supersession_owner_event(
+        store=store,
+        owner_key=owner_key,
+        monitor_event_ref=monitor.event_ref,
+        prior_ledger_ref=genesis.head.statement.ledger_artifact_ref,
+        predecessor_claim_id=predecessor.claim_id,
+        successor_claim_ref=successor_ref,
+        effective_at=effective_at,
+        signer=event_signer,
+        signer_identity=event_identity,
+    )
+    advanced = appointed.append_verified_owner_event(owner_key=owner_key, owner_event_ref=event_ref)
+    assert isinstance(advanced, ClaimLedgerHeadAdvanced), advanced
+    snapshot = appointed.resolve_current_for_packet(decision_packet_ref=packet_ref)
+    assert isinstance(snapshot, PacketBoundClaimLedgerSnapshot), snapshot
+    assert snapshot.head == advanced.new_head
+    assert snapshot.head.statement.generation == 1
+    assert snapshot.head.statement.predecessor_head_ref == genesis.head.head_ref
+    replacement = snapshot.ledger.events[-1]
+    assert replacement.action is ClaimLifecycleAction.SUPERSEDED
+    assert replacement.claim_id == predecessor.claim_id
+    assert replacement.next_claim_ref == successor_ref
+    assert replacement.occurred_at == effective_at
+    assert event_ref in replacement.evidence_refs
+    assert snapshot.public_export.superseded_claim_ids == [predecessor.claim_id]
+    (projected_predecessor,) = snapshot.public_export.claims
+    assert projected_predecessor.claim_id == predecessor.claim_id
+    assert projected_predecessor.visible is False
+
+    restarted = GovernedPublicRecordOwner(
+        store=store, claim_owner=appointed, index_root=configured.index_root, slot=configured.slot
+    )
+    restarted._synthetic_public_read_root_custody_for_tests = True
+    historical = restarted.verify(record_id)
+    assert historical == original
+    assert historical.dimensions.current_authority == "not_established"
+    assert historical.dimensions.status_snapshot_selection == "not_established"
+    assert restarted.resolve_custody_binding(record_id) == original_binding
+    with pytest.raises(GovernedPublicRecordError) as refusal:
+        restarted.issue(**decision, issued_at=effective_at)
+    assert refusal.value.code == "claim_historical_transition_profile_unsupported"
+    (read,) = refusal.value.reads
+    assert read.operation == "claim_owner.verify_historical_packet_snapshot"
+    assert read.selector == str(snapshot.head.head_ref.artifact_id)
+    assert restarted.issued_record_ids() == (record_id,)

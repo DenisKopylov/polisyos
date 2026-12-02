@@ -6,7 +6,8 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from statistics import NormalDist, stdev
+from fractions import Fraction
+from statistics import stdev
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -44,9 +45,9 @@ from polisyos.ir.analytics.uncertainty import (
     IntervalSemantics,
     NumericPolicySpec,
     NumericToleranceMode,
-    ParametricFitCarrier,
     PosteriorSamplesCarrier,
     PropagationMethod,
+    UncertaintyCompatibilityError,
     UncertaintyEnvelope,
     UncertaintySource,
 )
@@ -56,12 +57,6 @@ if TYPE_CHECKING:
         MonteCarloPropagator,
         PosteriorPushforwardResult,
     )
-
-
-def _z_score(confidence_level: float) -> float:
-    if not (0.0 < confidence_level < 1.0):
-        raise ValueError("confidence_level must be in (0, 1)")
-    return NormalDist().inv_cdf((1.0 + confidence_level) / 2.0)
 
 
 @dataclass(frozen=True)
@@ -255,7 +250,8 @@ def envelope_from_calibration_param(
 
     Returns:
         `UncertaintyEnvelope` for the requested parameter, or `None` when the
-        report does not contain enough finite uncertainty information.
+        report lacks finite uncertainty information or the Gaussian display
+        cannot represent the reported spread.
 
     Raises:
         ValueError: If `confidence_level` is outside `(0, 1)`.
@@ -279,6 +275,12 @@ def envelope_from_calibration_param(
         idx = projection.field_order.index(param_name)
         variance = float(field_covariance[idx, idx])
         if not math.isfinite(variance) or variance < 0.0:
+            return None
+        if variance == 0.0 and _exact_projected_variance_is_nonzero(
+            projection.matrix[idx], unc.covariance
+        ):
+            # A positive variance may round to zero even when its standard
+            # deviation is representable. The stored covariance must agree.
             return None
         std = math.sqrt(variance)
         covariance_row = [float(value) for value in field_covariance[idx]]
@@ -307,10 +309,6 @@ def envelope_from_calibration_param(
     if not math.isfinite(point):
         return None
 
-    z = _z_score(confidence_level)
-    ci_lower = float(point) - z * std
-    ci_upper = float(point) + z * std
-
     metadata: dict[str, object] = {
         "param_name": param_name,
         "std": std,
@@ -335,23 +333,22 @@ def envelope_from_calibration_param(
                 metadata["identifiability_eigenvalue"] = p.eigenvalue
                 break
 
-    return UncertaintyEnvelope(
-        point_estimate=float(point),
-        confidence_interval=(ci_lower, ci_upper),
-        confidence_level=None,
-        distribution_family=DistributionFamily.NORMAL,
-        distribution_payload=ParametricFitCarrier(
-            family=DistributionFamily.NORMAL,
-            parameters={"mean": float(point), "std": std},
-        ),
-        source=UncertaintySource.CALIBRATION,
-        propagation_method=PropagationMethod.NONE,
-        interval_semantics=IntervalSemantics.HEURISTIC_RANGE,
-        sample_size=None,
-        is_heuristic_ci=True,
-        gate_eligible=False,
-        metadata=metadata,
-    )
+    try:
+        return gaussian_uncertainty_envelope(
+            point_estimate=float(point),
+            std=std,
+            confidence_level=confidence_level,
+            source=UncertaintySource.CALIBRATION,
+            propagation_method=PropagationMethod.NONE,
+            interval_semantics=IntervalSemantics.HEURISTIC_RANGE,
+            is_heuristic_ci=True,
+            gate_eligible=False,
+            metadata=metadata,
+            include_normal_fit=True,
+        )
+    except UncertaintyCompatibilityError:
+        # Withhold only this envelope. The calibration report retains its Hessian.
+        return None
 
 
 def envelopes_from_calibration(
@@ -377,6 +374,21 @@ def envelopes_from_calibration(
     return result
 
 
+def _exact_projected_variance_is_nonzero(
+    jacobian_row: Sequence[float], covariance: Sequence[Sequence[float]]
+) -> bool:
+    """Verify a reported zero against the exact binary64 inputs to the projection."""
+    active = [(index, Fraction(value)) for index, value in enumerate(jacobian_row) if value]
+    return bool(
+        sum(
+            left * Fraction(covariance[i][j]) * right
+            for i, left in active
+            for j, right in active
+            if covariance[i][j]
+        )
+    )
+
+
 def _projected_field_covariance(report: CalibrationReport) -> np.ndarray | None:
     """Return ``J Σ Jᵀ`` only when the persisted coordinate basis is complete."""
     projection = report.coordinate_projection
@@ -394,10 +406,16 @@ def _projected_field_covariance(report: CalibrationReport) -> np.ndarray | None:
     if not np.allclose(covariance, covariance.T, rtol=1e-7, atol=1e-10):
         return None
     jacobian = np.asarray(projection.matrix, dtype=np.float64)
-    projected = jacobian @ covariance @ jacobian.T
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        projected = jacobian @ covariance @ jacobian.T
+        symmetric = np.where(
+            projected == projected.T,
+            projected,
+            0.5 * projected + 0.5 * projected.T,
+        )
     if not np.all(np.isfinite(projected)):
         return None
-    return 0.5 * (projected + projected.T)
+    return symmetric
 
 
 def summarize_bayesian_calibration_posterior(

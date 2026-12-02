@@ -22259,7 +22259,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
-- Summary: Raised when envelopes with incompatible interval semantics are combined.
+- Summary: Raised when an uncertainty operation cannot represent its required semantics.
 
 ### `polisyos.ir.analytics.uncertainty.UncertaintyEnvelope` { #polisyos-ir-analytics-uncertainty-uncertaintyenvelope }
 

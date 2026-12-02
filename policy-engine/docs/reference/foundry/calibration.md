@@ -100,10 +100,13 @@ establish a source/noise law. Hessian envelopes remain heuristic and gate-inelig
   a valid numeric fit. This is tested in
   `tests/unit/foundry/calibration/test_measurement.py`.
 
-- Hessian-derived Gaussian envelopes are documented as heuristic uncertainty
-  unless gate eligibility is explicitly justified. See
-  `docs/reference/foundry/numeric-guardrails.md`
-  and [`docs/adr/0012-uncertainty-envelope-ir-contract.md`](../../adr/0012-uncertainty-envelope-ir-contract.md).
+- Hessian-derived Gaussian envelopes retain the typed Normal fit and its
+  matching binary64 interval through a fresh read. The adapter omits the
+  affected field's envelope if the interval loses a nonzero spread or the
+  projected covariance diagonal erases nonzero variance. The report retains
+  its fitted point and Hessian diagnostics. The envelopes are heuristic and
+  gate-ineligible. See [Numerical Guardrails](numeric-guardrails.md) and
+  [UncertaintyEnvelope](../../adr/0012-uncertainty-envelope-ir-contract.md).
 
 ## Minimal Fit Loop
 

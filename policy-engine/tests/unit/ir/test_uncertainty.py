@@ -380,6 +380,191 @@ def test_push_forward_particles_preserves_law_object() -> None:
     assert pushed.composition_provenance.composed_flavour == ComposedFlavour.MONTE_CARLO
 
 
+@pytest.mark.parametrize("absolute_tolerance", [1e-12, 0.0])
+@pytest.mark.parametrize("scale_name", ["std", "sigma", "scale"])
+def test_push_forward_gaussian_scale_is_independent_of_numeric_tolerance(
+    tmp_path: Path,
+    absolute_tolerance: float,
+    scale_name: str,
+) -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.0,
+        confidence_interval=(-2e-13, 2e-13),
+        confidence_level=None,
+        numeric_policy=NumericPolicySpec(
+            mode=NumericToleranceMode.DECIMAL_EXACT,
+            absolute_tolerance=absolute_tolerance,
+        ),
+        source=UncertaintySource.CALIBRATION,
+        interval_semantics=IntervalSemantics.HEURISTIC_RANGE,
+        distribution_family=DistributionFamily.NORMAL,
+        distribution_payload=ParametricFitCarrier(
+            family=DistributionFamily.NORMAL,
+            parameters={"mean": 0.0, scale_name: 1e-13},
+        ),
+        is_heuristic_ci=True,
+        gate_eligible=False,
+        metadata={
+            "std": 1e-13,
+            "covariance_row": [1e-26, 5e-14],
+            "covariance_params": ["x", "y"],
+            "covariance_source": "calibration_report_projection_v2",
+        },
+    )
+    input_particles = compress_envelope(env, target="particles").distribution_payload
+    assert isinstance(input_particles, PosteriorSamplesCarrier)
+    assert 1e-13 < max(input_particles.samples) < 1e-12
+
+    pushed = push_forward_envelope(lambda value: 1e13 * value, env)
+    store = FileSystemCAS(tmp_path)
+    ref = persist_uncertainty_envelope(_ensure_ir_artifact_store(store), pushed)
+    restored = load_uncertainty_envelope(_ensure_ir_artifact_store(FileSystemCAS(tmp_path)), ref)
+
+    assert isinstance(restored.distribution_payload, ParametricFitCarrier)
+    assert restored.distribution_payload.parameters["std"] == pytest.approx(1.0)
+    assert restored.confidence_interval == pytest.approx((-2.0, 2.0))
+    assert restored.numeric_policy.absolute_tolerance == absolute_tolerance
+    assert restored.interval_semantics is IntervalSemantics.HEURISTIC_RANGE
+    assert restored.confidence_level is None
+    assert not envelope_meets_trust_policy(restored, TrustPolicySpec(policy_id="calibrated"))
+    assert restored.metadata["dependency"] == "not_established"
+    assert restored.metadata.keys().isdisjoint(
+        {"std", "covariance_row", "covariance_params", "covariance_source"}
+    )
+
+    point_mass = push_forward_envelope(lambda _: 5.0, env)
+    assert isinstance(point_mass.distribution_payload, ParametricFitCarrier)
+    assert point_mass.distribution_payload.parameters == {"mean": 5.0, "std": 0.0}
+    assert point_mass.confidence_interval == (5.0, 5.0)
+    particles = compress_envelope(point_mass, target="particles")
+    assert isinstance(particles.distribution_payload, PosteriorSamplesCarrier)
+    assert set(particles.distribution_payload.samples) == {5.0}
+
+
+def test_push_forward_zero_scale_requires_checked_resolution() -> None:
+    std = 1e8
+    env = UncertaintyEnvelope(
+        point_estimate=0.0,
+        confidence_interval=(-2.0 * std, 2.0 * std),
+        source=UncertaintySource.CALIBRATION,
+        distribution_family=DistributionFamily.NORMAL,
+        distribution_payload=ParametricFitCarrier(
+            family=DistributionFamily.NORMAL,
+            parameters={"mean": 0.0, "std": std},
+        ),
+    )
+    assert env.gate_eligible
+
+    for func in (lambda x: 1e20 + x, lambda x: x**2):
+        with pytest.raises(
+            UncertaintyCompatibilityError, match="does not resolve mapped variation"
+        ):
+            push_forward_envelope(func, env)
+
+    point_mass = push_forward_envelope(lambda _: 5.0, env)
+    assert point_mass.confidence_interval == (5.0, 5.0)
+    assert point_mass.interval_semantics is IntervalSemantics.HEURISTIC_RANGE
+    assert not point_mass.gate_eligible
+    assert point_mass.composition_provenance is not None
+    assert point_mass.composition_provenance.certificate_radius is None
+    assert point_mass.composition_provenance.operator_history[-1].assumptions == (
+        "constant_on_checked_probes",
+    )
+
+    degenerate = env.model_copy(
+        update={
+            "confidence_interval": (0.0, 0.0),
+            "distribution_payload": ParametricFitCarrier(
+                family=DistributionFamily.NORMAL, parameters={"mean": 0.0, "std": 0.0}
+            ),
+        }
+    )
+    evaluated: list[float] = []
+
+    def map_point(x: float) -> float:
+        evaluated.append(x)
+        return 2 + x
+
+    assert push_forward_envelope(map_point, degenerate).confidence_interval == (2.0, 2.0)
+    assert evaluated == [0.0]
+
+
+@pytest.mark.parametrize("operation", ["delta", "particles"])
+@pytest.mark.parametrize(
+    ("interval", "metadata"),
+    [((0.249999999999, 0.250000000001), {}), ((0.25, 0.25), {"std": 3e-13})],
+    ids=["non-singleton-calibration-interval", "retained-positive-scale"],
+)
+def test_historical_normal_zero_scale_refuses_contradictory_dispersion(
+    tmp_path: Path,
+    interval: tuple[float, float],
+    metadata: dict[str, float],
+    operation: str,
+) -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.25,
+        confidence_interval=interval,
+        source=UncertaintySource.CALIBRATION,
+        distribution_family=DistributionFamily.NORMAL,
+        distribution_payload=ParametricFitCarrier(
+            family=DistributionFamily.NORMAL, parameters={"mean": 0.25, "std": 0.0}
+        ),
+        metadata=metadata,
+    )
+    ref = persist_uncertainty_envelope(_ensure_ir_artifact_store(FileSystemCAS(tmp_path)), env)
+    restored = load_uncertainty_envelope(_ensure_ir_artifact_store(FileSystemCAS(tmp_path)), ref)
+
+    if operation == "delta":
+        with pytest.raises(UncertaintyCompatibilityError, match="zero scale.*point mass"):
+            push_forward_envelope(lambda x: 1e13 * x, restored)
+    else:
+        with pytest.raises(UncertaintyCompatibilityError, match="zero scale.*point mass"):
+            compress_envelope(restored, target="particles")
+
+
+def test_push_forward_gaussian_preserves_representable_tiny_output_or_refuses_absorption() -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.0,
+        confidence_interval=(-2.0, 2.0),
+        source=UncertaintySource.CALIBRATION,
+        distribution_family=DistributionFamily.NORMAL,
+        distribution_payload=ParametricFitCarrier(
+            family=DistributionFamily.NORMAL,
+            parameters={"mean": 0.0, "std": 1.0},
+        ),
+    )
+    pushed = push_forward_envelope(lambda value: 1e-13 * value, env)
+    assert isinstance(pushed.distribution_payload, ParametricFitCarrier)
+    assert pushed.distribution_payload.parameters["std"] == pytest.approx(1e-13, abs=0.0)
+    assert pushed.ci_lower < 0.0 < pushed.ci_upper
+
+    with pytest.raises(UncertaintyCompatibilityError, match="cannot represent"):
+        push_forward_envelope(lambda value: 1e20 + 1e10 * value, pushed)
+
+
+@pytest.mark.parametrize("use_particles", [False, True])
+def test_heuristic_push_forward_retains_approximate_support(use_particles: bool) -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.0,
+        confidence_interval=(-2.0, 2.0),
+        confidence_level=None,
+        source=UncertaintySource.CALIBRATION,
+        interval_semantics=IntervalSemantics.HEURISTIC_RANGE,
+        distribution_payload=PosteriorSamplesCarrier(samples=(-2.0, 0.0, 2.0))
+        if use_particles
+        else None,
+        is_heuristic_ci=True,
+        gate_eligible=False,
+    )
+
+    pushed = push_forward_envelope(lambda value: value * value, env)
+
+    assert pushed.confidence_interval == (0.0, 4.0)
+    assert pushed.interval_semantics is IntervalSemantics.HEURISTIC_RANGE
+    assert pushed.is_heuristic_ci
+    assert not pushed.gate_eligible
+
+
 def test_compress_envelope_to_moments_marks_approximation() -> None:
     env = UncertaintyEnvelope(
         point_estimate=0.4,

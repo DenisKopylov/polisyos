@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+from statistics import NormalDist
+from typing import TYPE_CHECKING
+
 import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store
+from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
+from polisyos.foundry.calibration.execution_basis import read_calibration_report_source
 from polisyos.foundry.calibration.report import (
     CalibrationCoordinateProjection,
     CalibrationReport,
     CalibrationUncertainty,
+    put_calibration_config,
     put_calibration_report,
     serialize_calibration_report_v1,
 )
@@ -22,16 +28,23 @@ from polisyos.foundry.calibration.uncertainty_adapter import (
     summarize_bayesian_calibration_posterior,
 )
 from polisyos.foundry.uncertainty.config import PropagationConfig
+from polisyos.foundry.uncertainty.covariance import extract_std
 from polisyos.foundry.uncertainty.monte_carlo import MonteCarloPropagator
+from polisyos.ir.analytics.calibration import CalibrationConfig
 from polisyos.ir.analytics.uncertainty import (
     IntervalSemantics,
     NumericPolicySpec,
     NumericToleranceMode,
     PosteriorSamplesCarrier,
     UncertaintySource,
+    envelope_meets_trust_policy,
     load_uncertainty_envelope,
     persist_uncertainty_envelope,
 )
+from polisyos.ir.kernel.trust import TrustPolicySpec
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_envelope_from_calibration_param() -> None:
@@ -113,6 +126,104 @@ def test_envelopes_from_calibration_projects_tied_group_covariance() -> None:
             [0.0025, 0.0025], rel=0, abs=1e-9
         )
         assert envelopes[name].gate_eligible is False
+
+
+@pytest.mark.parametrize(
+    ("sigma", "confidence_level"),
+    [(3e-13, 0.95), (1e-12, 0.80)],
+    ids=["sub-rounding-scale", "endpoints-require-exact-policy"],
+)
+def test_gaussian_calibration_scale_and_selective_refusal_survive_fresh_report_read(
+    tmp_path: Path,
+    sigma: float,
+    confidence_level: float,
+) -> None:
+    unit_scale = 1e8
+    center = 0.25
+    fields = ("A.tiny", "A.scaled", "A.absorbed")
+    coordinates = ("tiny", "scaled", "absorbed")
+    report = CalibrationReport(
+        schema_version="2.2",
+        calibrated_params=dict(zip(fields, (center, center * unit_scale, 1e300), strict=True)),
+        total_loss=0.01,
+        uncertainties=CalibrationUncertainty(
+            params=list(coordinates),
+            std=[sigma, sigma, 1.0],
+            covariance=[[sigma**2, 0.0, 0.0], [0.0, sigma**2, 0.0], [0.0, 0.0, 1.0]],
+        ),
+        coordinate_projection=CalibrationCoordinateProjection(
+            field_order=fields,
+            coordinate_order=coordinates,
+            matrix=((1.0, 0.0, 0.0), (0.0, unit_scale, 0.0), (0.0, 0.0, 1.0)),
+        ),
+        uncertainty_field_scope=fields,
+    )
+    envelopes = envelopes_from_calibration(report, confidence_level=confidence_level)
+    assert set(envelopes) == {"A.tiny", "A.scaled"}
+    store = FileSystemCAS(tmp_path)
+    config_ref = put_calibration_config(store, CalibrationConfig(), return_selected_profile=True)
+    report_ref = put_calibration_report(
+        store,
+        report.model_copy(update={"uncertainty_envelopes": envelopes}),
+        inputs=[input_ref_from_artifact_ref(config_ref, role="calibration_config")],
+    )
+
+    restored = read_calibration_report_source(
+        FileSystemCAS(tmp_path), ref=report_ref
+    ).require_value()
+    assert restored.calibrated_params["A.absorbed"] == 1e300
+    assert restored.uncertainties is not None
+    assert restored.uncertainties.std[2] == 1.0
+    assert restored.uncertainty_envelopes is not None
+    assert set(restored.uncertainty_envelopes) == {"A.tiny", "A.scaled"}
+    tiny = restored.uncertainty_envelopes["A.tiny"]
+    scaled = restored.uncertainty_envelopes["A.scaled"]
+    assert tiny.ci_lower < center < tiny.ci_upper
+    assert extract_std(tiny) == pytest.approx(sigma, rel=2e-15, abs=0.0)
+    assert extract_std(scaled) == pytest.approx(sigma * unit_scale, rel=2e-15, abs=0.0)
+    assert scaled.ci_width / unit_scale == pytest.approx(tiny.ci_width, rel=6e-5, abs=0.0)
+    z = NormalDist().inv_cdf((1 + confidence_level) / 2)
+    for envelope, index in ((tiny, 0), (scaled, 1)):
+        spread = z * extract_std(envelope)
+        assert envelope.confidence_interval == (
+            envelope.point_estimate - spread,
+            envelope.point_estimate + spread,
+        )
+        assert envelope.metadata["covariance_params"] == list(fields)
+        assert envelope.metadata["covariance_row"][index] == pytest.approx(
+            extract_std(envelope) ** 2, rel=2e-15, abs=0.0
+        )
+        assert envelope.interval_semantics is IntervalSemantics.HEURISTIC_RANGE
+        assert not envelope_meets_trust_policy(envelope, TrustPolicySpec(policy_id="calibrated"))
+
+
+def test_projected_gaussian_refuses_erased_variance_and_keeps_true_nullspace() -> None:
+    fields = ("A.erased", "A.nullspace", "A.large")
+    coords = ("x", "y", "z")
+    report = CalibrationReport(
+        schema_version="2.2",
+        calibrated_params=dict.fromkeys(fields, 0.0),
+        total_loss=0.01,
+        uncertainties=CalibrationUncertainty(
+            params=list(coords),
+            std=[1.0, 1.0, 1e154],
+            covariance=[[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1e308]],
+        ),
+        coordinate_projection=CalibrationCoordinateProjection(
+            field_order=fields,
+            coordinate_order=coords,
+            matrix=((1e-200, 0.0, 0.0), (1.0, -1.0, 0.0), (0.0, 0.0, 1.0)),
+        ),
+        uncertainty_field_scope=fields,
+    )
+
+    envelopes = envelopes_from_calibration(report)
+
+    assert set(envelopes) == {"A.nullspace", "A.large"}
+    assert extract_std(envelopes["A.nullspace"]) == 0.0
+    assert envelopes["A.nullspace"].confidence_interval == (0.0, 0.0)
+    assert extract_std(envelopes["A.large"]) == 1e154
+    assert envelopes["A.large"].metadata["covariance_row"][-1] == 1e308
 
 
 def test_v2_report_without_projection_does_not_use_v1_name_identity() -> None:

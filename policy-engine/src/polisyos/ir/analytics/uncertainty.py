@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 
 class UncertaintyCompatibilityError(ValueError):
-    """Raised when envelopes with incompatible interval semantics are combined."""
+    """Raised when an uncertainty operation cannot represent its required semantics."""
 
 
 class UncertaintyType(str, Enum):
@@ -563,6 +563,60 @@ class NumericPolicySpec(BaseModel):
         if self.mode is NumericToleranceMode.HYBRID and abs(rounded) <= self.absolute_tolerance:
             return 0.0
         return rounded
+
+    def gaussian_display_interval(
+        self,
+        point: float,
+        std: float,
+        z: float,
+        *,
+        preserve_fit: bool = False,
+    ) -> tuple[tuple[float, float], NumericPolicySpec]:
+        """Choose finite binary64 bounds and a policy that preserves their spread.
+
+        With a Normal fit, its center, scale, and corresponding binary64 quantiles
+        must all survive canonicalization. The exact policy preserves those values
+        as supplied.
+
+        Args:
+            point: Gaussian center.
+            std: Nonnegative standard deviation of the law.
+            z: Reference distance from the center in standard deviations.
+            preserve_fit: Whether the result will also carry the exact Normal fit.
+
+        Returns:
+            Raw endpoints and the policy to apply to the interval and any fit.
+
+        Raises:
+            UncertaintyCompatibilityError: If binary64 cannot represent the interval.
+        """
+        if not math.isfinite(std) or std < 0.0:
+            raise UncertaintyCompatibilityError("Gaussian scale must be finite and non-negative")
+        lower, upper = point - z * std, point + z * std
+        if not math.isfinite(lower) or not math.isfinite(upper):
+            raise UncertaintyCompatibilityError("Gaussian interval bounds must be finite")
+        if std > 0.0 and not lower < point < upper:
+            raise UncertaintyCompatibilityError(
+                "binary64 cannot represent the nonzero Gaussian interval"
+            )
+        canonical_point = self.canonicalize(point)
+        canonical_lower = self.canonicalize(lower)
+        canonical_upper = self.canonicalize(upper)
+        if canonical_point is None or canonical_lower is None or canonical_upper is None:
+            raise UncertaintyCompatibilityError("Gaussian interval must retain its numeric values")
+        erases_spread = std > 0.0 and not canonical_lower < canonical_point < canonical_upper
+        changes_fit = preserve_fit and (
+            canonical_lower,
+            canonical_point,
+            canonical_upper,
+            self.canonicalize(std),
+        ) != (lower, point, upper, std)
+        policy = (
+            self.model_copy(update={"mode": NumericToleranceMode.DECIMAL_EXACT})
+            if erases_spread or changes_fit
+            else self
+        )
+        return (lower, upper), policy
 
 
 class PosteriorSamplesCarrier(BaseModel):
@@ -1137,20 +1191,56 @@ def build_composition_provenance(
     )
 
 
+def _normal_fit_std(payload: ParametricFitCarrier) -> float:
+    std = payload.parameters.get(
+        "std", payload.parameters.get("sigma", payload.parameters.get("scale"))
+    )
+    if std is None:
+        raise UncertaintyCompatibilityError("normal parametric fit requires std, sigma, or scale")
+    if not math.isfinite(std) or std < 0.0:
+        raise UncertaintyCompatibilityError(
+            "normal standard deviation must be finite and non-negative"
+        )
+    return std
+
+
+def _require_consistent_point_mass(envelope: UncertaintyEnvelope) -> None:
+    point = envelope.point_estimate
+    if envelope.confidence_interval != (point, point):
+        raise UncertaintyCompatibilityError("zero scale disagrees with the point mass interval")
+    declared_std = envelope.metadata.get("std")
+    if isinstance(declared_std, (int, float)) and declared_std > 0.0:
+        raise UncertaintyCompatibilityError("zero scale disagrees with the point mass diagnostic")
+    payload = envelope.distribution_payload
+    if isinstance(payload, ParametricFitCarrier) and payload.family is DistributionFamily.NORMAL:
+        mean = payload.parameters.get("mean", payload.parameters.get("mu", 0.0))
+        alternate_scales = (payload.parameters.get(name, 0.0) for name in ("std", "sigma", "scale"))
+        if mean != point or any(scale != 0.0 for scale in alternate_scales):
+            raise UncertaintyCompatibilityError("zero scale disagrees with the point mass fit")
+
+
 def _std_from_envelope(envelope: UncertaintyEnvelope) -> float:
-    if isinstance(envelope.distribution_payload, ParametricFitCarrier):
-        for key in ("std", "sigma", "scale"):
-            raw = envelope.distribution_payload.parameters.get(key)
-            if raw is not None and math.isfinite(float(raw)):
-                return max(float(raw), envelope.numeric_policy.absolute_tolerance)
-    if envelope.confidence_level is not None:
-        z = NormalDist().inv_cdf((1.0 + envelope.confidence_level) / 2.0)
-        if z > 0.0:
-            return max(
-                envelope.ci_width / (2.0 * z),
-                envelope.numeric_policy.absolute_tolerance,
-            )
-    return max(envelope.ci_width / 4.0, envelope.numeric_policy.absolute_tolerance)
+    payload = envelope.distribution_payload
+    std = None
+    if isinstance(payload, ParametricFitCarrier):
+        if payload.family is DistributionFamily.NORMAL:
+            std = _normal_fit_std(payload)
+        else:
+            std = payload.parameters.get("std", payload.parameters.get("sigma"))
+            if std is not None and (not math.isfinite(std) or std < 0.0):
+                raise UncertaintyCompatibilityError(
+                    "parametric fit standard deviation must be finite and non-negative"
+                )
+    if std is None:
+        z = (
+            NormalDist().inv_cdf((1.0 + envelope.confidence_level) / 2.0)
+            if envelope.confidence_level is not None
+            else 2.0
+        )
+        std = envelope.ci_width / (2.0 * (z if z > 0.0 else 2.0))
+    if std == 0.0:
+        _require_consistent_point_mass(envelope)
+    return std
 
 
 def _weighted_mean(values: np.ndarray, weights: np.ndarray | None) -> float:
@@ -1182,7 +1272,9 @@ def _weighted_quantile(
 
 
 def _normal_quantile_grid(mean: float, std: float, size: int) -> np.ndarray:
-    normal = NormalDist(mu=mean, sigma=max(std, 1e-12))
+    if std == 0.0:
+        return np.full((size,), mean, dtype=float)
+    normal = NormalDist(mu=mean, sigma=std)
     grid = np.linspace(0.5 / size, 1.0 - 0.5 / size, size)
     return np.asarray([normal.inv_cdf(float(level)) for level in grid], dtype=float)
 
@@ -1201,11 +1293,16 @@ def _triangular_quantile_grid(lo: float, mode: float, hi: float, size: int) -> n
     return out
 
 
-def _particles_from_parametric_fit(payload: ParametricFitCarrier, size: int) -> np.ndarray:
+def _particles_from_parametric_fit(
+    payload: ParametricFitCarrier,
+    size: int,
+    *,
+    envelope: UncertaintyEnvelope | None = None,
+) -> np.ndarray:
     family = payload.family
     if family is DistributionFamily.NORMAL:
         mean = float(payload.parameters.get("mean", payload.parameters.get("mu", 0.0)))
-        std = float(payload.parameters.get("std", payload.parameters.get("sigma", 1.0)))
+        std = _std_from_envelope(envelope) if envelope is not None else _normal_fit_std(payload)
         return _normal_quantile_grid(mean, std, size)
     if family is DistributionFamily.UNIFORM:
         if payload.support is not None:
@@ -1241,7 +1338,7 @@ def _particles_from_distribution_payload(
         )
         return samples, posterior_weights
     if isinstance(payload, ParametricFitCarrier):
-        return _particles_from_parametric_fit(payload, size), None
+        return _particles_from_parametric_fit(payload, size, envelope=envelope), None
     if isinstance(payload, MixtureDistributionCarrier):
         component_sizes = _split_component_sizes(size, len(payload.components))
         parts: list[np.ndarray] = []
@@ -1719,6 +1816,60 @@ def compress_envelope(
     )
 
 
+def _delta_gaussian_moments(
+    func: Callable[[float], float],
+    point: float,
+    std: float,
+    z: float,
+    numeric_policy: NumericPolicySpec,
+) -> tuple[float, float, float, bool]:
+    """Return the mapped location, local correction, scale, and observed constancy."""
+    mapped_point = float(func(point))
+    if not math.isfinite(mapped_point):
+        raise UncertaintyCompatibilityError("delta map must produce a finite point")
+    if std == 0.0:
+        return mapped_point, 0.0, 0.0, False
+
+    step = max(abs(point), 1.0) * 1e-4
+    left, right = point - step, point + step
+    if not math.isfinite(left) or not math.isfinite(right):
+        raise UncertaintyCompatibilityError("binary64 cannot represent the delta map probes")
+    fm, fp = float(func(left)), float(func(right))
+    if not math.isfinite(fm) or not math.isfinite(fp):
+        raise UncertaintyCompatibilityError("delta map must produce finite probe values")
+
+    slope = (fp - fm) / (right - left)
+    if slope == 0.0:
+        # A zero slope can mean a stationary point or a numerically invisible
+        # local change. Check the actual input spread before reporting zero.
+        if fm != mapped_point or fp != mapped_point:
+            raise UncertaintyCompatibilityError(
+                "delta linearization does not resolve mapped variation"
+            )
+        probes, _ = numeric_policy.gaussian_display_interval(point, std, z)
+        if any(float(func(probe)) != mapped_point for probe in probes):
+            raise UncertaintyCompatibilityError(
+                "delta linearization does not resolve mapped variation"
+            )
+        return mapped_point, 0.0, 0.0, True
+
+    propagated_std = abs(slope) * std
+    if not math.isfinite(propagated_std) or propagated_std == 0.0:
+        raise UncertaintyCompatibilityError(
+            "binary64 cannot represent the nonzero propagated scale"
+        )
+    twice_local_curvature = (fp - mapped_point) + (fm - mapped_point)
+    ratio = std / step
+    correction = (
+        0.0 if twice_local_curvature == 0.0 else 0.5 * twice_local_curvature * ratio * ratio
+    )
+    if not math.isfinite(correction):
+        raise UncertaintyCompatibilityError(
+            "binary64 cannot represent the delta map curvature correction"
+        )
+    return mapped_point, correction, propagated_std, False
+
+
 def push_forward_envelope(
     func: Callable[[float], float],
     envelope: UncertaintyEnvelope,
@@ -1729,10 +1880,21 @@ def push_forward_envelope(
     bias_bound: float | None = None,
     grid_size: int = 129,
 ) -> UncertaintyEnvelope:
-    """Propagate one scalar envelope through a downstream map."""
+    """Propagate one scalar envelope through a downstream map.
+
+    A delta result with positive input spread requires a resolved local scale.
+    Equal probe values can report a non-gating candidate point mass. They do
+    not certify constancy of an arbitrary map outside those evaluations.
+
+    Raises:
+        UncertaintyCompatibilityError: If the requested delta representation
+            cannot resolve the map's observed variation or its finite spread.
+    """
 
     base = _base_provenance(envelope)
     map_label = map_name or getattr(func, "__name__", "anonymous_map")
+    numeric_policy = envelope.numeric_policy
+    metadata = dict(envelope.metadata)
 
     output_payload: DistributionCarrier | None
     sample_size: int | None
@@ -1758,9 +1920,9 @@ def push_forward_envelope(
         else:
             lower = float(np.min(pushed))
             upper = float(np.max(pushed))
-            interval_semantics = IntervalSemantics.DETERMINISTIC_BOUNDS
+            interval_semantics = IntervalSemantics.HEURISTIC_RANGE
             confidence_level = None
-            gate_eligible = envelope.gate_eligible and not envelope.is_heuristic_ci
+            gate_eligible = False
         output_payload = PosteriorSamplesCarrier(
             samples=tuple(float(value) for value in pushed),
             weights=(None if weights is None else tuple(float(weight) for weight in weights)),
@@ -1778,38 +1940,59 @@ def push_forward_envelope(
     ):
         point = float(envelope.point_estimate)
         std = _std_from_envelope(envelope)
-        step = max(abs(point), 1.0) * 1e-4
-        fx = float(func(point))
-        fp = float(func(point + step))
-        fm = float(func(point - step))
-        first = (fp - fm) / (2.0 * step)
-        second = (fp - 2.0 * fx + fm) / (step * step)
-        corrected_point = fx + 0.5 * second * std * std
-        propagated_std = max(abs(first) * std, envelope.numeric_policy.absolute_tolerance)
-        if envelope.confidence_level is not None:
-            z = NormalDist().inv_cdf((1.0 + envelope.confidence_level) / 2.0)
-            lower = corrected_point - z * propagated_std
-            upper = corrected_point + z * propagated_std
-            interval_semantics = envelope.interval_semantics
-            confidence_level = envelope.confidence_level
+        confidence_level = envelope.confidence_level
+        interval_semantics = (
+            envelope.interval_semantics
+            if confidence_level is not None
+            else IntervalSemantics.HEURISTIC_RANGE
+        )
+        z = 2.0
+        if confidence_level is not None:
+            z = NormalDist().inv_cdf((1.0 + confidence_level) / 2.0)
         else:
-            lower = corrected_point - 2.0 * propagated_std
-            upper = corrected_point + 2.0 * propagated_std
-            interval_semantics = IntervalSemantics.DETERMINISTIC_BOUNDS
+            display_level = envelope.metadata.get("gaussian_reference_level")
+            if isinstance(display_level, (int, float)) and 0.0 < display_level < 1.0:
+                probability = (1.0 + display_level) / 2.0
+                if 0.5 < probability < 1.0:
+                    z = NormalDist().inv_cdf(probability)
+        mapped_point, curvature_correction, propagated_std, constant_on_probes = (
+            _delta_gaussian_moments(func, point, std, z, numeric_policy)
+        )
+        point_estimate = mapped_point + curvature_correction
+        if constant_on_probes:
+            interval_semantics = IntervalSemantics.HEURISTIC_RANGE
             confidence_level = None
+        (lower, upper), numeric_policy = numeric_policy.gaussian_display_interval(
+            point_estimate, propagated_std, z, preserve_fit=True
+        )
         output_payload = ParametricFitCarrier(
             family=DistributionFamily.NORMAL,
-            parameters={"mean": corrected_point, "std": propagated_std},
+            parameters={"mean": point_estimate, "std": propagated_std},
         )
         output_flavour = ComposedFlavour.DELTA
         exactness = ExactnessKind.APPROXIMATION
         certificate_kind = CertificateKind.TAYLOR_REMAINDER
-        certificate_radius = abs(0.5 * second * std * std) + float(bias_bound or 0.0)
+        certificate_radius = (
+            None if constant_on_probes else abs(curvature_correction) + float(bias_bound or 0.0)
+        )
         distribution_family = DistributionFamily.NORMAL
-        point_estimate = corrected_point
-        gate_eligible = envelope.gate_eligible
+        gate_eligible = (
+            envelope.gate_eligible and interval_semantics is not IntervalSemantics.HEURISTIC_RANGE
+        )
         sample_size = envelope.sample_size
-        assumptions = ("local_linearization",)
+        assumptions = (
+            ("constant_on_checked_probes",) if constant_on_probes else ("local_linearization",)
+        )
+        metadata.pop("std", None)
+        metadata.pop("covariance_source", None)
+        covariance_context = (
+            metadata.pop("covariance_row", None),
+            metadata.pop("covariance_params", None),
+        )
+        if any(
+            isinstance(values, (list, tuple)) and len(values) > 1 for values in covariance_context
+        ):
+            metadata["dependency"] = "not_established"
     else:
         lower_in, upper_in = envelope.confidence_interval
         grid = np.linspace(float(lower_in), float(upper_in), max(int(grid_size), 3))
@@ -1817,7 +2000,7 @@ def push_forward_envelope(
         point_estimate = float(func(float(envelope.point_estimate)))
         lower = float(np.min(pushed))
         upper = float(np.max(pushed))
-        interval_semantics = IntervalSemantics.DETERMINISTIC_BOUNDS
+        interval_semantics = IntervalSemantics.HEURISTIC_RANGE
         confidence_level = None
         gate_eligible = False
         output_payload = None
@@ -1865,7 +2048,7 @@ def push_forward_envelope(
     )
     return UncertaintyEnvelope(
         schema_version=UncertaintyEnvelope.SCHEMA_VERSION,
-        numeric_policy=envelope.numeric_policy,
+        numeric_policy=numeric_policy,
         point_estimate=float(point_estimate),
         confidence_interval=(float(min(lower, upper)), float(max(lower, upper))),
         confidence_level=confidence_level,
@@ -1880,10 +2063,12 @@ def push_forward_envelope(
         distribution_payload=output_payload,
         composition_provenance=provenance,
         sample_size=sample_size,
-        is_heuristic_ci=interval_semantics is IntervalSemantics.HEURISTIC_RANGE,
+        is_heuristic_ci=(
+            envelope.is_heuristic_ci or interval_semantics is IntervalSemantics.HEURISTIC_RANGE
+        ),
         gate_eligible=gate_eligible,
         metadata={
-            **envelope.metadata,
+            **metadata,
             "push_forward_map": map_label,
             "push_forward_cert_policy": cert_policy,
         },

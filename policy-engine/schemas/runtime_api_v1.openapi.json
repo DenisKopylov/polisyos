@@ -60384,6 +60384,18 @@
               "description": "Exact selected profile of the technical-inspection evidence.",
               "title": "Technical Inspection Evidence Profile Sha256"
             }
+          },
+          {
+            "description": "Read the verified causal result of an exact candidate decision packet.",
+            "in": "query",
+            "name": "candidate_causal_preview",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Read the verified causal result of an exact candidate decision packet.",
+              "title": "Candidate Causal Preview",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {

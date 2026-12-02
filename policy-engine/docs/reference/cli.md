@@ -270,6 +270,21 @@ polisyos scientist backtest \
 | `replay` | `polisyos replay PACKET_REF [--cas-root PATH] [--mode {bit_exact,ci_bounded,skip}] [--strategy {auto,foundry,scientist}] [--check-only] [--export PATH] [--bundle PATH] [--no-verify] [--tolerance FLOAT] [--confidence-level FLOAT] [--json]` | Replay a decision packet and optionally verify or export the replay subgraph |
 | `resume` | `polisyos resume RUN_ID [--cas-root PATH] [--checkpoint-policy {off,strict,best_effort}] [--force] [--dry-run] [--json]`                                                                                                                       | Resume a checkpointed run                                                    |
 
+### Read A Causal Candidate
+
+```bash
+polisyos artifact causal-preview PACKET_REF \
+  --manifest-profile-sha256 PROFILE \
+  --runtime-url https://runtime.example.org
+```
+
+The command requires the `runtime-http` extra and an accessible Runtime origin.
+Use an endpoint or proxy that supplies the request identity required by Runtime.
+The command makes one selected `GET` for `candidate_causal_preview=true` and
+prints the reconciled estimate, interval, and diagnostics as candidate-only JSON.
+The returned packet and manifest profile must match the request. An unavailable
+projection retains its Runtime status and returns exit code 1.
+
 ### Signing And Verification
 
 | Command  | Synopsis                                                                                                                                                                                                          | Purpose                                          |

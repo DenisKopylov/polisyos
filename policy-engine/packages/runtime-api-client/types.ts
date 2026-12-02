@@ -25871,6 +25871,8 @@ export interface operations {
                 technical_inspection_evidence_id?: string | null;
                 /** @description Exact selected profile of the technical-inspection evidence. */
                 technical_inspection_evidence_profile_sha256?: string | null;
+                /** @description Read the verified causal result of an exact candidate decision packet. */
+                candidate_causal_preview?: boolean;
             };
             header?: never;
             path: {

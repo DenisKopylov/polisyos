@@ -7,12 +7,14 @@ import asyncio
 import importlib
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit
 
 from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.signing import (
@@ -115,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch_core("._cli_scholar", "_cmd_scholar_enrich", args)
     if args.command == "metric-validate":
         return _cmd_metric_validate(args)
+    if args.command == "artifact" and args.artifact_command == "causal-preview":
+        return _cmd_artifact_causal_preview(args)
     if (
         args.command == "lex"
         and args.lex_command == "normpack"
@@ -263,6 +267,122 @@ def _emit_json_output(payload: dict[str, Any], output_path: str | None) -> int:
     else:
         print(rendered)
     return 0
+
+
+def _artifact_digest_argument(value: str) -> str:
+    digest = _normalize_artifact_id(value)
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
+        raise argparse.ArgumentTypeError("expected a SHA-256 digest")
+    return digest
+
+
+def _runtime_url_argument(value: str) -> str:
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected an absolute Runtime HTTP URL") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or port == 0
+    ):
+        raise argparse.ArgumentTypeError(
+            "expected a Runtime HTTP URL without credentials or selectors"
+        )
+    return value.rstrip("/")
+
+
+def _cmd_artifact_causal_preview(args: argparse.Namespace) -> int:
+    try:
+        import httpx
+    except ModuleNotFoundError:
+        print("Artifact reads require the runtime-http extra.", file=sys.stderr)
+        return 1
+
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.core.contracts.runtime import ArtifactContentResponse
+
+    url = f"{args.runtime_url}/api/v1/artifacts/{args.artifact_id}/content"
+    try:
+        reply = httpx.get(
+            url,
+            params={
+                "manifest_profile_sha256": args.manifest_profile_sha256,
+                "candidate_causal_preview": "true",
+            },
+            headers={"Accept": "application/json"},
+            follow_redirects=False,
+            timeout=15.0,
+        )
+    except (httpx.HTTPError, httpx.InvalidURL):
+        print("Runtime candidate preview request failed.", file=sys.stderr)
+        return 1
+    if reply.status_code != 200:
+        print(f"Runtime candidate preview returned HTTP {reply.status_code}.", file=sys.stderr)
+        return 1
+
+    try:
+        artifact = ArtifactContentResponse.model_validate_json(reply.content, strict=True).artifact
+        sidecar = artifact.decision_packet_preview
+        if (
+            artifact.artifact_id != args.artifact_id
+            or artifact.manifest_profile_sha256 != args.manifest_profile_sha256
+            or artifact.kind != "scientist.decision_packet"
+            or artifact.media_type != "application/json"
+            or artifact.mode != "json"
+            or artifact.truncated
+            or artifact.canon_read_status != "declared_bytes_conformant"
+            or artifact.preview is not None
+            or sidecar is None
+            or sidecar.causal_projection_status == "legacy_default"
+        ):
+            raise ValueError("unexpected candidate preview")
+        causal = sidecar.causal
+        if causal is not None:
+            if not isinstance(causal.get("method"), str) or "point_estimate" not in causal:
+                raise ValueError("unexpected causal result")
+            point = causal["point_estimate"]
+            if point is not None and type(point) not in {int, float}:
+                raise ValueError("expected a numeric estimate")
+            if not all(
+                isinstance(causal.get(key), str)
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", causal[key])
+                for key in ("report_ref", "report_manifest_profile_sha256")
+            ) or any(
+                ArtifactRef.model_validate(causal[key]).manifest_profile_sha256 is None
+                for key in ("method_result_ref", "observational_source_ref")
+            ):
+                raise ValueError("expected exact causal report inputs")
+            diagnostics = causal.get("diagnostics")
+            if not isinstance(diagnostics, list):
+                raise ValueError("expected typed diagnostic records")
+            markers = (
+                causal.get("identification_authority"),
+                *(item["details"].get("identification_authority") for item in diagnostics),
+            )
+            if any(marker is not None and marker is not False for marker in markers):
+                raise ValueError("unexpected identification authority")
+            json.dumps(causal, allow_nan=False)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        print("Runtime did not return the selected candidate-only causal preview.", file=sys.stderr)
+        return 1
+
+    _emit_json_output(
+        {
+            "artifact_id": artifact.artifact_id,
+            "manifest_profile_sha256": artifact.manifest_profile_sha256,
+            "authority_scope": "candidate_only",
+            "causal_projection_status": sidecar.causal_projection_status,
+            "causal": causal,
+        },
+        None,
+    )
+    return 0 if sidecar.causal_projection_status == "reconciled" else 1
 
 
 def _evaluate_builtin_sensitivity_objective(samples: Any, objective_spec: Any) -> Any:
@@ -913,6 +1033,17 @@ def _build_parser() -> argparse.ArgumentParser:
     enrich.add_argument("--intent", required=True)
     enrich.add_argument("--cas-root", default=".polisyos/cas")
     enrich.add_argument("--fact-log-root", default=".polisyos/facts")
+
+    cmd_artifact = components.add_parser("artifact")
+    artifact_sub = cmd_artifact.add_subparsers(dest="artifact_command", required=True)
+    causal_preview = artifact_sub.add_parser(
+        "causal-preview", help="Read a selected causal candidate"
+    )
+    causal_preview.add_argument("artifact_id", type=_artifact_digest_argument)
+    causal_preview.add_argument(
+        "--manifest-profile-sha256", required=True, type=_artifact_digest_argument
+    )
+    causal_preview.add_argument("--runtime-url", required=True, type=_runtime_url_argument)
 
     metric_validate = components.add_parser("metric-validate")
     metric_validate.add_argument(

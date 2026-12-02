@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from polisyos.common.canonical_profile import (
     CanonicalProfileRead,
     CanonicalProfileRefusalError,
+    require_declared_profile,
 )
 from polisyos.common.logger import get_logger
 from polisyos.core import scan_secret_and_pii
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
     from polisyos.core.contracts import DistributionalHistogramPreview
     from polisyos.ir import ArtifactSelector
     from polisyos.ir import ArtifactStore as IRArtifactStore
+    from polisyos.ir.analytics import CausalEffectReport
 
     from .lineage import LineageService
 
@@ -91,7 +93,7 @@ _CAUSAL_REPORT_PREVIEW_FIELDS = frozenset(
         "placebo_p_value",
     }
 )
-_DISTRIBUTIONAL_HISTOGRAM_SCAN_SCOPE = "dashboard/public/export packets"
+_CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE = "dashboard/public/export packets"
 INSPECTOR_JSON_MAX_DEPTH = 128
 INSPECTOR_JSON_MAX_ELEMENTS = 100_000
 INSPECTOR_MANIFEST_MAX_BYTES = 1_000_000
@@ -764,12 +766,82 @@ class _SelectedCausalReportBytes:
         return self.payload
 
 
+def _read_selected_causal_input(
+    store: ArtifactStore,
+    manifest: ArtifactManifest,
+    role: str,
+    can_read_source: Callable[[ArtifactID], bool],
+) -> tuple[CoreJsonManifestBoundedRead, dict[str, Any]]:
+    edges = [edge for edge in manifest.inputs if edge.role == role]
+    if (
+        len(edges) != 1
+        or edges[0].manifest_profile_sha256 is None
+        or not can_read_source(edges[0].artifact_id)
+    ):
+        raise ValueError("selected_causal_input_unavailable")
+    selected = read_core_input_manifest_profile_bounded(
+        store, edges[0], max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
+    )
+    read = _read_inspector_semantic_json(
+        store,
+        selected.effective_ref,
+        max_payload_bytes=_MAX_CAUSAL_REPORT_PREVIEW_BYTES,
+        manifest_read=selected,
+    )
+    value = require_declared_profile(read)
+    if not isinstance(value, dict):
+        raise ValueError("selected_causal_input_not_an_object")
+    return selected, value
+
+
+def _selected_did_report_basis(
+    store: ArtifactStore,
+    selected_report: CoreJsonManifestBoundedRead,
+    report: CausalEffectReport,
+    can_read_source: Callable[[ArtifactID], bool],
+) -> dict[str, Any]:
+    """Verify the persisted candidates' identity without rerunning the method."""
+    from polisyos.ir.analytics import CausalEffectReport
+
+    method_result, method_payload = _read_selected_causal_input(
+        store, selected_report.manifest, "causal_method_result", can_read_source
+    )
+    schema = method_result.manifest.artifact_schema
+    if (
+        method_result.manifest.kind != "scientist.method_result.causal.inference.did"
+        or schema is None
+        or (schema.name, schema.version) != ("polisyos.scientist.MethodResult", "0.1.0")
+    ):
+        raise ValueError("selected_causal_method_result_unsupported")
+    saved = CausalEffectReport.model_validate(method_payload.get("report"))
+    # Scientist may attach advisory metadata to the final report. Its reported
+    # estimand, uncertainty and diagnostic claims must still be the method's.
+    if saved.model_dump(mode="json", exclude={"metadata", "sutva_violation_risk"}) != (
+        report.model_dump(mode="json", exclude={"metadata", "sutva_violation_risk"})
+    ):
+        raise ValueError("selected_causal_method_result_mismatch")
+    source, _ = _read_selected_causal_input(
+        store, method_result.manifest, "input:causal_observational_data", can_read_source
+    )
+    return {
+        "report_manifest_profile_sha256": selected_report.effective_ref.manifest_profile_sha256,
+        "method_result_ref": method_result.effective_ref.model_dump(mode="json"),
+        "observational_source_ref": source.effective_ref.model_dump(mode="json"),
+        "confidence_level": report.confidence_level,
+        "n_treated": report.n_treated,
+        "n_control": report.n_control,
+        "pre_periods": report.pre_periods,
+        "post_periods": report.post_periods,
+    }
+
+
 def _decision_packet_causal_projection(
     store: ArtifactStore,
     manifest: ArtifactManifest,
     payload: object,
     *,
     can_read_source: Callable[[ArtifactID], bool] | None,
+    require_selected_method_result: bool = False,
 ) -> tuple[DecisionPacketCausalProjectionStatus, dict[str, Any] | None]:
     """Reconcile report fields selected by the packet.
 
@@ -845,7 +917,15 @@ def _decision_packet_causal_projection(
     status: DecisionPacketCausalProjectionStatus = (
         "reconciled" if edge.manifest_profile_sha256 is not None else "legacy_default"
     )
-    return status, {"report_ref": str(edge.artifact_id), **reported}
+    projection = {"report_ref": str(edge.artifact_id), **reported}
+    if require_selected_method_result:
+        if status != "reconciled":
+            return "not_established", None
+        try:
+            projection.update(_selected_did_report_basis(store, source, report, can_read_source))
+        except (OSError, KeyError, TypeError, ValueError):
+            return "not_established", None
+    return status, projection
 
 
 def _build_decision_packet_preview(
@@ -1057,6 +1137,7 @@ class ArtifactInspectorService:
         allow_candidate_distributional_histogram_surface: bool = False,
         technical_inspection_evidence_ref: ArtifactRef | None = None,
         can_read_causal_report: Callable[[ArtifactID], bool] | None = None,
+        candidate_causal_preview: bool = False,
     ) -> ArtifactContentPreview:
         """Return a bounded, redacted content preview for an artifact payload.
 
@@ -1080,8 +1161,10 @@ class ArtifactInspectorService:
                 surface signal. Defaults off.
             technical_inspection_evidence_ref: Exact selected evidence for the fixed
                 technical-inspection purpose, reverified at this read.
-            can_read_causal_report: Caller-supplied access check for the selected
-                linked report before it is opened for the packet sidecar.
+            can_read_causal_report: Caller-supplied access check before opening
+                any linked causal source selected by the packet.
+            candidate_causal_preview: Read only the reconciled causal result of a
+                selected candidate packet. Raw content and other sections are withheld.
 
         Returns:
             A content preview DTO with mode, truncation metadata, and sanitized
@@ -1173,12 +1256,41 @@ class ArtifactInspectorService:
                 raise ValueError("candidate histogram admission requires measured source proof")
             preview = None
 
-        if distributional_histogram_projection is not None:
+        decision_packet_preview = None
+        if candidate_causal_preview:
+            if (
+                manifest.kind != "scientist.decision_packet"
+                or mode != "json"
+                or truncated
+                or canon_read_status != "declared_bytes_conformant"
+                or technical_inspection_evidence_ref is not None
+            ):
+                raise CanonicalProfileRefusalError("candidate_causal_preview_selection_invalid")
+            self._assert_candidate_descriptive_surface_allowed(
+                preview,
+                artifact_id=artifact_id,
+                manifest=manifest,
+                representation="candidate-causal-preview",
+            )
+            status, causal = _decision_packet_causal_projection(
+                self._store,
+                manifest,
+                preview,
+                can_read_source=can_read_causal_report,
+                require_selected_method_result=True,
+            )
+            decision_packet_preview = DecisionPacketPreview(
+                causal_projection_status=status,
+                causal=causal,
+            )
+            preview = None
+        elif distributional_histogram_projection is not None:
             if allow_candidate_distributional_histogram_surface:
-                self._assert_candidate_distributional_histogram_surface_allowed(
-                    distributional_histogram_projection,
+                self._assert_candidate_descriptive_surface_allowed(
+                    distributional_histogram_projection.model_dump(mode="json"),
                     artifact_id=artifact_id,
                     manifest=manifest,
+                    representation="distributional-histogram",
                 )
             else:
                 self._assert_surface_admission_allowed(
@@ -1186,7 +1298,7 @@ class ArtifactInspectorService:
                     artifact_id=artifact_id,
                     manifest=manifest,
                     surface="artifact",
-                    scope=_DISTRIBUTIONAL_HISTOGRAM_SCAN_SCOPE,
+                    scope=_CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE,
                     technical_inspection_evidence_ref=technical_inspection_evidence_ref,
                 )
         else:
@@ -1198,7 +1310,7 @@ class ArtifactInspectorService:
                 scope="raw artifact content/download routes",
                 technical_inspection_evidence_ref=technical_inspection_evidence_ref,
             )
-        if distributional_histogram_projection is None:
+        if distributional_histogram_projection is None and not candidate_causal_preview:
             preview = _apply_redaction_hook(
                 hooks=self._redaction_hooks,
                 artifact_kind=manifest.kind,
@@ -1223,8 +1335,11 @@ class ArtifactInspectorService:
             )
             else None
         )
-        decision_packet_preview = None
-        if manifest.kind == "scientist.decision_packet" and mode == "json":
+        if (
+            not candidate_causal_preview
+            and manifest.kind == "scientist.decision_packet"
+            and mode == "json"
+        ):
             causal_status, causal_projection = _decision_packet_causal_projection(
                 self._store, manifest, preview, can_read_source=can_read_causal_report
             )
@@ -1421,20 +1536,21 @@ class ArtifactInspectorService:
         if decision.blocking or decision.visible_downgrade:
             raise ArtifactSurfaceAdmissionError(decision)
 
-    def _assert_candidate_distributional_histogram_surface_allowed(
+    def _assert_candidate_descriptive_surface_allowed(
         self,
-        projection: DistributionalHistogramPreview,
+        payload: object,
         *,
         artifact_id: ArtifactID,
         manifest: ArtifactManifest,
+        representation: str,
     ) -> None:
-        """Admit only a verified descriptive histogram with one missing base signal."""
+        """Allow only a verified candidate projection with one missing base signal."""
         decision = authority_surface_decision(
-            projection.model_dump(mode="json"),
+            payload,
             surface="dashboard",
             purpose="dashboard_display",
-            artifact_ref_or_route=(f"artifact-inspector://{artifact_id}/distributional-histogram"),
-            secret_pii_scope=_DISTRIBUTIONAL_HISTOGRAM_SCAN_SCOPE,
+            artifact_ref_or_route=f"artifact-inspector://{artifact_id}/{representation}",
+            secret_pii_scope=_CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE,
             block_on_secret_findings=True,
             artifact_store=self._store,
             artifact_id=artifact_id,

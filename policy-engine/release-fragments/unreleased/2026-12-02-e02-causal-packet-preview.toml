@@ -10,9 +10,9 @@ evidence = [
   "apps/runtime-dashboard/src/features/artifacts/components/DecisionCardView.test.tsx",
   "schemas/runtime_api_v1.openapi.json",
 ]
-compatibility = "The decision packet sidecar adds optional causal and causal_projection_status fields. Raw packet data and artifact references remain available under existing permissions."
-migration = "Use the regenerated Runtime client and Dashboard API types to consume the checked sidecar."
-api = "GET /api/v1/artifacts/{artifact_id}/content includes the causal projection status for decision packet previews."
+compatibility = "The decision packet sidecar has optional causal and causal_projection_status fields. The candidate_causal_preview query parameter defaults to false. Existing artifact content requests keep their current admission rules."
+migration = "Use the regenerated Runtime client and Dashboard API types to request the checked diagnostic with candidate_causal_preview=true and an exact manifest_profile_sha256."
+api = "GET /api/v1/artifacts/{artifact_id}/content accepts candidate_causal_preview on an exact selected decision packet. When enabled, it returns the checked numerical sidecar without raw packet content."
 limitations = "A reconciled preview describes the selected numerical report. Causal identification requires its own verified claim. Legacy report bindings carry a distinct status."
 generated_client_compatibility = "requires_regeneration"
 public_surface_inventory_reviewed = true
@@ -25,7 +25,7 @@ surface = "public_stable: Runtime API v1 decision packet preview"
 owner = "team-runtime"
 version_owner = "team-runtime"
 deprecation_window = "not_applicable"
-release_note = "The decision packet preview can report its checked causal estimate and the status of the report binding."
+release_note = "The default-false candidate_causal_preview query parameter requests the checked causal estimate and report binding status for an exact decision packet profile."
 generated_client_compatibility = "requires_regeneration"
 
 [[compatibility_change]]
@@ -36,5 +36,5 @@ surface = "public_stable: Runtime client and Dashboard API types"
 owner = "team-frontend"
 version_owner = "team-frontend"
 deprecation_window = "not_applicable"
-release_note = "Generated types expose the optional causal preview and its report binding status."
+release_note = "Generated Runtime client methods and Dashboard types expose the optional candidate_causal_preview parameter and the existing causal report binding fields."
 generated_client_compatibility = "requires_regeneration"

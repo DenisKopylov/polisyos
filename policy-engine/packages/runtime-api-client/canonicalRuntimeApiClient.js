@@ -125,6 +125,10 @@ export class RuntimeApiClient {
         params,
         "technical_inspection_evidence_profile_sha256",
       ),
+      ["candidate_causal_preview"]: this.readWireParam(
+        params,
+        "candidate_causal_preview",
+      ),
     });
     return this.request("GET", path, query, undefined, undefined);
   }

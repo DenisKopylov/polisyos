@@ -2389,6 +2389,7 @@ export class RuntimeApiClient {
     manifest_profile_sha256?: string | null;
     technical_inspection_evidence_id?: string | null;
     technical_inspection_evidence_profile_sha256?: string | null;
+    candidate_causal_preview?: boolean;
   }): Promise<ArtifactContentResponse> {
     const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/content`;
     const query = this.buildQuery({
@@ -2404,6 +2405,10 @@ export class RuntimeApiClient {
       ["technical_inspection_evidence_profile_sha256"]: this.readWireParam(
         params,
         "technical_inspection_evidence_profile_sha256",
+      ),
+      ["candidate_causal_preview"]: this.readWireParam(
+        params,
+        "candidate_causal_preview",
       ),
     });
     return this.request<ArtifactContentResponse>(

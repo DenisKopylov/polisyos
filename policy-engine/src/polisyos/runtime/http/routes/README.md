@@ -49,6 +49,22 @@ translate requests to service calls, set authz context, and return contract-back
   exact-byte response path in the existing access-audit trail; generic artifact
   reads and generic audit appends cannot mint them.
 
+## Selected candidate causal report
+
+The artifact content GET accepts `candidate_causal_preview=true` with an exact
+`manifest_profile_sha256` for a DecisionPacket. The request uses ordinary tenant and
+selected-profile custody. Runtime reads the packet, its selected DiD report, the
+persisted MethodJob result and the linked observational source. The response contains
+the causal estimate, reported interval, cohort counts, period counts, method, exact
+artifact profiles and methodological limitations. Missing or inconsistent selected
+evidence yields `not_established` and withholds the estimate.
+
+The composed candidate admission checks the selected packet and response for
+restrictions. Only the missing base authority signal can be carried as a downgrade.
+The candidate response withholds raw bytes and the other packet sections, and uses
+`Cache-Control: no-store` because linked evidence is verified on every read.
+Download and publication use their existing authority checks.
+
 ## Run-bound predictive-calibration routes
 
 The runs router also exposes GET /api/v1/runs/{run_id}/decision-packets/{packet_id}/candidate-hte.

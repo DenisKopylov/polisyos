@@ -26,7 +26,10 @@ from polisyos.ir.analytics.causal import (
     EstimationStatus,
     persist_causal_effect_report,
 )
-from polisyos.runtime.http.services.artifact_inspector import ArtifactInspectorService
+from polisyos.runtime.http.services.artifact_inspector import (
+    ArtifactInspectorService,
+    ArtifactSurfaceAdmissionError,
+)
 from polisyos.runtime.http.services.lineage import LineageService
 
 
@@ -426,6 +429,114 @@ def test_decision_packet_causal_preview_binds_the_selected_report(
         assert denied.decision_packet_preview is not None
         assert denied.decision_packet_preview.causal is None
         assert denied.decision_packet_preview.causal_projection_status == "not_established"
+
+
+def test_candidate_causal_preview_requires_exact_selected_method_inputs(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    report = CausalEffectReport(
+        method=CausalMethod.DIFFERENCE_IN_DIFFERENCES,
+        estimand="ATT",
+        point_estimate=3.0,
+        confidence_interval=(2.0, 4.0),
+        confidence_level=0.8,
+        inference_method="asymptotic",
+        sample_size=12,
+        n_treated=2,
+        n_control=2,
+        pre_periods=1,
+        post_periods=2,
+    )
+    source = store.put_json(
+        {
+            "outcome": [[1, 4, 5], [2, 5, 6], [1, 1, 2], [2, 2, 3]],
+            "treatment": [1, 1, 0, 0],
+            "time_treatment": 1,
+        },
+        PutOptions(kind="ir.observational_data", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    method_output = store.put_json(
+        {"report": report.model_dump(mode="json")},
+        PutOptions(
+            kind="scientist.method_result.causal.inference.did",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.MethodResult", version="0.1.0"),
+            inputs=[input_ref_from_artifact_ref(source, role="input:causal_observational_data")],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    selected_report = persist_causal_effect_report(
+        ensure_ir_artifact_store(store),
+        report,
+        inputs=[input_ref_from_artifact_ref(method_output, role="causal_method_result")],
+        return_selected_profile=True,
+    )
+    report_edge = input_ref_from_artifact_ref(selected_report, role="artifact.causal_report_ref")
+    section = report.model_dump(
+        mode="json",
+        include={
+            "method",
+            "status",
+            "status_reason",
+            "estimand",
+            "point_estimate",
+            "confidence_interval",
+            "inference_method",
+            "diagnostics",
+            "p_value",
+            "placebo_p_value",
+        },
+    )
+    section["report_ref"] = str(selected_report.artifact_id)
+    payload = {"causal": section, "policy_answer": {"executive_summary": "Internal summary"}}
+    options = PutOptions(
+        kind="scientist.decision_packet",
+        media_type="application/json",
+        inputs=[report_edge],
+    )
+    packet = store.put_json(
+        payload,
+        options,
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    explicitly_governed = store.put_json(
+        {**payload, "authority_boundary": _authority_boundary()},
+        options,
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    reader = FileSystemCAS(store.root)
+    service = ArtifactInspectorService(store=reader, lineage_service=LineageService(store=reader))
+    with pytest.raises(ArtifactSurfaceAdmissionError):
+        service.get_content_preview(packet.artifact_id, manifest=reader.get_manifest(packet))
+    with pytest.raises(ArtifactSurfaceAdmissionError):
+        service.get_content_preview(
+            explicitly_governed.artifact_id,
+            manifest=reader.get_manifest(explicitly_governed),
+            can_read_causal_report=lambda _source_id: True,
+            candidate_causal_preview=True,
+        )
+    for unavailable in (None, source.artifact_id, method_output.artifact_id):
+        preview = service.get_content_preview(
+            packet.artifact_id,
+            manifest=reader.get_manifest(packet),
+            can_read_causal_report=lambda source_id, withheld=unavailable: source_id != withheld,
+            candidate_causal_preview=True,
+        )
+        assert preview.preview is None and preview.decision_packet_preview is not None
+        sidecar = preview.decision_packet_preview
+        if unavailable is None:
+            assert sidecar.causal_projection_status == "reconciled"
+            assert sidecar.causal is not None
+            assert sidecar.causal["confidence_level"] == 0.8
+            assert sidecar.causal["observational_source_ref"] == source.model_dump(mode="json")
+            assert sidecar.causal["method_result_ref"] == method_output.model_dump(mode="json")
+            assert "policy_answer" not in sidecar.model_dump()
+        else:
+            assert sidecar.causal_projection_status == "not_established"
+            assert sidecar.causal is None
 
 
 def test_bounded_json_inspection_refuses_before_reading_over_cap_bytes(

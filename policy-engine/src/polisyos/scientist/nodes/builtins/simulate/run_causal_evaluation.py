@@ -1555,6 +1555,7 @@ class RunCausalEvaluationNode:
                 _ensure_ir_artifact_store(ctx.store),
                 report,
                 inputs=input_refs or None,
+                return_selected_profile=True,
             )
         )
 

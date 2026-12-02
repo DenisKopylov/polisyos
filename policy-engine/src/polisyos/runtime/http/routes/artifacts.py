@@ -664,6 +664,10 @@ if router is not None:
             max_length=71,
             pattern=r"^sha256:[0-9a-f]{64}$",
         ),
+        candidate_causal_preview: bool = Query(
+            default=False,
+            description="Read the verified causal result of an exact candidate decision packet.",
+        ),
         ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     ) -> ArtifactContentResponse | Response:
         manifest_profile_sha256 = _single_manifest_profile_selection(
@@ -675,6 +679,18 @@ if router is not None:
         )
         parsed_id = _parse_artifact_id(artifact_id)
         tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        if len(request.query_params.getlist("candidate_causal_preview")) > 1:
+            raise bad_request(
+                "candidate_causal_preview must be supplied at most once",
+                code="ambiguous_candidate_causal_preview",
+            )
+        if candidate_causal_preview and (
+            manifest_profile_sha256 is None or evidence_ref is not None
+        ):
+            raise bad_request(
+                "Candidate causal preview requires an exact profile without inspection evidence",
+                code="candidate_causal_preview_selection_invalid",
+            )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -695,6 +711,16 @@ if router is not None:
                 request,
                 media_type=manifest.media_type,
             )
+            if candidate_causal_preview and raw_representation:
+                raise not_acceptable(
+                    "The candidate causal preview is a JSON projection",
+                    code="candidate_causal_preview_raw_unsupported",
+                )
+            if candidate_causal_preview and manifest.kind != "scientist.decision_packet":
+                raise conflict(
+                    "The selected artifact is not a decision packet",
+                    code="candidate_causal_preview_kind_unsupported",
+                )
             if raw_representation and evidence_ref is not None:
                 raise bad_request(
                     "Technical-inspection evidence does not authorize raw downloads",
@@ -830,6 +856,7 @@ if router is not None:
                 distributional_histogram_projection=histogram,
                 allow_candidate_distributional_histogram_surface=histogram_candidate_admission,
                 can_read_causal_report=can_read_causal_report,
+                candidate_causal_preview=candidate_causal_preview,
             )
             packet_sidecar = view.decision_packet_preview
             reads_linked_causal_report = (
@@ -863,7 +890,7 @@ if router is not None:
                 str(parsed_id),
                 manifest.integrity.sha256,
                 "content",
-                "semantic-preview@1",
+                "candidate-causal-preview@1" if candidate_causal_preview else "semantic-preview@1",
                 reader_policy,
                 f"kind:{manifest.kind}",
                 f"media-type:{manifest.media_type}",
@@ -883,18 +910,17 @@ if router is not None:
                 *histogram_etag_part,
                 *causal_etag_part,
             )
-            if (
-                view.distributional_histogram is not None
-                and view.distributional_histogram.measurement_status == "measured"
-            ):
+            if candidate_causal_preview or histogram_candidate_admission:
                 _ensure_candidate_descriptive_projection_admission_allowed(
                     view.model_dump(mode="json"),
                     artifact_ref_or_route=route_ref,
                     artifact_store=ctx.store,
                     artifact_id=parsed_id,
-                    artifact_ref=_artifact_ref_for_manifest(manifest),
+                    artifact_ref=selected_ref,
                     refusal_detail=(
-                        "Distributional histogram is blocked by composed surface admission"
+                        "Causal result is blocked by composed surface admission"
+                        if candidate_causal_preview
+                        else "Distributional histogram is blocked by composed surface admission"
                     ),
                 )
             else:
@@ -916,7 +942,8 @@ if router is not None:
                     profile_selected=manifest_profile_sha256 is not None,
                 )
                 if (
-                    evidence_ref is None
+                    not candidate_causal_preview
+                    and evidence_ref is None
                     and view.distributional_histogram is None
                     and not reads_linked_causal_report
                 )
@@ -944,7 +971,11 @@ if router is not None:
             last_modified=manifest.created_at,
             profile_selected=manifest_profile_sha256 is not None and evidence_ref is None,
         )
-        if view.distributional_histogram is not None or reads_linked_causal_report:
+        if (
+            candidate_causal_preview
+            or view.distributional_histogram is not None
+            or reads_linked_causal_report
+        ):
             response.headers["Cache-Control"] = "no-store"
         add_artifact_link_relations(
             response,
@@ -957,6 +988,11 @@ if router is not None:
             tenant_id=tenant_id,
             metadata={
                 "max_bytes": max_bytes,
+                **(
+                    {"representation": "candidate_causal_preview"}
+                    if candidate_causal_preview
+                    else {}
+                ),
                 **(
                     {
                         "distributional_histogram_measurement_status": (

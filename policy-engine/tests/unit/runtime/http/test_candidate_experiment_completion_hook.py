@@ -10,8 +10,13 @@ from typing import Any
 import pytest
 
 from polisyos.runtime.http.services.control.job_nl_execution import ControlNLJobExecutionMixin
+from polisyos.runtime.http.services.control.job_nl_publication import ControlNLJobPublicationMixin
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 from polisyos.runtime.quality.evaluation_modes import ExecutionIntentBand
+
+
+class _CompletionService(ControlNLJobExecutionMixin, ControlNLJobPublicationMixin):
+    """Keep this focused fixture aligned with the production service composition."""
 
 
 def _completion_service(
@@ -58,7 +63,7 @@ def _completion_service(
     assert lease is not None
     state["store"] = store
     state["lease"] = lease
-    service = ControlNLJobExecutionMixin()
+    service = _CompletionService()
     service._registry_providers = SimpleNamespace(candidate_unpriced_policy_templates=templates)
 
     class ControlStore:
@@ -102,7 +107,11 @@ def _completion_service(
         cycle_substrate_context_job_selected_ref=None,
     )
     compiled = SimpleNamespace(
-        model_dump=lambda **_: {"status": "completed"}, recursive_budget_resolution=None
+        model_dump=lambda **_: {"status": "completed"},
+        recursive_budget_resolution=None,
+        recursive_run=SimpleNamespace(nodes=()),
+        _authored_joint_requirement_basis=None,
+        _n4_advisory_memory_publication=None,
     )
     state["context"] = context
     state["compiled"] = compiled

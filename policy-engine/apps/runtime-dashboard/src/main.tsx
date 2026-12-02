@@ -1,19 +1,12 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "@fontsource/ibm-plex-mono/cyrillic-ext-400.css";
-import "@fontsource/ibm-plex-mono/cyrillic-ext-500.css";
-import "@fontsource/ibm-plex-mono/latin-400.css";
-import "@fontsource/ibm-plex-mono/latin-500.css";
-import "@fontsource/manrope/cyrillic-ext-400.css";
-import "@fontsource/manrope/cyrillic-ext-500.css";
-import "@fontsource/manrope/cyrillic-ext-600.css";
-import "@fontsource/manrope/cyrillic-ext-700.css";
-import "@fontsource/manrope/cyrillic-ext-800.css";
-import "@fontsource/manrope/latin-400.css";
-import "@fontsource/manrope/latin-500.css";
-import "@fontsource/manrope/latin-600.css";
-import "@fontsource/manrope/latin-700.css";
-import "@fontsource/manrope/latin-800.css";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource/manrope/400.css";
+import "@fontsource/manrope/500.css";
+import "@fontsource/manrope/600.css";
+import "@fontsource/manrope/700.css";
+import "@fontsource/manrope/800.css";
 import { registerSW } from "virtual:pwa-register";
 
 import App from "./app/App";

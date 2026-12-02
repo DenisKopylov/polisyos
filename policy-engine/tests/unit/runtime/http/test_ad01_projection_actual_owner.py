@@ -1,12 +1,17 @@
 """Real Runtime-owner source-selection witness; full E02 replay remains separate."""
 
+import contextvars
 import json
 import logging
+import sys
+import time
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from threading import Lock
-from typing import Any
+from threading import Condition, Event, Lock, get_ident
+from types import MethodType
+from typing import Any, Self
 from uuid import uuid4
 
 import pytest
@@ -96,6 +101,167 @@ from tests.unit.scientist.nodes.test_build_policy_output_bundle import (
 )
 
 
+class _Ad01CasWriterStageTrace:
+    """Keep bounded stage timing for one copied Runtime CAS writer context."""
+
+    def __init__(self) -> None:
+        self._condition = Condition()
+        self._active: dict[int, list[tuple[str, float]]] = {}
+        self._completed: list[dict[str, object]] = []
+        self._generation = 0
+
+    def start(self, stage: str) -> None:
+        with self._condition:
+            self._active.setdefault(get_ident(), []).append((stage, time.monotonic()))
+            self._generation += 1
+            self._condition.notify_all()
+
+    def finish(self, stage: str, outcome: str) -> None:
+        finished_at = time.monotonic()
+        thread_id = get_ident()
+        with self._condition:
+            stack = self._active.get(thread_id, [])
+            index = next(
+                (
+                    position
+                    for position in range(len(stack) - 1, -1, -1)
+                    if stack[position][0] == stage
+                ),
+                None,
+            )
+            if index is not None:
+                _active_stage, started_at = stack.pop(index)
+                if not stack:
+                    self._active.pop(thread_id, None)
+                self._completed.append(
+                    {
+                        "stage": stage,
+                        "elapsed_ms": round(max(0.0, finished_at - started_at) * 1000, 3),
+                        "completion": outcome,
+                    }
+                )
+                del self._completed[:-8]
+            self._generation += 1
+            self._condition.notify_all()
+
+    def wait_briefly_for_transition(self) -> None:
+        """Observe a fast post-timeout completion without delaying the test materially."""
+        with self._condition:
+            generation = self._generation
+            self._condition.wait_for(lambda: self._generation != generation, timeout=0.05)
+
+    def snapshot(self) -> dict[str, object]:
+        observed_at = time.monotonic()
+        with self._condition:
+            active = [
+                {
+                    "stage": stage,
+                    "elapsed_ms": round(max(0.0, observed_at - started_at) * 1000, 3),
+                    "state": "active",
+                }
+                for stack in self._active.values()
+                for stage, started_at in stack
+            ]
+            completed = [dict(row) for row in self._completed]
+        return {
+            "observation": "observed" if active or completed else "not_observed",
+            "active_stages": active,
+            "completed_stages": completed,
+        }
+
+
+_AD01_CONTROL_WORKER_DISPATCH_ACTIVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ad01_control_worker_dispatch_active", default=False
+)
+_AD01_CAS_WRITER_STAGE_TRACE: contextvars.ContextVar[_Ad01CasWriterStageTrace | None] = (
+    contextvars.ContextVar("ad01_cas_writer_stage_trace", default=None)
+)
+
+
+class _Ad01CasWriterStageMonitor:
+    """Observe only selected Python code objects without replacing owner methods."""
+
+    def __init__(self, stages: dict[object, str]) -> None:
+        self._stages = stages
+        self._monitoring: Any | None = None
+        self._tool_id: int | None = None
+        self.enabled = False
+
+    def __enter__(self) -> Self:
+        monitoring = getattr(sys, "monitoring", None)
+        if monitoring is None:
+            return self
+        tool_id = next(
+            (candidate for candidate in range(6) if monitoring.get_tool(candidate) is None),
+            None,
+        )
+        if tool_id is None:
+            return self
+        events = monitoring.events
+        try:
+            monitoring.use_tool_id(tool_id, "AD01 CAS writer stage")
+            self._monitoring = monitoring
+            self._tool_id = tool_id
+            monitoring.register_callback(tool_id, events.PY_START, self._on_start)
+            monitoring.register_callback(tool_id, events.PY_RETURN, self._on_return)
+            monitoring.register_callback(tool_id, events.PY_UNWIND, self._on_unwind)
+            for code in self._stages:
+                monitoring.set_local_events(tool_id, code, events.PY_START | events.PY_RETURN)
+            # PY_UNWIND is global-only. Its callback immediately filters to the
+            # three exact code objects and an active copied diagnostic context.
+            monitoring.set_events(tool_id, events.PY_UNWIND)
+        except (RuntimeError, ValueError):
+            self._cleanup()
+            return self
+        self.enabled = True
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._cleanup()
+
+    def _cleanup(self) -> None:
+        monitoring, tool_id = self._monitoring, self._tool_id
+        self.enabled = False
+        self._monitoring = None
+        self._tool_id = None
+        if monitoring is None or tool_id is None:
+            return
+        events = monitoring.events
+        with suppress(Exception):
+            monitoring.set_events(tool_id, events.NO_EVENTS)
+        for code in self._stages:
+            with suppress(Exception):
+                monitoring.set_local_events(tool_id, code, events.NO_EVENTS)
+        for event in (events.PY_START, events.PY_RETURN, events.PY_UNWIND):
+            with suppress(Exception):
+                monitoring.register_callback(tool_id, event, None)
+        with suppress(Exception):
+            monitoring.free_tool_id(tool_id)
+
+    def _record(self, code: object, outcome: str) -> None:
+        trace = _AD01_CAS_WRITER_STAGE_TRACE.get()
+        stage = self._stages.get(code)
+        if trace is None or stage is None:
+            return
+        try:
+            if outcome == "started":
+                trace.start(stage)
+            else:
+                trace.finish(stage, outcome)
+        except Exception:
+            # Diagnostic observation must never alter the Runtime owner path.
+            return
+
+    def _on_start(self, code: object, _offset: int) -> None:
+        self._record(code, "started")
+
+    def _on_return(self, code: object, _offset: int, _value: object) -> None:
+        self._record(code, "returned")
+
+    def _on_unwind(self, code: object, _offset: int, _exception: object) -> None:
+        self._record(code, "unwound")
+
+
 def _launch_with_ad01_cas_failure_diagnostics(
     service: Any,
     prepared: dict[str, Any],
@@ -103,12 +269,40 @@ def _launch_with_ad01_cas_failure_diagnostics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, Any]:
     """Report bounded CAS wait details only if the real workflow launch fails."""
+    from _helpers import completed_ex_ante_runtime
+
+    from polisyos.core.artifacts.ownership import ArtifactOwnershipIndex
     from polisyos.runtime.http import resilience
 
     captured: list[dict[str, object]] = []
     total_timeouts = 0
     capture_lock = Lock()
     original = resilience._run_blocking_snapshot
+    original_dispatch = completed_ex_ante_runtime.dispatch_one_control_job
+    stage_monitor = _Ad01CasWriterStageMonitor(
+        {
+            FileSystemCAS._put_blob_and_manifest_once.__code__: "cas_put_blob_and_manifest_once",
+            FileSystemCAS._record_write_owner.__code__: "cas_record_write_owner",
+            ArtifactOwnershipIndex.record_owner.__code__: "ownership_record_owner",
+        }
+    )
+
+    def dispatch_with_scope(*args: Any, **kwargs: Any) -> Any:
+        token = _AD01_CONTROL_WORKER_DISPATCH_ACTIVE.set(True)
+        try:
+            return original_dispatch(*args, **kwargs)
+        finally:
+            _AD01_CONTROL_WORKER_DISPATCH_ACTIVE.reset(token)
+
+    def is_target_writer(snapshot: Any, func: Any) -> bool:
+        return bool(
+            type(snapshot) is resilience._BlockingGuardSnapshot
+            and snapshot.dependency_name == "content_addressed_storage"
+            and _AD01_CONTROL_WORKER_DISPATCH_ACTIVE.get()
+            and type(func) is MethodType
+            and getattr(func, "__self__", None) is service._artifact_store
+            and getattr(func, "__func__", None) is FileSystemCAS.put_json
+        )
 
     def observe(
         guard: Any,
@@ -119,6 +313,30 @@ def _launch_with_ad01_cas_failure_diagnostics(
         **kwargs: Any,
     ) -> Any:
         nonlocal total_timeouts
+        if not is_target_writer(snapshot, func):
+            try:
+                return original(guard, snapshot, func, *args, **kwargs)
+            except Exception as exc:
+                if (
+                    type(snapshot) is resilience._BlockingGuardSnapshot
+                    and snapshot.dependency_name == "content_addressed_storage"
+                    and type(exc) is resilience._BlockingDependencyWaitTimeoutError
+                ):
+                    with capture_lock:
+                        total_timeouts += 1
+                        if len(captured) < 4:
+                            captured.append(
+                                {
+                                    "phase": "workflow_dispatch_and_source_readback",
+                                    "dependency": "content_addressed_storage",
+                                    "operation_label": resilience._runtime_cas_operation_label(func),
+                                    "blocking_wait": exc.diagnostic(),
+                                }
+                            )
+                raise
+
+        trace = _Ad01CasWriterStageTrace()
+        trace_token = _AD01_CAS_WRITER_STAGE_TRACE.set(trace)
         try:
             return original(guard, snapshot, func, *args, **kwargs)
         except Exception as exc:
@@ -127,21 +345,29 @@ def _launch_with_ad01_cas_failure_diagnostics(
                 and snapshot.dependency_name == "content_addressed_storage"
                 and type(exc) is resilience._BlockingDependencyWaitTimeoutError
             ):
+                trace.wait_briefly_for_transition()
                 with capture_lock:
                     total_timeouts += 1
                     if len(captured) < 4:
+                        blocking_wait = exc.diagnostic()
                         captured.append(
                             {
                                 "phase": "workflow_dispatch_and_source_readback",
                                 "dependency": "content_addressed_storage",
                                 "operation_label": resilience._runtime_cas_operation_label(func),
-                                "blocking_wait": exc.diagnostic(),
+                                "blocking_wait": blocking_wait,
+                                "writer_stages": trace.snapshot(),
                             }
                         )
             raise
+        finally:
+            _AD01_CAS_WRITER_STAGE_TRACE.reset(trace_token)
 
-    with monkeypatch.context() as launch_patch:
+    with stage_monitor, monkeypatch.context() as launch_patch:
         launch_patch.setattr(resilience, "_run_blocking_snapshot", observe)
+        launch_patch.setattr(
+            completed_ex_ante_runtime, "dispatch_one_control_job", dispatch_with_scope
+        )
         try:
             return launch_completed_ex_ante_source(service, prepared, principal)
         except Exception:
@@ -162,6 +388,58 @@ def _launch_with_ad01_cas_failure_diagnostics(
                     flush=True,
                 )
             raise
+
+
+def _ad01_probe_owner_stage(entered: Event, release: Event) -> None:
+    entered.set()
+    if not release.wait(timeout=5):
+        raise TimeoutError("diagnostic probe was not released")
+
+
+def _ad01_probe_writer_stage(entered: Event, release: Event) -> None:
+    _ad01_probe_owner_stage(entered, release)
+
+
+def test_ad01_writer_stage_monitor_observes_copied_worker_context() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    trace = _Ad01CasWriterStageTrace()
+    monitor = _Ad01CasWriterStageMonitor(
+        {
+            _ad01_probe_writer_stage.__code__: "cas_put_blob_and_manifest_once",
+            _ad01_probe_owner_stage.__code__: "ownership_record_owner",
+        }
+    )
+    with monitor:
+        if not monitor.enabled:
+            pytest.skip("sys.monitoring has no available local tool id")
+        entered, release = Event(), Event()
+        token = _AD01_CAS_WRITER_STAGE_TRACE.set(trace)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                copied_context = contextvars.copy_context()
+                future = executor.submit(
+                    copied_context.run, _ad01_probe_writer_stage, entered, release
+                )
+                assert entered.wait(timeout=1)
+                active = trace.snapshot()
+                assert [row["stage"] for row in active["active_stages"]] == [
+                    "cas_put_blob_and_manifest_once",
+                    "ownership_record_owner",
+                ]
+                release.set()
+                future.result(timeout=1)
+                completed = trace.snapshot()
+        finally:
+            release.set()
+            _AD01_CAS_WRITER_STAGE_TRACE.reset(token)
+
+    assert completed["active_stages"] == []
+    assert [row["stage"] for row in completed["completed_stages"]] == [
+        "ownership_record_owner",
+        "cas_put_blob_and_manifest_once",
+    ]
+    assert all(row["completion"] == "returned" for row in completed["completed_stages"])
 
 
 def test_real_completed_owner_is_reselected_for_current_vector_write(

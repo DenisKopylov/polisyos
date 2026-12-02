@@ -230,6 +230,15 @@ class HumanReviewPacket(BaseModel):
         return self
 
 
+# Persisted artifact identity belongs with the decision contract so consumers
+# can validate it without importing the decision persistence/status module.
+HUMAN_REVIEW_DECISION_KIND = "scientist.human_review_decision"
+HUMAN_REVIEW_DECISION_SCHEMA_NAME = (
+    "polisyos.scientist.governance.human_review.HumanReviewDecision"
+)
+HUMAN_REVIEW_DECISION_SCHEMA_VERSION = "1.0"
+
+
 class HumanReviewDecision(BaseModel):
     """CAS-persisted decision made by a human reviewer."""
 

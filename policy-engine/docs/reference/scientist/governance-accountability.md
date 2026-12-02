@@ -128,6 +128,12 @@ consumers that act on `reject` or `human_gate`; the accountability summary is an
 calculation. Do not treat `NodeOutcome(status="ok")`, the bundle's `completed` status, or a
 serialized review recommendation as approval.
 
+The separate human-review decision writer and reader share the persisted
+artifact kind and schema from the decision model. The status projection checks
+an admitted decision against the exact review packet and assignment before it
+can promote a public review status. A copied or directly constructed admission
+cannot supply that binding.
+
 ## Normative Target And Boundary
 
 The ratified target keeps authority fail-closed for protected actions, published claims, and

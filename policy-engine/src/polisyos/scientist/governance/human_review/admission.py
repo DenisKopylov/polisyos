@@ -22,12 +22,10 @@ from polisyos.core.artifacts import (
     artifact_ref_identity_key,
     load_core_json_artifact,
 )
-from polisyos.scientist.governance.human_review.decisions import (
+from polisyos.scientist.governance.human_review.models import (
     HUMAN_REVIEW_DECISION_KIND,
     HUMAN_REVIEW_DECISION_SCHEMA_NAME,
     HUMAN_REVIEW_DECISION_SCHEMA_VERSION,
-)
-from polisyos.scientist.governance.human_review.models import (
     HumanReviewDecision,
     HumanReviewPacket,
     ReviewAssignmentStatus,

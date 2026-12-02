@@ -8,6 +8,9 @@ from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.scientist.governance.human_review.models import (
+    HUMAN_REVIEW_DECISION_KIND,
+    HUMAN_REVIEW_DECISION_SCHEMA_NAME,
+    HUMAN_REVIEW_DECISION_SCHEMA_VERSION,
     HumanReviewDecision,
     HumanReviewPacket,
     HumanReviewStatus,
@@ -34,10 +37,6 @@ class _ReviewAdmissionEvidence(Protocol):
         review_decision_ref: ArtifactRef | None,
     ) -> bool: ...
 
-
-HUMAN_REVIEW_DECISION_KIND = "scientist.human_review_decision"
-HUMAN_REVIEW_DECISION_SCHEMA_NAME = "polisyos.scientist.governance.human_review.HumanReviewDecision"
-HUMAN_REVIEW_DECISION_SCHEMA_VERSION = "1.0"
 
 __all__ = [
     "HUMAN_REVIEW_DECISION_KIND",

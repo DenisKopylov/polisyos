@@ -1536,6 +1536,139 @@ def test_type_alias_route_refuses_foreign_live_alias(tmp_path, monkeypatch):
         _route(root, module, "Selector")
 
 
+@pytest.mark.integration
+def test_retained_method_input_alias_binds_original_lazy_evaluator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify both actual consumers and the exact initializer identity of their alias."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    source = importlib.import_module("polisyos.core.contracts.method_input")
+    plan = importlib.import_module("polisyos.core.contracts.execution_plan")
+    foundry = importlib.import_module("polisyos.core.contracts.foundry")
+    export = "MethodInputPortSource"
+    alias = source.MethodInputPortSource
+    assert alias is plan.MethodInputPortSource is foundry.MethodInputPortSource
+    inputs = {
+        "registry-input": {"source_kind": "registry_slot", "slot_id": "ledger.flow"},
+        "derived-input": {
+            "source_kind": "method_output",
+            "producer_node_id": "узел[1]",
+            "output_slot_id": "derived.flow[0]",
+        },
+    }
+    common = {"node_id": "consumer", "method_fqn": "policy.example@1.0.0"}
+    for model, extra in ((plan.MethodDagNode, {}), (foundry.ProgramNode, {"node_kind": "method"})):
+        node = model.model_validate({**common, **extra, "input_ports": inputs})
+        assert type(node.input_ports["registry-input"]) is source.RegistrySlotInputPortSource
+        assert type(node.input_ports["derived-input"]) is source.MethodOutputInputPortSource
+        assert node.model_dump(mode="json")["input_ports"] == inputs
+        with pytest.raises(sys.modules["pydantic"].ValidationError, match="union_tag_invalid"):
+            model.model_validate(
+                {
+                    **common,
+                    **extra,
+                    "input_ports": {"bad": {"source_kind": "foreign"}},
+                }
+            )
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        observed = ledger._n5_locked_optional_imports(root, analysis)
+        assert observed is not None
+        capture = observed.capture
+        for consumer in (plan, foundry):
+            [event] = [
+                item
+                for item in observed.events[(consumer.__name__, source.__name__)]
+                if item.caller_code is capture.completed(consumer.__name__).code
+                and export in item.requested_exports
+            ]
+            capture.assert_import_binding(event, provider_export=export, importer_attribute=export)
+        assert capture.completed_binding(source.__name__, export) is alias
+
+        def route(
+            consumer_name: str,
+            recorded: ledger._N5LockedOptionalImports | None = observed,
+        ) -> tuple[str, str, str | None] | None:
+            return ledger._source_module_import_route(
+                root,
+                consumer_name,
+                export,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded
+                ),
+            )
+
+        expected_route = ("symbol", source.__name__, export)
+        assert route(plan.__name__) == route(foundry.__name__) == expected_route
+        closure = tuple(
+            (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+            for module in (source, plan, foundry)
+        )
+        manifest, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        selected_consumers = {
+            row["facade"]
+            for row in json.loads(manifest)["bindings"]
+            if row["provider"] == source.__name__ and row["attribute"] == export
+        }
+        assert {plan.__name__, foundry.__name__} <= selected_consumers
+
+        refusal = r"unsupported direct source binding: .*MethodInputPortSource"
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route(plan.__name__, None)
+
+        descriptor = vars(type(alias))["evaluate_value"]
+        assert type(descriptor) is types.GetSetDescriptorType
+        evaluator = descriptor.__get__(alias, type(alias))
+        stock_code = evaluator.__code__
+        clone_code = stock_code.replace()
+        assert clone_code is not stock_code
+        assert ledger._normalize_code_object(clone_code) == ledger._normalize_code_object(
+            stock_code
+        )
+        module_code = capture.completed(source.__name__).code
+        assert ledger._code_tree_contains(module_code, stock_code)
+        assert not ledger._code_tree_contains(module_code, clone_code)
+        with monkeypatch.context() as mutation:
+            mutation.setitem(capture._code_trees, id(module_code), (module_code, clone_code))
+            assert capture._code_belongs_to(module_code, clone_code)
+            mutation.setattr(evaluator, "__code__", clone_code)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(plan.__name__)
+
+        file = Path(source.__file__)
+        tree = analysis.source_tree(file)
+        [(_, statement, _)] = ledger._module_scope_direct_binding_sites(tree, export)
+        assert isinstance(statement, ast.TypeAlias)
+        declaration_only = compile(
+            ast.Module(body=[statement], type_ignores=[]), str(file), "exec", dont_inherit=True
+        )
+        with monkeypatch.context() as mutation:
+            mutation.setitem(vars(source), export, alias)
+            # Create the alternate native alias without evaluating its expression.
+            exec(declaration_only, vars(source))  # noqa: S102
+            replacement = vars(source)[export]
+            assert type(replacement) is type(alias) and replacement is not alias
+            alternate = descriptor.__get__(replacement, type(alias))
+            assert alternate.__globals__ is evaluator.__globals__
+            alternate.__code__ = stock_code
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(foundry.__name__)
+        assert route(plan.__name__) == route(foundry.__name__) == expected_route
+        assert capture.diagnostic().phase == "collecting"
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 _CANONICAL_LAZY_EXPORT_SOURCE = """from polisyos.ir.api import EXPORTS, resolve_lazy_export as _resolve
 
 def __getattr__(name):

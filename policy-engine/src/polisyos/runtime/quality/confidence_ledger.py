@@ -26806,6 +26806,7 @@ def _source_module_direct_binding_route(
             relative,
             statement,
             source_bytes,
+            recorded_imports=source_index.n5_recorded_optional_imports,
         ):
             return "symbol", module_name, export_name
         raise ConfidenceLedgerError(
@@ -27073,6 +27074,8 @@ def _source_type_alias_evaluator_binding_supported(
     relative: Path,
     statement: ast.TypeAlias,
     expected_source_bytes: bytes,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Bind a non-generic alias to its inert, source-matching CPython evaluator.
 
@@ -27188,10 +27191,21 @@ def _source_type_alias_evaluator_binding_supported(
         source_path = analysis.bind_source_path(logical_source)
         if analysis.source_bytes(logical_source) != expected_source_bytes:
             return False
-        module_origins = _source_loaded_module_origin_fields(module, expected_name=module_name)
-        if module_origins is None:
-            return False
-        if any(analysis.bind_source_path(Path(origin)) != source_path for origin in module_origins):
+        if recorded_imports is None:
+            module_origins = _source_loaded_module_origin_fields(module, expected_name=module_name)
+            if module_origins is None or any(
+                analysis.bind_source_path(Path(origin)) != source_path for origin in module_origins
+            ):
+                return False
+        elif not _source_optional_repository_origin_matches(
+            repo_root,
+            module,
+            module_name,
+            relative,
+            analysis,
+            recorded_imports=recorded_imports,
+            require_current_host=True,
+        ):
             return False
         if any(
             analysis.bind_source_path(Path(origin)) != analysis.bind_source_path(typing_path)
@@ -27204,6 +27218,15 @@ def _source_type_alias_evaluator_binding_supported(
             or analysis.bind_source_path(Path(code.co_filename)) != source_path
         ):
             return False
+        if recorded_imports is not None:
+            capture = recorded_imports.capture
+            execution = capture.completed(module_name)
+            if not (
+                _passive_capture_lookup(execution.watched_exports, export_name) is alias
+                and _code_tree_contains(execution.code, code)
+                and capture.completed_binding(module_name, export_name) is alias
+            ):
+                return False
         _compiled, hashes = analysis.compiled_source_index(source_path, optimize=sys.flags.optimize)
         source_hashes = hashes.get(export_name, ())
         evaluator_hash = _content_hash(_normalize_code_object(code))
@@ -27212,7 +27235,15 @@ def _source_type_alias_evaluator_binding_supported(
         if token is not None:
             analysis.assert_sources_unchanged()
         return True
-    except (ConfidenceLedgerError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+    except (
+        ConfidenceLedgerError,
+        AttributeError,
+        ImportError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ):
         return False
     finally:
         if token is not None:

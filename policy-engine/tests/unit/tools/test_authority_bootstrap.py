@@ -124,6 +124,42 @@ class Multiple(Base[S], Other): pass
     ] == {"P"}
 
 
+def test_source_candidates_hold_canonical_protocol_parameters_from_the_existing_owner() -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    module = "polisyos.foundry.methods.base"
+    relative = "src/polisyos/foundry/methods/base.py"
+    retained = _source_export_candidates(module, relative, (_PRODUCT / relative).read_bytes())
+    assert {"StateT", "ParamsT"} <= retained[module]
+
+    module = "polisyos.example.protocol"
+    relative = "src/polisyos/example/protocol.py"
+    source = b"""
+from collections.abc import Mapping as Bound
+from typing import Any as Top, Protocol as Contract, TypeVar as Parameter
+from elsewhere import Mapping as ForeignBound, Protocol as ForeignContract
+
+State = Parameter("State")
+Params = Parameter("Params", bound=Bound[str, Top], contravariant=True)
+Foreign = Parameter("Foreign", bound=ForeignBound[str, Top])
+BadArg = Parameter("BadArg", bound=Bound[bytes, Top])
+Constrained = Parameter("Constrained", str, bytes)
+Repeated = Parameter("Repeated")
+Undeclared = Parameter("Undeclared")
+
+class Valid(Contract[State, Params]): pass
+class ForeignOrigin(ForeignContract[Undeclared]): pass
+class WrongOwner(Contract[Foreign]): pass
+class WrongArgument(Contract[BadArg]): pass
+class WithConstraints(Contract[Constrained]): pass
+class Duplicate(Contract[Repeated, Repeated]): pass
+"""
+    retained = _source_export_candidates(module, relative, source)
+    assert retained[module] == {"State", "Params"}
+    shadowed = source.replace(b"class Valid", b"Contract = ForeignContract\nclass Valid", 1)
+    assert module not in _source_export_candidates(module, relative, shadowed)
+
+
 def test_source_candidates_hold_named_dataclass_factories_from_their_owner() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

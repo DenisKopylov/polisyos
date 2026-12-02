@@ -6988,6 +6988,140 @@ def test_retained_cache_protocol_binds_the_actual_lru_and_authz_ttl_paths(
         ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
+@pytest.mark.integration
+def test_retained_foundry_protocol_binds_the_real_method_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the real factory route tied to its held protocol and native TypeVar bound."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    owner = importlib.import_module("polisyos.foundry.methods.base")
+    discovery = importlib.import_module("polisyos.foundry.methods.discovery")
+    registry = importlib.import_module("polisyos.foundry.methods.selection.registry")
+    accounting = importlib.import_module("polisyos.foundry.methods.catalog.policy.accounting")
+    stock = accounting.PeriodFlowToStock
+    protocol = owner.FoundryMethod
+    assert registry.FoundryMethod is discovery.FoundryMethod is protocol
+    assert discovery.is_foundry_method(stock) and not discovery.is_foundry_method(protocol)
+    [], factory_return = typing.get_args(registry.MethodFactory)
+    [factory_protocol] = typing.get_args(factory_return)
+    assert typing.get_origin(factory_protocol) is protocol
+    assert typing.get_args(factory_protocol) == (typing.Any, typing.Any)
+    factory_calls = []
+
+    def load_method() -> type:
+        factory_calls.append(stock)
+        return stock
+
+    selected_registry = registry.MethodRegistry()
+    fqn = selected_registry.register_lazy(stock.signature, stock.metadata, load_method)
+    assert factory_calls == []
+    assert selected_registry.get(fqn) is selected_registry.get(fqn) is stock
+    assert factory_calls == [stock]
+
+    root = ledger._loaded_policy_engine_root()
+    modules = (discovery, registry, owner)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    for importer in (discovery, registry):
+        [event] = [
+            item
+            for item in observed.events[(importer.__name__, owner.__name__)]
+            if item.caller_code is capture.completed(importer.__name__).code
+            and "FoundryMethod" in item.requested_exports
+        ]
+        capture.assert_import_binding(
+            event, importer_attribute="FoundryMethod", provider_export="FoundryMethod"
+        )
+    parameters = owner.StateT, owner.ParamsT
+    assert owner.FoundryMethod.__parameters__ == parameters
+    for name, parameter in zip(("StateT", "ParamsT"), parameters, strict=True):
+        assert capture.completed_binding(owner.__name__, name) is parameter
+    assert owner.ParamsT.__contravariant__ and owner.StateT.__bound__ is None
+    bound = owner.ParamsT.__bound__
+    assert type(bound) is types.GenericAlias
+    assert typing.get_origin(bound) is owner.Mapping
+    assert typing.get_args(bound) == (str, typing.Any)
+
+    relative = Path(owner.__file__).relative_to(root)
+    tree = analysis.source_tree(root / relative)
+    [(_, declaration, _)] = ledger._module_scope_direct_binding_sites(tree, "ParamsT")
+    assert isinstance(declaration, ast.Assign) and isinstance(declaration.value, ast.Call)
+    [expression] = [item.value for item in declaration.value.keywords if item.arg == "bound"]
+
+    def route(module: types.ModuleType) -> tuple[str, str, str | None] | None:
+        return ledger._source_module_import_route(
+            root,
+            module.__name__,
+            "FoundryMethod",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=observed
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected = ("symbol", owner.__name__, "FoundryMethod")
+        assert route(discovery) == route(registry) == expected
+        projection, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        assert json.loads(projection)["bindings"]
+
+        def matches(value: object) -> bool:
+            return ledger._source_typevar_bound_matches(
+                owner, tree, declaration, expression, value, observed
+            )
+
+        assert matches(bound)
+        assert not matches(types.GenericAlias(owner.Mapping, (bytes, typing.Any)))
+        assert not matches(types.GenericAlias(owner.Mapping, (str, object)))
+        assert not matches(types.GenericAlias(dict, (str, typing.Any)))
+
+        refusal = r"decorated direct source binding is unresolved: .*\.base\.FoundryMethod"
+        for index, parameter in enumerate(parameters):
+            replacement = typing.TypeVar(parameter.__name__)
+            changed_parameters = (*parameters[:index], replacement, *parameters[index + 1 :])
+            changed_alias = typing.Protocol[changed_parameters]
+            with monkeypatch.context() as mutation:
+                mutation.setattr(protocol, "__orig_bases__", (changed_alias,))
+                mutation.setattr(protocol, "__parameters__", changed_parameters)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route(discovery)
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (owner.__name__, "collections.abc"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(discovery)
+        with monkeypatch.context() as mutation:
+            mutation.setattr(owner, "Any", object)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(discovery)
+
+        def forbidden_subscription(_cls: type, _arguments: object) -> None:
+            pytest.fail("the retained verifier attempted to subscribe Mapping")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                owner.Mapping, "__class_getitem__", classmethod(forbidden_subscription)
+            )
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(discovery)
+        assert route(discovery) == route(registry) == expected
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 @pytest.mark.parametrize("route_kind", ["local", "imported", "reexported"])
 def test_native_type_metadata_protocol_reference_reaches_selected_reader(
     tmp_path, monkeypatch, route_kind

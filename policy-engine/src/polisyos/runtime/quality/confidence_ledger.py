@@ -7413,6 +7413,15 @@ def _source_explicit_module_alias_reads(
             and parent.value is child
             and isinstance(parent.ctx, ast.Load)
         ):
+            if provider_name == "time":
+                call = parents.get(parent)
+                if not (
+                    parent.attr in _NATIVE_CLOCK_MEMBERS
+                    and isinstance(call, ast.Call)
+                    and call.func is parent
+                    and not (call.args or call.keywords)
+                ):
+                    return None
             if provider_name in _STDLIB_SOURCE_MODULE_ALIASES and not (
                 _source_stdlib_alias_member_use(provider_name, parent, parents, importer_name)
             ):
@@ -7433,6 +7442,8 @@ def _source_explicit_module_alias_reads(
 
 
 _STDLIB_SOURCE_MODULE_ALIASES = frozenset({"dataclasses", "inspect", "subprocess", "traceback"})
+_NATIVE_BUILTIN_MODULE_ALIASES = frozenset({"builtins", "time"})
+_NATIVE_CLOCK_MEMBERS = frozenset({"time", "perf_counter"})
 
 
 def _source_stdlib_alias_member_use(
@@ -8151,36 +8162,47 @@ def _source_stdlib_traceback_alias(
 
 
 def _source_native_builtin_alias_member_matches(
-    module: types.ModuleType, name: str, member: object, import_hook: object
+    module: types.ModuleType,
+    name: str,
+    member: object,
+    import_hook: object,
+    *,
+    provider_name: str = "builtins",
 ) -> bool:
     """Reconcile only the selected CPython builtin members without calling them."""
 
-    # Literal values give an independent interpreter type even after an alias rebind.
-    literal_types = {
-        "dict": type({}),
-        "list": type([]),
-        "set": type({0}),
-        "str": type(""),  # noqa: UP003 - independent literal type anchor
-        "tuple": type(()),
-    }
-    if name in literal_types:
-        return member is literal_types[name]
-    if name in {"frozenset", "ImportError", "ModuleNotFoundError"}:
-        return bool(
-            type(member) is type
-            and type.__getattribute__(member, "__module__") == "builtins"
-            and type.__getattribute__(member, "__qualname__") == name
-            and type.__getattribute__(member, "__flags__") & (1 << 8)
-            and not type.__getattribute__(member, "__flags__") & (1 << 9)
-        )
-    if name == "__import__":
-        return type(member) is types.FunctionType and member is import_hook
+    if provider_name == "builtins":
+        # Literal values give an independent interpreter type even after an alias rebind.
+        literal_types = {
+            "dict": type({}),
+            "list": type([]),
+            "set": type({0}),
+            "str": type(""),  # noqa: UP003 - independent literal type anchor
+            "tuple": type(()),
+        }
+        if name in literal_types:
+            return member is literal_types[name]
+        if name in {"frozenset", "ImportError", "ModuleNotFoundError"}:
+            return bool(
+                type(member) is type
+                and type.__getattribute__(member, "__module__") == "builtins"
+                and type.__getattribute__(member, "__qualname__") == name
+                and type.__getattribute__(member, "__flags__") & (1 << 8)
+                and not type.__getattribute__(member, "__flags__") & (1 << 9)
+            )
+        if name == "__import__":
+            return type(member) is types.FunctionType and member is import_hook
+        function_names = {"__build_class__", "len", "sorted"}
+    elif provider_name == "time":
+        function_names = _NATIVE_CLOCK_MEMBERS
+    else:
+        return False
     return bool(
-        name in {"__build_class__", "len", "sorted"}
+        name in function_names
         and type(member) is types.BuiltinFunctionType
         and member.__self__ is module
         and type(member.__module__) is str
-        and member.__module__ == "builtins"
+        and member.__module__ == provider_name
         and member.__name__ == member.__qualname__ == name
     )
 
@@ -8589,9 +8611,9 @@ class _N5LockedOptionalImports:
             raise ValueError("locked_module_alias_initializer_edge_not_established")
         event = events[0]
         if not bare_root:
-            if alias.name == "builtins":
+            if alias.name in _NATIVE_BUILTIN_MODULE_ALIASES:
                 return self._reconcile_builtin_module_alias(
-                    importer_name, importer_relative, importer, local, event
+                    importer_name, importer_relative, importer, local, event, alias.name
                 )
             if alias.name in _STDLIB_SOURCE_MODULE_ALIASES:
                 return self._reconcile_stdlib_source_module_alias(
@@ -8755,22 +8777,38 @@ class _N5LockedOptionalImports:
         importer: Any,  # noqa: ANN401 - completed record from the anchored recorder
         local: str,
         event: Any,  # noqa: ANN401 - initializer event from the anchored recorder
+        provider_name: str,
     ) -> dict[str, object]:
         """Bind an exact recorded builtin import to the current interpreter owner."""
 
         module = self._retained_explicit_module_alias(
-            importer_name, importer, local, event, "builtins"
+            importer_name, importer, local, event, provider_name
         )
         spec = _source_native_module_spec_namespace(module)
         spec_name = _passive_capture_lookup(spec, "name")
         origin = _passive_capture_lookup(spec, "origin")
+        namespace = vars(module)
+        if provider_name == "builtins":
+            matches_owner = module is _builtins
+        else:
+            builtin_names = sys.builtin_module_names
+            loaded_name = _passive_capture_lookup(namespace, "__name__")
+            matches_owner = (
+                provider_name == "time"
+                and type(loaded_name) is str
+                and loaded_name == provider_name
+                and type(builtin_names) is tuple
+                and any(type(name) is str and name == provider_name for name in builtin_names)
+                and _passive_capture_lookup(namespace, "__loader__") is BuiltinImporter
+                and _passive_capture_lookup(namespace, "__file__") is _NO_EXECUTION_BINDING
+            )
         if not (
             sys.implementation.name == "cpython"
             and sys.version_info[:2] == (3, 14)
             and type(module) is types.ModuleType
-            and module is _builtins
+            and matches_owner
             and type(spec_name) is str
-            and spec_name == "builtins"
+            and spec_name == provider_name
             and type(origin) is str
             and origin == "built-in"
             and _passive_capture_lookup(spec, "loader") is BuiltinImporter
@@ -8780,18 +8818,18 @@ class _N5LockedOptionalImports:
             self.analysis.source_tree(self.root / importer_relative),
             local,
             importer_name,
-            provider_name="builtins",
+            provider_name=provider_name,
         )
         if reads is None or reads == ((), False):
             raise ValueError("native_builtin_alias_source_reads_unmodeled")
         members, namespace_read = reads
-        builtin_namespace = vars(module)
         if not all(
             _source_native_builtin_alias_member_matches(
                 module,
                 member,
-                _passive_capture_lookup(builtin_namespace, member),
+                _passive_capture_lookup(namespace, member),
                 self.capture._import_hook,
+                provider_name=provider_name,
             )
             for member in members
         ):
@@ -8801,10 +8839,10 @@ class _N5LockedOptionalImports:
                 importer_name,
                 event.caller_line,
                 importer.source_sha256,
-                "builtins",
+                provider_name,
                 local,
             ),
-            "returned_module": "builtins",
+            "returned_module": provider_name,
             "native_members": members,
             "namespace_identity_read": namespace_read,
         }
@@ -15173,7 +15211,7 @@ def _source_facade_runtime_projection(
                     row = n5_recorded_optional_imports.reconcile_module_alias(
                         module_name, Path(closure_by_name[module_name]), node, alias
                     )
-                    if alias.name == "builtins":
+                    if alias.name in _NATIVE_BUILTIN_MODULE_ALIASES:
                         builtin_rows.append(row)
                     elif alias.name in _STDLIB_SOURCE_MODULE_ALIASES:
                         stdlib_source_rows.append(row)
@@ -21077,28 +21115,28 @@ def _source_python_dataclass_binding_supported_body(
     return True
 
 
-def _source_dataclass_typevar_matches(
+def _source_native_typevar_bound(
     parameter: object,
     owner: type,
     name: str,
     module_name: str | None,
     native_typing: types.ModuleType,
     *,
-    bound: object = _NO_EXECUTION_BINDING,
+    has_bound: bool,
     variance: Literal["covariant", "contravariant"] | None = None,
-) -> bool:
-    """Read the supported native TypeVar state without invoking an evaluator."""
+) -> object:
+    """Validate the native TypeVar layout and read its eager bound without evaluation."""
     if not (
         type(parameter) is owner
         and type.__getattribute__(owner, "__flags__") & (1 << 8)  # Py_TPFLAGS_IMMUTABLETYPE
     ):
-        return False
+        return _SOURCE_DERIVATION_FAILED
     name_slot = _native_owned_member(owner, "__name__")
     if name_slot is _SOURCE_DERIVATION_FAILED:
-        return False
+        return _SOURCE_DERIVATION_FAILED
     typed_name = name_slot.__get__(parameter, owner)
     if type(typed_name) is not str or typed_name != name:
-        return False
+        return _SOURCE_DERIVATION_FAILED
     for slot_name, expected_flag in (
         ("__covariant__", variance == "covariant"),
         ("__contravariant__", variance == "contravariant"),
@@ -21106,7 +21144,7 @@ def _source_dataclass_typevar_matches(
     ):
         slot = _native_owned_member(owner, slot_name)
         if slot is _SOURCE_DERIVATION_FAILED or slot.__get__(parameter, owner) is not expected_flag:
-            return False
+            return _SOURCE_DERIVATION_FAILED
 
     # TypeVar has a managed instance namespace despite its absent __dict__ slot.
     # Use the immutable object's native reader, not an instance-supplied hook.
@@ -21115,8 +21153,8 @@ def _source_dataclass_typevar_matches(
     if module_name is None:
         # An inline CPython TypeVar carries no managed instance attributes or
         # explicit NoDefault object. Bound/default evaluators add referents.
-        if state is not None or bound is not _NO_EXECUTION_BINDING or variance is not None:
-            return False
+        if state is not None or has_bound or variance is not None:
+            return _SOURCE_DERIVATION_FAILED
         expected = (owner, typed_name)
     else:
         module = _passive_capture_lookup(state, "__module__")
@@ -21126,28 +21164,50 @@ def _source_dataclass_typevar_matches(
             and type(module) is str
             and module == module_name
         ):
-            return False
+            return _SOURCE_DERIVATION_FAILED
         no_default = _passive_capture_lookup(vars(native_typing), "NoDefault")
         if not (
             _native_immutable_type_identity(type(no_default), "builtins", "NoDefaultType")
             and _passive_capture_lookup(vars(typing), "NoDefault") is no_default
         ):
-            return False
-        bound_references = () if bound is _NO_EXECUTION_BINDING else (bound,)
-        expected = (owner, typed_name, *bound_references, no_default, module)
+            return _SOURCE_DERIVATION_FAILED
+        expected = (owner, typed_name, no_default, module)
     referents = gc.get_referents
     if not (
         type(referents) is types.BuiltinFunctionType
         and referents.__self__ is gc
         and referents.__name__ == "get_referents"
     ):
-        return False
-    # These are CPython 3.14's direct native references for the finite profile.
-    # Any other bound, constraint, default or evaluator changes the tuple.
+        return _SOURCE_DERIVATION_FAILED
+    # The eager bound, when present, is the third native referent. Any
+    # constraint, default or evaluator changes the complete expected layout.
     observed = referents(parameter)
-    return len(observed) == len(expected) and all(
-        value is source for value, source in zip(observed, expected, strict=True)
+    if type(observed) is not list or len(observed) != len(expected) + (1 if has_bound else 0):
+        return _SOURCE_DERIVATION_FAILED
+    bound = observed.pop(2) if has_bound else _NO_EXECUTION_BINDING
+    if not all(value is source for value, source in zip(observed, expected, strict=True)):
+        return _SOURCE_DERIVATION_FAILED
+    return bound
+
+
+def _source_dataclass_typevar_matches(
+    parameter: object,
+    owner: type,
+    name: str,
+    module_name: str | None,
+    native_typing: types.ModuleType,
+    *,
+    bound: object = _NO_EXECUTION_BINDING,
+) -> bool:
+    actual = _source_native_typevar_bound(
+        parameter,
+        owner,
+        name,
+        module_name,
+        native_typing,
+        has_bound=bound is not _NO_EXECUTION_BINDING,
     )
+    return actual is not _SOURCE_DERIVATION_FAILED and actual is bound
 
 
 def _source_dataclass_native_generic_provider() -> (
@@ -21286,14 +21346,17 @@ def _source_native_typing_alias_matches(
     )
 
 
-def _source_dataclass_hashable_typevar_bound(
+def _source_retained_abc_typevar_origin(
     module: types.ModuleType,
     tree: ast.Module,
     declaration: ast.Assign,
     local: str,
+    export: Literal["Hashable", "Mapping"],
     recorded: _N5LockedOptionalImports,
+    *,
+    metadata: _NativeTypeMetadataProvider | None = None,
 ) -> object:
-    """Bind the eager TypeVar bound to the exact retained stdlib Hashable class."""
+    """Bind a TypeVar bound's exact stdlib ABC owner through its retained import."""
 
     provider_name = "collections.abc"
     match _module_scope_direct_binding_sites(tree, local):
@@ -21301,40 +21364,75 @@ def _source_dataclass_hashable_typevar_bound(
             ("import_from", ast.ImportFrom(module="collections.abc", level=0) as site, alias),
         ) if (
             alias is not None
-            and alias.name == "Hashable"
+            and alias.name == export
             and site in tree.body
             and site.lineno < declaration.lineno
         ):
             pass
         case _:
             return _NO_EXECUTION_BINDING
-    # Reuse the anchored _collections_abc source/loader and ABC metaclass
-    # profile. Hashable is consumed as an identity, so no ABC operation runs.
-    metadata = _native_type_metadata_provider()
+    if metadata is None:
+        metadata = _native_type_metadata_provider()
     provider = _passive_capture_lookup(sys.modules, provider_name)
     if metadata is None or type(provider) is not types.ModuleType:
         return _NO_EXECUTION_BINDING
     namespace = vars(provider)
-    bound = _passive_capture_lookup(namespace, "Hashable")
+    bound = _passive_capture_lookup(namespace, export)
     klass = _source_native_class_field(bound, "__dict__")
     slots = _passive_capture_lookup(klass, "__slots__")
-    subclasshook = _passive_capture_lookup(klass, "__subclasshook__")
     if not (
         type(bound) is type(metadata.callable_type)
         and _source_native_class_field(bound, "__module__") == provider_name
-        and _source_native_class_field(bound, "__qualname__") == "Hashable"
-        and _source_native_class_bases_match(bound, object)
+        and _source_native_class_field(bound, "__qualname__") == export
         and type(slots) is tuple
         and not slots
-        and type(subclasshook) is classmethod
         and _source_import_binding(local, tree=tree, module=module, module_name=module.__name__)
         is bound
     ):
         return _NO_EXECUTION_BINDING
-    methods = (
-        ("Hashable.__hash__", _passive_capture_lookup(klass, "__hash__")),
-        ("Hashable.__subclasshook__", subclasshook.__func__),
-    )
+    if export == "Hashable":
+        subclasshook = _passive_capture_lookup(klass, "__subclasshook__")
+        if not (
+            _source_native_class_bases_match(bound, object) and type(subclasshook) is classmethod
+        ):
+            return _NO_EXECUTION_BINDING
+        methods = (
+            ("Hashable.__hash__", _passive_capture_lookup(klass, "__hash__")),
+            ("Hashable.__subclasshook__", subclasshook.__func__),
+        )
+    else:
+        bases = tuple(
+            _passive_capture_lookup(namespace, name)
+            for name in ("Collection", "Sized", "Iterable", "Container")
+        )
+        mro = (bound, *bases, object)
+        if not (
+            _source_native_class_bases_match(bound, bases[0])
+            and _source_parameter_tuple_matches(_source_native_class_field(bound, "__mro__"), mro)
+        ):
+            return _NO_EXECUTION_BINDING
+        subscription = next(
+            (
+                value
+                for cls in mro
+                if (
+                    value := _passive_capture_lookup(
+                        _source_native_class_field(cls, "__dict__"), "__class_getitem__"
+                    )
+                )
+                is not _NO_EXECUTION_BINDING
+            ),
+            None,
+        )
+        if (
+            type(subscription) is not classmethod
+            or subscription.__func__ is not metadata.generic_type
+        ):
+            return _NO_EXECUTION_BINDING
+        methods = (
+            ("Mapping.__getitem__", _passive_capture_lookup(klass, "__getitem__")),
+            ("Mapping.__contains__", _passive_capture_lookup(klass, "__contains__")),
+        )
     source_path = Path(sysconfig.get_path("stdlib")) / "_collections_abc.py"
     path = recorded.analysis.bind_source_path(source_path)
     source = recorded.analysis.source_bytes(source_path)
@@ -21386,6 +21484,60 @@ def _source_retained_typing_import_matches(
             return False
 
 
+def _source_typevar_bound_matches(
+    module: types.ModuleType,
+    tree: ast.Module,
+    declaration: ast.Assign,
+    expression: ast.expr,
+    actual: object,
+    recorded: _N5LockedOptionalImports,
+) -> bool:
+    """Compare a held eager TypeVar bound against the finite source forms."""
+    if isinstance(expression, ast.Name):
+        expected = _source_retained_abc_typevar_origin(
+            module, tree, declaration, expression.id, "Hashable", recorded
+        )
+        return expected is not _NO_EXECUTION_BINDING and actual is expected
+    match expression:
+        case ast.Subscript(
+            value=ast.Name(id=mapping_name),
+            slice=ast.Tuple(elts=[ast.Name(id="str"), ast.Name(id=any_name)]),
+        ):
+            pass
+        case _:
+            return False
+    module_name = module.__name__
+    string_type = type("")  # noqa: UP003 - independent builtin type identity
+    metadata = _native_type_metadata_provider()
+    if (
+        metadata is None
+        or type(actual) is not metadata.generic_type
+        or _module_scope_direct_binding_sites(tree, "str")
+        or _source_import_binding("str", tree=tree, module=module, module_name=module_name)
+        is not string_type
+    ):
+        return False
+    mapping = _source_retained_abc_typevar_origin(
+        module, tree, declaration, mapping_name, "Mapping", recorded, metadata=metadata
+    )
+    any_type = _source_import_binding(any_name, tree=tree, module=module, module_name=module_name)
+    unpacked = _native_owned_member(metadata.generic_type, "__unpacked__")
+    return (
+        mapping is not _NO_EXECUTION_BINDING
+        and _source_typing_any_matches(any_type, recorded.analysis)
+        and _source_retained_typing_import_matches(
+            module_name, tree, any_name, "Any", declaration.lineno, any_type, recorded
+        )
+        and unpacked is not _SOURCE_DERIVATION_FAILED
+        and unpacked.__get__(actual, metadata.generic_type) is False
+        and metadata.generic_origin.__get__(actual, metadata.generic_type) is mapping
+        and _source_parameter_tuple_matches(
+            metadata.generic_arguments.__get__(actual, metadata.generic_type),
+            (string_type, any_type),
+        )
+    )
+
+
 def _source_retained_legacy_typevar(
     repo_root: Path,
     module: types.ModuleType,
@@ -21433,18 +21585,14 @@ def _source_retained_legacy_typevar(
             module_name, tree, constructor, "TypeVar", declaration.lineno, typevar, recorded
         ):
             return _NO_EXECUTION_BINDING
-        bound = _NO_EXECUTION_BINDING
+        bound_expression: ast.expr | None = None
         variance: Literal["covariant", "contravariant"] | None = None
         for option in options:
             match option:
-                case ast.keyword(arg="bound", value=ast.Name(id=local)) if (
-                    bound is _NO_EXECUTION_BINDING
+                case ast.keyword(arg="bound", value=(ast.Name() | ast.Subscript()) as value) if (
+                    bound_expression is None
                 ):
-                    bound = _source_dataclass_hashable_typevar_bound(
-                        module, tree, declaration, local, recorded
-                    )
-                    if bound is _NO_EXECUTION_BINDING:
-                        return _NO_EXECUTION_BINDING
+                    bound_expression = value
                 case ast.keyword(
                     arg=("covariant" | "contravariant") as direction, value=ast.Constant(value=True)
                 ) if variance is None:
@@ -21452,8 +21600,20 @@ def _source_retained_legacy_typevar(
                 case _:
                     return _NO_EXECUTION_BINDING
         actual = recorded.capture.completed_binding(module_name, name)
-        if _source_dataclass_typevar_matches(
-            actual, typevar, name, module_name, native_typing, bound=bound, variance=variance
+        bound = _source_native_typevar_bound(
+            actual,
+            typevar,
+            name,
+            module_name,
+            native_typing,
+            has_bound=bound_expression is not None,
+            variance=variance,
+        )
+        if bound is not _SOURCE_DERIVATION_FAILED and (
+            bound_expression is None
+            or _source_typevar_bound_matches(
+                module, tree, declaration, bound_expression, bound, recorded
+            )
         ):
             return actual
     except (
@@ -21531,8 +21691,8 @@ def _source_dataclass_generic_base_matches(
         if exception_base is not None:
             match keywords:
                 case [ast.keyword(arg="bound", value=ast.Name(id=local))]:
-                    bound = _source_dataclass_hashable_typevar_bound(
-                        module, tree, declaration, local, recorded
+                    bound = _source_retained_abc_typevar_origin(
+                        module, tree, declaration, local, "Hashable", recorded
                     )
                 case _:
                     return False

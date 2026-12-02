@@ -245,7 +245,7 @@ def _source_callable_facade_class_candidate(tree: ast.Module) -> str | None:
 def _source_generic_typevar_candidates(
     tree: ast.Module, direct_import_names: Counter[str]
 ) -> set[str]:
-    """Nominate local TypeVars used by the finite Generic[Name] source profile."""
+    """Nominate local TypeVars used by an explicit stdlib Generic or Protocol base."""
     typing_names = {
         alias.asname or alias.name: (alias.name, statement.lineno)
         for statement in tree.body
@@ -253,31 +253,84 @@ def _source_generic_typevar_candidates(
         and statement.level == 0
         and statement.module == "typing"
         for alias in statement.names
-        if alias.name in {"Generic", "TypeVar"}
+        if alias.name in {"Any", "Generic", "Protocol", "TypeVar"}
         and direct_import_names[alias.asname or alias.name] == 1
     }
-    if {name for name, _line in typing_names.values()} != {"Generic", "TypeVar"}:
+    typing_exports = {name for name, _line in typing_names.values()}
+    if "TypeVar" not in typing_exports or not typing_exports & {"Generic", "Protocol"}:
         return set()
-    hashable_imports = {
-        alias.asname or alias.name: statement.lineno
+    abc_imports = {
+        alias.asname or alias.name: (alias.name, statement.lineno)
         for statement in tree.body
         if isinstance(statement, ast.ImportFrom)
         and statement.level == 0
         and statement.module == "collections.abc"
         for alias in statement.names
-        if alias.name == "Hashable" and direct_import_names[alias.asname or alias.name] == 1
+        if alias.name in {"Hashable", "Mapping"}
+        and direct_import_names[alias.asname or alias.name] == 1
     }
     assignments: dict[str, list[ast.Assign | ast.AnnAssign | ast.AugAssign]] = {}
+    definitions: set[str] = set()
     for statement in tree.body:
         if isinstance(statement, ast.Assign):
             targets = statement.targets
         elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
             targets = [statement.target]
         else:
+            if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                definitions.add(statement.name)
+            elif isinstance(statement, ast.TypeAlias):
+                definitions.add(statement.name.id)
             continue
         for target in targets:
-            if isinstance(target, ast.Name):
-                assignments.setdefault(target.id, []).append(statement)
+            for binding in ast.walk(target):
+                if isinstance(binding, ast.Name) and isinstance(binding.ctx, ast.Store):
+                    assignments.setdefault(binding.id, []).append(statement)
+
+    def imported(names: dict[str, tuple[str, int]], local: str, export: str, before: int) -> bool:
+        origin = names.get(local)
+        return (
+            origin is not None
+            and origin[0] == export
+            and origin[1] < before
+            and local not in assignments
+            and local not in definitions
+        )
+
+    def supported_bound(value: ast.expr, before: int) -> bool:
+        match value:
+            case ast.Name(id=local):
+                return imported(abc_imports, local, "Hashable", before)
+            case ast.Subscript(
+                value=ast.Name(id=local),
+                slice=ast.Tuple(elts=[ast.Name(id="str"), ast.Name(id=any_name)]),
+            ):
+                return (
+                    imported(abc_imports, local, "Mapping", before)
+                    and imported(typing_names, any_name, "Any", before)
+                    and "str" not in assignments
+                    and "str" not in definitions
+                    and direct_import_names["str"] == 0
+                )
+            case _:
+                return False
+
+    def protocol_options(keywords: list[ast.keyword], before: int) -> bool:
+        seen: set[str] = set()
+        for keyword in keywords:
+            match keyword:
+                case ast.keyword(arg="bound", value=value) if (
+                    "bound" not in seen and supported_bound(value, before)
+                ):
+                    seen.add("bound")
+                case ast.keyword(
+                    arg="covariant" | "contravariant", value=ast.Constant(value=True)
+                ) if "variance" not in seen:
+                    seen.add("variance")
+                case _:
+                    return False
+        return True
+
     result: set[str] = set()
     for statement in tree.body:
         match statement:
@@ -291,48 +344,78 @@ def _source_generic_typevar_candidates(
                         continue
             case _:
                 continue
-        if not (
-            isinstance(generic_base.value, ast.Name) and isinstance(generic_base.slice, ast.Name)
-        ):
+        if not isinstance(generic_base.value, ast.Name):
             continue
-        origin, parameter = generic_base.value.id, generic_base.slice.id
+        origin = generic_base.value.id
         generic_name = typing_names.get(origin)
-        if (
-            generic_name is None
-            or generic_name[0] != "Generic"
-            or generic_name[1] >= statement.lineno
-        ):
+        if generic_name is None or generic_name[1] >= statement.lineno:
             continue
-        match assignments.get(parameter):
-            case [
-                ast.Assign(
-                    targets=[ast.Name()],
-                    value=ast.Call(
-                        func=ast.Name(id=constructor),
-                        args=[ast.Constant(value=str(literal))],
-                        keywords=keywords,
-                    ),
-                ) as assignment
-            ] if literal == parameter and assignment.lineno < statement.lineno:
+        protocol = generic_name[0] == "Protocol"
+        if protocol:
+            if exception_base or not imported(typing_names, origin, "Protocol", statement.lineno):
+                continue
+            items = (
+                generic_base.slice.elts
+                if isinstance(generic_base.slice, ast.Tuple)
+                else [generic_base.slice]
+            )
+        elif generic_name[0] == "Generic" and isinstance(generic_base.slice, ast.Name):
+            items = [generic_base.slice]
+        else:
+            continue
+        if not 1 <= len(items) <= 16:
+            continue
+        parameters: set[str] = set()
+        for item in items:
+            if not isinstance(item, ast.Name) or item.id in parameters:
+                break
+            parameter = item.id
+            match assignments.get(parameter):
+                case [
+                    ast.Assign(
+                        targets=[ast.Name()],
+                        value=ast.Call(
+                            func=ast.Name(id=constructor),
+                            args=[ast.Constant(value=str(literal))],
+                            keywords=keywords,
+                        ),
+                    ) as assignment
+                ] if literal == parameter and assignment.lineno < statement.lineno:
+                    pass
+                case _:
+                    break
+            if direct_import_names[parameter] != 0:
+                break
+            if protocol:
+                if (
+                    parameter in definitions
+                    or not imported(typing_names, constructor, "TypeVar", assignment.lineno)
+                    or not protocol_options(keywords, assignment.lineno)
+                ):
+                    break
+            else:
+                typevar_name = typing_names.get(constructor)
+                if (
+                    typevar_name is None
+                    or typevar_name[0] != "TypeVar"
+                    or typevar_name[1] >= assignment.lineno
+                ):
+                    break
                 if exception_base:
                     match keywords:
                         case [ast.keyword(arg="bound", value=ast.Name(id=bound))] if (
-                            bound in hashable_imports
-                            and hashable_imports[bound] < assignment.lineno
+                            bound in abc_imports
+                            and abc_imports[bound][0] == "Hashable"
+                            and abc_imports[bound][1] < assignment.lineno
                         ):
                             pass
                         case _:
-                            continue
+                            break
                 elif keywords:
-                    continue
-                typevar_name = typing_names.get(constructor)
-                if (
-                    typevar_name is not None
-                    and typevar_name[0] == "TypeVar"
-                    and typevar_name[1] < assignment.lineno
-                    and direct_import_names[parameter] == 0
-                ):
-                    result.add(parameter)
+                    break
+            parameters.add(parameter)
+        else:
+            result.update(parameters)
     return result
 
 

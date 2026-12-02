@@ -2236,6 +2236,149 @@ def test_builtin_module_alias_source_reads_reject_other_bindings(unmodeled: str)
     )
 
 
+@pytest.mark.parametrize(
+    "unmodeled",
+    [
+        "value = _clock.time",
+        "value = _clock.time(1)",
+        "value = _clock.sleep(0)",
+        "value = _clock.monotonic()",
+        "value = getattr(_clock, 'time')()",
+    ],
+)
+def test_native_clock_source_reads_are_zero_argument_selected_members(unmodeled: str) -> None:
+    import_clock = "import time as _clock\n"
+    module = "polisyos.example"
+    expected = ast.parse(import_clock + "start = _clock.perf_counter()\nnow = _clock.time()\n")
+    assert ledger._source_explicit_module_alias_reads(
+        expected, "_clock", module, provider_name="time"
+    ) == (("perf_counter", "time"), False)
+    assert (
+        ledger._source_explicit_module_alias_reads(
+            ast.parse(import_clock + unmodeled), "_clock", module, provider_name="time"
+        )
+        is None
+    )
+
+
+@pytest.mark.integration
+def test_retained_native_clock_aliases_bind_registry_and_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read real registry audit time and qualify the exact native clock imports."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    registry = importlib.import_module("polisyos.foundry.methods.selection.registry")
+    dispatch = importlib.import_module("polisyos.foundry.methods.backends.dispatch")
+    chain = importlib.import_module("polisyos.foundry.methods.backends.chain_executor")
+    protocol = importlib.import_module("polisyos.foundry.methods.backends.protocol")
+    clock = sys.modules["time"]
+    assert registry._time is dispatch._time is chain._time is clock
+
+    audit = registry.RegistryAuditLog()
+    before = clock.time()
+    audit.record("register_lazy", "fixture.method@1.0.0", backend="numpy")
+    after = clock.time()
+    [event] = audit.get_history("fixture.method@1.0.0")
+    assert type(event.timestamp) is float
+    assert min(before, after) <= event.timestamp <= max(before, after)
+
+    expected = protocol.MethodResult(
+        output="timing-probe",
+        timing=protocol.MethodTiming(wall_time_ms=0),
+        reproducibility=protocol.ReproducibilityInfo(
+            backend=dispatch.ComputeBackend.NUMPY,
+            determinism_tier=protocol.DeterminismTier.LIBRARY_DETERMINISTIC,
+        ),
+    )
+
+    def operation() -> Any:
+        return expected
+
+    assert dispatch._observe_foundry_method_dispatch(operation)() is expected
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+
+    def alias_row(module: types.ModuleType) -> dict[str, object]:
+        relative = Path(module.__file__).relative_to(root)
+        tree = analysis.source_tree(root / relative)
+        [(kind, declaration, alias)] = ledger._module_scope_direct_binding_sites(tree, "_time")
+        assert kind == "import" and isinstance(declaration, ast.Import) and alias is not None
+        assert observed.retains_repository_source(module, module.__name__, relative)
+        return observed.reconcile_module_alias(module.__name__, relative, declaration, alias)
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        for module, members in (
+            (registry, ("time",)),
+            (dispatch, ("perf_counter", "time")),
+            (chain, ("perf_counter",)),
+        ):
+            name = module.__name__
+            [edge] = [
+                item
+                for item in observed.events[(name, "time")]
+                if item.caller_code is capture.completed(name).code
+            ]
+            capture._check_import_event_anchor(edge)
+            assert edge.provider is edge.returned is clock
+            row = alias_row(module)
+            assert row["returned_module"] == "time" and row["native_members"] == members
+            assert row["consumer_import"] == (
+                name,
+                edge.caller_line,
+                capture.completed(name).source_sha256,
+                "time",
+                "_time",
+            )
+
+        closure = ((registry.__name__, Path(registry.__file__).relative_to(root).as_posix()),)
+        projection, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        rows = json.loads(projection)
+        assert "locked_module_aliases" not in rows and "stdlib_source_module_aliases" not in rows
+        [registry_row] = rows["builtin_module_aliases"]
+        assert registry_row["returned_module"] == "time"
+        assert registry_row["consumer_import"][3:] == ["time", "_time"]
+        assert registry_row["native_members"] == ["time"]
+
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (registry.__name__, "time"))
+            with pytest.raises(
+                ValueError, match="locked_module_alias_initializer_edge_not_established"
+            ):
+                alias_row(registry)
+        with monkeypatch.context() as mutation:
+            mutation.setattr(clock, "perf_counter", clock.monotonic)
+            with pytest.raises(ValueError, match="native_builtin_alias_member_not_established"):
+                alias_row(dispatch)
+            assert alias_row(registry)["native_members"] == ("time",)
+        foreign = types.ModuleType("time")
+        foreign.__spec__ = clock.__spec__
+        foreign.__loader__ = clock.__loader__
+        foreign.time = clock.time
+        with monkeypatch.context() as mutation:
+            mutation.setattr(registry, "_time", foreign)
+            with pytest.raises(ValueError, match="retained_explicit_module_alias_not_established"):
+                alias_row(registry)
+        with monkeypatch.context() as mutation:
+            mutation.setitem(sys.modules, "time", foreign)
+            with pytest.raises(ValueError, match="retained_explicit_module_alias_not_established"):
+                alias_row(registry)
+        assert alias_row(registry)["native_members"] == ("time",)
+        assert alias_row(dispatch)["native_members"] == ("perf_counter", "time")
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 @pytest.mark.integration
 def test_retained_builtin_aliases_bind_actual_core_and_ir_consumers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

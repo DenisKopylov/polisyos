@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.llm.settlement import LLMProducerEvent
+from polisyos.core.run.context import RunContext
+from polisyos.core.security.tenant_context import tenant_scope
 from tests._helpers.runtime_http import (
+    _finalize_fixture_run,
+    _put_json,
+    _record_fixture_owner,
     build_runtime_api_env,
     close_runtime_api_env,
     submit_ordinary_nl_post,
@@ -312,6 +320,315 @@ def test_run_workflow_endpoint_returns_dag(runtime_api_env) -> None:
     assert nodes["compile_foundry"]["status"] == "ok"
     assert nodes["run_governance"]["status"] == "fail"
     assert nodes["run_governance"]["depth"] >= 1
+
+
+def _read_persisted_workflow_duration_case(
+    runtime_api_env: dict[str, object],
+    *,
+    run_suffix: str,
+    spec_nodes: list[dict[str, object]],
+    report_nodes: list[dict[str, object]],
+    timeline_durations: dict[str, float | int],
+    include_workflow_spec: bool = True,
+    timeline_boolean_duration_aliases: set[str] | None = None,
+) -> dict[str, object]:
+    """Persist one ordinary workflow run and read its selected Runtime route freshly."""
+    app = runtime_api_env["app"]
+    runtime_context = app.state.runtime_api_ctx
+    store = runtime_context.store
+    tenant_id = str(runtime_api_env["tenant_a"])
+    cell_id = str(runtime_api_env["cell_a"])
+    registry_ref = runtime_api_env["registry_bundle_ref"]
+    assert isinstance(registry_ref, ArtifactRef)
+    run_id = f"R_fg05_duration_{run_suffix}"
+    workflow_id = f"fg05_duration_{run_suffix.replace('-', '_')}"
+    typed_spec_nodes: list[dict[str, object]] = []
+    for node in spec_nodes:
+        alias = node.get("alias")
+        assert isinstance(alias, str)
+        typed_spec_nodes.append(
+            {
+                "node_id": f"scientist.node_{alias}@1.0.0",
+                "params": {},
+                **node,
+            }
+        )
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        workflow_spec_ref = None
+        if include_workflow_spec:
+            workflow_spec_ref = _put_json(
+                store,
+                {
+                    "schema_version": "1.0",
+                    "workflow_id": workflow_id,
+                    "error_policy": "fail_fast",
+                    "nodes": typed_spec_nodes,
+                },
+                kind="scientist.workflow_spec",
+                return_selected_profile=True,
+            )
+        workflow_report_ref = _put_json(
+            store,
+            {
+                "schema_version": "1.0",
+                "workflow_id": workflow_id,
+                "run_id": run_id,
+                "status": "ok",
+                "nodes": report_nodes,
+            },
+            kind="scientist.workflow_report",
+            return_selected_profile=True,
+        )
+        assert workflow_spec_ref is None or isinstance(workflow_spec_ref, ArtifactRef)
+        assert isinstance(workflow_report_ref, ArtifactRef)
+        run = RunContext.start(
+            store=store,
+            registry_bundle=registry_ref,
+            run_dir=runtime_context.core_runs_root / run_id,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        if workflow_spec_ref is not None:
+            run.add_input(workflow_spec_ref)
+        run.add_output(workflow_report_ref)
+        for node in spec_nodes:
+            alias = node["alias"]
+            assert isinstance(alias, str)
+            duration = timeline_durations.get(alias)
+            metrics = {"duration_ms": duration} if alias in timeline_durations else None
+            run.emit(
+                f"scientist.node.{alias}",
+                "NODE_OK",
+                metrics=metrics,
+            )
+        boolean_aliases = timeline_boolean_duration_aliases or set()
+        if boolean_aliases:
+            trace_path = run.trace_path
+            assert trace_path is not None
+            records = [json.loads(line) for line in trace_path.read_text().splitlines() if line]
+            matched_aliases: set[str] = set()
+            for record in records:
+                phase = record.get("phase")
+                if not isinstance(phase, str) or not phase.startswith("scientist.node."):
+                    continue
+                alias = phase.removeprefix("scientist.node.")
+                if alias not in boolean_aliases:
+                    continue
+                metrics = record.setdefault("metrics", {})
+                assert isinstance(metrics, dict)
+                metrics["duration_ms"] = True
+                metrics["cache_hit"] = True
+                matched_aliases.add(alias)
+            assert matched_aliases == boolean_aliases
+            trace_path.write_text(
+                "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records)
+            )
+        manifest_ref = _finalize_fixture_run(
+            run,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            status="completed",
+        )
+        selected_refs = [workflow_report_ref, manifest_ref]
+        if workflow_spec_ref is not None:
+            selected_refs.append(workflow_spec_ref)
+        _record_fixture_owner(
+            store,
+            *selected_refs,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+
+    runtime_context.run_index.refresh(force=True)
+    fresh_client = TestClient(app, raise_server_exceptions=True)
+    try:
+        response = fresh_client.get(f"/api/v1/runs/{run_id}/workflow")
+    finally:
+        fresh_client.close()
+    assert response.status_code == 200, response.text
+    workflow = response.json()["workflow"]
+    assert workflow["run_id"] == run_id
+    assert workflow["workflow_report_ref"]["artifact_id"] == str(workflow_report_ref.artifact_id)
+    return workflow
+
+
+def test_run_workflow_endpoint_preserves_observed_durations_and_critical_path(
+    runtime_api_env: dict[str, object],
+) -> None:
+    workflow = _read_persisted_workflow_duration_case(
+        runtime_api_env,
+        run_suffix="measured",
+        spec_nodes=[
+            {"alias": "root", "depends_on": []},
+            {"alias": "left", "depends_on": ["root"]},
+            {"alias": "right", "depends_on": ["root"]},
+            {"alias": "report_zero", "depends_on": []},
+            {"alias": "report_positive", "depends_on": []},
+            {"alias": "timeline_fallback", "depends_on": []},
+            {"alias": "timeline_zero", "depends_on": []},
+        ],
+        report_nodes=[
+            {"alias": "root", "status": "ok", "duration_ms": 11},
+            {"alias": "left", "status": "ok", "duration_ms": 7},
+            {"alias": "right", "status": "ok", "duration_ms": 13},
+            {"alias": "report_zero", "status": "ok", "duration_ms": 0},
+            {"alias": "report_positive", "status": "ok", "duration_ms": 9},
+            {"alias": "timeline_fallback", "status": "ok"},
+            {"alias": "timeline_zero", "status": "ok"},
+        ],
+        timeline_durations={
+            "root": 2,
+            "left": 3,
+            "right": 5,
+            "report_zero": 17,
+            "report_positive": 17,
+            "timeline_fallback": 6.0,
+            "timeline_zero": 0,
+        },
+    )
+
+    nodes = {node["alias"]: node for node in workflow["nodes"]}
+    assert nodes["report_zero"]["duration_ms"] == 0
+    assert nodes["report_zero"]["observed_duration_ms"] == 0
+    assert nodes["report_positive"]["duration_ms"] == 9
+    assert nodes["report_positive"]["observed_duration_ms"] == 9
+    assert nodes["timeline_fallback"]["duration_ms"] == 6
+    assert nodes["timeline_fallback"]["observed_duration_ms"] == 6
+    assert nodes["timeline_zero"]["duration_ms"] == 0
+    assert nodes["timeline_zero"]["observed_duration_ms"] == 0
+    assert workflow["summary"]["critical_path_duration_ms"] == 24
+
+    run_id = str(workflow["run_id"])
+    client = runtime_api_env["client"]
+    nodes_response = client.get(f"/api/v1/runs/{run_id}/nodes")
+    assert nodes_response.status_code == 200, nodes_response.text
+    listed_nodes = {node["alias"]: node for node in nodes_response.json()["nodes"]}
+    assert listed_nodes["report_zero"]["duration_ms"] == 0
+    assert listed_nodes["report_zero"]["observed_duration_ms"] == 0
+    assert listed_nodes["timeline_fallback"]["observed_duration_ms"] == 6
+
+    debug_response = client.get(f"/api/v1/debug/runs/{run_id}/nodes/report_zero")
+    assert debug_response.status_code == 200, debug_response.text
+    debug_record = debug_response.json()["debug"]["record"]
+    assert debug_record["duration_ms"] == 0
+    assert debug_record["observed_duration_ms"] == 0
+
+    unknown_workflow = _read_persisted_workflow_duration_case(
+        runtime_api_env,
+        run_suffix="unknown",
+        spec_nodes=[
+            {"alias": "missing", "depends_on": []},
+            {"alias": "bool", "depends_on": []},
+            {"alias": "fractional", "depends_on": []},
+            {"alias": "negative", "depends_on": []},
+            {"alias": "text", "depends_on": []},
+            {"alias": "timeline_bad", "depends_on": []},
+            {"alias": "timeline_integral_float", "depends_on": []},
+            {"alias": "timeline_bool", "depends_on": []},
+        ],
+        report_nodes=[
+            {"alias": "missing", "status": "ok"},
+            {"alias": "bool", "status": "ok", "duration_ms": True},
+            {"alias": "fractional", "status": "ok", "duration_ms": 1.5},
+            {"alias": "negative", "status": "ok", "duration_ms": -1},
+            {"alias": "text", "status": "ok", "duration_ms": "17"},
+            {"alias": "timeline_bad", "status": "ok"},
+            {"alias": "timeline_integral_float", "status": "ok"},
+            {"alias": "timeline_bool", "status": "ok"},
+        ],
+        timeline_durations={
+            "timeline_bad": 1.5,
+            "timeline_integral_float": 17.0,
+        },
+        timeline_boolean_duration_aliases={"timeline_bool"},
+    )
+
+    unknown_nodes = {node["alias"]: node for node in unknown_workflow["nodes"]}
+    for alias in (
+        "missing",
+        "bool",
+        "fractional",
+        "negative",
+        "text",
+        "timeline_bad",
+        "timeline_bool",
+    ):
+        assert unknown_nodes[alias]["duration_ms"] == 0
+        assert unknown_nodes[alias]["observed_duration_ms"] is None
+    assert unknown_nodes["timeline_integral_float"]["duration_ms"] == 17
+    assert unknown_nodes["timeline_integral_float"]["observed_duration_ms"] == 17
+    assert unknown_workflow["summary"]["critical_path_duration_ms"] is None
+
+    unknown_run_id = str(unknown_workflow["run_id"])
+    client = runtime_api_env["client"]
+    timeline_response = client.get(f"/api/v1/runs/{unknown_run_id}/timeline")
+    assert timeline_response.status_code == 200, timeline_response.text
+    bool_event = next(
+        event
+        for event in timeline_response.json()["timeline"]["events"]
+        if event["phase"] == "scientist.node.timeline_bool"
+    )
+    assert "duration_ms" not in bool_event["metrics"]
+    assert bool_event["metrics"]["cache_hit"] == 1
+
+    listed_nodes_response = client.get(f"/api/v1/runs/{unknown_run_id}/nodes")
+    assert listed_nodes_response.status_code == 200, listed_nodes_response.text
+    listed_nodes = {node["alias"]: node for node in listed_nodes_response.json()["nodes"]}
+    assert listed_nodes["missing"]["duration_ms"] == 0
+    assert listed_nodes["missing"]["observed_duration_ms"] is None
+    debug_response = client.get(f"/api/v1/debug/runs/{unknown_run_id}/nodes/missing")
+    assert debug_response.status_code == 200, debug_response.text
+    debug_record = debug_response.json()["debug"]["record"]
+    assert debug_record["duration_ms"] == 0
+    assert debug_record["observed_duration_ms"] is None
+
+    incomplete_workflow = _read_persisted_workflow_duration_case(
+        runtime_api_env,
+        run_suffix="incomplete-graph",
+        spec_nodes=[
+            {"alias": "cycle_a", "depends_on": ["cycle_b"]},
+            {"alias": "cycle_b", "depends_on": ["cycle_a"]},
+            {"alias": "missing_parent", "depends_on": ["unavailable"]},
+        ],
+        report_nodes=[
+            {"alias": "cycle_a", "status": "ok", "duration_ms": 2},
+            {"alias": "cycle_b", "status": "ok", "duration_ms": 3},
+            {"alias": "missing_parent", "status": "ok", "duration_ms": 5},
+        ],
+        timeline_durations={},
+    )
+
+    assert incomplete_workflow["summary"]["critical_path_duration_ms"] is None
+    assert "workflow_cycle_detected" in incomplete_workflow["notes"]
+
+    report_only_unknown_graph = _read_persisted_workflow_duration_case(
+        runtime_api_env,
+        run_suffix="report-only-unknown-graph",
+        spec_nodes=[],
+        report_nodes=[
+            {"alias": "independent_a", "status": "ok", "duration_ms": 3},
+            {"alias": "independent_b", "status": "ok", "duration_ms": 5},
+        ],
+        timeline_durations={},
+        include_workflow_spec=False,
+    )
+    assert report_only_unknown_graph["summary"]["critical_path_duration_ms"] is None
+
+    report_declared_graph = _read_persisted_workflow_duration_case(
+        runtime_api_env,
+        run_suffix="report-declared-graph",
+        spec_nodes=[],
+        report_nodes=[
+            {"alias": "root", "status": "ok", "duration_ms": 11, "depends_on": []},
+            {"alias": "left", "status": "ok", "duration_ms": 7, "depends_on": ["root"]},
+            {"alias": "right", "status": "ok", "duration_ms": 13, "depends_on": ["root"]},
+        ],
+        timeline_durations={},
+        include_workflow_spec=False,
+    )
+    assert report_declared_graph["summary"]["critical_path_duration_ms"] == 24
 
 
 def test_run_evidence_context_endpoint_returns_run_scoped_evidence(runtime_api_env) -> None:

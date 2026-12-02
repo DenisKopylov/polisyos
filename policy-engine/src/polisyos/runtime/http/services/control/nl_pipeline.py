@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -3201,34 +3202,72 @@ def _performance_budget_phase_name(category: str, phase: str) -> str:
     return f"{category}.{phase}"
 
 
+def _observed_performance_duration_ms(value: object) -> int | None:
+    if type(value) is int and value >= 0:
+        return value
+    if type(value) is float and value >= 0 and value.is_integer():
+        return int(value)
+    return None
+
+
+def _complete_duration_ms(samples_ms: Sequence[int | None]) -> int | None:
+    measured = [sample for sample in samples_ms if sample is not None]
+    return sum(measured) if measured and len(measured) == len(samples_ms) else None
+
+
+def _observed_step_provider_latency_ms(events: Sequence[Mapping[str, Any]]) -> int | None:
+    # Provider settlement events for failures do not carry a measured latency.
+    return _complete_duration_ms(
+        [
+            _observed_performance_duration_ms(event.get("latency_ms"))
+            if event.get("status") == "success"
+            else None
+            for event in events
+            if event.get("provider_call") is True
+        ]
+    )
+
+
 def _performance_budget_row(
     *,
     category: str,
     phase: str,
-    duration_ms: int,
+    samples_ms: Sequence[int | None],
 ) -> dict[str, Any]:
     phase_name = _performance_budget_phase_name(category, phase)
     budget_ms = _RUN_PERFORMANCE_BUDGETS_MS.get(phase_name)
-    status = (
-        "unknown"
-        if budget_ms is None
-        else "over_budget"
-        if duration_ms > budget_ms
-        else "within_budget"
-    )
-    return {
+    measured = [sample for sample in samples_ms if sample is not None]
+    measured_total = sum(measured)
+    complete = bool(measured) and len(measured) == len(samples_ms)
+    status = "unknown"
+    if budget_ms is not None:
+        if measured_total > budget_ms:
+            status = "over_budget"
+        elif complete:
+            status = "within_budget"
+
+    row: dict[str, Any] = {
         "category": category,
         "phase": phase_name,
-        "duration_ms": max(0, duration_ms),
+        "sample_count": len(samples_ms),
+        "measured_sample_count": len(measured),
         "budget_ms": budget_ms,
         "status": status,
-        "over_by_ms": max(0, duration_ms - budget_ms) if budget_ms is not None else 0,
     }
+    if complete:
+        row["duration_ms"] = measured_total
+        if budget_ms is not None:
+            row["over_by_ms"] = max(0, measured_total - budget_ms)
+    return row
 
 
 def _performance_budget_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     over_budget = [row for row in rows if row.get("status") == "over_budget"]
-    slowest = max(rows, key=lambda row: int(row.get("duration_ms") or 0), default=None)
+    slowest = (
+        max(rows, key=lambda row: row["duration_ms"], default=None)
+        if all("duration_ms" in row for row in rows)
+        else None
+    )
     return {
         "phase_count": len(rows),
         "over_budget_count": len(over_budget),
@@ -3239,18 +3278,27 @@ def _performance_budget_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _build_run_performance_summary(variants: list[Mapping[str, Any]]) -> dict[str, Any]:
     statuses: dict[str, int] = {}
-    steps_by_action: dict[str, dict[str, int]] = {}
-    retrieval_phase_durations: dict[str, int] = {}
+    step_samples: dict[str, list[int | None]] = {}
+    step_latencies: dict[str, list[int | None]] = {}
+    retrieval_samples: dict[str, list[int | None]] = {}
+    variant_samples: list[int | None] = []
     variant_rows: list[dict[str, Any]] = []
-    llm_latency_ms = 0
     total_tokens = 0
     total_cost_usd: float | None = 0.0
 
     for variant in variants:
         status = str(variant.get("status") or "unknown")
         statuses[status] = statuses.get(status, 0) + 1
-        latency_ms = int(variant.get("latency_ms") or 0)
-        llm_latency_ms += latency_ms
+        latency_ms = _observed_performance_duration_ms(variant.get("latency_ms"))
+        no_endpoints = variant.get("started_at") is None and variant.get("finished_at") is None
+        skipped_before_start = no_endpoints and status == "skipped_budget_guard"
+        if no_endpoints and (
+            status in {"skipped_budget_guard", "skipped_budget_unknown"}
+            or (status == "unknown" and latency_ms == 0)
+        ):
+            latency_ms = None
+        if not skipped_before_start:
+            variant_samples.append(latency_ms)
         total_tokens += int(variant.get("total_tokens") or 0)
         variant_cost = _cost_number(variant.get("cost_usd"))
         if variant_cost is None:
@@ -3264,18 +3312,26 @@ def _build_run_performance_summary(variants: list[Mapping[str, Any]]) -> dict[st
                 if not isinstance(raw_step, Mapping):
                     continue
                 action = str(raw_step.get("action") or "unknown")
-                step_latency = int(raw_step.get("latency_ms") or 0)
-                row = steps_by_action.setdefault(action, {"count": 0, "latency_ms": 0})
-                row["count"] += 1
-                row["latency_ms"] += step_latency
+                step_duration = _observed_performance_duration_ms(
+                    raw_step.get("observed_duration_ms")
+                )
+                if "provider_latency_ms" in raw_step:
+                    recorded_latency = _observed_performance_duration_ms(
+                        raw_step["provider_latency_ms"]
+                    )
+                else:
+                    recorded_latency = (
+                        _observed_performance_duration_ms(raw_step.get("latency_ms")) or None
+                    )
+                step_samples.setdefault(action, []).append(step_duration)
+                step_latencies.setdefault(action, []).append(recorded_latency)
 
         raw_retrieval_durations = variant.get("retrieval_phase_durations")
         if isinstance(raw_retrieval_durations, Mapping):
             for phase, duration in raw_retrieval_durations.items():
-                phase_name = str(phase)
-                retrieval_phase_durations[phase_name] = retrieval_phase_durations.get(
-                    phase_name, 0
-                ) + int(duration or 0)
+                retrieval_samples.setdefault(str(phase), []).append(
+                    _observed_performance_duration_ms(duration)
+                )
 
         variant_rows.append(
             {
@@ -3291,30 +3347,31 @@ def _build_run_performance_summary(variants: list[Mapping[str, Any]]) -> dict[st
         )
 
     phase_budgets: list[dict[str, Any]] = []
-    if llm_latency_ms:
-        phase_budgets.append(
-            _performance_budget_row(
-                category="llm",
-                phase="total",
-                duration_ms=llm_latency_ms,
-            )
-        )
-    for action, row in sorted(steps_by_action.items()):
-        phase_budgets.append(
-            _performance_budget_row(
-                category="nl_step",
-                phase=action,
-                duration_ms=int(row.get("latency_ms") or 0),
-            )
-        )
-    for phase, duration_ms in sorted(retrieval_phase_durations.items()):
-        phase_budgets.append(
-            _performance_budget_row(
-                category="retrieval",
-                phase=phase,
-                duration_ms=duration_ms,
-            )
-        )
+    llm: dict[str, int | float | None] = {
+        "total_tokens": total_tokens,
+        "cost_usd": round(total_cost_usd, 8) if total_cost_usd is not None else None,
+    }
+    if variant_samples:
+        row = _performance_budget_row(category="llm", phase="total", samples_ms=variant_samples)
+        phase_budgets.append(row)
+        if "duration_ms" in row:
+            llm["latency_ms"] = row["duration_ms"]
+
+    steps_by_action: dict[str, dict[str, int | None]] = {}
+    for action, samples in sorted(step_samples.items()):
+        row = _performance_budget_row(category="nl_step", phase=action, samples_ms=samples)
+        phase_budgets.append(row)
+        steps_by_action[action] = {
+            "count": len(samples),
+            "latency_ms": _complete_duration_ms(step_latencies[action]),
+            "observed_duration_ms": row.get("duration_ms"),
+        }
+
+    retrieval_phase_durations: dict[str, int | None] = {}
+    for phase, samples in sorted(retrieval_samples.items()):
+        row = _performance_budget_row(category="retrieval", phase=phase, samples_ms=samples)
+        phase_budgets.append(row)
+        retrieval_phase_durations[phase] = row.get("duration_ms")
 
     return {
         "schema_version": "1.0",
@@ -3324,11 +3381,7 @@ def _build_run_performance_summary(variants: list[Mapping[str, Any]]) -> dict[st
             "failed": statuses.get("failed", 0),
             "by_status": statuses,
         },
-        "llm": {
-            "latency_ms": llm_latency_ms,
-            "total_tokens": total_tokens,
-            "cost_usd": round(total_cost_usd, 8) if total_cost_usd is not None else None,
-        },
+        "llm": llm,
         "steps_by_action": steps_by_action,
         "retrieval_phase_durations": retrieval_phase_durations,
         "phase_budgets": phase_budgets,
@@ -8693,7 +8746,7 @@ class NaturalLanguageRunMixin:
                 retrieval_index_docs_total = 0
                 retrieval_candidates_filtered = 0
                 retrieval_candidates_promoted = 0
-                retrieval_phase_durations: dict[str, int] = {}
+                retrieval_phase_durations: dict[str, int | None] = {}
                 data_context_payload: dict[str, Any] = {}
                 auto_data_source_refs: dict[str, str] = {}
                 retrieval_context_payload: dict[str, Any] = {
@@ -8731,7 +8784,6 @@ class NaturalLanguageRunMixin:
                 ) -> _StepResult:
                     step_id = f"{action}:{len(steps) + 1}"
                     step_token = _CURRENT_NL_STEP_ID.set(step_id)
-                    started = _now_ms()
                     running_step = {
                         "step_id": step_id,
                         "agent": agent,
@@ -8747,29 +8799,33 @@ class NaturalLanguageRunMixin:
                         variant_status="running",
                         step=running_step,
                     )
+                    started = time.perf_counter_ns()
                     try:
                         result = await coro
+                        observed_duration_ms = (time.perf_counter_ns() - started) // 1_000_000
                     except Exception as exc:
+                        observed_duration_ms = (time.perf_counter_ns() - started) // 1_000_000
                         _CURRENT_NL_STEP_ID.reset(step_token)
                         failure_payload = _exception_failure_payload(exc)
                         failed_details = {**dict(details or {}), "error": str(exc)}
                         if failure_payload is not None:
                             failed_details["failure"] = failure_payload
-                        step_events = [
-                            _project_call_event_cost(event)
+                        step_call_events = [
+                            event
                             for event in call_events
                             if event.get("pipeline_step_id") == step_id
                         ]
-                        step_usage = _sum_call_events(
-                            [
-                                event
-                                for event in call_events
-                                if event.get("pipeline_step_id") == step_id
-                            ]
-                        )
+                        step_events = [
+                            _project_call_event_cost(event) for event in step_call_events
+                        ]
+                        step_usage = _sum_call_events(step_call_events)
+                        provider_latency_ms = _observed_step_provider_latency_ms(step_call_events)
                         failed_step = {
                             **running_step,
                             "status": "failed",
+                            "latency_ms": provider_latency_ms,
+                            "provider_latency_ms": provider_latency_ms,
+                            "observed_duration_ms": observed_duration_ms,
                             "cost_usd": (
                                 round(float(step_usage["cost_usd"]), 8)
                                 if step_usage["cost_usd"] is not None
@@ -8789,7 +8845,6 @@ class NaturalLanguageRunMixin:
                     finally:
                         if _CURRENT_NL_STEP_ID.get() == step_id:
                             _CURRENT_NL_STEP_ID.reset(step_token)
-                    finished = _now_ms()
                     step_call_events = [
                         event for event in call_events if event.get("pipeline_step_id") == step_id
                     ]
@@ -8800,9 +8855,8 @@ class NaturalLanguageRunMixin:
                     ]
                     prompt_tokens = int(step_usage["prompt_tokens"])
                     completion_tokens = int(step_usage["completion_tokens"])
-                    llm_latency_ms = int(step_usage["latency_ms"])
+                    provider_latency_ms = _observed_step_provider_latency_ms(step_call_events)
                     total_tokens = prompt_tokens + completion_tokens
-                    step_latency = max(0, finished - started)
                     step_entry = {
                         "attempt": 1,
                         "agent": agent,
@@ -8813,7 +8867,9 @@ class NaturalLanguageRunMixin:
                         "model": model_name,
                         "provider": provider,
                         "model_variant_id": variant_id,
-                        "latency_ms": llm_latency_ms or step_latency,
+                        "latency_ms": provider_latency_ms,
+                        "provider_latency_ms": provider_latency_ms,
+                        "observed_duration_ms": observed_duration_ms,
                         "cost_usd": round(float(step_cost), 8) if step_cost is not None else None,
                         "cost_events": step_cost_events,
                         "cost_origin_counts": step_usage["cost_origin_counts"],
@@ -8852,7 +8908,9 @@ class NaturalLanguageRunMixin:
                         "model": model_name,
                         "provider": provider,
                         "model_variant_id": variant_id,
-                        "latency_ms": 0,
+                        "latency_ms": None,
+                        "provider_latency_ms": None,
+                        "observed_duration_ms": None,
                         "cost_usd": 0.0,
                         "token_usage": {
                             "prompt_tokens": 0,
@@ -9221,9 +9279,10 @@ class NaturalLanguageRunMixin:
                             if not isinstance(phase, dict):
                                 continue
                             phase_name = str(phase.get("phase") or "unknown")
-                            retrieval_phase_durations[phase_name] = int(
-                                phase.get("duration_ms") or 0
+                            duration_ms = _observed_performance_duration_ms(
+                                phase.get("duration_ms")
                             )
+                            retrieval_phase_durations[phase_name] = duration_ms
                             if phase_name == "discover_explore_lane":
                                 _append_step(
                                     agent="source_resolver",

@@ -20,6 +20,11 @@ import {
 import { createRuntimeApiError } from "@/api/http";
 import { queryKeys } from "@/api/queryKeys";
 import {
+  runAgentsSchema,
+  runNodesSchema,
+  runWorkflowSchema,
+} from "@/api/validators";
+import {
   RUN_ACTIVE_REFETCH_MS,
   RUN_ACTIVE_STALE_MS,
   RUN_BOOTSTRAP_REFETCH_MS,
@@ -503,6 +508,213 @@ describe("run query hooks", () => {
     );
     expect(options.staleTime(producerFinished)).toBe(RUN_TERMINAL_STALE_MS);
     expect(options.refetchInterval(producerFinished)).toBe(false);
+  });
+
+  it("keeps legacy workflow responses readable and preserves observed timing", async () => {
+    const workflowResponse = {
+      ...runWorkflowPayload,
+      workflow: {
+        ...runWorkflowPayload.workflow,
+        nodes: [
+          {
+            alias: "legacy-zero",
+            depth: 0,
+            duration_ms: 0,
+            status: "ok",
+          },
+          {
+            alias: "legacy-positive",
+            depth: 0,
+            duration_ms: 75,
+            status: "ok",
+          },
+          {
+            alias: "observed-null",
+            depth: 0,
+            duration_ms: 75,
+            observed_duration_ms: null,
+            status: "ok",
+          },
+          {
+            alias: "observed-zero",
+            depth: 0,
+            duration_ms: 0,
+            observed_duration_ms: 0,
+            status: "ok",
+          },
+        ],
+      },
+    };
+    mockRuntimeGetSuccess(workflowResponse);
+
+    const { result } = renderHook(() => useRunWorkflow(runId), {
+      wrapper: createQueryHookWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(result.current.data?.workflow.nodes).toHaveLength(4);
+    });
+    expect(
+      result.current.data?.workflow.nodes?.map((node) => [
+        node.alias,
+        node.observed_duration_ms,
+      ]),
+    ).toEqual([
+      ["legacy-zero", undefined],
+      ["legacy-positive", undefined],
+      ["observed-null", null],
+      ["observed-zero", 0],
+    ]);
+
+    expect(
+      runWorkflowSchema.safeParse({
+        ...workflowResponse,
+        workflow: {
+          ...workflowResponse.workflow,
+          nodes: [
+            {
+              alias: "malformed",
+              depth: 0,
+              duration_ms: 0,
+              observed_duration_ms: -1,
+              status: "ok",
+            },
+          ],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("preserves observed node durations through the /nodes API consumer", async () => {
+    const nodesResponse = {
+      ...runNodesPayload,
+      nodes: [
+        { alias: "legacy-zero", duration_ms: 0, status: "ok" },
+        { alias: "legacy-positive", duration_ms: 75, status: "ok" },
+        {
+          alias: "observed-null",
+          duration_ms: 75,
+          observed_duration_ms: null,
+          status: "ok",
+        },
+        {
+          alias: "observed-zero",
+          duration_ms: 0,
+          observed_duration_ms: 0,
+          status: "ok",
+        },
+        {
+          alias: "observed-positive",
+          duration_ms: 0,
+          observed_duration_ms: 120,
+          status: "ok",
+        },
+      ],
+    };
+    mockRuntimeGetSuccess(nodesResponse);
+
+    const { result } = renderHook(() => useRunNodes(runId), {
+      wrapper: createQueryHookWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(result.current.data?.nodes).toHaveLength(5);
+    });
+    expect(
+      result.current.data?.nodes.map((node) => [
+        node.alias,
+        node.observed_duration_ms,
+      ]),
+    ).toEqual([
+      ["legacy-zero", undefined],
+      ["legacy-positive", undefined],
+      ["observed-null", null],
+      ["observed-zero", 0],
+      ["observed-positive", 120],
+    ]);
+    expect(
+      runNodesSchema.safeParse({
+        ...nodesResponse,
+        nodes: [
+          {
+            alias: "malformed",
+            duration_ms: 0,
+            observed_duration_ms: -1,
+            status: "ok",
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("preserves optional phase budget sample counts from the API", async () => {
+    const agentsResponse = {
+      ...runAgentsPayload,
+      pipeline: {
+        ...runAgentsPayload.pipeline,
+        performance_summary: {
+          ...runAgentsPayload.pipeline.performance_summary,
+          phase_budgets: [
+            {
+              measured_sample_count: 3,
+              phase: "retrieval.materialize",
+              sample_count: 7,
+              status: "over_budget",
+            },
+          ],
+        },
+      },
+    };
+    mockRuntimeGetSuccess(agentsResponse);
+
+    const { result } = renderHook(() => useRunAgents(runId), {
+      wrapper: createQueryHookWrapper(),
+    });
+
+    await waitFor(() => {
+      expect(
+        result.current.data?.pipeline.performance_summary?.phase_budgets,
+      ).toHaveLength(1);
+    });
+    expect(
+      result.current.data?.pipeline.performance_summary?.phase_budgets?.[0],
+    ).toMatchObject({
+      measured_sample_count: 3,
+      phase: "retrieval.materialize",
+      sample_count: 7,
+      status: "over_budget",
+    });
+
+    expect(
+      runAgentsSchema.safeParse({
+        ...agentsResponse,
+        pipeline: {
+          ...agentsResponse.pipeline,
+          performance_summary: {
+            ...agentsResponse.pipeline.performance_summary,
+            phase_budgets: [{ phase: "legacy.v1" }],
+          },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      runAgentsSchema.safeParse({
+        ...agentsResponse,
+        pipeline: {
+          ...agentsResponse.pipeline,
+          performance_summary: {
+            ...agentsResponse.pipeline.performance_summary,
+            phase_budgets: [
+              {
+                measured_sample_count: -1,
+                phase: "retrieval.materialize",
+                sample_count: 7,
+              },
+            ],
+          },
+        },
+      }).success,
+    ).toBe(false);
   });
 
   it("normalizes secondary run detail tabs into stable arrays", async () => {

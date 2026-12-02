@@ -8,6 +8,7 @@ import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
+import { readWorkflowNodeDurationMs } from "@/shared/lib/domain/workflow";
 import { formatDate, formatDuration, formatNumber } from "@/shared/lib/utils";
 import { LocalizedJsonPreview as JsonPreview } from "@/shared/ui/LocalizedJsonPreview";
 import { Badge, Select } from "@polisyos/atlas-ui";
@@ -53,6 +54,7 @@ export default function NodeDebugPanel({
     ? outputArtifactRefs
     : outputArtifactIds.map((artifact_id) => ({ artifact_id }));
   const timelineEvents = debugData?.timeline_events ?? [];
+  const observedDurationMs = readWorkflowNodeDurationMs(debugData?.record);
 
   return (
     <div className="space-y-3">
@@ -97,7 +99,9 @@ export default function NodeDebugPanel({
                   {t("panels.nodeDebug.duration")}
                 </p>
                 <p className="font-semibold">
-                  {formatDuration(debugData.record.duration_ms)}
+                  {observedDurationMs === null
+                    ? t("common.unknown")
+                    : formatDuration(observedDurationMs)}
                 </p>
               </div>
               <div className="bg-canvas/30 border-line rounded-lg border px-2 py-1 text-sm">

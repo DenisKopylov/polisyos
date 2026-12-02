@@ -3766,21 +3766,12 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     def _build_test_catalog_snapshot(*, run_id: str | None = None) -> MethodCatalogSnapshot:
         return MethodCatalogSnapshot(snapshot_id=f"test-catalog-{run_id or 'run'}", run_id=run_id)
 
-    def _persist_test_catalog_snapshot(
-        _store: object,
-        _snapshot: MethodCatalogSnapshot,
-    ) -> MethodCatalogSnapshotRef:
-        return MethodCatalogSnapshotRef(artifact_id="sha256:" + "2" * 64)
-
     monkeypatch.setattr(
         "polisyos.foundry.methods.build_method_catalog_snapshot",
         _build_test_catalog_snapshot,
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        _persist_test_catalog_snapshot,
-    )
     from polisyos.common import async_tools
+    from polisyos.core.security.tenant_context import tenant_scope
 
     real_run_coro_sync = async_tools.run_coro_sync
 
@@ -3812,13 +3803,14 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
         registry_providers=_registry_providers(),
     )
 
+    context = _intent_context(requested_authority_level="dev")
     try:
         _run_nl_pipeline_with_live_admission(
             service,
             service._execute_nl_pipeline,
             run_id="R_nl_simulated_llm",
             nl_request="Розроби оптимальну політику підтримки МСП України у воєнний час.",
-            context=_intent_context(requested_authority_level="dev"),
+            context=context,
             domain_hint="Ukraine wartime MSME support policy",
             data_source=None,
             max_iterations=1,
@@ -3834,6 +3826,9 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
             expected_outputs_payload=[],
             allow_mock_fallback=False,
         )
+        catalog_ref = captured["payload"]["params"]["method_catalog_snapshot_ref"]
+        with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
+            catalog_manifest = service._artifact_store.get_manifest(catalog_ref)
     finally:
         service.close()
 
@@ -3854,7 +3849,21 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     assert performance["schema_version"] == "1.0"
     assert performance["variants"]["completed"] == 1
     assert performance["llm"]["total_tokens"] == variants[0]["total_tokens"]
-    assert performance["steps_by_action"]["create_problem_frame"]["count"] == 1
+    steps = {step["action"]: step for step in variants[0]["steps"]}
+    frame_timing = steps["create_problem_frame"]
+    assert type(frame_timing["observed_duration_ms"]) is int
+    assert frame_timing["observed_duration_ms"] >= 0
+    assert type(frame_timing["provider_latency_ms"]) is int
+    assert frame_timing["provider_latency_ms"] >= 0
+    assert frame_timing["latency_ms"] == frame_timing["provider_latency_ms"]
+    diagnostic = steps["build_execution_plan"]
+    assert diagnostic["latency_ms"] is None
+    assert diagnostic["provider_latency_ms"] is None
+    assert diagnostic["observed_duration_ms"] is None
+    frame_budget = performance["steps_by_action"]["create_problem_frame"]
+    assert frame_budget["count"] == 1
+    assert frame_budget["observed_duration_ms"] == frame_timing["observed_duration_ms"]
+    assert catalog_manifest.kind == "foundry.method_catalog_snapshot"
     assert performance["phase_budgets"]
     assert any(row["phase"] == "llm.total" for row in performance["phase_budgets"])
     assert "budget_summary" in performance

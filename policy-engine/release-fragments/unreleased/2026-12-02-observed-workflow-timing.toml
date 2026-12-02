@@ -1,0 +1,14 @@
+id = "2026-12-02-observed-workflow-timing"
+title = "Expose observed timing in Runtime run views"
+type = "added"
+component = "runtime-http"
+owner = "team-policyos-runtime"
+summary = "Runtime API 1.2 exposes observed phase, node and step durations and separates provider latency, measured zero and unknown timing."
+change_class = "schema-openapi-abi"
+surface_classification = "public_stable: additive measured timing fields within Runtime API v1"
+compatibility = "The legacy duration_ms is an integer with a zero fallback. Consumers can distinguish absent historical fields, explicit null, and observed values."
+migration = "Prefer observed_duration_ms when supplied. Treat null as unknown and a numeric zero as an observation. Use the documented legacy fallback until a server reports observations."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["docs/reference/api/runs.md"]
+evidence = ["tests/unit/runtime/http/test_insights_api.py", "tests/unit/runtime/http/services/control/test_nl_pipeline_performance_summary.py", "apps/runtime-dashboard/src/shared/lib/domain/workflow.test.ts", "apps/runtime-dashboard/src/features/runs/components/AgentPipelinePanel.test.tsx"]

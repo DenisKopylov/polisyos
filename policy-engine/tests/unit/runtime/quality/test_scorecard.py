@@ -2752,7 +2752,14 @@ def test_runtime_quality_scorecard_requires_override_for_performance_budget_fail
                         "duration_ms": 65000,
                         "budget_ms": 60000,
                         "status": "over_budget",
-                    }
+                    },
+                    {
+                        "phase": "nl_step.extract_data_needs",
+                        "sample_count": 2,
+                        "measured_sample_count": 1,
+                        "budget_ms": 30000,
+                        "status": "unknown",
+                    },
                 ],
                 "budget_summary": {"over_budget_count": 1},
             }
@@ -2793,6 +2800,130 @@ def test_runtime_quality_scorecard_requires_override_for_performance_budget_fail
     assert (
         "phase_barrier_owner_scope_not_established" in scorecard["approval_eligibility"]["reasons"]
     )
+
+
+def test_runtime_quality_scorecard_marks_incomplete_performance_samples_missing() -> None:
+    quality_evidence = normalize_quality_evidence(
+        complete_quality_evidence(),
+        canary_kind="production",
+    )
+    incomplete_summary = {
+        "schema_version": "1.0",
+        "phase_budgets": [
+            {
+                "phase": "llm.total",
+                "sample_count": 2,
+                "measured_sample_count": 1,
+                "budget_ms": 60000,
+                "status": "unknown",
+            }
+        ],
+        "budget_summary": {"over_budget_count": 0},
+    }
+    job_payload = complete_job_payload(
+        details={"run_performance_summary": incomplete_summary}
+    )
+
+    scorecard = build_quality_scorecard(
+        canary_kind="production",
+        job_id="job-incomplete-performance",
+        run_id="R_incomplete_performance",
+        execution_status="completed",
+        job_payload=job_payload,
+        run_payload=None,
+        provider_preflight={"status": "passed"},
+        quality_evidence=quality_evidence,
+    )
+
+    assert scorecard["performance_status"] == "missing"
+    assert scorecard["approval_eligibility"]["performance_status"] == "missing"
+    missing_state, missing_eligibility = scorecard_module._approval_readiness(
+        canary_kind="production",
+        execution_status="completed",
+        quality_status="pass",
+        performance_status=scorecard["performance_status"],
+        blocking_quality_failures=[],
+        warnings=[],
+        override_evidence={"accepted": False},
+    )
+    assert missing_state == "override_required"
+    assert missing_eligibility["reasons"] == ["performance_evidence_missing"]
+
+    job_payload["progress"]["details"]["run_performance_summary"] = {
+        "schema_version": "1.0",
+        "phase_budgets": [
+            {
+                "phase": "nl_step.unbudgeted_phase",
+                "sample_count": 1,
+                "measured_sample_count": 1,
+                "budget_ms": None,
+                "status": "unknown",
+            }
+        ],
+        "budget_summary": {"over_budget_count": 0},
+    }
+    complete_scorecard = build_quality_scorecard(
+        canary_kind="production",
+        job_id="job-complete-unbudgeted-performance",
+        run_id="R_complete_unbudgeted_performance",
+        execution_status="completed",
+        job_payload=job_payload,
+        run_payload=None,
+        provider_preflight={"status": "passed"},
+        quality_evidence=quality_evidence,
+    )
+
+    assert complete_scorecard["performance_status"] == "pass"
+
+
+def test_runtime_quality_scorecard_preserves_selected_canary_performance_precedence() -> None:
+    quality_evidence = normalize_quality_evidence(
+        complete_quality_evidence(),
+        canary_kind="production",
+    )
+    job_payload = complete_job_payload(
+        details={
+            "canary_performance_budget": {
+                "schema_version": "policyos.canary_performance_budget.v1",
+                "status": "pass",
+                "phase_budgets": [
+                    {
+                        "phase": "cas.round_trip_p95",
+                        "sample_count": 4,
+                        "status": "pass",
+                        "observed_duration_ms": 1,
+                    }
+                ],
+                "budget_summary": {"over_budget_count": 0},
+            },
+            "run_performance_summary": {
+                "schema_version": "1.0",
+                "phase_budgets": [
+                    {
+                        "phase": "llm.total",
+                        "sample_count": 2,
+                        "measured_sample_count": 1,
+                        "budget_ms": 60000,
+                        "status": "unknown",
+                    }
+                ],
+                "budget_summary": {"over_budget_count": 0},
+            },
+        }
+    )
+
+    scorecard = build_quality_scorecard(
+        canary_kind="production",
+        job_id="job-selected-canary-performance",
+        run_id="R_selected_canary_performance",
+        execution_status="completed",
+        job_payload=job_payload,
+        run_payload=None,
+        provider_preflight={"status": "passed"},
+        quality_evidence=quality_evidence,
+    )
+
+    assert scorecard["performance_status"] == "pass"
 
 
 def test_runtime_quality_scorecard_keeps_raw_override_markers_candidate_only() -> None:

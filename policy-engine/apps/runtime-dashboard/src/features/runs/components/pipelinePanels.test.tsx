@@ -189,6 +189,149 @@ describe("pipeline surfaces", () => {
     }
   });
 
+  it("shows mixed measured and unknown workflow timing without inventing heat", async () => {
+    const actual = await vi.importActual<
+      typeof import("@/shared/lib/domain/workflow")
+    >("@/shared/lib/domain/workflow");
+    normalizeWorkflowMock.mockImplementation(actual.normalizeWorkflow);
+
+    renderWithProviders(
+      <WorkflowDagPanel
+        payload={{
+          nodes: [
+            {
+              alias: "legacy_zero",
+              depth: 0,
+              duration_ms: 0,
+              heat: 0,
+              status: "ok",
+            },
+            {
+              alias: "legacy_positive",
+              depth: 0,
+              duration_ms: 75,
+              heat: 0,
+              status: "ok",
+            },
+            {
+              alias: "explicit_unknown",
+              depth: 0,
+              duration_ms: 75,
+              observed_duration_ms: null,
+              heat: 0,
+              status: "ok",
+            },
+            {
+              alias: "measured_zero",
+              depth: 0,
+              duration_ms: 0,
+              observed_duration_ms: 0,
+              heat: 0,
+              status: "ok",
+            },
+            {
+              alias: "measured_positive",
+              depth: 0,
+              duration_ms: 100,
+              observed_duration_ms: 100,
+              heat: 0,
+              status: "ok",
+            },
+          ],
+          run_id: "run-mixed-timing",
+          summary: {
+            critical_path_duration_ms: null,
+            edge_count: 0,
+            fail_count: 0,
+            max_depth: 0,
+            node_count: 5,
+            ok_count: 5,
+            skip_count: 0,
+          },
+        }}
+        runId="run-mixed-timing"
+      />,
+    );
+
+    const table = screen.getByRole("table");
+    expect(
+      within(table).getByRole("row", { name: /Legacy Zero/ }),
+    ).toHaveTextContent("common.unknown");
+    expect(
+      within(table).getByRole("row", { name: /Legacy Positive/ }),
+    ).toHaveTextContent("75 ms");
+    expect(
+      within(table).getByRole("row", { name: /Explicit Unknown/ }),
+    ).toHaveTextContent("common.unknown");
+    expect(
+      within(table).getByRole("row", { name: /Measured Zero/ }),
+    ).toHaveTextContent("0 ms");
+    expect(
+      within(table).getByRole("row", { name: /Measured Positive/ }),
+    ).toHaveTextContent("100 ms");
+
+    expect(
+      screen.getByRole("group", { name: "panels.workflow.criticalPath" }),
+    ).toHaveTextContent("common.unknown");
+    const graphLegacyZero = screen.getByRole("group", { name: "Legacy Zero" });
+    expect(graphLegacyZero.style.background).toBe("");
+    const graphMeasuredZero = screen.getByRole("group", {
+      name: "Measured Zero",
+    });
+    expect(graphMeasuredZero.style.background).not.toBe("");
+  });
+
+  it("shows unknown for every node when no workflow timing is measured", async () => {
+    const actual = await vi.importActual<
+      typeof import("@/shared/lib/domain/workflow")
+    >("@/shared/lib/domain/workflow");
+    normalizeWorkflowMock.mockImplementation(actual.normalizeWorkflow);
+
+    renderWithProviders(
+      <WorkflowDagPanel
+        payload={{
+          nodes: [
+            {
+              alias: "legacy_zero",
+              depth: 0,
+              duration_ms: 0,
+              heat: 0,
+              status: "ok",
+            },
+            {
+              alias: "explicit_unknown",
+              depth: 0,
+              duration_ms: 0,
+              observed_duration_ms: null,
+              heat: 0,
+              status: "ok",
+            },
+          ],
+          run_id: "run-unmeasured",
+          summary: {
+            critical_path_duration_ms: null,
+            edge_count: 0,
+            fail_count: 0,
+            max_depth: 0,
+            node_count: 2,
+            ok_count: 2,
+            skip_count: 0,
+          },
+        }}
+        runId="run-unmeasured"
+      />,
+    );
+
+    const table = screen.getByRole("table");
+    expect(
+      within(table).getByRole("row", { name: /Legacy Zero/ }),
+    ).toHaveTextContent("common.unknown");
+    expect(
+      within(table).getByRole("row", { name: /Explicit Unknown/ }),
+    ).toHaveTextContent("common.unknown");
+    expect(within(table).queryByText("0 ms")).not.toBeInTheDocument();
+  });
+
   it("renders workflow DAG summaries, notes, edges, and debug links", () => {
     normalizeWorkflowMock.mockReturnValue({
       edges: [{ fromAlias: "prepare", toAlias: "score" }],

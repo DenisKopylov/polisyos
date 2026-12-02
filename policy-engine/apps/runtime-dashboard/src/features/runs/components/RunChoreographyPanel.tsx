@@ -39,7 +39,11 @@ export function RunChoreographyPanel({ view }: { view: RunChoreographyView }) {
         </div>
         <div className="compact-metric">
           <span>{t("phase32.choreography.criticalPath")}</span>
-          <strong>{formatDuration(view.criticalPathMs)}</strong>
+          <strong>
+            {view.criticalPathMs === null
+              ? t("common.unknown")
+              : formatDuration(view.criticalPathMs)}
+          </strong>
         </div>
       </div>
 
@@ -89,7 +93,11 @@ export function RunChoreographyPanel({ view }: { view: RunChoreographyView }) {
                       {formatDate(event.at)}
                     </span>
                     <span className="text-muted flex flex-wrap justify-end gap-2 text-xs">
-                      <span>{formatDuration(event.durationMs)}</span>
+                      <span>
+                        {event.durationMs === null
+                          ? t("common.unknown")
+                          : formatDuration(event.durationMs)}
+                      </span>
                       {event.artifactCount > 0 ? (
                         <span>
                           {t("phase32.choreography.artifacts", {

@@ -3095,10 +3095,20 @@ export interface components {
             model?: string | null;
             /** Model Variant Id */
             model_variant_id?: string | null;
+            /**
+             * Observed Duration Ms
+             * @description Full duration observed for this step in milliseconds.
+             */
+            observed_duration_ms?: number | null;
             /** Prompt */
             prompt?: string | null;
             /** Provider */
             provider?: string | null;
+            /**
+             * Provider Latency Ms
+             * @description Complete sum of measured provider-call latencies for the step.
+             */
+            provider_latency_ms?: number | null;
             /** Reported Cost Usd */
             reported_cost_usd?: number | null;
             /** Response */
@@ -5686,7 +5696,7 @@ export interface components {
             meta: components["schemas"]["ApiMeta"];
             /**
              * Runtime Api Version
-             * @default 1.1.0
+             * @default 1.2.0
              */
             runtime_api_version: string;
             /** Security Posture */
@@ -18502,6 +18512,11 @@ export interface components {
             duration_ms: number;
             /** Lane */
             lane?: string | null;
+            /**
+             * Observed Duration Ms
+             * @description Recorded phase duration in milliseconds when evidence is available.
+             */
+            observed_duration_ms?: number | null;
             /** Phase */
             phase: string;
         };
@@ -21825,6 +21840,11 @@ export interface components {
             input_artifact_refs?: components["schemas"]["ArtifactRef-Output"][];
             /** Node Id */
             node_id?: string | null;
+            /**
+             * Observed Duration Ms
+             * @description Explicit nonnegative duration measurement; null means no usable measurement was observed. duration_ms remains the legacy zero-default field.
+             */
+            observed_duration_ms?: number | null;
             /** Output Artifact Ids */
             output_artifact_ids?: string[];
             /** Output Artifact Refs */
@@ -22668,7 +22688,7 @@ export interface components {
         };
         /**
          * RunWorkflowNodeView
-         * @description Workflow graph node annotated with runtime status, duration, and artifact IO.
+         * @description Workflow graph node annotated with runtime status, timing, and artifact IO.
          */
         RunWorkflowNodeView: {
             /** Alias */
@@ -22702,6 +22722,11 @@ export interface components {
             input_artifact_refs?: components["schemas"]["ArtifactRef-Output"][];
             /** Node Id */
             node_id?: string | null;
+            /**
+             * Observed Duration Ms
+             * @description Explicit nonnegative duration measurement; null means no usable measurement was observed. duration_ms remains the legacy zero-default field.
+             */
+            observed_duration_ms?: number | null;
             /** Output Artifact Ids */
             output_artifact_ids?: string[];
             /** Output Artifact Refs */

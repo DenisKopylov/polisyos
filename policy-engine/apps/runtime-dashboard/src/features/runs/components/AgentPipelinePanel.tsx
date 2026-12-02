@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
@@ -7,6 +7,7 @@ import {
   type AgentCostEventView,
   type AgentCostSummary,
 } from "@/shared/lib/domain/agents";
+import { readNonNegativeDurationMs } from "@/shared/lib/parsing";
 import {
   formatBytes,
   formatCurrency,
@@ -149,6 +150,7 @@ export default function AgentPipelinePanel({
 }: AgentPipelinePanelProps) {
   const { t, label } = useI18n();
   const pipeline = useMemo(() => normalizeAgentPipeline(payload), [payload]);
+  const performanceBudgetTitleId = useId();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   const modelSummary = useMemo(() => {
@@ -163,7 +165,7 @@ export default function AgentPipelinePanel({
         promptTokens: number;
         completionTokens: number;
         totalTokens: number;
-        latencyMs: number;
+        providerLatencyMs: number | null;
         costEvents: AgentCostEventView[];
         unknownClaim: boolean;
         costSummary: AgentCostSummary;
@@ -183,7 +185,7 @@ export default function AgentPipelinePanel({
           promptTokens: 0,
           completionTokens: 0,
           totalTokens: 0,
-          latencyMs: 0,
+          providerLatencyMs: 0,
           costEvents: [],
           unknownClaim: false,
           costSummary: summarizeAgentCostEvents(
@@ -197,7 +199,12 @@ export default function AgentPipelinePanel({
         existing.totalTokens +=
           step.totalTokens ??
           (step.promptTokens ?? 0) + (step.completionTokens ?? 0);
-        existing.latencyMs += step.latencyMs ?? 0;
+        existing.providerLatencyMs =
+          existing.providerLatencyMs === null || step.providerLatencyMs == null
+            ? null
+            : readNonNegativeDurationMs(
+                existing.providerLatencyMs + step.providerLatencyMs,
+              );
         existing.unknownClaim ||=
           step.ownerCostUnknown ||
           (pipeline.ownerControlJobAttempt === null &&
@@ -398,14 +405,21 @@ export default function AgentPipelinePanel({
       ) : null}
 
       {pipeline.performanceSummary ? (
-        <section className="bg-panel/65 border-line rounded-xl border p-3">
+        <section
+          aria-labelledby={performanceBudgetTitleId}
+          className="bg-panel/65 border-line rounded-xl border p-3"
+        >
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h4 className="text-sm font-semibold">
+            <h4 id={performanceBudgetTitleId} className="text-sm font-semibold">
               {t("panels.agentPipeline.performanceBudget")}
             </h4>
             <Badge
               kind={
-                pipeline.performanceSummary.overBudgetCount > 0 ? "warn" : "ok"
+                pipeline.performanceSummary.overBudgetCount > 0
+                  ? "warn"
+                  : pipeline.performanceSummary.withinBudget
+                    ? "ok"
+                    : "neutral"
               }
             >
               {pipeline.performanceSummary.overBudgetCount > 0
@@ -414,7 +428,9 @@ export default function AgentPipelinePanel({
                       pipeline.performanceSummary.overBudgetCount,
                     ),
                   })
-                : t("panels.agentPipeline.withinBudget")}
+                : pipeline.performanceSummary.withinBudget
+                  ? t("panels.agentPipeline.withinBudget")
+                  : t("common.unknown")}
             </Badge>
           </div>
           <div className="grid gap-2 md:grid-cols-4">
@@ -862,9 +878,9 @@ export default function AgentPipelinePanel({
                 </div>
                 <div>
                   <p className="text-muted text-[10px] uppercase">
-                    {t("panels.agentPipeline.latency")}
+                    {t("panels.agentPipeline.providerLatency")}
                   </p>
-                  <p>{formatDuration(row.latencyMs)}</p>
+                  <p>{formatDuration(row.providerLatencyMs)}</p>
                 </div>
                 <div>
                   <p className="text-muted text-[10px] uppercase">
@@ -915,9 +931,17 @@ export default function AgentPipelinePanel({
                   ) : null}
                 </div>
                 <p className="text-muted text-xs">
-                  {formatDate(attempt.startedAt)} {"->"}{" "}
-                  {formatDate(attempt.finishedAt)} ·{" "}
-                  {formatDuration(attempt.durationMs)}
+                  {t("panels.agentPipeline.observedActivitySpan")}
+                  {attempt.startedAt
+                    ? ` · ${formatDate(attempt.startedAt)}`
+                    : ""}
+                  {attempt.finishedAt
+                    ? ` → ${formatDate(attempt.finishedAt)}`
+                    : ""}{" "}
+                  ·{" "}
+                  {attempt.durationMs === null
+                    ? t("common.unknown")
+                    : formatDuration(attempt.durationMs)}
                 </p>
               </div>
 
@@ -1008,12 +1032,29 @@ export default function AgentPipelinePanel({
                   </p>
                   <p>{selectedStep.modelVariantId ?? "-"}</p>
                 </div>
-                <div>
-                  <p className="text-muted text-xs uppercase">
-                    {t("panels.agentPipeline.latency")}
-                  </p>
-                  <p>{formatDuration(selectedStep.latencyMs)}</p>
-                </div>
+                {selectedStep.recordedLatencyMs != null ? (
+                  <div>
+                    <p className="text-muted text-xs uppercase">
+                      {t("panels.agentPipeline.latency")}
+                    </p>
+                    <p>{formatDuration(selectedStep.recordedLatencyMs)}</p>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <p className="text-muted text-xs uppercase">
+                        {t("panels.agentPipeline.observedStepDuration")}
+                      </p>
+                      <p>{formatDuration(selectedStep.observedDurationMs)}</p>
+                    </div>
+                    <div>
+                      <p className="text-muted text-xs uppercase">
+                        {t("panels.agentPipeline.providerLatency")}
+                      </p>
+                      <p>{formatDuration(selectedStep.providerLatencyMs)}</p>
+                    </div>
+                  </>
+                )}
                 <div>
                   <p className="text-muted text-xs uppercase">
                     {t("panels.agentPipeline.promptTokens")}

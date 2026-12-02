@@ -1,4 +1,8 @@
 import type { RunTimelinePayload, RunWorkflowPayload } from "@/api/validators";
+import {
+  readNonNegativeDurationMs,
+  readWorkflowNodeDurationMs,
+} from "@/shared/lib/domain/workflow";
 
 export type RunChoreographyLane = {
   events: RunChoreographyEvent[];
@@ -97,16 +101,12 @@ function laneStatus(
 }
 
 function eventDuration(event: TimelineEvent, workflow?: WorkflowView | null) {
-  if (typeof event.metrics?.duration_ms === "number") {
-    return event.metrics.duration_ms;
+  const eventDurationMs = readNonNegativeDurationMs(event.metrics?.duration_ms);
+  if (eventDurationMs !== null) {
+    return eventDurationMs;
   }
   const matchingNode = workflowNodeForEvent(event, workflow);
-  // The workflow contract defaults an absent duration to zero, so zero from
-  // that projection is not evidence of a measured zero. Explicit timeline
-  // metrics preserve both zero and missing as separate values.
-  return matchingNode && matchingNode.duration_ms > 0
-    ? matchingNode.duration_ms
-    : null;
+  return readWorkflowNodeDurationMs(matchingNode);
 }
 
 function isRetry(event: TimelineEvent) {

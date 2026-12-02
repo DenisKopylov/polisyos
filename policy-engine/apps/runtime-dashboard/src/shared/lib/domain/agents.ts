@@ -3,6 +3,8 @@ import {
   asNumber,
   asRecord,
   asString,
+  readNonNegativeDurationMs,
+  readObservedDurationMs,
   toDisplayLabel,
 } from "../parsing";
 import type { AgentPipelineStep } from "@polisyos/runtime-api-client";
@@ -83,7 +85,9 @@ export type AgentStepView = {
   model: string | null;
   provider: string | null;
   modelVariantId: string | null;
-  latencyMs: number | null;
+  observedDurationMs: number | null;
+  providerLatencyMs: number | null;
+  recordedLatencyMs: number | null;
   costUsd: number | null;
   costUnknown: boolean;
   ownerCostUnknown: boolean;
@@ -118,7 +122,7 @@ export type AgentAttemptView = {
 export type RetrievalPhaseView = {
   phase: string;
   lane: string | null;
-  durationMs: number;
+  durationMs: number | null;
   candidatesTotal: number;
   candidatesSelected: number;
   docsFetched: number;
@@ -189,7 +193,7 @@ export type PerformanceBudgetDisplayState = InteractionState;
 export type PerformancePhaseBudgetView = {
   category: string;
   phase: string;
-  durationMs: number;
+  durationMs: number | null;
   budgetMs: number | null;
   status: PerformanceBudgetDisplayState;
 };
@@ -198,10 +202,11 @@ export type RunPerformanceSummaryModel = {
   variantsTotal: number;
   variantsCompleted: number;
   variantsFailed: number;
-  llmLatencyMs: number;
+  llmLatencyMs: number | null;
   totalTokens: number;
   phaseBudgets: PerformancePhaseBudgetView[];
   overBudgetCount: number;
+  withinBudget: boolean;
 };
 
 export type AgentPipelineModel = {
@@ -723,7 +728,7 @@ function normalizeRetrievalPhase(raw: unknown): RetrievalPhaseView | null {
   return {
     phase,
     lane: asString(row.lane),
-    durationMs: Math.max(0, asNumber(row.duration_ms) ?? 0),
+    durationMs: readObservedDurationMs(row),
     candidatesTotal: Math.max(0, asNumber(row.candidates_total) ?? 0),
     candidatesSelected: Math.max(0, asNumber(row.candidates_selected) ?? 0),
     docsFetched: Math.max(0, asNumber(row.docs_fetched) ?? 0),
@@ -871,6 +876,32 @@ export function createPerformanceBudgetDisplayState(
   return createInteractionState(status, "diagnostic_display");
 }
 
+function nonnegativePerformanceValue(raw: unknown): number | null {
+  const value = asNumber(raw);
+  return value !== null && value >= 0 ? value : null;
+}
+
+function performanceMeasurementCoverage(
+  row: Record<string, unknown>,
+): "legacy" | "complete" | "partial" | "unknown" {
+  if (!("sample_count" in row || "measured_sample_count" in row)) {
+    return "legacy";
+  }
+  const sampleCount = row.sample_count;
+  const measuredSampleCount = row.measured_sample_count;
+  if (
+    typeof sampleCount !== "number" ||
+    !Number.isSafeInteger(sampleCount) ||
+    typeof measuredSampleCount !== "number" ||
+    !Number.isSafeInteger(measuredSampleCount) ||
+    measuredSampleCount <= 0 ||
+    measuredSampleCount > sampleCount
+  ) {
+    return "unknown";
+  }
+  return measuredSampleCount === sampleCount ? "complete" : "partial";
+}
+
 function normalizePerformancePhaseBudget(
   raw: unknown,
 ): PerformancePhaseBudgetView | null {
@@ -882,12 +913,42 @@ function normalizePerformancePhaseBudget(
   if (!phase) {
     return null;
   }
+
+  const coverage = performanceMeasurementCoverage(row);
+  const recordedDuration = nonnegativePerformanceValue(row.duration_ms);
+  // The legacy subtotal can establish an overage. A within-budget label requires full coverage.
+  const durationMs =
+    coverage === "complete" ||
+    (coverage === "legacy" && recordedDuration !== null && recordedDuration > 0)
+      ? recordedDuration
+      : null;
+  const budgetMs = nonnegativePerformanceValue(row.budget_ms);
+  const reportedStatus = asString(row.status)?.toLowerCase();
+  let status = "unknown";
+
+  if (budgetMs !== null) {
+    if (
+      reportedStatus === "over_budget" &&
+      ((durationMs !== null && durationMs > budgetMs) ||
+        (coverage === "partial" && row.duration_ms === undefined))
+    ) {
+      status = "over_budget";
+    } else if (
+      coverage === "complete" &&
+      reportedStatus === "within_budget" &&
+      durationMs !== null &&
+      durationMs <= budgetMs
+    ) {
+      status = "within_budget";
+    }
+  }
+
   return {
-    budgetMs: asNumber(row.budget_ms),
+    budgetMs,
     category: asString(row.category) ?? "runtime",
-    durationMs: Math.max(0, asNumber(row.duration_ms) ?? 0),
+    durationMs,
     phase,
-    status: createPerformanceBudgetDisplayState(row.status),
+    status: createPerformanceBudgetDisplayState(status),
   };
 }
 
@@ -900,21 +961,38 @@ function normalizeRunPerformanceSummary(
   }
   const variants = asRecord(payload.variants);
   const llm = asRecord(payload.llm);
-  const phaseBudgets = asArray(payload.phase_budgets)
+  const rawPhaseBudgets = asArray(payload.phase_budgets);
+  const phaseBudgets = rawPhaseBudgets
     .map((item) => normalizePerformancePhaseBudget(item))
     .filter((item): item is PerformancePhaseBudgetView => item !== null);
   const overBudgetCount = phaseBudgets.filter(
     (row) => row.status.label === "over_budget",
   ).length;
+  const llmPhases = rawPhaseBudgets
+    .map(asRecord)
+    .filter((row) => row !== null && asString(row.phase) === "llm.total");
+  const [llmPhase] = llmPhases;
+  const variantDurationMs = readNonNegativeDurationMs(llm?.latency_ms);
+  const llmLatencyMs =
+    llmPhases.length === 1 &&
+    llmPhase &&
+    performanceMeasurementCoverage(llmPhase) === "complete" &&
+    readNonNegativeDurationMs(llmPhase.duration_ms) === variantDurationMs
+      ? variantDurationMs
+      : null;
 
   return {
     variantsTotal: Math.max(0, asNumber(variants?.total) ?? 0),
     variantsCompleted: Math.max(0, asNumber(variants?.completed) ?? 0),
     variantsFailed: Math.max(0, asNumber(variants?.failed) ?? 0),
-    llmLatencyMs: Math.max(0, asNumber(llm?.latency_ms) ?? 0),
+    llmLatencyMs,
     totalTokens: Math.max(0, asNumber(llm?.total_tokens) ?? 0),
     phaseBudgets,
     overBudgetCount,
+    withinBudget:
+      phaseBudgets.length > 0 &&
+      phaseBudgets.length === rawPhaseBudgets.length &&
+      phaseBudgets.every((row) => row.status.label === "within_budget"),
   };
 }
 
@@ -946,6 +1024,11 @@ function normalizeStep(
   const hasOnlyUnscopedEvents =
     costEvents.length > 0 &&
     !costEvents.some((event) => isCurrentOwnerCostEvent(event, ownerAttempt));
+  const observedDurationMs = readNonNegativeDurationMs(
+    step.observed_duration_ms,
+  );
+  const providerLatencyMs = readNonNegativeDurationMs(step.provider_latency_ms);
+  const recordedLatencyMs = readNonNegativeDurationMs(step.latency_ms);
 
   return {
     attempt: Math.max(1, asNumber(step.attempt) ?? 1),
@@ -959,7 +1042,15 @@ function normalizeStep(
     model: asString(step.model),
     provider: asString(step.provider),
     modelVariantId: asString(step.model_variant_id),
-    latencyMs: asNumber(step.latency_ms),
+    observedDurationMs,
+    providerLatencyMs,
+    recordedLatencyMs:
+      observedDurationMs === null &&
+      providerLatencyMs === null &&
+      recordedLatencyMs !== null &&
+      recordedLatencyMs > 0
+        ? recordedLatencyMs
+        : null,
     costUsd: ownerCostSummary.costUsd,
     costUnknown:
       ownerCostSummary.costUnknown ||
@@ -1018,6 +1109,17 @@ function normalizeAttempt(
     ownerAttempt,
   );
   const steps = sourceOrderSteps.sort(sortSteps);
+  const observedTimes = steps
+    .map((step) => (step.timestamp === null ? NaN : Date.parse(step.timestamp)))
+    .filter(Number.isFinite);
+  const startedAt = asString(attempt.started_at);
+  const finishedAt = asString(attempt.finished_at);
+  const hasObservedSpan =
+    observedTimes.length > 1 &&
+    startedAt !== null &&
+    Date.parse(startedAt) === observedTimes[0] &&
+    finishedAt !== null &&
+    Date.parse(finishedAt) === observedTimes.at(-1);
   const costEvents = steps.flatMap((step) => step.costEvents);
   const explicitUnattributedCostScalars = normalizeUnattributedCostScalars(
     attempt.unattributed_cost_scalars,
@@ -1039,9 +1141,11 @@ function normalizeAttempt(
     attempt: Math.max(1, asNumber(attempt.attempt) ?? 1),
     status: asString(attempt.status) ?? "unknown",
     verdict: asString(attempt.verdict),
-    startedAt: asString(attempt.started_at),
-    finishedAt: asString(attempt.finished_at),
-    durationMs: asNumber(attempt.duration_ms),
+    startedAt,
+    finishedAt: hasObservedSpan ? finishedAt : null,
+    durationMs: hasObservedSpan
+      ? readNonNegativeDurationMs(attempt.duration_ms)
+      : null,
     costUsd: costSummary.costUsd,
     reportedCostUsd: costSummary.reportedCostUsd,
     estimatedCostUsd: costSummary.estimatedCostUsd,

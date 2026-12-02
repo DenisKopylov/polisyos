@@ -50,7 +50,7 @@ describe("RunChoreographyPanel timing and outcome presentation", () => {
     const panel = screen.getByTestId("run-choreography-panel");
     expect(panel).toHaveTextContent("0 ms");
     expect(panel).toHaveTextContent("250 ms");
-    expect(panel).toHaveTextContent("-");
+    expect(screen.getAllByText("common.unknown")).toHaveLength(2);
     expect(panel).not.toHaveTextContent("400 ms");
     expect(screen.getByText("unknown")).toHaveClass(
       "bg-white/65",

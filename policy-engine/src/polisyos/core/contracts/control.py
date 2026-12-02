@@ -1883,7 +1883,7 @@ class CapabilityManifestResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     meta: ApiMeta
-    runtime_api_version: str = "1.1.0"
+    runtime_api_version: str = "1.2.0"
     shell_flavor: str = "atlas"
     default_locale: Literal["en", "uk"] = "en"
     supported_locales: list[Literal["en", "uk"]] = Field(default_factory=_default_supported_locales)

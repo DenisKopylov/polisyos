@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections import OrderedDict
@@ -168,13 +169,19 @@ def _load_trace_events(path: Path) -> list[RunTimelineEvent]:
             if not stripped:
                 continue
             try:
+                raw_payload = json.loads(stripped)
                 record = TraceRecord.model_validate_json(stripped)
             except (TypeError, ValueError) as exc:
                 logger.debug("Skipping invalid trace event in %s: %s", path, exc)
                 continue
 
+            raw_metrics = raw_payload.get("metrics") if isinstance(raw_payload, dict) else None
+            raw_duration = raw_metrics.get("duration_ms") if isinstance(raw_metrics, dict) else None
+            raw_duration_is_bool = isinstance(raw_duration, bool)
             metrics: dict[str, int | float] = {}
             for key, value in record.metrics.items():
+                if key == "duration_ms" and raw_duration_is_bool:
+                    continue
                 if isinstance(value, bool):
                     metrics[key] = int(value)
                 elif isinstance(value, (int, float)):

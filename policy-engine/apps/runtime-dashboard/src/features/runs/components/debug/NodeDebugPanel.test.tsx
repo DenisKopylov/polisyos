@@ -123,6 +123,63 @@ describe("NodeDebugPanel", () => {
     expect(screen.getByText(/"reason": "timeout"/)).toBeInTheDocument();
   });
 
+  it.each([
+    {
+      expected: "common.unknown",
+      name: "legacy zero stays unmeasured",
+      record: { duration_ms: 0 },
+    },
+    {
+      expected: "75 ms",
+      name: "legacy positive duration remains readable",
+      record: { duration_ms: 75 },
+    },
+    {
+      expected: "common.unknown",
+      name: "explicitly unmeasured duration does not fall back to legacy data",
+      record: { duration_ms: 75, observed_duration_ms: null },
+    },
+    {
+      expected: "0 ms",
+      name: "actual observed zero stays distinct from unknown",
+      record: { duration_ms: 0, observed_duration_ms: 0 },
+    },
+    {
+      expected: "40 ms",
+      name: "observed positive duration takes precedence",
+      record: { duration_ms: 75, observed_duration_ms: 40 },
+    },
+  ])("$name", ({ expected, record }) => {
+    render(
+      <MemoryRouter>
+        <NodeDebugPanel
+          debugData={{
+            alias: "planner",
+            cache_bypasses: 0,
+            cache_hits: 0,
+            cache_stores: 0,
+            record: {
+              alias: "planner",
+              input_artifact_ids: [],
+              node_id: "node-1",
+              output_artifact_ids: [],
+              status: "ok",
+              ...record,
+            },
+            run_id: "run-1",
+            source_kind: "core_run",
+            timeline_events: [],
+          }}
+          nodes={[{ alias: "planner", duration_ms: 0, status: "ok" }]}
+          onSelectAlias={vi.fn()}
+          selectedAlias="planner"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText(expected)).toBeInTheDocument();
+  });
+
   it("maps generated node status but never infers authority from open timeline event labels", () => {
     render(
       <MemoryRouter>

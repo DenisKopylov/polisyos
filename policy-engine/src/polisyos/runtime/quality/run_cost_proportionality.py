@@ -328,11 +328,37 @@ def build_run_cost_proportionality_ledger_from_quality_context(
         keys=_PUBLIC_IMPACT_LABEL_KEYS,
     )
 
-    performance_budget = _performance_budget_from_context(
+    performance_budget, performance_budget_source = _performance_budget_from_context(
         quality_evidence=quality_evidence,
         job_payload=job_payload,
         run_payload=run_payload,
     )
+    if performance_budget_source == "canary_performance_budget":
+        actual_duration_ms = _performance_actual_ms(performance_budget)
+        elapsed_seconds = _elapsed_seconds(
+            performance_budget=performance_budget,
+            job_payload=job_payload,
+            run_payload=run_payload,
+        )
+    else:
+        wall_duration_ms = _selected_wall_duration_ms(
+            job_payload=job_payload,
+            run_payload=run_payload,
+        )
+        if wall_duration_ms is None and _rows(performance_budget.get("phase_budgets")):
+            raise RunCostProportionalityError(
+                "policy_design_run_cost_elapsed_time_not_established",
+                (
+                    "Run performance phase durations do not establish the complete wall-clock "
+                    "duration; a same-record runtime timestamp pair is required."
+                ),
+                "elapsed_time_budget.actual_seconds",
+            )
+        # Run summary phases are independent measurements and can overlap. Only a
+        # selected runtime timestamp pair establishes their enclosing wall time.
+        # Keep the historical empty-evidence default for records with no phase rows.
+        actual_duration_ms = 0.0 if wall_duration_ms is None else wall_duration_ms
+        elapsed_seconds = actual_duration_ms / 1000.0
     performance_ref = _source_ref(
         refs,
         ("performance_budget_ref", "canary_performance_budget_ref", "quality_report_ref"),
@@ -401,7 +427,7 @@ def build_run_cost_proportionality_ledger_from_quality_context(
         "runtime_performance_budget": {
             "actual_cost_usd": _first_number(performance_budget, ("actual_cost_usd",)) or 0.0,
             "budget_usd": _first_number(performance_budget, ("budget_usd",)) or 0.0,
-            "actual_duration_ms": _performance_actual_ms(performance_budget),
+            "actual_duration_ms": actual_duration_ms,
             "budget_duration_ms": _performance_budget_ms(performance_budget),
             "evidence_ref": performance_ref,
         },
@@ -422,11 +448,7 @@ def build_run_cost_proportionality_ledger_from_quality_context(
             "evidence_ref": provider_ref,
         },
         "elapsed_time_budget": {
-            "actual_seconds": _elapsed_seconds(
-                performance_budget=performance_budget,
-                job_payload=job_payload,
-                run_payload=run_payload,
-            ),
+            "actual_seconds": elapsed_seconds,
             "budget_seconds": _performance_budget_ms(performance_budget) / 1000.0,
             "evidence_ref": performance_ref,
         },
@@ -550,18 +572,18 @@ def _performance_budget_from_context(
     quality_evidence: Mapping[str, Any],
     job_payload: Mapping[str, Any] | None,
     run_payload: Mapping[str, Any] | None,
-) -> Mapping[str, Any]:
-    for candidate in (
-        _nested_get(job_payload, "canary_performance_budget"),
-        _nested_get(run_payload, "canary_performance_budget"),
-        quality_evidence.get("canary_performance_budget"),
-        _nested_get(job_payload, "run_performance_summary"),
-        _nested_get(run_payload, "run_performance_summary"),
-        quality_evidence.get("run_performance_summary"),
+) -> tuple[Mapping[str, Any], str]:
+    for candidate, source in (
+        (_nested_get(job_payload, "canary_performance_budget"), "canary_performance_budget"),
+        (_nested_get(run_payload, "canary_performance_budget"), "canary_performance_budget"),
+        (quality_evidence.get("canary_performance_budget"), "canary_performance_budget"),
+        (_nested_get(job_payload, "run_performance_summary"), "run_performance_summary"),
+        (_nested_get(run_payload, "run_performance_summary"), "run_performance_summary"),
+        (quality_evidence.get("run_performance_summary"), "run_performance_summary"),
     ):
         if isinstance(candidate, Mapping):
-            return candidate
-    return {}
+            return candidate, source
+    return {}, "missing"
 
 
 def _performance_actual_ms(performance_budget: Mapping[str, Any]) -> float:
@@ -597,6 +619,31 @@ def _performance_budget_ms(performance_budget: Mapping[str, Any]) -> float:
     if row_total:
         return row_total
     return _first_number(performance_budget, ("budget_ms", "max_duration_ms")) or 0.0
+
+
+def _selected_wall_duration_ms(
+    *,
+    job_payload: Mapping[str, Any] | None,
+    run_payload: Mapping[str, Any] | None,
+) -> float | None:
+    """Return wall duration only from a start/finish pair in one runtime record."""
+
+    for payload in (job_payload, run_payload):
+        if not isinstance(payload, Mapping):
+            continue
+        started_at = _timestamp(
+            _nested_get(payload, "started_at")
+            or _nested_get(payload, "created_at")
+            or _nested_get(payload, "submitted_at")
+        )
+        finished_at = _timestamp(
+            _nested_get(payload, "finished_at")
+            or _nested_get(payload, "completed_at")
+            or _nested_get(payload, "updated_at")
+        )
+        if started_at is not None and finished_at is not None:
+            return max(0.0, (finished_at - started_at).total_seconds() * 1000.0)
+    return None
 
 
 def _foundry_cost_usd(quality_evidence: Mapping[str, Any]) -> float:

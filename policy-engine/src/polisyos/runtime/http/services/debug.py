@@ -8,10 +8,11 @@ boundary.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, cast
 
 from pydantic import ValidationError
 
@@ -2115,6 +2116,7 @@ class DebugService:
         timeline_by_alias = {
             item.alias: item for item in _nodes_from_timeline(timeline_events) if item.alias
         }
+        timeline_durations = _workflow_timeline_duration_ms_by_alias(timeline_events)
 
         report_payload = self._load_json_artifact(
             run.workflow_report_ref,
@@ -2132,6 +2134,11 @@ class DebugService:
         spec_by_alias, spec_order = _workflow_spec_nodes(spec_rows)
         if not spec_by_alias and "workflow_spec_missing_or_unavailable" not in notes:
             notes.append("workflow_spec_missing_or_unavailable")
+        spec_dependencies = (
+            _selected_workflow_spec_dependencies(workflow_spec_payload)
+            if workflow_spec_ref is not None and "workflow_spec_missing_or_unavailable" not in notes
+            else None
+        )
 
         aliases: list[str] = []
         aliases.extend(spec_order)
@@ -2143,12 +2150,19 @@ class DebugService:
                 aliases.append(alias)
 
         nodes: list[RunWorkflowNodeView] = []
+        dependency_graph_complete = True
         for alias in aliases:
             spec_node = spec_by_alias.get(alias, {})
             report_node = report_by_alias.get(alias)
             timeline_node = timeline_by_alias.get(alias)
 
-            depends_on = _as_list_of_strings(spec_node.get("depends_on"))
+            if spec_dependencies is not None and alias in spec_dependencies:
+                depends_on = spec_dependencies[alias]
+            else:
+                report_dependencies = _explicit_report_dependencies(report_node)
+                depends_on = report_dependencies if report_dependencies is not None else []
+                if report_dependencies is None:
+                    dependency_graph_complete = False
             node_id = _as_str(spec_node.get("node_id"))
             if report_node:
                 node_id = node_id or _as_str(report_node.get("node_id"))
@@ -2157,9 +2171,16 @@ class DebugService:
             if status == "unknown" and timeline_node is not None:
                 status = timeline_node.status
 
-            duration_ms = _as_int(report_node.get("duration_ms")) if report_node else 0
-            if duration_ms <= 0 and timeline_node is not None:
-                duration_ms = timeline_node.duration_ms
+            report_duration_ms = (
+                _observed_duration_ms(report_node.get("duration_ms"))
+                if report_node is not None
+                else None
+            )
+            observed_duration_ms = (
+                report_duration_ms
+                if report_duration_ms is not None
+                else timeline_durations.get(alias)
+            )
 
             report_artifacts = _artifact_ids_from_report_node(report_node)
             artifact_ids = sorted(
@@ -2180,7 +2201,8 @@ class DebugService:
                     depends_on=depends_on,
                     depth=0,
                     status=status,
-                    duration_ms=duration_ms,
+                    duration_ms=(observed_duration_ms if observed_duration_ms is not None else 0),
+                    observed_duration_ms=observed_duration_ms,
                     skip_reason=_as_str(report_node.get("skip_reason")) if report_node else None,
                     error_code=_as_str(error_payload.get("code")),
                     error_message=_sanitize_string(_as_str(error_payload.get("message"))),
@@ -2200,11 +2222,19 @@ class DebugService:
         if cycle_detected:
             notes.append("workflow_cycle_detected")
 
-        max_duration = max((node.duration_ms for node in nodes), default=0)
+        max_duration = max(
+            (node.observed_duration_ms for node in nodes if node.observed_duration_ms is not None),
+            default=0,
+        )
         enriched_nodes: list[RunWorkflowNodeView] = []
         for node in nodes:
             depth = depth_by_alias.get(node.alias, 0)
-            heat = float(node.duration_ms) / float(max_duration) if max_duration > 0 else 0.0
+            observed_duration_ms = node.observed_duration_ms
+            heat = (
+                observed_duration_ms / max_duration
+                if observed_duration_ms is not None and max_duration > 0
+                else 0.0
+            )
             enriched_nodes.append(
                 node.model_copy(
                     update={
@@ -2218,7 +2248,10 @@ class DebugService:
         status_counts: defaultdict[str, int] = defaultdict(int)
         for node in enriched_nodes:
             status_counts[node.status] += 1
-        critical_path = _critical_path_duration_ms(enriched_nodes)
+        critical_path = _critical_path_duration_ms(
+            enriched_nodes,
+            dependencies_complete=dependency_graph_complete,
+        )
 
         summary = RunWorkflowSummary(
             workflow_id=(
@@ -2291,11 +2324,13 @@ class DebugService:
 
         raw_error = row.get("error")
         error_payload = raw_error if isinstance(raw_error, dict) else {}
+        observed_duration_ms = _observed_duration_ms(row.get("duration_ms"))
         return RunNodeRecord(
             alias=_as_str(row.get("alias")) or "",
             node_id=_as_str(row.get("node_id")),
             status=_normalize_status(_as_str(row.get("status"))),
-            duration_ms=_as_int(row.get("duration_ms")),
+            duration_ms=(observed_duration_ms if observed_duration_ms is not None else 0),
+            observed_duration_ms=observed_duration_ms,
             error_code=_as_str(error_payload.get("code")),
             error_message=_sanitize_string(_as_str(error_payload.get("message"))),
             error_details=_sanitize_payload(
@@ -2802,6 +2837,7 @@ def _merge_artifact_refs(*groups: list[ArtifactRef]) -> list[ArtifactRef]:
 
 def _nodes_from_timeline(events: list[Any]) -> list[RunNodeRecord]:
     grouped: dict[str, RunNodeRecord] = {}
+    duration_by_alias = _workflow_timeline_duration_ms_by_alias(events)
     for event in events:
         if not event.phase.startswith("scientist.node."):
             continue
@@ -2810,7 +2846,12 @@ def _nodes_from_timeline(events: list[Any]) -> list[RunNodeRecord]:
             continue
         existing = grouped.get(alias)
         if existing is None:
-            existing = RunNodeRecord(alias=alias)
+            observed_duration_ms = duration_by_alias.get(alias)
+            existing = RunNodeRecord(
+                alias=alias,
+                duration_ms=(observed_duration_ms if observed_duration_ms is not None else 0),
+                observed_duration_ms=observed_duration_ms,
+            )
         status = existing.status
         if event.event == "NODE_OK":
             status = "ok"
@@ -2819,11 +2860,9 @@ def _nodes_from_timeline(events: list[Any]) -> list[RunNodeRecord]:
         elif event.event == "NODE_FAIL":
             status = "fail"
 
-        duration_ms = max(existing.duration_ms, _as_int(event.metrics.get("duration_ms")))
         grouped[alias] = existing.model_copy(
             update={
                 "status": status,
-                "duration_ms": duration_ms,
                 "output_artifact_ids": sorted(
                     set(existing.output_artifact_ids).union(event.output_artifact_ids)
                 ),
@@ -2839,6 +2878,40 @@ def _nodes_from_timeline(events: list[Any]) -> list[RunNodeRecord]:
             }
         )
     return [grouped[key] for key in sorted(grouped)]
+
+
+def _workflow_timeline_duration_ms_by_alias(events: list[Any]) -> dict[str, int]:
+    """Return only explicitly measured, valid workflow timeline durations by alias.
+
+    ``RunNodeRecord`` intentionally retains its existing integer zero default for other debug
+    readers. Workflow duration projection must not treat that synthetic default as a measurement.
+    """
+    durations: dict[str, int] = {}
+    prefix = "scientist.node."
+    for event in events:
+        phase = getattr(event, "phase", None)
+        if not isinstance(phase, str) or not phase.startswith(prefix):
+            continue
+        alias = phase[len(prefix) :]
+        metrics = getattr(event, "metrics", None)
+        if not alias or not isinstance(metrics, dict) or "duration_ms" not in metrics:
+            continue
+        duration_ms = _observed_duration_ms(metrics["duration_ms"])
+        if duration_ms is None:
+            continue
+        durations[alias] = max(durations.get(alias, duration_ms), duration_ms)
+    return durations
+
+
+def _observed_duration_ms(value: Any) -> int | None:
+    """Normalize a historical integer-like duration without inventing missing measurements."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float) and math.isfinite(value) and value >= 0 and value.is_integer():
+        return int(value)
+    return None
 
 
 def _state_ref_from_param(
@@ -2882,6 +2955,41 @@ def _workflow_spec_nodes(
         by_alias[alias] = row
         order.append(alias)
     return by_alias, order
+
+
+def _selected_workflow_spec_dependencies(
+    payload: dict[str, Any],
+) -> dict[str, list[str]] | None:
+    """Return dependencies from one selected, valid workflow-spec contract."""
+    from polisyos.scientist.orchestration.engine import WorkflowSpec
+
+    spec_fields = {
+        "schema_version",
+        "workflow_id",
+        "nodes",
+        "required_binds",
+        "error_policy",
+        "notes",
+    }
+    try:
+        spec = WorkflowSpec.model_validate(
+            {key: value for key, value in payload.items() if key in spec_fields}
+        )
+    except (TypeError, ValueError, ValidationError):
+        return None
+    return {node.alias: list(node.depends_on) for node in spec.nodes}
+
+
+def _explicit_report_dependencies(row: dict[str, Any] | None) -> list[str] | None:
+    """Read report dependency links only when the persisted row explicitly declares them."""
+    if row is None:
+        return None
+    raw_dependencies = row.get("depends_on")
+    if not isinstance(raw_dependencies, list) or any(
+        not isinstance(dependency, str) or not dependency for dependency in raw_dependencies
+    ):
+        return None
+    return list(raw_dependencies)
 
 
 def _artifact_ids_from_report_node(row: dict[str, Any] | None) -> list[str]:
@@ -3023,32 +3131,49 @@ def _workflow_depths(nodes: list[RunWorkflowNodeView]) -> tuple[dict[str, int], 
     return cache, cycle_detected
 
 
-def _critical_path_duration_ms(nodes: list[RunWorkflowNodeView]) -> int | None:
-    if not nodes:
+def _critical_path_duration_ms(
+    nodes: list[RunWorkflowNodeView],
+    *,
+    dependencies_complete: bool,
+) -> int | None:
+    if not nodes or not dependencies_complete:
         return None
     node_by_alias = {node.alias: node for node in nodes}
     deps = {node.alias: list(node.depends_on) for node in nodes}
-    cache: dict[str, int] = {}
+    cache: dict[str, int | None] = {}
     visiting: set[str] = set()
 
-    def _duration(alias: str) -> int:
+    def _duration(alias: str) -> int | None:
+        if alias not in node_by_alias:
+            return None
         if alias in cache:
             return cache[alias]
         if alias in visiting:
-            return 0
+            return None
         visiting.add(alias)
-        node = node_by_alias.get(alias)
-        own = node.duration_ms if node is not None else 0
-        parents = deps.get(alias) or []
-        if not parents:
-            total = own
-        else:
-            total = own + max((_duration(parent) for parent in parents), default=0)
-        visiting.discard(alias)
-        cache[alias] = max(total, 0)
+        node = node_by_alias[alias]
+        own = node.observed_duration_ms
+        parents = deps[alias]
+        try:
+            if own is None:
+                total = None
+            else:
+                parent_durations = [_duration(parent) for parent in parents]
+                if any(duration is None for duration in parent_durations):
+                    total = None
+                else:
+                    total = own + max(
+                        (duration for duration in parent_durations if duration is not None),
+                        default=0,
+                    )
+        finally:
+            visiting.remove(alias)
+        cache[alias] = total
         return cache[alias]
 
     durations = [_duration(alias) for alias in deps]
+    if any(duration is None for duration in durations):
+        return None
     return max(durations, default=0)
 
 
@@ -3073,11 +3198,13 @@ def _retrieval_from_state_payload(
         for row in raw_phases:
             if not isinstance(row, dict):
                 continue
+            observed_duration = _observed_duration_ms(row.get("duration_ms"))
             phases.append(
                 RetrievalPhaseTelemetry(
                     phase=_as_str(row.get("phase")) or "unknown",
                     lane=_as_str(row.get("lane")),
-                    duration_ms=max(0, _as_int(row.get("duration_ms"))),
+                    duration_ms=observed_duration if observed_duration is not None else 0,
+                    observed_duration_ms=observed_duration,
                     candidates_total=max(0, _as_int(row.get("candidates_total"))),
                     candidates_selected=max(0, _as_int(row.get("candidates_selected"))),
                     docs_fetched=max(0, _as_int(row.get("docs_fetched"))),
@@ -3087,11 +3214,14 @@ def _retrieval_from_state_payload(
         durations = params.get("retrieval_phase_durations")
         if isinstance(durations, dict):
             for phase_name, duration in durations.items():
+                # Historical maps could store a default zero for a missing phase time.
+                observed_duration = _observed_duration_ms(duration) or None
                 phases.append(
                     RetrievalPhaseTelemetry(
                         phase=str(phase_name),
                         lane=None,
-                        duration_ms=max(0, _as_int(duration)),
+                        duration_ms=observed_duration if observed_duration is not None else 0,
+                        observed_duration_ms=observed_duration,
                         candidates_total=0,
                         candidates_selected=0,
                         docs_fetched=0,
@@ -3198,6 +3328,33 @@ def _extract_attempt(value: Any, *, fallback: int) -> int:
     return parsed
 
 
+class _AgentStepTiming(TypedDict):
+    latency_ms: int | None
+    observed_duration_ms: int | None
+    provider_latency_ms: int | None
+
+
+def _agent_step_timing(
+    record: dict[str, Any],
+    *,
+    legacy_duration: object = None,
+    legacy_variant_latency: bool = False,
+) -> _AgentStepTiming:
+    observed_duration = _observed_duration_ms(record.get("observed_duration_ms", legacy_duration))
+    provider_latency = _observed_duration_ms(record.get("provider_latency_ms"))
+    if "provider_latency_ms" in record:
+        latency = provider_latency
+    else:
+        latency = _observed_duration_ms(record.get("latency_ms", legacy_duration))
+        if legacy_variant_latency and latency == 0:
+            latency = None
+    return {
+        "latency_ms": latency,
+        "observed_duration_ms": observed_duration,
+        "provider_latency_ms": provider_latency,
+    }
+
+
 def _agent_steps_from_audit_trail(
     rows: list[dict[str, Any]],
     *,
@@ -3240,7 +3397,7 @@ def _agent_steps_from_audit_trail(
                 model=_as_str(detail_payload.get("model")),
                 provider=_as_str(detail_payload.get("provider")),
                 model_variant_id=_as_str(detail_payload.get("model_variant_id")),
-                latency_ms=_as_int_or_none(detail_payload.get("latency_ms")),
+                **_agent_step_timing(detail_payload),
                 cost_usd=detail_payload.get("cost_usd"),
                 reported_cost_usd=detail_payload.get("reported_cost_usd"),
                 estimated_cost_usd=detail_payload.get("estimated_cost_usd"),
@@ -3284,8 +3441,7 @@ def _agent_steps_from_timeline(
                 model=_as_str(metrics.get("model")),
                 provider=_as_str(metrics.get("provider")),
                 model_variant_id=_as_str(metrics.get("model_variant_id")),
-                latency_ms=_as_int_or_none(metrics.get("latency_ms"))
-                or _as_int_or_none(metrics.get("duration_ms")),
+                **_agent_step_timing(metrics, legacy_duration=metrics.get("duration_ms")),
                 cost_usd=metrics.get("cost_usd"),
                 reported_cost_usd=metrics.get("reported_cost_usd"),
                 estimated_cost_usd=metrics.get("estimated_cost_usd"),
@@ -3416,7 +3572,7 @@ def _agent_steps_from_model_variants(
                         or "model_variant",
                         action=_as_str(nested.get("action")) or "step",
                         status=nested_status,
-                        timestamp=_as_datetime(nested.get("timestamp")) or timestamp,
+                        timestamp=_as_datetime(nested.get("timestamp")),
                         summary=_as_str(nested.get("summary")),
                         details=nested_details,
                         prompt=nested_prompt,
@@ -3424,7 +3580,7 @@ def _agent_steps_from_model_variants(
                         model=_as_str(nested.get("model")) or variant_model,
                         provider=_as_str(nested.get("provider")) or variant_provider,
                         model_variant_id=_as_str(nested.get("model_variant_id")) or variant_id,
-                        latency_ms=_as_int_or_none(nested.get("latency_ms")),
+                        **_agent_step_timing(nested, legacy_variant_latency=True),
                         cost_usd=nested.get("cost_usd"),
                         reported_cost_usd=nested.get("reported_cost_usd"),
                         estimated_cost_usd=nested.get("estimated_cost_usd"),
@@ -3463,7 +3619,7 @@ def _agent_steps_from_model_variants(
                 model=variant_model,
                 provider=variant_provider,
                 model_variant_id=variant_id,
-                latency_ms=_as_int_or_none(raw_variant.get("latency_ms")),
+                **_agent_step_timing(raw_variant, legacy_variant_latency=True),
                 cost_usd=variant_cost,
                 reported_cost_usd=raw_variant.get("reported_cost_usd"),
                 estimated_cost_usd=raw_variant.get("estimated_cost_usd"),
@@ -3583,7 +3739,7 @@ def _agent_step_from_reflexion_payload(
         model=_as_str(card_payload.get("model")),
         provider=_as_str(card_payload.get("provider")),
         model_variant_id=_as_str(card_payload.get("model_variant_id")),
-        latency_ms=_as_int_or_none(card_payload.get("duration_ms")),
+        **_agent_step_timing(card_payload, legacy_duration=card_payload.get("duration_ms")),
         cost_usd=card_payload.get("cost_usd"),
         reported_cost_usd=card_payload.get("reported_cost_usd"),
         estimated_cost_usd=card_payload.get("estimated_cost_usd"),
@@ -3620,17 +3776,22 @@ def _group_agent_steps_by_attempt(
             grouped[attempt],
             key=lambda item: _agent_step_sort_key(item.timestamp),
         )
-        started = next(
-            (item.timestamp for item in items if isinstance(item.timestamp, datetime)),
-            None,
-        )
-        finished = next(
-            (item.timestamp for item in reversed(items) if isinstance(item.timestamp, datetime)),
-            None,
-        )
+        dated_steps = {
+            (
+                item.agent,
+                item.action,
+                item.model_variant_id,
+                _agent_step_sort_key(item.timestamp),
+            )
+            for item in items
+            if item.timestamp is not None
+        }
+        timestamps = [timestamp for _, _, _, timestamp in dated_steps]
+        started = min(timestamps, default=None)
+        finished = max(timestamps) if len(timestamps) > 1 else None
         duration_ms = None
-        if isinstance(started, datetime) and isinstance(finished, datetime):
-            duration_ms = max(int((finished - started).total_seconds() * 1000), 0)
+        if started is not None and finished is not None:
+            duration_ms = (finished - started) // timedelta(milliseconds=1)
 
         verdict = None
         for item in reversed(items):
@@ -3769,6 +3930,20 @@ def _merge_workflow_nodes_with_timeline(
         merged.append(
             node.model_copy(
                 update={
+                    "duration_ms": (
+                        node.observed_duration_ms
+                        if node.observed_duration_ms is not None
+                        else (
+                            timeline_node.observed_duration_ms
+                            if timeline_node.observed_duration_ms is not None
+                            else 0
+                        )
+                    ),
+                    "observed_duration_ms": (
+                        node.observed_duration_ms
+                        if node.observed_duration_ms is not None
+                        else timeline_node.observed_duration_ms
+                    ),
                     "input_artifact_ids": (
                         node.input_artifact_ids
                         if node.input_artifact_ids

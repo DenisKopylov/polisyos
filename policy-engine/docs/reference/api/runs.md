@@ -377,7 +377,9 @@ http GET :8000/api/v1/runs/$RUN_ID/timeline \
 
 ## `GET /api/v1/runs/{run_id}/nodes`
 
-Return per-node execution records for the run.
+Return per-node execution records for the run. `observed_duration_ms` gives
+the selected measurement, including zero. A null value expresses unavailable
+timing. Node Debug uses the same record and observation.
 
 - Response body: `RunNodesResponse`
   - `run_id`
@@ -460,6 +462,19 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 Return the agent pipeline view for the run, including attempts and step-level traces.
 
+The performance summary reports elapsed milliseconds and thresholds by
+phase. Compare `measured_sample_count` with `sample_count` to determine timing
+coverage. Complete observations supply the phase duration and overage when
+applicable. A measured subtotal can establish an over-budget status before
+measurement is complete.
+
+The retrieval phase field `observed_duration_ms` carries the selected duration
+in milliseconds. Agent steps expose separately bound `observed_duration_ms`
+and `provider_latency_ms`. A recorded legacy `latency_ms` can appear on older
+stored steps. Attempt cards show the observed activity span when paired step
+timestamps are available. Use the persisted run start and finish for elapsed
+run time.
+
 - Response body: `AgentPipelineResponse`
   - `pipeline`: `AgentPipelineView`
   - `meta`
@@ -527,6 +542,14 @@ curl -H "Authorization: Bearer $TOKEN" \
 ## `GET /api/v1/runs/{run_id}/workflow`
 
 Return workflow graph metadata suitable for DAG or orchestration UIs.
+
+Each node's `observed_duration_ms` is the selected measurement in milliseconds.
+An observed zero is valid. A null value means the selected report and timeline
+did not establish a duration. The legacy integer `duration_ms` has a zero
+fallback. Readers of older v1 responses can encounter an absent
+`observed_duration_ms`. For reports with incomplete timing or dependencies,
+`critical_path_duration_ms` is null. This graph metric reports the longest
+observed dependency path. Use the run start and finish to compute elapsed run time.
 
 During workflow execution, Runtime can bind the internal policy-status
 promotion port to an admitted, authenticated workflow job when promotion is

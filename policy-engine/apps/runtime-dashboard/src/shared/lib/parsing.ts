@@ -35,6 +35,30 @@ export function asNumber(value: unknown): number | null {
   return null;
 }
 
+/** Reads a nonnegative integer duration without converting invalid data to zero. */
+export function readNonNegativeDurationMs(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
+/** Reads measured timing while preserving ambiguity in legacy default-zero rows. */
+export function readObservedDurationMs(value: unknown): number | null {
+  const row = asRecord(value);
+  if (!row) {
+    return null;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(row, "observed_duration_ms")) {
+    return readNonNegativeDurationMs(row.observed_duration_ms);
+  }
+
+  const legacyDurationMs = readNonNegativeDurationMs(row.duration_ms);
+  return legacyDurationMs !== null && legacyDurationMs > 0
+    ? legacyDurationMs
+    : null;
+}
+
 export function asBoolean(value: unknown): boolean | null {
   if (typeof value === "boolean") {
     return value;

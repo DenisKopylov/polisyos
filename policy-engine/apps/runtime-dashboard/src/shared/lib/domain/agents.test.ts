@@ -31,6 +31,8 @@ describe("agents domain", () => {
       performance_summary: {
         phase_budgets: [
           {
+            budget_ms: 30,
+            duration_ms: 40,
             phase: "retrieval",
             status: "over_budget",
           },
@@ -43,6 +45,52 @@ describe("agents domain", () => {
       label: "over_budget",
       purpose: "interaction_only",
     });
+  });
+
+  it("requires the complete observed phase list for a within-budget status", () => {
+    const valid = {
+      budget_ms: 100,
+      duration_ms: 20,
+      phase: "valid",
+      sample_count: 2,
+      measured_sample_count: 2,
+      status: "within_budget",
+    };
+    const result = normalizeAgentPipeline({
+      performance_summary: {
+        phase_budgets: [
+          valid,
+          { ...valid, phase: "unobserved", measured_sample_count: 0 },
+          {
+            ...valid,
+            phase: "invalid",
+            measured_sample_count: 3,
+            status: "over_budget",
+          },
+          { ...valid, phase: "contradictory", duration_ms: 120 },
+          { ...valid, phase: "no threshold", budget_ms: null },
+        ],
+      },
+    }).performanceSummary;
+
+    expect(result).toMatchObject({
+      llmLatencyMs: null,
+      overBudgetCount: 0,
+      withinBudget: false,
+    });
+    expect(result?.phaseBudgets.map((row) => row.status.label)).toEqual([
+      "within_budget",
+      "unknown",
+      "unknown",
+      "unknown",
+      "unknown",
+    ]);
+    expect(result?.phaseBudgets[1]?.durationMs).toBeNull();
+    expect(
+      normalizeAgentPipeline({
+        performance_summary: { phase_budgets: [valid, null] },
+      }).performanceSummary?.withinBudget,
+    ).toBe(false);
   });
 
   it("normalizes agent pipeline payloads into sorted attempts and steps", () => {
@@ -186,7 +234,7 @@ describe("agents domain", () => {
             candidates_selected: "3",
             candidates_total: "10",
             docs_fetched: "4",
-            duration_ms: "12",
+            duration_ms: 12,
             lane: "fastlane",
             phase: "search",
           },
@@ -230,7 +278,9 @@ describe("agents domain", () => {
               unattributedCostScalars: [],
               details: {},
               detailsCostScope: "not_established",
-              latencyMs: null,
+              observedDurationMs: null,
+              providerLatencyMs: null,
+              recordedLatencyMs: null,
               model: null,
               modelVariantId: null,
               prompt: null,
@@ -249,9 +299,9 @@ describe("agents domain", () => {
           attempt: 2,
           costOriginCounts: {},
           costUsd: null,
-          durationMs: 3500,
+          durationMs: null,
           estimatedCostUsd: null,
-          finishedAt: "2026-03-09T10:00:40Z",
+          finishedAt: null,
           unattributedCostScalars: [],
           notes: ["attempt-note", "2"],
           startedAt: "2026-03-09T10:00:05Z",
@@ -321,7 +371,7 @@ describe("agents domain", () => {
       latestVerdict: "approve",
       notes: ["pipeline-note", "9"],
       performanceSummary: {
-        llmLatencyMs: 125000,
+        llmLatencyMs: null,
         overBudgetCount: 1,
         phaseBudgets: [
           {
@@ -342,7 +392,7 @@ describe("agents domain", () => {
             phase: "llm.total",
             status: expect.objectContaining({
               authorityPurpose: "diagnostic_display",
-              label: "within_budget",
+              label: "unknown",
               purpose: "interaction_only",
             }),
           },
@@ -351,6 +401,7 @@ describe("agents domain", () => {
         variantsCompleted: 1,
         variantsFailed: 1,
         variantsTotal: 2,
+        withinBudget: false,
       },
       preflight: {
         diagnostics: [

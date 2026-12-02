@@ -10272,9 +10272,11 @@ def _performance_status(
     job_payload: dict[str, Any] | None,
     run_payload: dict[str, Any] | None,
 ) -> str:
+    payload = {"job": job_payload or {}, "run": run_payload or {}}
     performance = _performance_payload(job_payload=job_payload, run_payload=run_payload)
     if performance is None:
         return "missing"
+    uses_canary_budget = isinstance(_nested_get(payload, "canary_performance_budget"), dict)
 
     budget_summary = performance.get("budget_summary")
     if isinstance(budget_summary, dict):
@@ -10286,6 +10288,7 @@ def _performance_status(
             return "fail"
 
     saw_warning = False
+    saw_incomplete_samples = False
     phase_budgets = performance.get("phase_budgets")
     if isinstance(phase_budgets, list):
         for raw_row in phase_budgets:
@@ -10296,10 +10299,25 @@ def _performance_status(
                 return "fail"
             if status in PERFORMANCE_WARN_STATUSES:
                 saw_warning = True
+            if not uses_canary_budget and (
+                "sample_count" in raw_row or "measured_sample_count" in raw_row
+            ):
+                sample_count = raw_row.get("sample_count")
+                measured_sample_count = raw_row.get("measured_sample_count")
+                if (
+                    type(sample_count) is not int
+                    or type(measured_sample_count) is not int
+                    or sample_count <= 0
+                    or measured_sample_count < 0
+                    or measured_sample_count != sample_count
+                ):
+                    saw_incomplete_samples = True
 
     explicit_status = str(performance.get("status") or "").strip().lower()
     if explicit_status in PERFORMANCE_FAIL_STATUSES:
         return "fail"
+    if saw_incomplete_samples:
+        return "missing"
     if explicit_status in PERFORMANCE_WARN_STATUSES or saw_warning:
         return "warn"
     return "pass"

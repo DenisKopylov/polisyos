@@ -565,6 +565,9 @@ const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
   "clerk.historyRetainedNotice",
+  "panels.agentPipeline.observedActivitySpan",
+  "panels.agentPipeline.observedStepDuration",
+  "panels.agentPipeline.providerLatency",
   "pages.composer.artifactIdInvalid",
   "phase32.freshness.runCandidatesAndPlans",
   "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_denominator_state",

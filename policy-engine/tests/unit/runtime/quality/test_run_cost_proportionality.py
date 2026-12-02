@@ -242,10 +242,187 @@ def test_run_cost_ledger_is_projected_from_runtime_quality_context() -> None:
     assert validated["evidence_depth_budget"]["authority_level"] == "production"
     assert validated["foundry_cost_model"]["actual_cost_usd"] == pytest.approx(2.25)
     assert validated["provider_cost"]["actual_cost_usd"] == pytest.approx(1.5)
+    assert validated["runtime_performance_budget"]["actual_duration_ms"] == pytest.approx(
+        120000.0
+    )
     assert validated["elapsed_time_budget"]["actual_seconds"] == pytest.approx(120.0)
     assert validated["human_review_burden"]["actual_reviewer_hours"] == pytest.approx(1.25)
     assert validated["evidence_depth_budget"]["required_effective_independent_evidence_count"] == 3
     assert validated["proportionality_evidence"]["evidence_ref"] == sha("5")
+
+
+def _run_performance_projection_inputs(
+    *,
+    summary: dict[str, object],
+    job_times: dict[str, str] | None = None,
+    run_times: dict[str, str] | None = None,
+) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
+    run_id = "R_partial_phase_timing"
+    case = {
+        "case_id": "pdc-R_partial_phase_timing",
+        "run_id": run_id,
+        "effective_execution_profile": {
+            "requested_authority_level": "research",
+            "effective_execution_profile": "research",
+            "validation_profile": "research",
+        },
+        "public_impact": "medium",
+        "evidence_lines": [
+            {"line_id": f"line-{index}", "evidence_ref": sha(str(index))}
+            for index in range(1, 5)
+        ],
+        "synthesis_reports": [
+            {
+                "record_id": "synthesis-R_partial_phase_timing",
+                "information_saturation": {
+                    "status": "saturated",
+                    "observed_heterogeneity": "moderate",
+                    "recent_direction_changes": 0,
+                },
+                "run_cost_proportionality": {
+                    "status": "proportional",
+                    "budget_tier": "research",
+                    "marginal_cost_usd": 1.0,
+                    "marginal_information_gain": 0.2,
+                    "cost_evidence_ref": sha("5"),
+                    "proportionality_rationale": "A bounded run produced reviewable evidence.",
+                },
+                "evidence_ref": sha("6"),
+            }
+        ],
+        "policy_design_case_ref": sha("7"),
+    }
+    quality_evidence: dict[str, object] = {
+        "policy_design_case": case,
+        "foundry_method_report": {
+            "foundry_method_report_ref": sha("8"),
+            "selected_methods": [],
+        },
+        "provider_model_quality_ledger": {
+            "provider_model_quality_ledger_ref": sha("9"),
+            "entries": [],
+        },
+        "human_review_calibration": {
+            "human_review_calibration_report_ref": sha("a"),
+            "summary": {"review_count": 0},
+            "reviewer_burden": {"reviewer_hours": 0.0},
+        },
+    }
+    job_payload: dict[str, object] = {
+        "job_id": "job-R_partial_phase_timing",
+        "run_id": run_id,
+        "state": "completed",
+        "progress": {
+            "details": {
+                "runtime_quality_refs": {
+                    "performance_budget_ref": sha("b"),
+                    "foundry_method_report_ref": sha("8"),
+                    "provider_model_quality_ledger_ref": sha("9"),
+                    "human_review_calibration_report_ref": sha("a"),
+                    "policy_design_case_ref": sha("7"),
+                },
+                "run_performance_summary": summary,
+            }
+        },
+    }
+    if job_times:
+        job_payload.update(job_times)
+    run_payload: dict[str, object] = {"run_id": run_id}
+    if run_times:
+        run_payload.update(run_times)
+    return quality_evidence, job_payload, run_payload
+
+
+def test_run_cost_projection_uses_selected_wall_timestamps_not_phase_subtotal() -> None:
+    summary = {
+        "phase_budgets": [
+            {"phase": "planner", "duration_ms": 11, "budget_ms": 100},
+            {"phase": "parallel-worker-a", "duration_ms": 7, "budget_ms": 100},
+            {"phase": "parallel-worker-b", "duration_ms": 13, "budget_ms": 100},
+        ]
+    }
+    quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
+        summary=summary,
+        job_times={
+            "started_at": "2026-12-02T10:00:00Z",
+            "finished_at": "2026-12-02T10:00:12Z",
+        },
+    )
+
+    ledger = build_run_cost_proportionality_ledger_from_quality_context(
+        quality_evidence=quality_evidence,
+        job_payload=job_payload,
+        run_payload=run_payload,
+        canary_kind="research",
+    )
+    validated = validate_run_cost_proportionality_ledger(ledger)
+
+    assert validated["runtime_performance_budget"]["actual_duration_ms"] == pytest.approx(
+        12000.0
+    )
+    assert validated["elapsed_time_budget"]["actual_seconds"] == pytest.approx(12.0)
+    assert validated["elapsed_seconds"] == pytest.approx(12.0)
+
+
+@pytest.mark.parametrize(
+    ("job_times", "run_times"),
+    [
+        ({}, {}),
+        (
+            {"started_at": "2026-12-02T10:00:00Z"},
+            {"finished_at": "2026-12-02T10:00:12Z"},
+        ),
+    ],
+    ids=("no-wall-timestamps", "mixed-timestamp-owners"),
+)
+def test_run_cost_projection_refuses_phase_only_elapsed_evidence(
+    job_times: dict[str, str], run_times: dict[str, str]
+) -> None:
+    quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
+        summary={
+            "phase_budgets": [
+                {"phase": "planner", "duration_ms": 11, "budget_ms": 100},
+                {"phase": "parallel-worker-a", "duration_ms": 7, "budget_ms": 100},
+                {"phase": "parallel-worker-b", "duration_ms": 13, "budget_ms": 100},
+            ]
+        },
+        job_times=job_times,
+        run_times=run_times,
+    )
+
+    with pytest.raises(RunCostProportionalityError) as exc_info:
+        build_run_cost_proportionality_ledger_from_quality_context(
+            quality_evidence=quality_evidence,
+            job_payload=job_payload,
+            run_payload=run_payload,
+            canary_kind="research",
+        )
+
+    assert exc_info.value.code == "policy_design_run_cost_elapsed_time_not_established"
+    assert exc_info.value.field == "elapsed_time_budget.actual_seconds"
+
+
+def test_run_cost_projection_preserves_observed_zero_wall_duration() -> None:
+    quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
+        summary={
+            "phase_budgets": [{"phase": "planner", "duration_ms": 11, "budget_ms": 100}]
+        },
+        job_times={
+            "started_at": "2026-12-02T10:00:00Z",
+            "finished_at": "2026-12-02T10:00:00Z",
+        },
+    )
+
+    ledger = build_run_cost_proportionality_ledger_from_quality_context(
+        quality_evidence=quality_evidence,
+        job_payload=job_payload,
+        run_payload=run_payload,
+        canary_kind="research",
+    )
+    validated = validate_run_cost_proportionality_ledger(ledger)
+
+    assert validated["runtime_performance_budget"]["actual_duration_ms"] == 0.0
+    assert validated["elapsed_time_budget"]["actual_seconds"] == 0.0
 
 
 def test_run_cost_ledger_contract_has_schema_and_reference_docs() -> None:

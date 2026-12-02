@@ -9368,6 +9368,14 @@ class RunNodeRecord(BaseModel):
     node_id: str | None = None
     status: NodeStatus = "unknown"
     duration_ms: int = Field(default=0, ge=0)
+    observed_duration_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Explicit nonnegative duration measurement; null means no usable measurement was "
+            "observed. duration_ms remains the legacy zero-default field."
+        ),
+    )
     error_code: str | None = None
     error_message: str | None = None
     error_details: dict[str, Any] = Field(default_factory=dict)
@@ -10015,6 +10023,18 @@ class AgentPipelineStep(BaseModel):
     provider: str | None = None
     model_variant_id: str | None = None
     latency_ms: int | None = Field(default=None, ge=0)
+    observed_duration_ms: int | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        description="Full duration observed for this step in milliseconds.",
+    )
+    provider_latency_ms: int | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        description="Complete sum of measured provider-call latencies for the step.",
+    )
     cost_usd: float | None = Field(default=None, ge=0.0)
     reported_cost_usd: float | None = Field(default=None, ge=0.0)
     estimated_cost_usd: float | None = Field(default=None, ge=0.0)
@@ -10153,6 +10173,12 @@ class RetrievalPhaseTelemetry(BaseModel):
     phase: str
     lane: str | None = None
     duration_ms: int = Field(default=0, ge=0)
+    observed_duration_ms: int | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        description="Recorded phase duration in milliseconds when evidence is available.",
+    )
     candidates_total: int = Field(default=0, ge=0)
     candidates_selected: int = Field(default=0, ge=0)
     docs_fetched: int = Field(default=0, ge=0)
@@ -10582,7 +10608,7 @@ class AgentPipelineView(BaseModel):
 
 
 class RunWorkflowNodeView(BaseModel):
-    """Workflow graph node annotated with runtime status, duration, and artifact IO."""
+    """Workflow graph node annotated with runtime status, timing, and artifact IO."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -10592,6 +10618,14 @@ class RunWorkflowNodeView(BaseModel):
     depth: int = Field(default=0, ge=0)
     status: NodeStatus = "unknown"
     duration_ms: int = Field(default=0, ge=0)
+    observed_duration_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Explicit nonnegative duration measurement; null means no usable measurement was "
+            "observed. duration_ms remains the legacy zero-default field."
+        ),
+    )
     skip_reason: str | None = None
     error_code: str | None = None
     error_message: str | None = None

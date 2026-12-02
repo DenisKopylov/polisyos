@@ -3,9 +3,16 @@ import {
   asNumber,
   asRecord,
   asString,
+  readNonNegativeDurationMs,
+  readObservedDurationMs,
   toDisplayLabel,
 } from "../parsing";
 import type { RunWorkflowNodeView } from "@polisyos/runtime-api-client";
+
+export {
+  readNonNegativeDurationMs,
+  readObservedDurationMs as readWorkflowNodeDurationMs,
+};
 
 export type WorkflowNodeStatus = RunWorkflowNodeView["status"];
 
@@ -15,8 +22,8 @@ export type WorkflowNodeView = {
   nodeId: string | null;
   status: WorkflowNodeStatus;
   depth: number;
-  durationMs: number;
-  heat: number;
+  durationMs: number | null;
+  heat: number | null;
   dependsOn: string[];
   artifactIds: string[];
   inputArtifactIds: string[];
@@ -74,7 +81,7 @@ function normalizeNode(raw: unknown): WorkflowNodeView | null {
     return null;
   }
 
-  const durationMs = Math.max(0, asNumber(node.duration_ms) ?? 0);
+  const durationMs = readObservedDurationMs(node);
   return {
     alias,
     label: toDisplayLabel(alias),
@@ -82,7 +89,7 @@ function normalizeNode(raw: unknown): WorkflowNodeView | null {
     status: normalizeNodeStatus(node.status),
     depth: Math.max(0, asNumber(node.depth) ?? 0),
     durationMs,
-    heat: Math.max(0, asNumber(node.heat) ?? 0),
+    heat: durationMs === null ? null : Math.max(0, asNumber(node.heat) ?? 0),
     dependsOn: asArray(node.depends_on)
       .map((item) => asString(item))
       .filter((item): item is string => item !== null),
@@ -131,7 +138,9 @@ function normalizeSummary(
     skipCount: asNumber(summary.skip_count) ?? 0,
     failCount: asNumber(summary.fail_count) ?? 0,
     maxDepth: asNumber(summary.max_depth) ?? defaults.maxDepth,
-    criticalPathDurationMs: asNumber(summary.critical_path_duration_ms),
+    criticalPathDurationMs: readNonNegativeDurationMs(
+      summary.critical_path_duration_ms,
+    ),
   };
 }
 
@@ -148,12 +157,21 @@ export function normalizeWorkflow(payload: unknown): WorkflowModel {
     .map((item) => normalizeEdge(item))
     .filter((item): item is WorkflowEdgeView => item !== null);
 
-  const maxDuration = Math.max(...nodes.map((node) => node.durationMs), 0);
-  const normalizedNodes = nodes.map((node) => ({
-    ...node,
-    heat:
-      maxDuration > 0 ? Math.max(node.heat, node.durationMs / maxDuration) : 0,
-  }));
+  const measuredDurations = nodes.flatMap((node) =>
+    node.durationMs === null ? [] : [node.durationMs],
+  );
+  const maxDuration = Math.max(...measuredDurations, 0);
+  const normalizedNodes = nodes.map((node) => {
+    if (node.durationMs === null) {
+      return { ...node, heat: null };
+    }
+
+    const measuredHeat = maxDuration > 0 ? node.durationMs / maxDuration : 0;
+    return {
+      ...node,
+      heat: Math.max(node.heat ?? 0, measuredHeat),
+    };
+  });
 
   const maxDepth = Math.max(...normalizedNodes.map((node) => node.depth), 0);
   const summary = normalizeSummary(workflow.summary, {

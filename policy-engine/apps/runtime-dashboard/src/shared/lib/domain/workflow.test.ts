@@ -135,7 +135,7 @@ if failures:
           artifact_ids: ["artifact-1", null],
           depends_on: ["alpha_node", null],
           depth: "2",
-          duration_ms: "200",
+          duration_ms: 200,
           error_code: "E_NODE",
           error_message: "Node failed",
           heat: "0.3",
@@ -160,7 +160,7 @@ if failures:
       notes: ["first", null, 2],
       run_id: "run-42",
       summary: {
-        critical_path_duration_ms: "200",
+        critical_path_duration_ms: 200,
         edge_count: "4",
         error_policy: "halt",
         fail_count: "2",
@@ -179,8 +179,8 @@ if failures:
         alias: "alpha_node",
         artifactIds: [],
         depth: 0,
-        durationMs: 0,
-        heat: 0,
+        durationMs: null,
+        heat: null,
         label: "Alpha Node",
         outputArtifactIds: ["output-a", "2"],
         status: "unknown",
@@ -237,5 +237,93 @@ if failures:
         workflowId: null,
       },
     });
+  });
+
+  it("distinguishes measured workflow timing from legacy and malformed zeroes", () => {
+    const model = normalizeWorkflow({
+      nodes: [
+        {
+          alias: "legacy_zero",
+          depth: 0,
+          duration_ms: 0,
+          heat: 0,
+          status: "ok",
+        },
+        {
+          alias: "legacy_positive",
+          depth: 0,
+          duration_ms: 70,
+          heat: 0,
+          status: "ok",
+        },
+        {
+          alias: "explicit_unknown",
+          depth: 0,
+          duration_ms: 70,
+          observed_duration_ms: null,
+          heat: 0,
+          status: "ok",
+        },
+        {
+          alias: "measured_zero",
+          depth: 0,
+          duration_ms: 0,
+          observed_duration_ms: 0,
+          heat: 0,
+          status: "ok",
+        },
+        {
+          alias: "measured_positive",
+          depth: 0,
+          duration_ms: 90,
+          observed_duration_ms: 90,
+          heat: 0,
+          status: "ok",
+        },
+        {
+          alias: "malformed_measurement",
+          depth: 0,
+          duration_ms: 100,
+          observed_duration_ms: 1.5,
+          heat: 0,
+          status: "ok",
+        },
+        {
+          alias: "malformed_legacy",
+          depth: 0,
+          duration_ms: -1,
+          heat: 0,
+          status: "ok",
+        },
+      ],
+      summary: {
+        critical_path_duration_ms: 0,
+      },
+    });
+
+    expect(
+      Object.fromEntries(
+        model.nodes.map(({ alias, durationMs }) => [alias, durationMs]),
+      ),
+    ).toEqual({
+      explicit_unknown: null,
+      legacy_positive: 70,
+      legacy_zero: null,
+      malformed_legacy: null,
+      malformed_measurement: null,
+      measured_positive: 90,
+      measured_zero: 0,
+    });
+    expect(
+      Object.fromEntries(model.nodes.map(({ alias, heat }) => [alias, heat])),
+    ).toMatchObject({
+      explicit_unknown: null,
+      legacy_zero: null,
+      malformed_legacy: null,
+      malformed_measurement: null,
+      measured_positive: 1,
+      measured_zero: 0,
+    });
+    expect(model.summary.criticalPathDurationMs).toBe(0);
   });
 });

@@ -108,12 +108,18 @@ export default function WorkflowDagPanel({
             {formatNumber(workflow.summary.edgeCount)}
           </p>
         </div>
-        <div className="border-line rounded-xl border p-2 text-sm">
+        <div
+          className="border-line rounded-xl border p-2 text-sm"
+          role="group"
+          aria-label={t("panels.workflow.criticalPath")}
+        >
           <p className="text-muted text-xs uppercase">
             {t("panels.workflow.criticalPath")}
           </p>
           <p className="font-semibold">
-            {formatDuration(workflow.summary.criticalPathDurationMs)}
+            {workflow.summary.criticalPathDurationMs === null
+              ? t("common.unknown")
+              : formatDuration(workflow.summary.criticalPathDurationMs)}
           </p>
         </div>
         <div className="border-line rounded-xl border p-2 text-sm">
@@ -165,13 +171,17 @@ export default function WorkflowDagPanel({
             return (
               <div
                 key={node.alias}
+                role="group"
+                aria-label={node.label}
                 className="border-line absolute rounded-xl border p-2 shadow-sm"
                 style={{
                   left: position.x,
                   top: position.y,
                   width: NODE_WIDTH,
                   height: NODE_HEIGHT,
-                  background: heatColor(node.heat),
+                  ...(node.heat === null
+                    ? {}
+                    : { background: heatColor(node.heat) }),
                 }}
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
@@ -189,7 +199,11 @@ export default function WorkflowDagPanel({
                       depth: formatNumber(node.depth),
                     })}
                   </span>
-                  <span>{formatDuration(node.durationMs)}</span>
+                  <span>
+                    {node.durationMs === null
+                      ? t("common.unknown")
+                      : formatDuration(node.durationMs)}
+                  </span>
                 </div>
               </div>
             );
@@ -232,7 +246,11 @@ export default function WorkflowDagPanel({
                   </Badge>
                 </td>
                 <td className="px-3 py-3">{formatNumber(node.depth)}</td>
-                <td className="px-3 py-3">{formatDuration(node.durationMs)}</td>
+                <td className="px-3 py-3">
+                  {node.durationMs === null
+                    ? t("common.unknown")
+                    : formatDuration(node.durationMs)}
+                </td>
                 <td className="px-3 py-3">
                   {node.dependsOn.length ? (
                     node.dependsOn.join(", ")

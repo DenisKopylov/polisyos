@@ -180,7 +180,7 @@ describe("buildRunChoreographyView", () => {
     ]);
   });
 
-  it("does not treat the workflow contract's default zero as a measured duration", () => {
+  it("does not treat a legacy workflow default zero as a measured duration", () => {
     const view = buildRunChoreographyView({
       timelineEvents: [
         {
@@ -218,6 +218,130 @@ describe("buildRunChoreographyView", () => {
       durationMs: null,
       status: "complete",
     });
+  });
+
+  it("prefers valid event measurements and shares workflow legacy timing rules", () => {
+    const view = buildRunChoreographyView({
+      timelineEvents: [
+        {
+          event: "bound zero",
+          index: 1,
+          metrics: { duration_ms: 0 },
+          phase: "explicit-unknown",
+          timestamp: "2026-03-09T10:00:00Z",
+        },
+        {
+          event: "event timing wins",
+          index: 2,
+          metrics: { duration_ms: 15 },
+          phase: "measured",
+          timestamp: "2026-03-09T10:00:01Z",
+        },
+        {
+          event: "invalid event timing falls back",
+          index: 3,
+          metrics: { duration_ms: -1 },
+          phase: "measured",
+          timestamp: "2026-03-09T10:00:02Z",
+        },
+        {
+          event: "fractional event timing falls back",
+          index: 4,
+          metrics: { duration_ms: 1.5 },
+          phase: "measured",
+          timestamp: "2026-03-09T10:00:03Z",
+        },
+        {
+          event: "legacy zero remains unknown",
+          index: 5,
+          phase: "legacy-zero",
+          timestamp: "2026-03-09T10:00:04Z",
+        },
+        {
+          event: "legacy positive remains measured",
+          index: 6,
+          phase: "legacy-positive",
+          timestamp: "2026-03-09T10:00:05Z",
+        },
+        {
+          event: "observed workflow zero",
+          index: 7,
+          phase: "observed-zero",
+          timestamp: "2026-03-09T10:00:06Z",
+        },
+      ],
+      workflow: {
+        edges: [],
+        nodes: [
+          {
+            alias: "explicit-unknown",
+            depth: 0,
+            duration_ms: 0,
+            observed_duration_ms: null,
+            status: "ok",
+          },
+          {
+            alias: "measured",
+            depth: 0,
+            duration_ms: 80,
+            observed_duration_ms: 80,
+            status: "ok",
+          },
+          {
+            alias: "legacy-zero",
+            depth: 0,
+            duration_ms: 0,
+            status: "ok",
+          },
+          {
+            alias: "legacy-positive",
+            depth: 0,
+            duration_ms: 60,
+            status: "ok",
+          },
+          {
+            alias: "observed-zero",
+            depth: 0,
+            duration_ms: 0,
+            observed_duration_ms: 0,
+            status: "ok",
+          },
+        ],
+        run_id: "run-1",
+        source_kind: "core_run",
+        summary: {
+          critical_path_duration_ms: null,
+          edge_count: 0,
+          fail_count: 0,
+          max_depth: 0,
+          node_count: 5,
+          ok_count: 5,
+          skip_count: 0,
+        },
+      },
+    });
+
+    expect(
+      view.lanes.find((lane) => lane.id === "explicit-unknown")?.events[0]
+        ?.durationMs,
+    ).toBe(0);
+    expect(
+      view.lanes
+        .find((lane) => lane.id === "measured")
+        ?.events.map((event) => event.durationMs),
+    ).toEqual([15, 80, 80]);
+    expect(
+      view.lanes.find((lane) => lane.id === "legacy-zero")?.events[0]
+        ?.durationMs,
+    ).toBeNull();
+    expect(
+      view.lanes.find((lane) => lane.id === "legacy-positive")?.events[0]
+        ?.durationMs,
+    ).toBe(60);
+    expect(
+      view.lanes.find((lane) => lane.id === "observed-zero")?.events[0]
+        ?.durationMs,
+    ).toBe(0);
   });
 
   it("marks a lane complete only when each event has an observed successful outcome", () => {

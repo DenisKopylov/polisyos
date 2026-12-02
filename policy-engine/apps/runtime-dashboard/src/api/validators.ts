@@ -5857,6 +5857,7 @@ const runNodeRecordSchema = z.object({
   node_id: z.string().nullable().optional(),
   status: z.enum(["ok", "skip", "fail", "unknown"]),
   duration_ms: z.number(),
+  observed_duration_ms: z.number().int().nonnegative().nullable().optional(),
   error_code: z.string().nullable().optional(),
   error_message: z.string().nullable().optional(),
   error_details: z.record(z.string(), z.unknown()).optional(),
@@ -5998,6 +5999,8 @@ const agentPipelineStepSchema = z.object({
   provider: z.string().nullable().default(null),
   model_variant_id: z.string().nullable().default(null),
   latency_ms: z.number().int().nonnegative().nullable().default(null),
+  observed_duration_ms: z.number().int().nonnegative().nullable().optional(),
+  provider_latency_ms: z.number().int().nonnegative().nullable().optional(),
   cost_usd: z.number().nullable().default(null),
   reported_cost_usd: z.number().nullable().default(null),
   estimated_cost_usd: z.number().nullable().default(null),
@@ -6046,6 +6049,7 @@ const retrievalPhaseTelemetrySchema = z.object({
   phase: z.string(),
   lane: z.string().nullable().optional(),
   duration_ms: z.number().optional(),
+  observed_duration_ms: z.number().int().nonnegative().nullable().optional(),
   candidates_total: z.number().optional(),
   candidates_selected: z.number().optional(),
   docs_fetched: z.number().optional(),
@@ -6128,8 +6132,10 @@ const performancePhaseBudgetSchema = z.object({
   budget_ms: z.number().nullable().optional(),
   category: z.string().optional(),
   duration_ms: z.number().optional(),
+  measured_sample_count: z.number().int().nonnegative().optional(),
   over_by_ms: z.number().optional(),
   phase: z.string(),
+  sample_count: z.number().int().nonnegative().optional(),
   status: z.string().optional(),
 });
 
@@ -6273,7 +6279,8 @@ const runWorkflowNodeViewSchema = z.object({
   depends_on: z.array(z.string()).optional(),
   depth: z.number(),
   status: z.enum(["ok", "skip", "fail", "unknown"]),
-  duration_ms: z.number(),
+  duration_ms: z.number().int().nonnegative(),
+  observed_duration_ms: z.number().int().nonnegative().nullable().optional(),
   error_code: z.string().nullable().optional(),
   error_message: z.string().nullable().optional(),
   artifact_ids: z.array(z.string()).optional(),
@@ -6281,7 +6288,7 @@ const runWorkflowNodeViewSchema = z.object({
   output_artifact_ids: z.array(z.string()).optional(),
   input_artifact_refs: z.array(artifactRefSchema).optional(),
   output_artifact_refs: z.array(artifactRefSchema).optional(),
-  heat: z.number().optional(),
+  heat: z.number().nullable().optional(),
 });
 
 const runWorkflowSummarySchema = z.object({
@@ -6294,7 +6301,12 @@ const runWorkflowSummarySchema = z.object({
   skip_count: z.number(),
   fail_count: z.number(),
   max_depth: z.number(),
-  critical_path_duration_ms: z.number().nullable().optional(),
+  critical_path_duration_ms: z
+    .number()
+    .int()
+    .nonnegative()
+    .nullable()
+    .optional(),
 });
 
 const runWorkflowViewSchema = z.object({

@@ -716,6 +716,135 @@ def test_configured_exchange_consumes_acceptance_retention_and_readback(tmp_path
     assert wrong.acceptance.status == "not_established"
 
 
+def test_configured_exchange_reopens_exact_historical_acceptances(tmp_path: Path) -> None:
+    """Reopen three genuine acceptances by exact query from the configured lineage."""
+    from polisyos.runtime.quality.chronology_custody import (
+        build_production_epoch_anchor_custody_provider,
+    )
+    from polisyos.runtime.quality.epoch_custody_audit import audit_epoch_custody
+    from tests._helpers.chronology_qualification import AppointedAnchorFixture
+
+    fixture = AppointedAnchorFixture(tmp_path / "writer")
+    lineage_root = tmp_path / "acceptance-owner-lineage"
+    fixture.lineage = security.FileAnchorAcceptanceLineageRepository(root=lineage_root)
+    config = _appointment_config(tmp_path, fixture).model_copy(
+        update={"acceptance_lineage_root": lineage_root, "holder_appointments": ()}
+    )
+    rows = []
+    receipt_refs = []
+    for label in ("first", "second", "third"):
+        request = fixture.make_acceptance_request(query_label=label)
+        receipt, evidence, _, verified = fixture.build_acceptance(request=request)
+        rows.append((request, receipt, evidence, verified))
+        receipt_refs.append(
+            _write(
+                fixture.store, security.canonical_statement_bytes(receipt), "exchange.acceptance"
+            )
+        )
+        config = config.model_copy(update={"acceptance_receipt_refs": tuple(receipt_refs)})
+        owner = _module().build_epoch_deployment(config)
+        with owner.composition_scope():
+            current = (
+                build_production_epoch_anchor_custody_provider().evaluate_acceptance_and_custody(
+                    request=request
+                )
+            )
+        assert current.acceptance.status == "verified"
+        assert current.acceptance.value == verified
+        assert current.acceptance.value.lineage_position == "current"
+        assert current.retention.status == "not_established"
+
+    historical, historical_receipt, historical_evidence, historical_value = rows[0]
+    latest = rows[-1][0]
+    archive_cas = tmp_path / "archive-cas"
+    archive_lineage = tmp_path / "archive-lineage"
+    shutil.copytree(fixture.store.root, archive_cas)
+    shutil.copytree(lineage_root, archive_lineage)
+    archived_config = config.model_copy(
+        update={"evidence_cas_root": archive_cas, "acceptance_lineage_root": archive_lineage}
+    )
+
+    for reader_config in (config, archived_config):
+        reader = _module().build_epoch_deployment(reader_config)
+        with reader.composition_scope():
+            provider = build_production_epoch_anchor_custody_provider()
+            for index, (request, _, _, original) in enumerate(rows):
+                result = provider.evaluate_acceptance_and_custody(request=request)
+                expected_position = "current" if index == 2 else "historical_for_exact_query"
+                assert result.acceptance.status == "verified"
+                assert result.acceptance.value == original.model_copy(
+                    update={"lineage_position": expected_position}
+                )
+                assert result.retention.status == "not_established"
+            wrong_query = provider.evaluate_acceptance_and_custody(
+                request=historical.model_copy(
+                    update={"requested_query_context_ref": latest.requested_query_context_ref}
+                )
+            )
+        assert wrong_query.acceptance.status == "not_established"
+
+    with _module().build_epoch_deployment(archived_config).composition_scope():
+        audit_store = artifacts.FileSystemCAS(tmp_path / "audit-cas")
+        ref, audit = audit_epoch_custody(request=historical, store=audit_store)
+        assert audit_store.get_bytes(ref.artifact_id) == security.canonical_statement_bytes(audit)
+        assert audit.authority_scope == "custody_provider_invocation_only"
+        assert audit.result.acceptance.status == "verified"
+        assert audit.result.acceptance.value.lineage_position == "historical_for_exact_query"
+
+    append_name = f"{historical_value.lineage_append_receipt_ref.artifact_id.hex}.frame"
+    (append_path,) = archive_lineage.glob(f"*/receipts/{append_name}")
+    assert append_path.read_bytes() == historical_evidence.lineage_append_receipt_bytes
+    held_path = append_path.with_suffix(".held")
+    append_path.rename(held_path)
+    try:
+        with _module().build_epoch_deployment(archived_config).composition_scope():
+            provider = build_production_epoch_anchor_custody_provider()
+            missing = provider.evaluate_acceptance_and_custody(request=historical)
+            assert missing.acceptance.status == "rejected"
+            assert missing.acceptance.rejections[0].code == "anchor_query_or_lineage_mismatch"
+            append_path.write_bytes(rows[-1][2].lineage_append_receipt_bytes)
+            poisoned = provider.evaluate_acceptance_and_custody(request=historical)
+            assert poisoned.acceptance.status == "rejected"
+            assert poisoned.acceptance.rejections[0].code == "anchor_query_or_lineage_mismatch"
+            still_current = provider.evaluate_acceptance_and_custody(request=latest)
+        assert still_current.acceptance.status == "verified"
+        assert still_current.acceptance.value.lineage_position == "current"
+    finally:
+        held_path.replace(append_path)
+
+    corrupted_signature = historical_receipt.signed_receipt_evidence.model_copy(
+        update={
+            "detached_signature_bytes": (
+                historical_receipt.signed_receipt_evidence.detached_signature_bytes + b"invalid"
+            )
+        }
+    )
+    corrupted = historical_receipt.model_copy(
+        update={"signed_receipt_evidence": corrupted_signature}
+    )
+    corrupted_ref = _write(
+        fixture.store, security.canonical_statement_bytes(corrupted), "exchange.acceptance"
+    )
+    corrupted_config = config.model_copy(
+        update={"acceptance_receipt_refs": (corrupted_ref, *receipt_refs[1:])}
+    )
+    with _module().build_epoch_deployment(corrupted_config).composition_scope():
+        bad_signature = (
+            build_production_epoch_anchor_custody_provider().evaluate_acceptance_and_custody(
+                request=historical
+            )
+        )
+    assert bad_signature.acceptance.status == "rejected"
+    assert bad_signature.acceptance.rejections[0].code == "anchor_signature_unverified"
+
+    revoked_config = config.model_copy(update={"revoked_key_ids": (fixture.signer.key_id,)})
+    with _module().build_epoch_deployment(revoked_config).composition_scope():
+        revoked = build_production_epoch_anchor_custody_provider().evaluate_acceptance_and_custody(
+            request=historical
+        )
+    assert revoked.acceptance.status == "not_established"
+
+
 def test_configured_transition_signature_exchange_requires_exact_bytes(tmp_path: Path) -> None:
     config, _, profile_ref, statement, repository, signer = _profile_configuration(tmp_path)
     write_options = artifacts.ArtifactWriteOptions(

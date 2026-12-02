@@ -139,6 +139,19 @@ The selected and withdrawn cases in
 controlled source and fresh result reads with zero extra N4 drafts. See
 [advisory memory admission and custody](../reference/security-compliance.md#advisory-memory-admission-and-custody).
 
+### Historical anchor acceptance triage
+
+1. Keep the requested query, cutoff, signed acceptance receipt, lineage key
+   and exact append reference together. Open that frame through the configured
+   custody repository, including the selected archive when required.
+2. Compare the persisted frame and the signed references before running the
+   acceptance verifier. Preserve `anchor_query_or_lineage_mismatch` when the
+   frame is missing or does not agree. Inspect the issuer status separately
+   when verification is withheld.
+3. Reopen a known current receipt and the exact historical query through a
+   fresh configured owner. Compare their recorded authority scopes before
+   using either result in an audit export.
+
 ## Rollback / Mitigation
 
 - Restore the last known-good deployment or release candidate;

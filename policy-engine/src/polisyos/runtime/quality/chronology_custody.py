@@ -24,8 +24,6 @@ InMemoryAnchorReadbackChallengeRepository = (
 build_retention_package = chronology_security.build_retention_package
 canonical_statement_bytes = chronology_security.canonical_statement_bytes
 parse_canonical_statement = chronology_security.parse_canonical_statement
-raw_content_hash = chronology_security.raw_content_hash
-semantic_content_hash = chronology_security.semantic_content_hash
 
 _MEDIA_TYPE = "application/octet-stream"
 
@@ -356,37 +354,16 @@ class EpochAnchorCustodyService:
             scope_ref=statement.parsed_header.scope_ref,
             authority_purpose=statement.authority_purpose,
         )
-        state = lineage.resolve_lineage(key=key)
-        state_statement = parse_canonical_statement(
-            state.statement_bytes, contract.AnchorAcceptanceLineageStateStatement
+        append = lineage.read_append_receipt(
+            key=key,
+            append_receipt_ref=receipt_statement.lineage_append_receipt_ref,
         )
-        append_bytes: bytes | None = None
-        for status in ("appended", "idempotent"):
-            append_statement = contract.AnchorAcceptanceAppendSuccessStatement(
-                status=status,
-                key=key,
-                expected_head_refs=candidate.prior_acceptance_record_refs,
-                previous_head_refs=candidate.prior_acceptance_record_refs,
-                resulting_head_refs=state_statement.current_record_refs,
-                acceptance_record_ref=receipt_statement.acceptance_record_ref,
-                resulting_state_content_hash=state.state_content_hash,
-            )
-            candidate_append_bytes = canonical_statement_bytes(append_statement)
-            if str(receipt_statement.lineage_append_receipt_ref.artifact_id) == raw_content_hash(
-                candidate_append_bytes
-            ) and receipt_statement.lineage_append_receipt_content_hash == semantic_content_hash(
-                "anchor-lineage-append.v1", candidate_append_bytes
-            ):
-                append_bytes = candidate_append_bytes
-                break
-        if append_bytes is None:
-            raise ValueError("lineage append receipt cannot be rebuilt from owner state")
         return contract.AnchorAcceptanceEvidenceBundle(
             acceptance_statement_evidence=statement_evidence,
             acceptance_record_bytes=candidate_bytes,
             acceptance_receipt_bytes=receipt.statement_bytes,
             acceptance_receipt_signed_evidence=receipt.signed_receipt_evidence,
-            lineage_append_receipt_bytes=append_bytes,
+            lineage_append_receipt_bytes=append.statement_bytes,
         )
 
     def _acceptance_failure(

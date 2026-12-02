@@ -3075,6 +3075,10 @@ class AnchorAcceptanceLineageRepository(Protocol):
         self, *, key: AnchorAcceptanceLineageKey
     ) -> AnchorAcceptanceLineageState: ...
 
+    def read_append_receipt(
+        self, *, key: AnchorAcceptanceLineageKey, append_receipt_ref: ArtifactRef
+    ) -> PersistedAnchorAcceptanceAppendSuccess: ...
+
     def append_if_current(
         self,
         *,

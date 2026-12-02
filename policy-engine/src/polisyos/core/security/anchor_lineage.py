@@ -44,6 +44,15 @@ def _raw_ref(payload: bytes, *, kind: str) -> ArtifactRef:
     )
 
 
+def _append_receipt(payload: bytes) -> contract.PersistedAnchorAcceptanceAppendSuccess:
+    return contract.PersistedAnchorAcceptanceAppendSuccess(
+        result_kind="append_success",
+        append_receipt_ref=_raw_ref(payload, kind="core.chronology.anchor_lineage_append"),
+        append_receipt_content_hash=_semantic_hash(_APPEND_DOMAIN, payload),
+        statement_bytes=payload,
+    )
+
+
 def _parse_framed(payload: bytes, model: type[BaseModel]) -> BaseModel:
     frames = contract._split_framed_records(payload)
     if len(frames) != 1:
@@ -208,6 +217,22 @@ class FileAnchorAcceptanceLineageRepository:
             state_content_hash=_semantic_hash(_STATE_DOMAIN, payload),
         )
 
+    def read_append_receipt(
+        self, *, key: contract.AnchorAcceptanceLineageKey, append_receipt_ref: ArtifactRef
+    ) -> contract.PersistedAnchorAcceptanceAppendSuccess:
+        """Read the immutable append receipt from its owning lineage."""
+        path = self._directory(key) / "receipts" / f"{append_receipt_ref.artifact_id.hex}.frame"
+        payload = path.read_bytes()
+        receipt = _append_receipt(payload)
+        if receipt.append_receipt_ref != append_receipt_ref:
+            raise ValueError("lineage append receipt does not bind the requested reference")
+        statement = _parse_framed(payload, contract.AnchorAcceptanceAppendSuccessStatement)
+        if not isinstance(statement, contract.AnchorAcceptanceAppendSuccessStatement):
+            raise TypeError("lineage append receipt decoded to the wrong model")
+        if statement.key != key:
+            raise ValueError("lineage append receipt key mismatch")
+        return receipt
+
     def append_if_current(
         self,
         *,
@@ -316,14 +341,10 @@ class FileAnchorAcceptanceLineageRepository:
         payload: bytes,
         directory: Path,
     ) -> contract.PersistedAnchorAcceptanceAppendSuccess:
-        receipt = _raw_ref(payload, kind="core.chronology.anchor_lineage_append")
-        _write_once(directory / "receipts" / f"{receipt.artifact_id.hex}.frame", payload)
-        return contract.PersistedAnchorAcceptanceAppendSuccess(
-            result_kind="append_success",
-            append_receipt_ref=receipt,
-            append_receipt_content_hash=_semantic_hash(_APPEND_DOMAIN, payload),
-            statement_bytes=payload,
-        )
+        receipt = _append_receipt(payload)
+        filename = f"{receipt.append_receipt_ref.artifact_id.hex}.frame"
+        _write_once(directory / "receipts" / filename, payload)
+        return receipt
 
 
 class InMemoryAnchorAcceptanceLineageRepository:
@@ -331,6 +352,9 @@ class InMemoryAnchorAcceptanceLineageRepository:
 
     def __init__(self) -> None:
         self._states: dict[str, contract.AnchorAcceptanceLineageStateStatement] = {}
+        self._append_receipts: dict[
+            tuple[str, str], contract.PersistedAnchorAcceptanceAppendSuccess
+        ] = {}
         self._lock = threading.Lock()
         self._token_heads: tuple[str, ...] = ()
 
@@ -360,6 +384,16 @@ class InMemoryAnchorAcceptanceLineageRepository:
             statement_bytes=payload,
             state_content_hash=_semantic_hash(_STATE_DOMAIN, payload),
         )
+
+    def read_append_receipt(
+        self, *, key: contract.AnchorAcceptanceLineageKey, append_receipt_ref: ArtifactRef
+    ) -> contract.PersistedAnchorAcceptanceAppendSuccess:
+        """Read the exact receipt previously issued by this repository."""
+        with self._lock:
+            receipt = self._append_receipts[(_key_token(key), str(append_receipt_ref.artifact_id))]
+        if receipt.append_receipt_ref != append_receipt_ref:
+            raise ValueError("lineage append receipt does not bind the requested reference")
+        return receipt
 
     def append_if_current(
         self,
@@ -414,14 +448,9 @@ class InMemoryAnchorAcceptanceLineageRepository:
                 acceptance_record_ref=record.acceptance_record_ref,
                 resulting_state_content_hash=_semantic_hash(_STATE_DOMAIN, state_payload),
             )
-            payload = _model_bytes(statement)
-            receipt = _raw_ref(payload, kind="core.chronology.anchor_lineage_append")
-            return contract.PersistedAnchorAcceptanceAppendSuccess(
-                result_kind="append_success",
-                append_receipt_ref=receipt,
-                append_receipt_content_hash=_semantic_hash(_APPEND_DOMAIN, payload),
-                statement_bytes=payload,
-            )
+            receipt = _append_receipt(_model_bytes(statement))
+            self._append_receipts[(token, str(receipt.append_receipt_ref.artifact_id))] = receipt
+            return receipt
 
 
 __all__ = [

@@ -588,6 +588,10 @@ Boundary notes:
   and repository. A default deployment still has neither acceptance nor holder
   appointment. Filling independently verified appointment evidence is configuration;
   generic audit storage cannot stand in for independent epoch custody.
+  The configured service reads the exact persisted append frame named by the
+  signed receipt. `historical_for_exact_query` binds acceptance to its original
+  query and cutoff. Historical readback is supported by the configured service
+  and its custody audit. Public HTTP historical readback is outside that service level.
 - `semantic_epoch.py` derives owner-native L5, Lex and acquisition queries and
   preserves complete denominators. Its configured constructor accepts the captured
   qualification collaborators; `from_unallocated_policy_authority` still emits

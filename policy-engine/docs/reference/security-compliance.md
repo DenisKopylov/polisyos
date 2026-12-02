@@ -221,6 +221,13 @@ its own authorized publisher and eligible source. See the
 
 ## Audit Retention and Export
 
+For an epoch anchor acceptance, the native custody reader opens the immutable
+append frame named by the signed receipt. It verifies the exact lineage key,
+query and cutoff through the acceptance verifier. Later accepted versions can
+leave that receipt available for its original historical query. Current use
+requires its own current acceptance. Missing or substituted append evidence
+fails the query and lineage check. A revoked issuer withholds verification.
+
 Runtime audit trails live under:
 
 ```text

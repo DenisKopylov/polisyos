@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import builtins
 import functools
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -941,6 +942,172 @@ def test_actual_core_fieldless_canon_dataclass_retains_source_owned_base() -> No
         canon_json.__name__,
         "CanonSpec",
     )
+
+
+def test_literal_dataclass_values_read_actual_epoch_constructor_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the same literal argument profile with omitted native defaults."""
+    from polisyos.core.contracts import epoch
+
+    spec = epoch._EXTERNAL_STATEMENT_CANON
+    constructor = epoch.CanonSpec
+    tree = ast.parse(Path(epoch.__file__).read_bytes())
+    [(_, declaration, _)] = ledger._module_scope_direct_binding_sites(
+        tree, "_EXTERNAL_STATEMENT_CANON"
+    )
+    assert isinstance(declaration, ast.Assign) and isinstance(declaration.value, ast.Call)
+    assert len(declaration.value.keywords) == 2
+    assert ledger._source_literal_dataclass_value_matches(declaration.value, spec, constructor)
+    storage = ledger._source_native_instance_namespace(spec, constructor)
+    assert storage is not None
+    with monkeypatch.context() as mutation:
+        mutation.setitem(storage, "max_depth", True)
+        assert not ledger._source_literal_dataclass_value_matches(
+            declaration.value, spec, constructor
+        )
+    for expression in ("CanonSpec(unknown=False)", "CanonSpec(exclude_none=unproved())"):
+        node = ast.parse(expression, mode="eval").body
+        assert isinstance(node, ast.Call)
+        assert not ledger._source_literal_dataclass_value_matches(node, spec, constructor)
+
+
+@pytest.mark.integration
+def test_retained_chronology_canon_spec_binds_c4_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the actual C4 input and the held immutable CanonSpec fields."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    consumer = importlib.import_module("polisyos.core.contracts.c4_persisted_profiles")
+    owner = importlib.import_module("polisyos.core.contracts.chronology")
+    facade = importlib.import_module("polisyos.core.canon")
+    constructor_module = importlib.import_module("polisyos.core.canon.canon_json")
+    base = importlib.import_module("polisyos.common.canonical")
+    export = "CHRONOLOGY_CANON_SPEC"
+    spec = owner.CHRONOLOGY_CANON_SPEC
+    constructor = owner.CanonSpec
+    assert type(spec) is constructor is facade.CanonSpec is constructor_module.CanonSpec
+    assert consumer.CHRONOLOGY_CANON_SPEC is spec
+    profile = consumer.c4_profile("claim_ledger_head")
+    assert profile.canon_spec is spec
+    raw = {"z": "é", "nullable": None, "a": True}
+    expected = '{"a":true,"nullable":null,"z":"é"}'.encode()
+    frame = profile.semantic_prefix + len(expected).to_bytes(8, "big") + expected
+    assert owner._canonical_raw_bytes(raw) == expected
+    assert consumer.c4_framed_semantic_projection_digest("claim_ledger_head", raw) == (
+        "sha256:" + hashlib.sha256(frame).hexdigest()
+    )
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        observed = ledger._n5_locked_optional_imports(root, analysis)
+        assert observed is not None
+        capture = observed.capture
+        assert capture.completed_binding(owner.__name__, export) is spec
+        [event] = [
+            event
+            for event in observed.events[(consumer.__name__, owner.__name__)]
+            if event.caller_code is capture.completed(consumer.__name__).code
+            and export in event.requested_exports
+        ]
+        capture.assert_import_binding(event, provider_export=export, importer_attribute=export)
+
+        def route(
+            recorder: ledger._N5LockedOptionalImports | None = observed,
+        ) -> tuple[str, str, str | None] | None:
+            return ledger._source_module_import_route(
+                root,
+                consumer.__name__,
+                export,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorder
+                ),
+            )
+
+        expected_route = ("symbol", owner.__name__, export)
+        assert route() == expected_route
+        closure = tuple(
+            (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+            for module in (consumer, owner)
+        )
+        manifest, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        assert any(
+            row["provider"] == owner.__name__ and row["attribute"] == export
+            for row in json.loads(manifest)["bindings"]
+        )
+
+        refusal = r"side-effecting direct source assignment is unresolved: .*CHRONOLOGY_CANON_SPEC"
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route(None)
+        for importer, provider in ((owner, facade), (constructor_module, base)):
+            key = (importer.__name__, provider.__name__)
+            assert key in observed.events
+            with monkeypatch.context() as mutation:
+                mutation.delitem(observed.events, key)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route()
+
+        storage = ledger._source_native_instance_namespace(spec, constructor)
+        assert storage is not None and len(storage) == 9
+        with monkeypatch.context() as mutation:
+            mutation.setitem(storage, "exclude_none", True)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        equal_clone = constructor(**storage)
+        assert equal_clone is not spec
+        assert ledger._source_native_instance_namespace(equal_clone, constructor) == storage
+        with monkeypatch.context() as mutation:
+            mutation.setattr(owner, export, equal_clone)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+
+        def reject_initializer(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("the verifier invoked an untrusted callable")
+
+        class UnexpectedAnnotation:
+            def __eq__(self, _other: object) -> bool:
+                pytest.fail("the verifier compared a replaced field annotation")
+
+        field = vars(base.CanonSpec)["__dataclass_fields__"]["name"]
+        with monkeypatch.context() as mutation:
+            mutation.setattr(field, "type", UnexpectedAnnotation())
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        params = vars(constructor)["__dataclass_params__"]
+        for cls in (type(field), type(params)):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(cls, "__slots__", (*cls.__slots__, "unowned"))
+                mutation.setattr(cls, "unowned", property(reject_initializer), raising=False)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route()
+        with monkeypatch.context() as mutation:
+            mutation.setattr(type(field), "type", property(reject_initializer))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (owner.__name__, facade.__name__))
+            mutation.setitem(vars(observed), "reconcile_first_party", reject_initializer)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        assert "reconcile_first_party" not in vars(observed)
+        for cls, name in ((constructor, "__init__"), (base.CanonSpec, "__post_init__")):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(cls, name, reject_initializer, raising=False)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route()
+        assert route() == expected_route
+        assert capture.diagnostic().phase == "collecting"
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 def test_actual_optional_observability_import_keeps_unresolved_initializer_plane() -> None:

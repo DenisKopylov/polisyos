@@ -19049,6 +19049,394 @@ def _source_registry_keys_value_matches(
     )
 
 
+def _source_plain_dataclass_abi_slots(
+    owner: type, names: tuple[str, ...]
+) -> tuple[object, ...] | None:
+    """Reject changed slot inventories before handing native storage to a reader."""
+    if type(owner) is not type or not _source_native_class_bases_match(owner, object):
+        return None
+    namespace = type.__getattribute__(owner, "__dict__")
+    declared = _passive_capture_lookup(namespace, "__slots__")
+    if (
+        type(declared) is not tuple
+        or any(type(name) is not str for name in declared)
+        or declared != names
+        or any(name in namespace for name in ("__getattribute__", "__getattr__"))
+    ):
+        return None
+    slots = tuple(_stdlib_alias_slot(owner, name) for name in names)
+    return None if any(slot is _SOURCE_DERIVATION_FAILED for slot in slots) else slots
+
+
+def _source_plain_frozen_dataclass_params_match(params: object) -> bool:
+    """Check the bool options materialized by the sole frozen argument."""
+    owner = _dataclasses._DataclassParams
+    if type(params) is not owner:
+        return False
+    expected = {
+        "init": True,
+        "repr": True,
+        "eq": True,
+        "order": False,
+        "unsafe_hash": False,
+        "frozen": True,
+        "match_args": True,
+        "kw_only": False,
+        "slots": False,
+        "weakref_slot": False,
+    }
+    slots = _source_plain_dataclass_abi_slots(owner, tuple(expected))
+    return slots is not None and all(
+        slot.__get__(params, owner) is value
+        for slot, value in zip(slots, expected.values(), strict=True)
+    )
+
+
+def _source_plain_literal_dataclass_fields_match(fields: object) -> bool:
+    """Require native inert field metadata before borrowing the transform proof."""
+    if type(fields) is not dict or not 0 < len(fields) <= 40:
+        return False
+    field_type = _dataclasses.Field
+    names = (
+        "name",
+        "type",
+        "default",
+        "default_factory",
+        "repr",
+        "hash",
+        "init",
+        "compare",
+        "metadata",
+        "kw_only",
+        "doc",
+        "_field_type",
+    )
+    slots = _source_plain_dataclass_abi_slots(field_type, names)
+    if slots is None:
+        return False
+
+    empty = _dataclasses._EMPTY_METADATA
+    referents = _passive_capture_lookup(vars(gc), "get_referents")
+    if not (
+        type(empty) is type(type.__dict__)
+        and type(referents) is types.BuiltinFunctionType
+        and referents.__self__ is gc
+        and referents.__name__ == "get_referents"
+    ):
+        return False
+    children = referents(empty)
+    if len(children) != 1 or type(children[0]) is not dict or children[0]:
+        return False
+
+    missing = _dataclasses.MISSING
+    budget = [10000, 1024**2]
+    for key, field in fields.items():
+        if type(key) is not str or type(field) is not field_type:
+            return False
+        state = dict(zip(names, (slot.__get__(field, field_type) for slot in slots), strict=True))
+        if not (
+            type(state["name"]) is str
+            and state["name"] == key
+            and type(state["type"]) is str
+            and state["default_factory"] is missing
+            and state["metadata"] is empty
+            and state["repr"] is True
+            and state["init"] is True
+            and state["compare"] is True
+            and state["kw_only"] is False
+            and state["hash"] is None
+            and state["doc"] is None
+            and state["_field_type"] is _dataclasses._FIELD
+        ):
+            return False
+        if (
+            state["default"] is not missing
+            and _source_immutable_member_projection(state["default"], budget=budget)
+            is _SOURCE_DERIVATION_FAILED
+        ):
+            return False
+    return True
+
+
+def _source_retained_plain_frozen_dataclass(
+    constructor: type,
+    *,
+    repo_root: Path,
+    analysis: _IntegrityAnalysisContext,
+    recorded: _N5LockedOptionalImports,
+) -> bool:
+    """Verify a field-only frozen dataclass and its optional plain base."""
+    linearization = type.__getattribute__(constructor, "__mro__")
+    if len(linearization) not in {2, 3} or linearization[-1] is not object:
+        return False
+    parent: tuple[str, str, type] | None = None
+    for cls in reversed(linearization[:-1]):
+        if type(cls) is not type:
+            return False
+        namespace = type.__getattribute__(cls, "__dict__")
+        fields = _passive_capture_lookup(namespace, "__dataclass_fields__")
+        params = _passive_capture_lookup(namespace, "__dataclass_params__")
+        if (
+            not _source_plain_frozen_dataclass_params_match(params)
+            or not _source_plain_literal_dataclass_fields_match(fields)
+            or any(
+                name in namespace
+                for name in ("__new__", "__post_init__", "__init_subclass__", "__getattribute__")
+            )
+        ):
+            return False
+        module_name = type.__getattribute__(cls, "__module__")
+        name = type.__getattribute__(cls, "__qualname__")
+        if type(module_name) is not str or type(name) is not str or not name.isidentifier():
+            return False
+        relative = _repository_module_source(repo_root, module_name)
+        module = _passive_capture_lookup(sys.modules, module_name)
+        if (
+            relative is None
+            or type(module) is not types.ModuleType
+            or not _source_optional_repository_origin_matches(
+                repo_root,
+                module,
+                module_name,
+                relative,
+                analysis,
+                recorded_imports=recorded,
+                require_current_host=True,
+            )
+        ):
+            return False
+        capture = recorded.capture
+        if (
+            _passive_capture_lookup(capture.completed(module_name).watched_exports, name) is not cls
+            or capture.completed_binding(module_name, name) is not cls
+        ):
+            return False
+        tree = analysis.source_tree(repo_root / relative)
+        match _module_scope_direct_binding_sites(tree, name):
+            case (("local", ast.ClassDef() as declaration, _),) if (
+                declaration in tree.body
+                and not declaration.keywords
+                and not declaration.type_params
+            ):
+                pass
+            case _:
+                return False
+        for member in declaration.body:
+            match member:
+                case ast.Pass() | ast.Expr(value=ast.Constant(value=str())):
+                    pass
+                case ast.AnnAssign(
+                    target=ast.Name(), value=ast.Constant() | ast.Tuple() | None, simple=1
+                ):
+                    pass
+                case _:
+                    return False
+        options = _source_dataclass_transform_options(tree, declaration)
+        if options is None or options[1:] != ({"frozen": True}, None):
+            return False
+        [decorator] = declaration.decorator_list
+        if not (
+            isinstance(decorator, ast.Call)
+            and isinstance(decorator.func, ast.Name)
+            and _source_retained_type_import_matches(
+                decorator.func,
+                module_name,
+                tree,
+                provider="dataclasses",
+                export="dataclass",
+                resolved=_dataclasses.dataclass,
+                recorded=recorded,
+            )
+        ):
+            return False
+        if parent is None:
+            if declaration.bases:
+                return False
+        else:
+            provider, symbol, base = parent
+            match declaration.bases:
+                case [ast.Name() as reference] if _source_retained_type_import_matches(
+                    reference,
+                    module_name,
+                    tree,
+                    provider=provider,
+                    export=symbol,
+                    resolved=base,
+                    recorded=recorded,
+                ):
+                    pass
+                case _:
+                    return False
+        if cls is constructor:
+            return _source_python_dataclass_binding_supported(
+                repo_root,
+                module_name,
+                name,
+                relative,
+                tree,
+                declaration,
+                recorded_imports=recorded,
+            )
+        parent = module_name, name, cls
+    return False
+
+
+def _source_literal_dataclass_value_matches(
+    node: ast.Call, actual: object, constructor: type
+) -> bool:
+    """Read an admitted generated initializer's literals and native field storage."""
+    if node.args or len(node.keywords) > 40:
+        return False
+    named: dict[str, object] = {}
+    for keyword in node.keywords:
+        if (
+            keyword.arg is None
+            or keyword.arg in named
+            or not isinstance(keyword.value, (ast.Constant, ast.Tuple))
+        ):
+            return False
+        value = _source_immutable_constant_expression(keyword.value)
+        if value is _SOURCE_DERIVATION_FAILED:
+            return False
+        named[keyword.arg] = value
+    namespace = type.__getattribute__(constructor, "__dict__")
+    initial = _passive_capture_lookup(namespace, "__init__")
+    fields = _passive_capture_lookup(namespace, "__dataclass_fields__")
+    if (
+        type(initial) is not types.FunctionType
+        or type(fields) is not dict
+        or not 0 < len(fields) <= 40
+        or any(type(name) is not str for name in fields)
+    ):
+        return False
+    code = initial.__code__
+    names = tuple(fields)
+    if (
+        code.co_posonlyargcount
+        or code.co_kwonlyargcount
+        or code.co_flags & (_inspect.CO_VARARGS | _inspect.CO_VARKEYWORDS)
+        or code.co_argcount != len(names) + 1
+        or code.co_varnames[1 : code.co_argcount] != names
+        or initial.__kwdefaults__ is not None
+        or any(name not in fields for name in named)
+    ):
+        return False
+    defaults = initial.__defaults__
+    if defaults is None:
+        defaults = ()
+    if type(defaults) is not tuple or len(defaults) > len(names):
+        return False
+    expected = dict(zip(names[len(names) - len(defaults) :], defaults, strict=True))
+    expected.update(named)
+    storage = _source_native_instance_namespace(actual, constructor)
+    return (
+        len(expected) == len(names)
+        and storage is not None
+        and len(storage) == len(names)
+        and all(type(name) is str and name in expected for name in storage)
+        and _exact_literal_equal(
+            tuple(storage[name] for name in names), tuple(expected[name] for name in names)
+        )
+    )
+
+
+def _source_retained_literal_dataclass_matches(
+    node: ast.expr,
+    *,
+    repo_root: Path,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    export_name: str,
+    relative: Path,
+    recorded: _N5LockedOptionalImports | None,
+) -> bool:
+    """Verify a held keyword-literal dataclass assignment without calling it."""
+    if recorded is None or not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and not node.args
+        and len(node.keywords) <= 40
+        and all(
+            item.arg is not None and isinstance(item.value, (ast.Constant, ast.Tuple))
+            for item in node.keywords
+        )
+    ):
+        return False
+    actual = _passive_capture_lookup(vars(module), export_name)
+    constructor = type(actual)
+    if (
+        type(constructor) is not type
+        or _passive_capture_lookup(vars(module), node.func.id) is not constructor
+        or _passive_capture_lookup(vars(constructor), "__dataclass_fields__")
+        is _NO_EXECUTION_BINDING
+    ):
+        return False
+    analysis = _active_integrity_analysis()
+    if (
+        analysis is None
+        or type(recorded) is not _N5LockedOptionalImports
+        or "reconcile_first_party" in vars(recorded)
+    ):
+        return False
+    try:
+        if not _source_optional_repository_origin_matches(
+            repo_root,
+            module,
+            module_name,
+            relative,
+            analysis,
+            recorded_imports=recorded,
+            require_current_host=True,
+        ):
+            return False
+        capture = recorded.capture
+        completed = capture.completed(module_name)
+        if (
+            _passive_capture_lookup(completed.watched_exports, export_name) is not actual
+            or _passive_capture_lookup(completed.watched_exports, node.func.id) is not constructor
+        ):
+            return False
+        match _module_scope_direct_binding_sites(tree, node.func.id):
+            case (("import_from", ast.ImportFrom() as statement, alias),) if (
+                alias is not None
+                and statement in tree.body
+                and (statement.lineno, statement.col_offset) < (node.lineno, node.col_offset)
+            ):
+                pass
+            case _:
+                return False
+        provider = _resolve_import_from_base(statement, completed.package)
+        canonical_module = type.__getattribute__(constructor, "__module__")
+        canonical_class = type.__getattribute__(constructor, "__qualname__")
+        if (
+            provider is None
+            or type(canonical_module) is not str
+            or type(canonical_class) is not str
+        ):
+            return False
+        _N5LockedOptionalImports.reconcile_first_party(
+            recorded,
+            module_name,
+            node.func.id,
+            provider,
+            statement,
+            alias,
+            wrapper_relative=relative,
+            terminal=(canonical_module, canonical_class),
+            selected=constructor,
+        )
+        return (
+            _source_retained_plain_frozen_dataclass(
+                constructor, repo_root=repo_root, analysis=analysis, recorded=recorded
+            )
+            and _source_literal_dataclass_value_matches(node, actual, constructor)
+            and capture.completed_binding(module_name, export_name) is actual
+        )
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError, SyntaxError):
+        return False
+
+
 def _source_dataclass_named_constant(
     name: str,
     *,
@@ -26546,6 +26934,23 @@ def _source_module_direct_binding_route(
                 and value is not None
                 and type(module) is types.ModuleType
                 and _source_retained_literal_path_matches(
+                    value,
+                    repo_root=repo_root,
+                    tree=tree,
+                    module=module,
+                    module_name=module_name,
+                    export_name=export_name,
+                    relative=relative,
+                    recorded=source_index.n5_recorded_optional_imports,
+                )
+            ):
+                return "symbol", module_name, export_name
+            if (
+                simple_target
+                and statement in tree.body
+                and value is not None
+                and type(module) is types.ModuleType
+                and _source_retained_literal_dataclass_matches(
                     value,
                     repo_root=repo_root,
                     tree=tree,

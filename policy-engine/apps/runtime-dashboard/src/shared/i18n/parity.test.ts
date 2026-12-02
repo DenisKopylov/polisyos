@@ -606,9 +606,17 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "common.admissionRecovery.continuation.selectedCheckpoint",
   "common.admissionRecovery.continuation.resumeSameRun",
   "common.admissionRecovery.continuation.checkpointUnavailable",
+  "pages.runs.causal.candidateReport.measurementGranularity",
+  "pages.runs.causal.candidateReport.measurementTimeSupport",
+  "pages.composer.dataSource.retainedScopeTitle",
+  "pages.composer.dataSource.retainedScopeUse",
+  "pages.composer.dataSource.retainedScopeHistorical",
+  "pages.composer.dataSource.retainedScopeGroup",
+  "pages.composer.dataSource.retainedScopePeriod",
+  "pages.composer.dataSource.retainedScopeUnit",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "6b18f16e87a65d7ab051bf60bd835280366dec8ea1452302fb7a50ce8f136d20";
+  "f545bd5e8aa75726af197dfd4cdd06cc43ffb28b7fb1313ddc4b7dea93bf9fb7";
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,

@@ -75,6 +75,25 @@ export function PolicyDiffView({ runAId, runBId }: PolicyDiffViewProps) {
     );
   }
 
+  const leftPane = (
+    <RunComparePane
+      title={t("pages.runs.policyDiff.runA")}
+      runId={runAId}
+      deltas={deltas}
+      side="a"
+      activeDelta={activeDelta}
+    />
+  );
+  const rightPane = (
+    <RunComparePane
+      title={t("pages.runs.policyDiff.runB")}
+      runId={runBId}
+      deltas={deltas}
+      side="b"
+      activeDelta={activeDelta}
+    />
+  );
+
   return (
     <div
       className="space-y-5"
@@ -139,20 +158,26 @@ export function PolicyDiffView({ runAId, runBId }: PolicyDiffViewProps) {
         errorTitle={t("pages.runs.policyDiff.loadError")}
         empty={hasNoDeltas}
         emptyState={
-          <section className="panel rounded-[var(--radius-panel)] p-6">
-            <EmptyState
-              title={t("pages.runs.policyDiff.noSafeDeltasTitle")}
-              body={t("pages.runs.policyDiff.noSafeDeltasBody")}
-            />
-            {payload ? (
-              <div className="mt-4">
-                <ComparisonFramePanel
-                  frame={payload.comparison_frame}
-                  comparability={payload.comparability}
-                />
-              </div>
-            ) : null}
-          </section>
+          <div className="space-y-4">
+            <section className="panel rounded-[var(--radius-panel)] p-6">
+              <EmptyState
+                title={t("pages.runs.policyDiff.noSafeDeltasTitle")}
+                body={t("pages.runs.policyDiff.noSafeDeltasBody")}
+              />
+              {payload ? (
+                <div className="mt-4">
+                  <ComparisonFramePanel
+                    frame={payload.comparison_frame}
+                    comparability={payload.comparability}
+                  />
+                </div>
+              ) : null}
+            </section>
+            <div className="grid gap-4 md:grid-cols-2">
+              {leftPane}
+              {rightPane}
+            </div>
+          </div>
         }
       >
         {payload ? (
@@ -163,15 +188,7 @@ export function PolicyDiffView({ runAId, runBId }: PolicyDiffViewProps) {
             />
 
             <PolicyDiffLayout
-              leftPane={
-                <RunComparePane
-                  title={t("pages.runs.policyDiff.runA")}
-                  runId={runAId}
-                  deltas={deltas}
-                  side="a"
-                  activeDelta={activeDelta}
-                />
-              }
+              leftPane={leftPane}
               deltaRail={
                 <CausalDeltaStrip
                   deltas={deltas}
@@ -179,15 +196,7 @@ export function PolicyDiffView({ runAId, runBId }: PolicyDiffViewProps) {
                   onSelectMetric={selectMetric}
                 />
               }
-              rightPane={
-                <RunComparePane
-                  title={t("pages.runs.policyDiff.runB")}
-                  runId={runBId}
-                  deltas={deltas}
-                  side="b"
-                  activeDelta={activeDelta}
-                />
-              }
+              rightPane={rightPane}
             />
 
             <div className="grid gap-4 xl:grid-cols-2">

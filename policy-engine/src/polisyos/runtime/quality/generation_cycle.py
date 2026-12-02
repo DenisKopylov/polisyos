@@ -110,6 +110,7 @@ from polisyos.data_requirement.compiler import (
 )
 
 if TYPE_CHECKING:
+    from polisyos.fabric import FastLaneResolutionPolicy
     from polisyos.foundry.methods import (
         FoundryExtensionRegistryReport,
         MethodRegistry,
@@ -202,6 +203,7 @@ from polisyos.runtime.quality.acquisition_planner import (
     _n7_candidate_n5_l1_obligation_gaps,
     _n7_candidate_n5_l1_planner_records_match,
     _n7_candidate_source_selection,
+    _n7_catalog_request_context,
     _n7_derivation_bundle_from_request,
     _n7_exact_wire,
     _n7_planner_join_records_match,
@@ -216,6 +218,7 @@ from polisyos.runtime.quality.acquisition_planner import (
     _N7CandidateCycleCheckpoint,
     _N7CandidatePortSource,
     _N7ConfiguredCandidatePortSource,
+    _require_candidate_selected_snapshot_gateway,
     acquisition_planner_report_matches_context,
     acquisition_receipt_has_verified_emission,
     bind_acquisition_planner_report,
@@ -384,6 +387,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.promotion_sequence import (
         N9PromotionEvidenceBridgeRepository,
     )
+    from polisyos.runtime.quality.recursive_generation_cycle import _ConfiguredCandidateN5Replay
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourcePaths
     from polisyos.scientist.orchestration.engine import (
         BudgetLedgerReentryBudgetScope,
@@ -614,11 +618,15 @@ _N7_CANDIDATE_ACQUISITION_SCOPE_REFUSALS = frozenset(
         "candidate_acquisition_intent_scope_mismatch",
         "candidate_acquisition_intent_scope_override_refused",
         "candidate_acquisition_intent_need_selection_unbound",
+        "candidate_acquisition_intent_need_selection_not_owner_issued",
         "candidate_acquisition_intent_selection_ambiguous",
         "candidate_acquisition_intent_not_selected",
         "candidate_acquisition_intent_need_not_required",
         "candidate_acquisition_intent_scope_incomplete",
         "candidate_acquisition_intent_requirement_not_unique",
+        "candidate_acquisition_intent_snapshot_selection_ambiguous",
+        "candidate_acquisition_intent_snapshot_match_not_established",
+        "candidate_acquisition_intent_snapshot_match_missing",
         "candidate_selected_snapshot_input_not_established",
     }
 )
@@ -635,6 +643,7 @@ _N7_ROUTING_FAILURE_CODES = frozenset(
         "n7_family_declaration_invalid",
         "n7_runtime_store_not_supplied",
         "n7_execution_scope_not_established",
+        "n7_resume_acquisition_requires_admission",
         "n7_planner_report_persistence_refused",
         "n7_planner_report_persistence_unavailable",
         "n7_planner_report_binding_refused",
@@ -1705,6 +1714,20 @@ class _GenerationCycleN5Completion:
     input_ref: CASArtifactRef
     execution_ref: CASArtifactRef
     result_ref: CASArtifactRef
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateN5Cut:
+    """Already completed configured simulation and the state needed for value."""
+
+    completion: _GenerationCycleN5Completion
+    simulation: SimulationPortObservation
+    schedule: SchedulingDecision
+    selected_grounding: CandidateGroundingObservation
+    candidate_summaries: tuple[CandidateSummary, ...]
+
+
+_CandidateN5PauseCallback = Callable[[_CandidateN5Cut], None]
 
 
 @dataclass
@@ -9988,9 +10011,7 @@ class FoundryValuePort:
                     "selected_method_fqn": selected_method_fqn,
                 }
                 if type(self._owner_gateway) is RealValueOwnerGateway:
-                    run_intent_kwargs["selected_method_class"] = registry.get(
-                        selected_method_fqn
-                    )
+                    run_intent_kwargs["selected_method_class"] = registry.get(selected_method_fqn)
                 candidate_intent = run_intent_loader(
                     **run_intent_kwargs,
                 )
@@ -10024,13 +10045,9 @@ class FoundryValuePort:
                     selected_method_fqn=selected_method_fqn,
                     method_selection_receipt=selection_receipt,
                     value_data_profile_content_hash=method_state.content_hash,
-                    world_model_record_content_hash=str(
-                        _object_get(world_record, "content_hash")
-                    ),
+                    world_model_record_content_hash=str(_object_get(world_record, "content_hash")),
                 )
-                local_refusal._candidate_local_failure_issuer = (
-                    _N8_CANDIDATE_LOCAL_FAILURE_ISSUER
-                )
+                local_refusal._candidate_local_failure_issuer = _N8_CANDIDATE_LOCAL_FAILURE_ISSUER
                 local_refusal._candidate_method_local_refusal = exc.code
                 local_refusal._candidate_method_failure_kind = "input_refused"
                 return local_refusal
@@ -11507,9 +11524,7 @@ class _DefaultSimulationBoundFoundryValuePort:
                                     "candidate_value_method_selected_method_mismatch"
                                 )
                             conditional = conditional.model_copy(
-                                update={
-                                    "selected_method_fqn": method_record.selected_method_fqn
-                                }
+                                update={"selected_method_fqn": method_record.selected_method_fqn}
                             )
                         if method_record.candidate_local_refusal is not None:
                             if (
@@ -11957,6 +11972,52 @@ def _retained_candidate_simulation_with_world(
     return simulation.model_copy(update={"world_model_record": world})
 
 
+def _fold_candidate_snapshot_scope_assessments(
+    *,
+    expected_need_ids: Sequence[str],
+    assessments: Sequence[tuple[str, str]],
+) -> tuple[str | None, str | None]:
+    """Select one need only from a complete, unique retained-scope match set."""
+
+    expected = tuple(expected_need_ids)
+    observed = tuple(assessments)
+    refusal = "candidate_acquisition_intent_snapshot_match_not_established"
+    if (
+        not expected
+        or any(not isinstance(need_id, str) or not need_id.strip() for need_id in expected)
+        or len(expected) != len(set(expected))
+        or len(observed) != len(expected)
+        or any(
+            not isinstance(assessment, tuple)
+            or len(assessment) != 2
+            or not isinstance(assessment[0], str)
+            or not isinstance(assessment[1], str)
+            or assessment[0] not in expected
+            or assessment[1] not in {"matched", "different", "not_established"}
+            for assessment in observed
+        )
+        or {assessment[0] for assessment in observed} != set(expected)
+    ):
+        return None, refusal
+
+    unknown = tuple(
+        need_id for need_id, disposition in observed if disposition == "not_established"
+    )
+    matched = tuple(need_id for need_id, disposition in observed if disposition == "matched")
+    different = sum(disposition == "different" for _, disposition in observed)
+    if unknown:
+        return None, refusal
+    if len(matched) > 1:
+        return None, "candidate_acquisition_intent_snapshot_selection_ambiguous"
+    if not matched:
+        if different == len(expected):
+            return None, "candidate_acquisition_intent_snapshot_match_missing"
+        return None, refusal
+    if different != len(expected) - 1:
+        return None, "candidate_acquisition_intent_snapshot_selection_ambiguous"
+    return matched[0], None
+
+
 class GenerationCycleController:
     """Thin N6 controller over SimpleLoopEngine and real generation organs."""
 
@@ -11981,6 +12042,7 @@ class GenerationCycleController:
         model_id: str | None = None,
         catalog_run_profile: CatalogRunProfile | None = None,
         catalog_serving_source: CatalogServingSourcePaths | None = None,
+        fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
         cycle_substrate_context: CycleSubstrateContext | None = None,
         candidate_cycle_context_artifact_owner: CycleSubstrateContextArtifactOwner | None = None,
         candidate_cycle_verified_nl_job_scope: VerifiedNLJobScope | None = None,
@@ -12014,6 +12076,12 @@ class GenerationCycleController:
         high_proxy_threshold: float = 0.8,
         low_grounding_threshold: float = 0.5,
     ) -> None:
+        from polisyos.fabric import FastLaneResolutionPolicy
+
+        if fastlane_resolution_policy is None:
+            fastlane_resolution_policy = FastLaneResolutionPolicy()
+        if type(fastlane_resolution_policy) is not FastLaneResolutionPolicy:
+            raise TypeError("generation_cycle_fastlane_resolution_policy_invalid")
         if capability_resolver is not None:
             from polisyos.core.artifacts import matches_runtime_protocol
 
@@ -12176,6 +12244,7 @@ class GenerationCycleController:
         self._promotion_runtime = promotion_runtime
         self._authority_scope = authority_scope
         self._catalog_run_profile = catalog_run_profile
+        self._fastlane_resolution_policy = fastlane_resolution_policy
         self._epoch_subject_authority = epoch_subject_authority or getattr(
             promotion_runtime, "epoch_subject_authority", None
         )
@@ -12516,6 +12585,8 @@ class GenerationCycleController:
         min_cycles: int = 2,
         max_cycles: int = 3,
         stable_design_problem_ref: str | None = None,
+        candidate_n5_pause_callback: _CandidateN5PauseCallback | None = None,
+        candidate_n5_replay: _ConfiguredCandidateN5Replay | None = None,
     ) -> GenerationCycleRun:
         """Run generate-ground-value-revise cycles until VOI or a blocker stops."""
 
@@ -12622,6 +12693,8 @@ class GenerationCycleController:
                 budget_state=budget_state,
                 previous_cycle=previous,
                 stable_design_problem_ref=stable_design_problem_ref,
+                candidate_n5_pause_callback=candidate_n5_pause_callback,
+                candidate_n5_replay=candidate_n5_replay,
             )
             if previous is not None:
                 fake_reason = _fake_cycle_reason(previous, cycle)
@@ -12633,6 +12706,11 @@ class GenerationCycleController:
                 cycle,
                 terminal_status=terminal_status,
                 blocked_reason=blocked_reason,
+            )
+            if candidate_n5_replay is not None and cycle.voi_decision.next_action == "advance":
+                raise GenerationCycleError("candidate_n5_resume_cannot_start_new_work")
+            acquisition_execution = (
+                {"allow_owner_dispatch": False} if candidate_n5_replay is not None else {}
             )
             acquisition_receipt: AcquisitionReceipt | None = None
             blocked_candidate_snapshot_read = (
@@ -12694,6 +12772,7 @@ class GenerationCycleController:
                             planner_report=planned_route.report,
                             planner_report_ref=planned_route.report_ref,
                             planned_route=planned_route,
+                            **acquisition_execution,
                         )
                         if (
                             planned_route.candidate_only_retained_read
@@ -12722,6 +12801,7 @@ class GenerationCycleController:
                             acquisition_receipt = self._run_n7_acquisition_if_requested(
                                 current_problem,
                                 cycle=cycle,
+                                **acquisition_execution,
                             )
                 except GenerationCycleError as exc:
                     if exc.code not in _N7_ROUTING_FAILURE_CODES:
@@ -12816,6 +12896,7 @@ class GenerationCycleController:
             deployment_identity_status=identity_status,
             deployment_identity=deployment_identity,
             deployment_identity_reason=identity_reason,
+            candidate_source_only=candidate_n5_replay is not None,
         )
         return run
 
@@ -14343,6 +14424,8 @@ class GenerationCycleController:
         candidate_reentry_n5_resume: CandidateSourceReentryN5Checkpoint | None = None,
         native_reentry: tuple[NativeSourceReentryCoordinator, NativeSourceReentryProgress]
         | None = None,
+        candidate_n5_pause_callback: _CandidateN5PauseCallback | None = None,
+        candidate_n5_replay: _ConfiguredCandidateN5Replay | None = None,
     ) -> tuple[GenerationCycleRecord, tuple[CandidateSummary, ...]]:
         native_reentry_coordinator, native_progress = native_reentry or (None, None)
         partial_slot = _GenerationCycleN5PartialSlot()
@@ -14360,9 +14443,15 @@ class GenerationCycleController:
             "candidate_reentry_n5_resume": candidate_reentry_n5_resume,
             "native_reentry_coordinator": native_reentry_coordinator,
             "native_reentry_progress": native_progress,
+            "candidate_n5_pause_callback": candidate_n5_pause_callback,
+            "candidate_n5_replay": candidate_n5_replay,
         }
         try:
-            finished = await self._engine.run_async(state)
+            if candidate_n5_replay is None:
+                finished = await self._engine.run_async(state)
+            else:
+                restored = self._restore_configured_candidate_n5(state, candidate_n5_replay)
+                finished = self._revise_node(self._joint_value_node(restored))
         except Exception as error:
             # Reusing an exception in a later cycle cannot retain a prior
             # cycle's completion when this invocation never reached N5.
@@ -14463,6 +14552,56 @@ class GenerationCycleController:
                     self._n7_candidate_checkpoint_refs.pop(cycle_index, None)
                     self._n7_candidate_selections.pop(cycle_index, None)
         return cycle, tuple(finished["candidate_summaries"])
+
+    def _restore_configured_candidate_n5(
+        self, state: dict[str, Any], replay: _ConfiguredCandidateN5Replay
+    ) -> dict[str, Any]:
+        """Restore candidate and grounding state from the verified selected checkpoint."""
+        from polisyos.runtime.quality.recursive_generation_cycle import _ConfiguredCandidateN5Replay
+
+        handoff = self._candidate_simulation_handoff
+        currentness = self._candidate_simulation_currentness_resolver
+        candidate = replay.source.candidate
+        if (
+            type(replay) is not _ConfiguredCandidateN5Replay
+            or handoff is None
+            or self._cycle_substrate_context is None
+            or currentness is None
+            or not currentness()
+            or state["cycle_index"] != 0
+            or state["previous_cycle"] is not None
+            or replay.source.problem != state["problem"]
+            or replay.source.profile != handoff.profile
+            or candidate is None
+            or replay.grounding.candidate_id != candidate.candidate_id
+            or replay.schedule.candidate_id != candidate.candidate_id
+            or replay.summary.candidate_id != candidate.candidate_id
+            or replay.summary.content_hash != candidate.atom.content_hash
+            or replay.simulation.status != "joint_simulated"
+            or replay.simulation.candidate_id != candidate.candidate_id
+            or replay.simulation.candidate_simulation_context_job_ref != handoff.context_job_ref
+            or replay.simulation.k_world_ref_before
+            != handoff.context.world_model_record.content_hash
+        ):
+            raise GenerationCycleError("candidate_n5_resume_source_not_current")
+        candidate_id, candidate_hash = candidate.candidate_id, candidate.atom.content_hash
+        self._candidate_scenario_source_refs[(candidate_id, candidate_hash)] = replay.n4_source_ref
+        self._source_expected_identities.append(
+            (_problem_ref(state["problem"]), candidate_id, candidate_hash)
+        )
+        return {
+            **state,
+            "generation_result": _N4CandidateScenarioGenerationResult(
+                status="generated", candidates=(candidate,), source_ref=replay.n4_source_ref
+            ),
+            "generation_channel": replay.summary.generation_channel,
+            "candidates": (candidate,),
+            "rankings": {candidate_id: (replay.summary.proxy_score, replay.summary.voi_estimate)},
+            "selected_candidate": candidate,
+            "grounding_by_candidate": {candidate_id: replay.grounding},
+            "selected_grounding": replay.grounding,
+            "candidate_summaries": (replay.summary,),
+        }
 
     def _n7_runtime_artifact_store(self) -> ArtifactStore | None:
         """Return the same controller CAS used by persisted source handoffs."""
@@ -14650,6 +14789,7 @@ class GenerationCycleController:
         planner_report: AcquisitionPlannerReport | None = None,
         planner_report_ref: CASArtifactRef | None = None,
         planned_route: _N7PlannedRoute | None = None,
+        allow_owner_dispatch: bool = True,
     ) -> AcquisitionReceipt | None:
         candidate_only_retained_read = (
             planned_route is not None and planned_route.candidate_only_retained_read
@@ -14713,6 +14853,8 @@ class GenerationCycleController:
                 raise GenerationCycleError("n7_data_requirement_specs_invalid")
             compiled_specs.append(spec)
 
+        if not allow_owner_dispatch:
+            raise GenerationCycleError("n7_resume_acquisition_requires_admission")
         owner_gateway = self._n7_owner_gateway(problem)
         if owner_gateway is None:
             raise GenerationCycleError("n7_runtime_store_not_supplied")
@@ -15602,15 +15744,33 @@ class GenerationCycleController:
         candidate_scope_profile: Mapping[str, Any] | None = None
         candidate_intent_limitation: str | None = None
         if candidate_intents is not None:
-            candidate_scope_profile, candidate_intent_limitation = (
-                self._n7_candidate_acquisition_scope_profile(
-                    problem,
-                    candidate_intents.intents,
-                    acquisition_request=acquisition_request,
-                    cycle=cycle,
-                    request_binding_refused=request_binding_refused,
+            selected_need_id: str | None = None
+            if candidate_only_retained_read and len(candidate_intents.intents) > 1:
+                if "candidate_acquisition_need_id" in acquisition_request:
+                    candidate_intent_limitation = (
+                        "candidate_acquisition_intent_need_selection_not_owner_issued"
+                    )
+                else:
+                    selected_need_id, candidate_intent_limitation = (
+                        self._n7_preselect_candidate_intent_from_selected_snapshot(
+                            problem,
+                            candidate_intents.intents,
+                            acquisition_request=acquisition_request,
+                            cycle=cycle,
+                            request_binding_refused=request_binding_refused,
+                        )
+                    )
+            if candidate_intent_limitation is None:
+                candidate_scope_profile, candidate_intent_limitation = (
+                    self._n7_candidate_acquisition_scope_profile(
+                        problem,
+                        candidate_intents.intents,
+                        acquisition_request=acquisition_request,
+                        cycle=cycle,
+                        request_binding_refused=request_binding_refused,
+                        selected_need_id=selected_need_id,
+                    )
                 )
-            )
         if candidate_only_retained_read and candidate_scope_profile is not None:
             constructs = candidate_scope_profile.get("required_constructs")
             if (
@@ -15961,50 +16121,24 @@ class GenerationCycleController:
         acquisition_request: Mapping[str, Any],
         cycle: GenerationCycleRecord | None,
         request_binding_refused: bool,
+        selected_need_id: str | None = None,
     ) -> tuple[Mapping[str, Any] | None, str | None]:
         """Select one compiler-owned need under the active verified NL job."""
 
         from polisyos.runtime.quality.cycle_substrate import (
             VerifiedNLJobScope,
-            cycle_job_design_problem_ref,
         )
 
-        problem_intents = problem.candidate_acquisition_intents
-        if problem_intents is None or tuple(intents) != problem_intents.intents:
-            return None, "candidate_acquisition_intent_payload_mismatch"
-
+        owner_limitation = self._n7_candidate_acquisition_intent_owner_limitation(
+            problem,
+            intents,
+            acquisition_request=acquisition_request,
+        )
+        if owner_limitation is not None:
+            return None, owner_limitation
         verified_scope = self._candidate_cycle_verified_nl_job_scope
-        substrate_context = self._cycle_substrate_context
-        if (
-            type(verified_scope) is not VerifiedNLJobScope
-            or not verified_scope._was_issued_by_verified_nl_execution_owner
-            or substrate_context is None
-            or substrate_context.design_problem_ref != cycle_job_design_problem_ref(problem)
-        ):
+        if type(verified_scope) is not VerifiedNLJobScope:
             return None, "candidate_acquisition_intent_owner_not_established"
-        provenance = problem.nl_provenance.source_context
-        for field_name in ("job_id", "run_id", "tenant_id", "cell_id"):
-            if provenance.get(field_name) != getattr(verified_scope, field_name):
-                return None, "candidate_acquisition_intent_scope_mismatch"
-
-        profile_aliases = ("scenario_profile", "pilot_profile", "scope_profile", "profile")
-        raw_context = acquisition_request.get("context")
-        construct_aliases = (
-            "required_constructs",
-            "construct_refs",
-            "candidate_construct_proposals",
-        )
-        if any(
-            key in acquisition_request
-            for key in (*profile_aliases, "n7_scope_profile", *construct_aliases)
-        ) or (
-            isinstance(raw_context, Mapping)
-            and any(
-                key in raw_context
-                for key in (*profile_aliases, "n7_scope_profile", *construct_aliases)
-            )
-        ):
-            return None, "candidate_acquisition_intent_scope_override_refused"
 
         if "candidate_acquisition_need_id" in acquisition_request:
             requested_need_id = acquisition_request["candidate_acquisition_need_id"]
@@ -16022,6 +16156,10 @@ class GenerationCycleController:
             ):
                 return None, "candidate_acquisition_intent_need_selection_unbound"
             matches = tuple(intent for intent in intents if intent.need_id == requested_need_id)
+        elif selected_need_id is not None:
+            if not isinstance(selected_need_id, str) or not selected_need_id.strip():
+                return None, "candidate_acquisition_intent_need_selection_unbound"
+            matches = tuple(intent for intent in intents if intent.need_id == selected_need_id)
         else:
             matches = tuple(intents)
         if len(matches) != 1:
@@ -16042,6 +16180,221 @@ class GenerationCycleController:
         if profile is None:
             return None, "candidate_acquisition_intent_scope_incomplete"
         return profile, None
+
+    def _n7_candidate_acquisition_intent_owner_limitation(
+        self,
+        problem: DesignProblem,
+        intents: Sequence[CandidateAcquisitionIntentV1],
+        *,
+        acquisition_request: Mapping[str, Any],
+    ) -> str | None:
+        """Validate the compiler and issued-job owner before inspecting a snapshot."""
+
+        from polisyos.runtime.quality.cycle_substrate import (
+            VerifiedNLJobScope,
+            cycle_job_design_problem_ref,
+        )
+
+        problem_intents = problem.candidate_acquisition_intents
+        if problem_intents is None or tuple(intents) != problem_intents.intents:
+            return "candidate_acquisition_intent_payload_mismatch"
+        verified_scope = self._candidate_cycle_verified_nl_job_scope
+        substrate_context = self._cycle_substrate_context
+        if (
+            type(verified_scope) is not VerifiedNLJobScope
+            or not verified_scope._was_issued_by_verified_nl_execution_owner
+            or substrate_context is None
+            or substrate_context.design_problem_ref != cycle_job_design_problem_ref(problem)
+        ):
+            return "candidate_acquisition_intent_owner_not_established"
+        provenance = problem.nl_provenance.source_context
+        for field_name in ("job_id", "run_id", "tenant_id", "cell_id"):
+            if provenance.get(field_name) != getattr(verified_scope, field_name):
+                return "candidate_acquisition_intent_scope_mismatch"
+
+        profile_aliases = ("scenario_profile", "pilot_profile", "scope_profile", "profile")
+        raw_context = acquisition_request.get("context")
+        construct_aliases = (
+            "required_constructs",
+            "construct_refs",
+            "candidate_construct_proposals",
+        )
+        if any(
+            key in acquisition_request
+            for key in (*profile_aliases, "n7_scope_profile", *construct_aliases)
+        ) or (
+            isinstance(raw_context, Mapping)
+            and any(
+                key in raw_context
+                for key in (*profile_aliases, "n7_scope_profile", *construct_aliases)
+            )
+        ):
+            return "candidate_acquisition_intent_scope_override_refused"
+        return None
+
+    def _n7_preselect_candidate_intent_from_selected_snapshot(
+        self,
+        problem: DesignProblem,
+        intents: Sequence[CandidateAcquisitionIntentV1],
+        *,
+        acquisition_request: Mapping[str, Any],
+        cycle: GenerationCycleRecord | None,
+        request_binding_refused: bool,
+    ) -> tuple[str | None, str | None]:
+        """Select only a unique, fully checked intent for this retained snapshot."""
+
+        from polisyos.data_requirement import (
+            DataRequirementSpec,
+            verify_candidate_scope_occurrence_profile,
+        )
+        from polisyos.runtime.quality.acquisition_planner import (
+            _CandidateSnapshotScopeAssessment,
+        )
+
+        owner_limitation = self._n7_candidate_acquisition_intent_owner_limitation(
+            problem,
+            intents,
+            acquisition_request=acquisition_request,
+        )
+        if owner_limitation is not None:
+            return None, owner_limitation
+        if (
+            cycle is None
+            or request_binding_refused
+            or not self._n7_candidate_selected_snapshot_read_eligible(problem, cycle=cycle)
+        ):
+            return None, "candidate_acquisition_intent_owner_not_established"
+        # Resolve the same production default used by the eventual N7 plan.
+        # The field is intentionally unset for ordinary apps that rely on the
+        # scoped, container-derived RealAcquisitionOwnerGateway.
+        gateway = self._n7_owner_gateway(problem)
+        if type(gateway) is not RealAcquisitionOwnerGateway:
+            return None, "candidate_acquisition_intent_snapshot_match_not_established"
+
+        assessments: list[tuple[str, str]] = []
+        for intent in intents:
+            needs = tuple(
+                need
+                for need in problem.evidence_acquisition_needs.needs
+                if need.need_id == intent.need_id
+            )
+            profile = intent.to_scope_profile(design_problem_id=problem.design_problem_id)
+            if len(needs) != 1 or needs[0].status != "required" or profile is None:
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            constructs = profile.get("required_constructs")
+            if (
+                not isinstance(constructs, Sequence)
+                or isinstance(constructs, str | bytes | bytearray)
+                or len(constructs) != 1
+                or not isinstance(constructs[0], str)
+                or not constructs[0].strip()
+            ):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            construct = constructs[0].strip()
+            try:
+                expected_occurrence = verify_candidate_scope_occurrence_profile(profile)
+            except (TypeError, ValueError):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            if expected_occurrence is None:
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            try:
+                candidate_report = DataRequirementCompiler(
+                    capability_resolver=self._n7_capability_resolver(problem),
+                ).compile_for_scenario(
+                    {
+                        "scenario_id": problem.design_problem_id,
+                        "text": problem.problem_statement,
+                        "domain": problem.domain,
+                        "expected_evidence_contract": {
+                            "admissible_data_source_families": [construct]
+                        },
+                        "scenario_profile": dict(profile),
+                    }
+                )
+            except (
+                ScenarioDomainInputError,
+                ScenarioFamilyDeclarationInputError,
+                ScenarioScopeProfileInputError,
+            ):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            if (
+                type(candidate_report) is not DataRequirementCompilationReport
+                or len(candidate_report.specs) != 1
+                or type(candidate_report.specs[0]) is not DataRequirementSpec
+            ):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            spec = candidate_report.specs[0]
+            scope_profile = spec.metadata.get("scope_profile")
+            if not isinstance(scope_profile, Mapping):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            try:
+                compiled_occurrence = verify_candidate_scope_occurrence_profile(scope_profile)
+            except (TypeError, ValueError):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            if (
+                compiled_occurrence != expected_occurrence
+                or tuple(spec.required_data_families) != (construct,)
+                or any(
+                    scope_profile.get(key) != value
+                    for key, value in profile.items()
+                    if key != "candidate_occurrence"
+                )
+            ):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+
+            candidate_spec = spec.model_dump(mode="python")
+            candidate_spec["capability_requirement_resolutions"] = [
+                row.model_dump(mode="python")
+                for row in (candidate_report.capability_requirement_resolutions or ())
+            ]
+            candidate_spec["catalog_request_context"] = _n7_catalog_request_context(
+                acquisition_request
+            )
+            active_store = self._n7_runtime_artifact_store()
+            if (
+                active_store is None
+                or gateway._artifact_store is not active_store
+                or gateway._measurement_root_execution_binding
+                != self._measurement_root_execution_binding
+            ):
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            try:
+                _require_candidate_selected_snapshot_gateway(
+                    owner_gateway=gateway,
+                    design_problem=problem,
+                    verified_nl_job_scope=self._candidate_cycle_verified_nl_job_scope,
+                    selected_requirement_ref=spec.requirement_id,
+                    artifact_store=active_store,
+                )
+            except AcquisitionPlannerBindingError:
+                assessments.append((intent.need_id, "not_established"))
+                continue
+            assessment = gateway._assess_candidate_scope_against_selected_snapshot(
+                compiled_requirement_spec=candidate_spec,
+            )
+            if type(assessment) is not _CandidateSnapshotScopeAssessment:
+                assessments.append((intent.need_id, "not_established"))
+            elif assessment.disposition == "matched":
+                assessments.append((intent.need_id, "matched"))
+            elif assessment.disposition == "different":
+                assessments.append((intent.need_id, "different"))
+            else:
+                assessments.append((intent.need_id, "not_established"))
+
+        return _fold_candidate_snapshot_scope_assessments(
+            expected_need_ids=tuple(intent.need_id for intent in intents),
+            assessments=tuple(assessments),
+        )
 
     def _n7_world_snapshot(
         self,
@@ -16192,7 +16545,12 @@ class GenerationCycleController:
 
     def _n7_owner_gateway(self, problem: DesignProblem) -> AcquisitionOwnerGateway | None:
         from polisyos.core.artifacts import matches_runtime_protocol
+        from polisyos.fabric import FastLaneResolutionPolicy
 
+        configured_policy = self._fastlane_resolution_policy
+        if type(configured_policy) is not FastLaneResolutionPolicy:
+            raise GenerationCycleError("n7_fastlane_resolution_policy_not_established")
+        default_policy = FastLaneResolutionPolicy()
         hinted = problem.runtime_hints.get("n7_owner_gateway")
         if hinted is not None:
             if not matches_runtime_protocol(hinted, AcquisitionOwnerGateway):
@@ -16200,6 +16558,11 @@ class GenerationCycleController:
                     "n7_runtime_store_not_supplied",
                     "the supplied N7 owner does not implement AcquisitionOwnerGateway",
                 )
+            if (
+                configured_policy != default_policy
+                and getattr(hinted, "fastlane_resolution_policy", None) != configured_policy
+            ):
+                raise GenerationCycleError("n7_fastlane_resolution_policy_not_applied")
             return hinted
         configured_gateway = self._acquisition_owner_gateway
         if configured_gateway is not None:
@@ -16211,6 +16574,12 @@ class GenerationCycleController:
                     "n7_runtime_store_not_supplied",
                     "the configured N7 owner does not implement AcquisitionOwnerGateway",
                 )
+            if (
+                configured_policy != default_policy
+                and getattr(configured_gateway, "fastlane_resolution_policy", None)
+                != configured_policy
+            ):
+                raise GenerationCycleError("n7_fastlane_resolution_policy_not_applied")
             return configured_gateway
         if self._authority_scope == "production" and self._promotion_runtime is None:
             # No runtime store means the default live owner cannot preserve tenant
@@ -16229,6 +16598,7 @@ class GenerationCycleController:
             ),
             catalog_run_profile=self._catalog_run_profile,
             catalog_serving_source=self._catalog_serving_source,
+            fastlane_resolution_policy=configured_policy,
             selected_data_snapshot_ref=selected_snapshot_ref,
             measurement_root_execution_binding=(
                 measurement_binding if selected_snapshot_ref is not None else None
@@ -16251,13 +16621,15 @@ class GenerationCycleController:
         The route envelope is only a projection supplied by an acquisition
         owner.  The payload, manifests, authority envelope, fetch receipt,
         and DataSnapshot must all be re-read from the same CAS before a cycle
-        context can be rebuilt.  If a runtime caller has a catalog, use the
-        canonical measurement-root resolver as an additional replay check;
-        the strict CAS checks remain the bounded offline contract.
+        context can be rebuilt. The canonical resolver rechecks the selected
+        Catalog and retained receipt without invoking the connector again;
+        source agreement remains the producer's recorded check.
         """
         from polisyos.core import artifacts
         from polisyos.core.artifacts import load_core_json_artifact
+        from polisyos.data_forge.read_api import catalog as catalog_read_api
         from polisyos.fabric import FabricFetchReceipt
+        from polisyos.fabric.retrieval import resolve_retrieval_providers
         from polisyos.runtime.quality.data_forge_binding import (
             FABRIC_MEASUREMENT_ROOT_SCHEMA_VERSION,
             FabricMeasurementRootPayload,
@@ -16268,7 +16640,12 @@ class GenerationCycleController:
             _validate_resolved_measurement_root_evidence,
             resolve_measurement_root_evidence,
         )
+        from polisyos.runtime.quality.substrate_registry import (
+            require_catalog_serving_graph_binding,
+            require_catalog_serving_source_unchanged,
+        )
 
+        catalog_owner = None
         try:
             execution_scope_binding = self._measurement_root_execution_binding
             if execution_scope_binding is None or not execution_scope_binding.authority_eligible:
@@ -16602,29 +16979,25 @@ class GenerationCycleController:
             ):
                 raise ValueError("DataSnapshot lineage is incomplete")
 
-            runtime_hints = problem.runtime_hints
-            catalog = runtime_hints.get("n7_measurement_root_catalog")
-            if catalog is None:
-                catalog = runtime_hints.get("measurement_root_catalog")
-            if catalog is None:
-                gateway = self._acquisition_owner_gateway
-                catalog = getattr(gateway, "catalog", None) or getattr(gateway, "_catalog", None)
-            providers = runtime_hints.get("n7_measurement_root_providers")
-            if providers is None:
-                providers = runtime_hints.get("measurement_root_providers")
-            if providers is None:
-                gateway = self._acquisition_owner_gateway
-                providers = getattr(gateway, "providers", None) or getattr(
-                    gateway, "_providers", None
-                )
-            if catalog is None or providers is None:
-                raise ValueError("canonical measurement root resolver context missing")
+            source = self._catalog_serving_source
+            if source is None:
+                raise ValueError("canonical measurement root catalog owner missing")
+            require_catalog_serving_source_unchanged(source)
+            catalog_owner = catalog_read_api.DatasetCatalogGraph(
+                source.database_path,
+                source.index_dir,
+                overlay_path=source.overlay_path,
+            )
+            require_catalog_serving_graph_binding(catalog_owner, source)
+            catalog = catalog_owner
+            providers = resolve_retrieval_providers()
             resolved_evidence = resolve_measurement_root_evidence(
                 store=store,
                 measurement_root=measurement_root,
                 catalog=catalog,
                 providers=providers,
                 execution_scope_binding=execution_scope_binding,
+                replay_source=False,
             )
             if resolved_evidence is None:
                 raise ValueError("canonical measurement root resolver returned no evidence")
@@ -16658,6 +17031,9 @@ class GenerationCycleController:
                 "n7_acq01_measurement_root_custody_invalid",
                 str(exc),
             ) from exc
+        finally:
+            if catalog_owner is not None:
+                catalog_owner.close()
 
     def _validate_n7_acq01_registry_binding(
         self,
@@ -20667,8 +21043,14 @@ class GenerationCycleController:
         self._n7_candidate_bindings[(candidate_id, candidate_hash)] = candidate
         completed_n5 = state.get("candidate_reentry_n5_resume")
         resumed_simulation = None
+        candidate_replay = state.get("candidate_n5_replay")
         native_progress = state.get("native_reentry_progress")
-        if native_progress is not None and native_progress.prepared is not None:
+        if candidate_replay is not None:
+            schedule = candidate_replay.schedule
+            resumed_simulation = candidate_replay.simulation.model_copy(
+                update={"world_model_record": self._cycle_substrate_context.world_model_record}
+            )
+        elif native_progress is not None and native_progress.prepared is not None:
             _, prepared = native_progress.prepared
             if (
                 prepared.candidate_id != candidate_id
@@ -20760,6 +21142,22 @@ class GenerationCycleController:
                 )
                 simulation = self._bind_cycle_context_job_ref_to_simulation(simulation)
                 self._capture_completed_candidate_n5(state, simulation)
+                pause_callback = state.get("candidate_n5_pause_callback")
+                partial = state.get("_generation_cycle_n5_partial_slot")
+                if (
+                    pause_callback is not None
+                    and partial is not None
+                    and partial.completion is not None
+                ):
+                    pause_callback(
+                        _CandidateN5Cut(
+                            completion=partial.completion,
+                            simulation=simulation,
+                            schedule=schedule,
+                            selected_grounding=state["selected_grounding"],
+                            candidate_summaries=state["candidate_summaries"],
+                        )
+                    )
                 checkpoint = state.get("candidate_reentry_n5_checkpoint")
                 if checkpoint is not None and simulation.status == "joint_simulated":
                     # The checkpoint owner verifies physical completion. An
@@ -23839,7 +24237,9 @@ def _resolve_n7_substrate_registry(
                     require_catalog_source_registry_binding,
                 )
 
-                require_catalog_source_registry_binding(repo_root, registry, catalog_serving_source)
+                require_catalog_source_registry_binding(
+                    repo_root, registry, catalog_serving_source
+                )
                 return registry
             except SubstrateRegistryError:
                 raise

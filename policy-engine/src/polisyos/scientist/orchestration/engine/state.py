@@ -28,6 +28,14 @@ class DistributionalArtifactSelection(NamedTuple):
     counterfactual_income_distribution_ref: ArtifactRef | None
 
 
+class RetainedFabricInputScopeSelection(NamedTuple):
+    """Exact retained scope and its subjects selected in one Workflow state."""
+
+    projection_ref: ArtifactRef | None
+    simulation_result_ref: ArtifactRef | None
+    input_bindings_ref: ArtifactRef | None
+
+
 class ExperimentState(BaseModel):
     """Carry workflow inputs, produced artifacts, reports, and mutable run params.
 
@@ -87,6 +95,20 @@ class ExperimentState(BaseModel):
     policy_brief_ref: ArtifactRef | None = None
     champion_policy_dossier_ref: ArtifactRef | None = None
     memory_index_ref: ArtifactRef | None = None
+
+    def retained_fabric_input_scope_selection(self) -> RetainedFabricInputScopeSelection:
+        """Return the scope, simulation and input refs recorded by this state."""
+        from polisyos.scientist.nodes.builtins.state_keys import (
+            ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF,
+            ARTIFACT_SIMULATION_RESULT_REF,
+            INPUT_INPUT_BINDINGS_REF,
+        )
+
+        return RetainedFabricInputScopeSelection(
+            projection_ref=self.artifacts_index.get(ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF),
+            simulation_result_ref=self.artifacts_index.get(ARTIFACT_SIMULATION_RESULT_REF),
+            input_bindings_ref=self.inputs.get(INPUT_INPUT_BINDINGS_REF),
+        )
 
     def distributional_artifact_selection(self) -> DistributionalArtifactSelection:
         """Return the exact simulation and income-distribution refs selected in this state."""

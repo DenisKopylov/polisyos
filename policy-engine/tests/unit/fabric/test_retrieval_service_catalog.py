@@ -38,7 +38,11 @@ from polisyos.fabric.catalog.contract import (
     Granularity,
     PIITier,
 )
-from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver, FastLaneResolveResult
+from polisyos.fabric.catalog.resolver_fast_lane import (
+    FastLaneResolutionPolicy,
+    FastLaneResolver,
+    FastLaneResolveResult,
+)
 from polisyos.fabric.catalog.source_bindings import SourceBinding, SourceBindingCollection
 from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest, FetchResult
 from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
@@ -1544,6 +1548,29 @@ def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
             assert occurrence.warning == (
                 f"FastLane metric '{query}' needs clarification before execution"
             )
+
+            service = RetrievalService(
+                curated_dir=tmp_path,
+                cas_root=tmp_path / "cas",
+                fastlane_resolution_policy=FastLaneResolutionPolicy(
+                    max_candidates_per_need=candidate_limit
+                ),
+            )
+            served_with_limit = service.resolve(
+                DataResolveRequest(
+                    data_needs=[need],
+                    mode="hybrid",
+                    allow_explore_fallback=False,
+                )
+            )
+            assert not served_with_limit.fetch_plans
+            assert len(served_with_limit.candidates) == min(candidate_limit, len(expected_bindings))
+            assert {candidate.source_lane for candidate in served_with_limit.candidates} == {
+                "fastlane"
+            }
+            assert f"FastLane metric '{query}' needs clarification before execution" in (
+                served_with_limit.warnings
+            )
         served = retrieval.resolve(
             DataResolveRequest(data_needs=[need], mode="fastlane", allow_explore_fallback=False)
         )
@@ -1562,6 +1589,21 @@ def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
             (adult, "adult-fallback")
         ]
     assert {item.metric_id for item in observed.candidates} == {adult, youth}
+
+
+def test_retrieval_service_refuses_conflicting_fastlane_resolver_policy(
+    labour_curated_dir,
+) -> None:
+    tmp_path, _adult, _youth = labour_curated_dir
+    fastlane = FastLaneResolver(curated_dir=tmp_path)
+
+    with pytest.raises(ValueError, match="^retrieval_service_fastlane_policy_resolver_conflict$"):
+        RetrievalService(
+            curated_dir=tmp_path,
+            cas_root=tmp_path / "cas",
+            fastlane=fastlane,
+            fastlane_resolution_policy=FastLaneResolutionPolicy(max_candidates_per_need=1),
+        )
 
 
 @pytest.fixture

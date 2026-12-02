@@ -19,7 +19,9 @@ from polisyos.core.contracts.control import (
     CausalFrontierSAEResponse,
     ConnectorsListResponse,
     ControlJobCancellationRequest,
+    ControlJobPauseRequest,
     ControlJobResponse,
+    ControlJobResumeRequest,
     ControlOutboxEventsResponse,
     ControlWorkersResponse,
     DataDiscoverRequest,
@@ -89,7 +91,10 @@ from polisyos.runtime.http.services.control.generation_cycle import (
 )
 from polisyos.runtime.http.services.control.lex_search_profile import LexSearchProfileResponse
 from polisyos.runtime.http.services.control.lex_search_projection import LexSearchResponse
-from polisyos.runtime.http.services.control_plane_store import ControlJobCancellationConflictError
+from polisyos.runtime.http.services.control_plane_store import (
+    ControlJobCancellationConflictError,
+    ControlJobExecutionAdmissionError,
+)
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
 from polisyos.runtime.http.services.sae_spatial_service import SAESpatialService
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
@@ -154,6 +159,24 @@ _CANCEL_JOB_AUTHZ = require_action_permission(
     ResourceBindingSpec(
         source=ResourceBindingSource.OWNED_EXISTING_PATH,
         resource_kind="runtime.control_job.cancel",
+        path_parameter="job_id",
+        allow_empty_body=False,
+    ),
+)
+_PAUSE_JOB_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_LAUNCH,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.OWNED_EXISTING_PATH,
+        resource_kind="runtime.control_job.pause",
+        path_parameter="job_id",
+        allow_empty_body=False,
+    ),
+)
+_RESUME_JOB_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_LAUNCH,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.OWNED_EXISTING_PATH,
+        resource_kind="runtime.control_job.resume",
         path_parameter="job_id",
         allow_empty_body=False,
     ),
@@ -739,6 +762,68 @@ if router is not None:
                 )
             except ControlJobCancellationConflictError as exc:
                 raise conflict(str(exc), code="control_job_cancellation_conflict") from exc
+
+    @router.post(
+        "/jobs/{job_id}/pause",
+        response_model=ControlJobResponse,
+        operation_id="request_control_nl_job_pause",
+        summary="Request a pause after a verified candidate computation",
+        status_code=202,
+        dependencies=[Depends(_PAUSE_JOB_AUTHZ)],
+    )
+    def request_control_nl_job_pause(
+        job_id: str,
+        body: ControlJobPauseRequest,
+        request: Request,
+    ) -> ControlJobResponse:
+        proof = getattr(request.state, "action_permission_verification", None)
+        if (
+            type(proof) is not BoundActionPermissionVerification
+            or _PAUSE_JOB_AUTHZ._authorize(request) is not proof
+        ):
+            raise forbidden("A current job-bound pause permission is required")
+        try:
+            return _get_control_service(request).request_nl_job_pause(
+                job_id=job_id,
+                request=body,
+                authorization_proof=proof,
+                request_id=ensure_request_id(request),
+            )
+        except ControlJobExecutionAdmissionError as exc:
+            if str(exc) == "nl_job_continuation_request_not_admitted":
+                raise forbidden("The original authorized job actor must request pause") from exc
+            raise conflict(str(exc), code="control_job_pause_conflict") from exc
+
+    @router.post(
+        "/jobs/{job_id}/resume",
+        response_model=ControlJobResponse,
+        operation_id="request_control_nl_job_resume",
+        summary="Resume a paused candidate job from its selected checkpoint",
+        status_code=202,
+        dependencies=[Depends(_RESUME_JOB_AUTHZ)],
+    )
+    def request_control_nl_job_resume(
+        job_id: str,
+        body: ControlJobResumeRequest,
+        request: Request,
+    ) -> ControlJobResponse:
+        proof = getattr(request.state, "action_permission_verification", None)
+        if (
+            type(proof) is not BoundActionPermissionVerification
+            or _RESUME_JOB_AUTHZ._authorize(request) is not proof
+        ):
+            raise forbidden("A current job-bound resume permission is required")
+        try:
+            return _get_control_service(request).request_nl_job_resume(
+                job_id=job_id,
+                request=body,
+                authorization_proof=proof,
+                request_id=ensure_request_id(request),
+            )
+        except ControlJobExecutionAdmissionError as exc:
+            if str(exc) == "nl_job_continuation_request_not_admitted":
+                raise forbidden("The original authorized job actor must request resume") from exc
+            raise conflict(str(exc), code="control_job_resume_conflict") from exc
 
     @router.get(
         "/admission-attempts/by-idempotency-key",

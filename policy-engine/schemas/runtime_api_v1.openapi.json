@@ -11963,6 +11963,66 @@
         "title": "ControlJobCancellationRequest",
         "type": "object"
       },
+      "ControlJobPauseRequest": {
+        "additionalProperties": false,
+        "description": "Request a safe pause of one observed, running NL attempt.",
+        "properties": {
+          "expected_attempt": {
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Attempt",
+            "type": "integer"
+          },
+          "operation_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^\\S+$",
+            "title": "Operation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_attempt",
+          "operation_id"
+        ],
+        "title": "ControlJobPauseRequest",
+        "type": "object"
+      },
+      "ControlJobPausedCheckpointProjection": {
+        "additionalProperties": false,
+        "description": "Verified paused candidate outcome and its exact continuation selector.",
+        "properties": {
+          "authority_purpose": {
+            "const": "candidate_scenario_n5_only",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "checkpoint_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "originating_attempt": {
+            "exclusiveMinimum": 0.0,
+            "title": "Originating Attempt",
+            "type": "integer"
+          },
+          "simulation_result_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "status": {
+            "const": "paused",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "originating_attempt",
+          "checkpoint_ref",
+          "simulation_result_ref",
+          "authority_purpose"
+        ],
+        "title": "ControlJobPausedCheckpointProjection",
+        "type": "object"
+      },
       "ControlJobResponse": {
         "additionalProperties": false,
         "description": "Represent durable control-job state and its open progress projection.\n\nWorker-owned evidence payloads in ``progress`` carry their own schema\nversions. Consumers that use an evidence projection must validate that\npayload's schema and provenance rather than treating generic progress as\nan authority declaration.",
@@ -11999,6 +12059,32 @@
               }
             ],
             "title": "Cancellation Disposition"
+          },
+          "candidate_continuation": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "pause_available": "#/components/schemas/ControlJobRunningPauseProjection",
+                    "pause_requested": "#/components/schemas/ControlJobRunningPauseProjection",
+                    "paused": "#/components/schemas/ControlJobPausedCheckpointProjection"
+                  },
+                  "propertyName": "status"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ControlJobRunningPauseProjection"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ControlJobPausedCheckpointProjection"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Continuation"
           },
           "capability_manifest_ref": {
             "anyOf": [
@@ -12241,6 +12327,7 @@
             "enum": [
               "pending",
               "running",
+              "paused",
               "completed",
               "failed",
               "cancelled"
@@ -12276,6 +12363,59 @@
           "effective_execution_profile"
         ],
         "title": "ControlJobResponse",
+        "type": "object"
+      },
+      "ControlJobResumeRequest": {
+        "additionalProperties": false,
+        "description": "Resume the job from its exact selected candidate checkpoint.",
+        "properties": {
+          "checkpoint_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          },
+          "expected_attempt": {
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Attempt",
+            "type": "integer"
+          },
+          "operation_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^\\S+$",
+            "title": "Operation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_attempt",
+          "operation_id",
+          "checkpoint_ref"
+        ],
+        "title": "ControlJobResumeRequest",
+        "type": "object"
+      },
+      "ControlJobRunningPauseProjection": {
+        "additionalProperties": false,
+        "description": "Current cooperative pause state for the original actor's live job attempt.",
+        "properties": {
+          "originating_attempt": {
+            "exclusiveMinimum": 0.0,
+            "title": "Originating Attempt",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pause_available",
+              "pause_requested"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "originating_attempt"
+        ],
+        "title": "ControlJobRunningPauseProjection",
         "type": "object"
       },
       "ControlOutboxEventInfo": {
@@ -40611,6 +40751,38 @@
         "title": "ReproducibilityView",
         "type": "object"
       },
+      "ResolvedInputBindingManifestRef": {
+        "additionalProperties": false,
+        "description": "Exact CAS view of a resolved candidate input selection.",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "foundry.resolved_input_binding_manifest",
+            "default": "foundry.resolved_input_binding_manifest",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "manifest_profile_sha256"
+        ],
+        "title": "ResolvedInputBindingManifestRef",
+        "type": "object"
+      },
       "ResponsibilityIntegrityCheck": {
         "additionalProperties": false,
         "description": "S7 responsibility-integrity result for P26 and adjacent firewalls.",
@@ -40664,6 +40836,126 @@
           "rule_version_ref"
         ],
         "title": "ResponsibilityIntegrityCheck",
+        "type": "object"
+      },
+      "RetainedFabricInputScope": {
+        "additionalProperties": false,
+        "description": "Coordinates of one replayed Fabric observation used in a simulation.",
+        "properties": {
+          "binding_id": {
+            "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$",
+            "title": "Binding Id",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ModelInputScope"
+          },
+          "unit_id": {
+            "minLength": 1,
+            "title": "Unit Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding_id",
+          "scope",
+          "unit_id"
+        ],
+        "title": "RetainedFabricInputScope",
+        "type": "object"
+      },
+      "RetainedFabricInputScopeProjection": {
+        "additionalProperties": false,
+        "description": "Expose historical input coordinates for candidate replanning.",
+        "properties": {
+          "authoritative_for": {
+            "default": [],
+            "maxItems": 0,
+            "minItems": 0,
+            "title": "Authoritative For",
+            "type": "array"
+          },
+          "authority_purpose": {
+            "const": "candidate_input_scope_review",
+            "default": "candidate_input_scope_review",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "input_bindings_ref": {
+            "$ref": "#/components/schemas/SelectedVariableBindingRef"
+          },
+          "may_not_use_for": {
+            "default": [
+              "evidence_admission",
+              "source_currentness",
+              "publication"
+            ],
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "const": "evidence_admission",
+                "type": "string"
+              },
+              {
+                "const": "source_currentness",
+                "type": "string"
+              },
+              {
+                "const": "publication",
+                "type": "string"
+              }
+            ],
+            "title": "May Not Use For",
+            "type": "array"
+          },
+          "observations": {
+            "items": {
+              "$ref": "#/components/schemas/RetainedFabricInputScope"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Observations",
+            "type": "array"
+          },
+          "predicate_provenance": {
+            "const": "recomputed",
+            "default": "recomputed",
+            "title": "Predicate Provenance",
+            "type": "string"
+          },
+          "resolved_binding_manifest_ref": {
+            "$ref": "#/components/schemas/ResolvedInputBindingManifestRef"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "1.0",
+            "default": "1.0",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "simulation_result_ref": {
+            "$ref": "#/components/schemas/SelectedVariableBindingRef"
+          },
+          "source_currentness_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Source Currentness Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "simulation_result_ref",
+          "input_bindings_ref",
+          "resolved_binding_manifest_ref",
+          "observations"
+        ],
+        "title": "RetainedFabricInputScopeProjection",
         "type": "object"
       },
       "RetrievalPhaseTelemetry": {
@@ -45195,6 +45487,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/PolicyDesignCaseProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retained_fabric_input_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunRetainedFabricInputScope"
               },
               {
                 "type": "null"
@@ -51101,6 +51403,24 @@
         "title": "RunRecursiveCycleCheckpoint",
         "type": "object"
       },
+      "RunRetainedFabricInputScope": {
+        "additionalProperties": false,
+        "description": "Exact run-owned projection for historical model input scope review.",
+        "properties": {
+          "projection": {
+            "$ref": "#/components/schemas/RetainedFabricInputScopeProjection"
+          },
+          "projection_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          }
+        },
+        "required": [
+          "projection_ref",
+          "projection"
+        ],
+        "title": "RunRetainedFabricInputScope",
+        "type": "object"
+      },
       "RunSensitivityDiagnosticProjection": {
         "additionalProperties": false,
         "description": "E-value for the selected completed binary TMLE diagnostic.",
@@ -53789,6 +54109,36 @@
           "cases"
         ],
         "title": "SelectedFiniteStressScenarios",
+        "type": "object"
+      },
+      "SelectedVariableBindingRef": {
+        "additionalProperties": false,
+        "description": "Require an exact immutable CAS manifest view for a binding input.",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "kind",
+          "media_type",
+          "manifest_profile_sha256"
+        ],
+        "title": "SelectedVariableBindingRef",
         "type": "object"
       },
       "SessionAuthorityProvenance": {
@@ -70137,6 +70487,582 @@
         "x-polisyos-resource-binding": {
           "path_parameter": "job_id",
           "resource_kind": "runtime.control_job.cancel",
+          "source": "owned_existing_path"
+        }
+      }
+    },
+    "/api/v1/control/jobs/{job_id}/pause": {
+      "post": {
+        "operationId": "request_control_nl_job_pause",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlJobPauseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Synthetic acknowledgement while the job runs to its selected checkpoint",
+                    "value": {
+                      "approval_projection": {
+                        "authority_level": "projection_only",
+                        "eligible": false,
+                        "reasons": [],
+                        "source_surface": "runtime.control_job",
+                        "state": null
+                      },
+                      "authoritative_scorecard_ref": null,
+                      "blocking_quality_failures": [],
+                      "capability_manifest_ref": null,
+                      "effective_execution_profile": "dev",
+                      "error_message": null,
+                      "execution_status": null,
+                      "failure": null,
+                      "finished_at": null,
+                      "job_id": "fixture-job-1",
+                      "kind": "natural_language_run",
+                      "meta": {
+                        "generated_at": "2026-02-11T12:00:00Z",
+                        "request_id": "req_0123456789abcdef",
+                        "source_kinds": []
+                      },
+                      "next_diagnostic_commands": [],
+                      "operator_diagnostic": null,
+                      "pipeline_id": null,
+                      "policy_design_case_projection": null,
+                      "progress": {},
+                      "projection_source": {
+                        "authority_level": "projection_only",
+                        "projection_policy": "projection_only",
+                        "source_detail": "control_store_progress",
+                        "source_surface": "runtime.control_job"
+                      },
+                      "quality_evidence_bundle_path": null,
+                      "quality_gates": [],
+                      "quality_scorecard_ref": null,
+                      "quality_status": null,
+                      "requested_execution_profile": null,
+                      "run_id": "R_core_api_001",
+                      "runtime_quality_artifact_refs": {},
+                      "runtime_state": null,
+                      "started_at": null,
+                      "state": "running",
+                      "submitted_at": null,
+                      "unresolved_authority_gaps": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/jobs/{job_id}/pause",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/jobs/{job_id}/pause",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/jobs/{job_id}/pause",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/jobs/{job_id}/pause",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/jobs/{job_id}/pause",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/jobs/{job_id}/pause",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/jobs/{job_id}/pause",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Request a pause after a verified candidate computation",
+        "tags": [
+          "control-plane"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "path_parameter": "job_id",
+          "resource_kind": "runtime.control_job.pause",
+          "source": "owned_existing_path"
+        }
+      }
+    },
+    "/api/v1/control/jobs/{job_id}/resume": {
+      "post": {
+        "operationId": "request_control_nl_job_resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlJobResumeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Synthetic acknowledgement for the same job queued to resume",
+                    "value": {
+                      "approval_projection": {
+                        "authority_level": "projection_only",
+                        "eligible": false,
+                        "reasons": [],
+                        "source_surface": "runtime.control_job",
+                        "state": null
+                      },
+                      "authoritative_scorecard_ref": null,
+                      "blocking_quality_failures": [],
+                      "capability_manifest_ref": null,
+                      "effective_execution_profile": "dev",
+                      "error_message": null,
+                      "execution_status": null,
+                      "failure": null,
+                      "finished_at": null,
+                      "job_id": "fixture-job-1",
+                      "kind": "natural_language_run",
+                      "meta": {
+                        "generated_at": "2026-02-11T12:00:00Z",
+                        "request_id": "req_0123456789abcdef",
+                        "source_kinds": []
+                      },
+                      "next_diagnostic_commands": [],
+                      "operator_diagnostic": null,
+                      "pipeline_id": null,
+                      "policy_design_case_projection": null,
+                      "progress": {},
+                      "projection_source": {
+                        "authority_level": "projection_only",
+                        "projection_policy": "projection_only",
+                        "source_detail": "control_store_progress",
+                        "source_surface": "runtime.control_job"
+                      },
+                      "quality_evidence_bundle_path": null,
+                      "quality_gates": [],
+                      "quality_scorecard_ref": null,
+                      "quality_status": null,
+                      "requested_execution_profile": null,
+                      "run_id": "R_core_api_001",
+                      "runtime_quality_artifact_refs": {},
+                      "runtime_state": null,
+                      "started_at": null,
+                      "state": "pending",
+                      "submitted_at": null,
+                      "unresolved_authority_gaps": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ControlJobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/jobs/{job_id}/resume",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/jobs/{job_id}/resume",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/jobs/{job_id}/resume",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/jobs/{job_id}/resume",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/jobs/{job_id}/resume",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/jobs/{job_id}/resume",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/jobs/{job_id}/resume",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Resume a paused candidate job from its selected checkpoint",
+        "tags": [
+          "control-plane"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "path_parameter": "job_id",
+          "resource_kind": "runtime.control_job.resume",
           "source": "owned_existing_path"
         }
       }
@@ -89391,6 +90317,16 @@
                 }
               ],
               "title": "Scenario Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_retained_fabric_input_scope",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Retained Fabric Input Scope",
+              "type": "boolean"
             }
           }
         ],

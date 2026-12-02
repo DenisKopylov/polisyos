@@ -877,6 +877,9 @@ function parseDecisionCausalReport(
     }
   }
   const estimate = report.point_estimate;
+  const selectedBasis = reconciled
+    ? parseSelectedCausalBasis(report)
+    : undefined;
 
   return {
     status: typeof report.status === "string" ? asString(report.status) : null,
@@ -891,10 +894,29 @@ function parseDecisionCausalReport(
     diagnosticsAvailable:
       Array.isArray(report.diagnostics) &&
       diagnostics.length > 0 &&
-      diagnostics.every((diagnostic) => diagnostic !== null),
+      diagnostics.every((diagnostic) => diagnostic !== null) &&
+      (!selectedBasis || diagnostics.some(isEvaluatedPretrend)),
     limitations: [...limitations],
-    selectedBasis: reconciled ? parseSelectedCausalBasis(report) : undefined,
+    selectedBasis,
   };
+}
+
+function isEvaluatedPretrend(
+  diagnostic: Record<string, unknown> | null,
+): boolean {
+  if (diagnostic?.test_name !== "pre_trend_parallelism") {
+    return false;
+  }
+  const status = asRecord(diagnostic.details)?.status;
+  const { statistic, p_value: pValue } = diagnostic;
+  return (
+    (status === "no_detected_pretrend" || status === "evidence_of_violation") &&
+    typeof statistic === "number" &&
+    Number.isFinite(statistic) &&
+    typeof pValue === "number" &&
+    pValue >= 0 &&
+    pValue <= 1
+  );
 }
 
 function readSelectedCausalArtifact(

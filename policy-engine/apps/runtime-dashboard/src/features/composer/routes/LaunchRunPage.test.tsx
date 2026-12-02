@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { useState, type ReactElement, type ReactNode } from "react";
 
 import { runtimeApiClient } from "@/api/client";
+import { readAuthSessionGeneration } from "@/app/auth/authSession";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { AlertDialogProvider } from "@/app/providers/AlertDialogProvider";
 import { LiveAnnouncerProvider } from "@/app/providers/LiveAnnouncerProvider";
@@ -37,6 +38,7 @@ const {
   useLaunchNlRunMock,
   useLaunchRunMock,
   useLlmProfilesMock,
+  useRunDetailsMock,
 } = vi.hoisted(() => ({
   composerLabelMock: vi.fn(
     (_namespace: string, value: string | null | undefined, fallback: string) =>
@@ -65,6 +67,7 @@ const {
   useLaunchNlRunMock: vi.fn(),
   useLaunchRunMock: vi.fn(),
   useLlmProfilesMock: vi.fn(),
+  useRunDetailsMock: vi.fn(),
 }));
 
 vi.mock("@/api/hooks/useCapabilities", () => ({
@@ -82,6 +85,16 @@ vi.mock("@/api/hooks/useLaunchRun", () => ({
 vi.mock("@/api/hooks/useLaunchNlRun", () => ({
   useLaunchNlRun: (...args: unknown[]) => useLaunchNlRunMock(...args),
 }));
+
+vi.mock("@/api/hooks/useRunDetails", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/api/hooks/useRunDetails")
+  >("@/api/hooks/useRunDetails");
+  return {
+    ...actual,
+    useRunDetails: (...args: unknown[]) => useRunDetailsMock(...args),
+  };
+});
 
 vi.mock("@/app/authz/AuthzProvider", async () => {
   const actual = await vi.importActual<
@@ -340,6 +353,8 @@ describe("LaunchRunPage", () => {
           : { status: "unavailable" };
       },
     );
+    useRunDetailsMock.mockReset();
+    useRunDetailsMock.mockReturnValue({});
     useAuthzMock.mockReset();
     useAuthzMock.mockReturnValue({
       status: "ready",
@@ -1879,6 +1894,7 @@ describe("LaunchRunPage", () => {
         kind: "verified",
       },
       errorKind: null,
+      sessionGeneration: readAuthSessionGeneration(),
       status: "ready",
       user: { tenant_id: "tenant-a", cell_id: "cell-a", user_id: "reviewer-a" },
     });
@@ -1900,6 +1916,11 @@ describe("LaunchRunPage", () => {
             status: "admitted",
             run_id: "run-A",
             job_id: "job-A",
+            owner_binding: {
+              tenant_id: "tenant-a",
+              cell_id: "cell-a",
+              run_id: "run-A",
+            },
             producer_event_ids: [],
           },
         },
@@ -2525,6 +2546,123 @@ describe("LaunchRunPage", () => {
       screen.getByRole("radio", { name: "pages.composer.dataSource.view" }),
     );
     expect(screen.getByTestId("composer-data-source-profile")).toHaveValue("");
+  }, 10_000);
+
+  it("shows a retained Workflow scope, saves only an explicit binding choice, and launches that exact profile", async () => {
+    const runId = "R_082987df5af155bb";
+    const exactBinding = {
+      artifact_id:
+        "sha256:cdb8077c43afffcfc140b9aed21f812d3ab846967d266abde8378184dd1cc77c",
+      kind: "foundry.input_bindings",
+      manifest_profile_sha256:
+        "sha256:d9ca15ef6403540b2caf025ad63da2ed2d35f7e7dd3cfbeab65ca09e94319b17",
+      media_type: "application/json",
+    };
+    useRunDetailsMock.mockReturnValue({
+      data: {
+        run: {
+          retained_fabric_input_scope: {
+            projection: {
+              input_bindings_ref: exactBinding,
+              observations: [
+                {
+                  binding_id: "fabric-opening-stock",
+                  scope: {
+                    population_ref: "population:treasury",
+                    period_start: "2022-01-01",
+                    period_end: "2022-12-31",
+                  },
+                  unit_id: "usd",
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      sessionGeneration: readAuthSessionGeneration(),
+      can: (permission: string) => permission === "runs.review",
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        user_id: "reviewer-a",
+      },
+    });
+    const { open, put } = createDraftStorage();
+    const writer = open();
+    loadComposerDraftMock.mockImplementation(writer.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(writer.saveChanges);
+    const launch = vi.fn();
+    useLaunchRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate: launch,
+    });
+    const user = userEvent.setup();
+    const path = `/compose?fromRun=${runId}`;
+    const { unmount } = renderLaunchRunPage(path);
+    const retained = await screen.findByRole("region", {
+      name: "pages.composer.dataSource.retainedScopeTitle",
+    });
+    expect(useRunDetailsMock).toHaveBeenCalledWith(runId, {
+      includeRetainedFabricInputScope: true,
+    });
+    expect(within(retained).getByText("population:treasury")).toBeVisible();
+    expect(within(retained).getByText("2022-01-01 – 2022-12-31")).toBeVisible();
+    expect(within(retained).getByText("usd")).toBeVisible();
+    const source = screen.getByLabelText("pages.composer.dataSourceBinding");
+    expect(source).toHaveValue("");
+    expect(put).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    await user.click(
+      within(retained).getByRole("button", {
+        name: "pages.composer.dataSource.retainedScopeUse",
+      }),
+    );
+    expect(source).toHaveValue(exactBinding.artifact_id);
+    expect(screen.getByTestId("composer-data-source-profile")).toHaveValue(
+      exactBinding.manifest_profile_sha256,
+    );
+    expect(await screen.findByText("pages.composer.draftSaved")).toBeVisible();
+    expect(launch).not.toHaveBeenCalled();
+    unmount();
+    useComposerDraftStore.getState().reset();
+
+    const fresh = open();
+    await expect(
+      fresh.load(
+        { tenantId: "tenant-a", userId: "reviewer-a" },
+        `workflow:${runId}`,
+      ),
+    ).resolves.toMatchObject({
+      values: {
+        dataSourceType: "bindings",
+        dataSourceRef: exactBinding.artifact_id,
+        dataSourceProfileSha256: exactBinding.manifest_profile_sha256,
+      },
+    });
+    loadComposerDraftMock.mockImplementation(fresh.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(fresh.saveChanges);
+    useRunDetailsMock.mockReturnValue({});
+    renderLaunchRunPage(path);
+    expect(
+      await screen.findByText("pages.composer.restoredDraftTitle"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("region", {
+        name: "pages.composer.dataSource.retainedScopeTitle",
+      }),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("composer-launch-workflow"));
+    expect(launch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data_source: { input_bindings_ref: exactBinding },
+      }),
+      expect.any(Object),
+    );
+    expect(launch).toHaveBeenCalledTimes(1);
   }, 10_000);
 
   it("submits workflow launches and surfaces runtime API errors", async () => {

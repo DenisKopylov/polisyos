@@ -25,6 +25,7 @@ resolve across the Fabric layer.
 | `MetricBinding`              | Hash-locked metric binding.                 |
 | `SourceBinding`              | Curated source binding.                     |
 | `SourceBindingRegistry`      | Registry for source bindings.               |
+| `FastLaneResolutionPolicy`   | Candidate and fallback output limits.      |
 | `FastLaneResolver`           | Deterministic resolver for metric requests. |
 | `MetricSearcher`             | Search helper for contract discovery.       |
 | `load_contract_collection()` | Loads curated contract collections.         |
@@ -49,6 +50,12 @@ does not assume `prod_full`. The same selected value is carried through the
 natural-language retrieval and N6 acquisition paths. Selecting a run profile
 controls source eligibility only; it does not establish production
 currentness.
+
+The built-in Runtime acquisition owner passes its configured
+`FastLaneResolutionPolicy` to the Catalog resolver. The defaults are five
+ranked candidates per need and two fallback plans. These bounds do not change
+the confidence and ambiguity checks for an executable plan. Application
+configuration selects the policy. Runtime requests cannot override it.
 
 The N7 adapter maps explicit requirement geography, observation-time interval, profile
 granularity, and minimum quality score into DataNeed. The caller carries the existing typed

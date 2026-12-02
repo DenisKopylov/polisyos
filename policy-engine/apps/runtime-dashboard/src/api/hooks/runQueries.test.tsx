@@ -1,5 +1,6 @@
-import { renderHook, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { runAgentsQueryOptions, useRunAgents } from "@/api/hooks/useRunAgents";
 import {
@@ -19,8 +20,10 @@ import {
 } from "@/api/hooks/useRunWorkflow";
 import { createRuntimeApiError } from "@/api/http";
 import { queryKeys } from "@/api/queryKeys";
+import type { components } from "@/api/types";
 import {
   runAgentsSchema,
+  runDetailsSchema,
   runNodesSchema,
   runWorkflowSchema,
 } from "@/api/validators";
@@ -33,8 +36,17 @@ import {
   RUNS_SAMPLE_STALE_MS,
   RUN_TERMINAL_STALE_MS,
 } from "@/shared/lib/constants";
+import { useAuthz } from "@/app/authz/AuthzProvider";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { createQueryHookWrapper } from "@/test/queryHook";
+import { createAppRenderHarness } from "@/test/render";
 import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
+
+vi.hoisted(() => {
+  vi.stubEnv("VITE_RUNTIME_API_URL", "http://localhost");
+});
+afterAll(() => vi.unstubAllEnvs());
 
 const runId = "R_core_api_001";
 const meta = {
@@ -74,6 +86,70 @@ const runDetailsPayload = {
     status: "running",
   },
 };
+
+// Exact candidate projection served by the retained Workflow acceptance case.
+const retainedScope = {
+  projection_ref: {
+    artifact_id:
+      "sha256:9b9f10b6739c0def1ff70e0e2671073f650e17b98d1bda17a89131aa09556141",
+    kind: "scientist.retained_fabric_input_scope",
+    manifest_profile_sha256:
+      "sha256:a0d29510d3a646af49e214b1aacd15985e6fe47611024b17af53b2e093a49417",
+    media_type: "application/json",
+  },
+  projection: {
+    schema_version: "1.0",
+    run_id: "R_082987df5af155bb",
+    authoritative_for: [],
+    authority_purpose: "candidate_input_scope_review",
+    input_bindings_ref: {
+      artifact_id:
+        "sha256:cdb8077c43afffcfc140b9aed21f812d3ab846967d266abde8378184dd1cc77c",
+      kind: "foundry.input_bindings",
+      manifest_profile_sha256:
+        "sha256:d9ca15ef6403540b2caf025ad63da2ed2d35f7e7dd3cfbeab65ca09e94319b17",
+      media_type: "application/json",
+    },
+    resolved_binding_manifest_ref: {
+      artifact_id:
+        "sha256:c5d6b9569e3a8ccb658b053ee1ba464d8b373fb2fdec63ddf4f5cca38863521e",
+      kind: "foundry.resolved_input_binding_manifest",
+      manifest_profile_sha256:
+        "sha256:2ce2ba3624cb836b6cb6d957457c9c0fe2c3e45a742e95bac230174feb9d0b60",
+      media_type: "application/json",
+    },
+    simulation_result_ref: {
+      artifact_id:
+        "sha256:3c2e02d60e2939af1132d2c92071bfa3a5fab633326682faacd436979d3b0d06",
+      kind: "foundry.simulation_result",
+      manifest_profile_sha256:
+        "sha256:0c3572b8db821e22a99a8b5a5e60480fa96bc83bf6c5510291c8b971394010c8",
+      media_type: "application/json",
+    },
+    observations: [
+      {
+        binding_id: "fabric-opening-stock",
+        scope: {
+          geography_ref: "UA",
+          jurisdiction_ref: "UA",
+          period_basis: "calendar_year",
+          period_start: "2022-01-01",
+          period_end: "2022-12-31",
+          population_ref: "population:treasury",
+          time_role: "observation_time",
+        },
+        unit_id: "usd",
+      },
+    ],
+    may_not_use_for: [
+      "evidence_admission",
+      "source_currentness",
+      "publication",
+    ],
+    predicate_provenance: "recomputed",
+    source_currentness_status: "not_established",
+  },
+} satisfies components["schemas"]["RunRetainedFabricInputScope"];
 
 const runErrorsPayload = {
   meta,
@@ -156,6 +232,110 @@ function useRunEvidenceContextHook() {
 describe("run query hooks", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("keeps the retained input scope in its reviewer read and removes it after a permission downgrade", async () => {
+    const retainedRunId = retainedScope.projection.run_id;
+    const run = {
+      ...runDetailsPayload.run,
+      run_id: retainedRunId,
+      status: "ok",
+      finished_at: "2026-12-02T15:00:55Z",
+      tenant_id: TEST_AUTH_ME_RESPONSE.tenant_id,
+      cell_id: TEST_AUTH_ME_RESPONSE.cell_id,
+      root_artifacts: [
+        retainedScope.projection_ref,
+        retainedScope.projection.simulation_result_ref,
+      ],
+    };
+    let identity: components["schemas"]["AuthMeResponse"] =
+      TEST_AUTH_ME_RESPONSE;
+    const reads: (string | null)[] = [];
+    server.use(
+      http.get("*/api/v1/auth/me", () => HttpResponse.json(identity)),
+      http.get(`*/api/v1/runs/${retainedRunId}`, ({ request }) => {
+        const optIn = new URL(request.url).searchParams.get(
+          "include_retained_fabric_input_scope",
+        );
+        reads.push(optIn);
+        return HttpResponse.json({
+          meta,
+          temporal_scope: null,
+          run:
+            optIn === "true" && identity.permissions?.includes("runs.review")
+              ? { ...run, retained_fabric_input_scope: retainedScope }
+              : run,
+        });
+      }),
+    );
+    const { queryClient, baseWrapper } = createAppRenderHarness();
+    await queryClient.fetchQuery(runDetailsQueryOptions(retainedRunId));
+    expect(reads).toEqual([null]);
+    const options = { includeRetainedFabricInputScope: true };
+    const { result } = renderHook(
+      () => ({
+        authz: useAuthz(),
+        scope: useRunDetails(retainedRunId, options),
+      }),
+      { wrapper: baseWrapper },
+    );
+    await waitFor(() =>
+      expect(
+        result.current.scope.data?.run.retained_fabric_input_scope,
+      ).toEqual(retainedScope),
+    );
+    expect(reads).toEqual([null, "true"]);
+    const generation = result.current.authz.sessionGeneration;
+    if (generation === null) throw new Error("Reviewer generation missing");
+    const reader = {
+      tenantId: run.tenant_id,
+      cellId: run.cell_id,
+      userId: TEST_AUTH_ME_RESPONSE.user_id,
+      generation,
+    };
+    const optedInKey = runDetailsQueryOptions(
+      retainedRunId,
+      options,
+      null,
+      reader,
+    ).queryKey;
+    expect(optedInKey).not.toEqual(queryKeys.run(retainedRunId));
+    expect(
+      runDetailsQueryOptions(retainedRunId, options, null, {
+        ...reader,
+        generation: generation + 1,
+      }).queryKey,
+    ).not.toEqual(optedInKey);
+    expect(queryClient.getQueryData(optedInKey)).toMatchObject({
+      run: { retained_fabric_input_scope: retainedScope },
+    });
+
+    identity = { ...identity, permissions: ["runs.view"], roles: ["viewer"] };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.authMe(),
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.authz.status).toBe("ready");
+      expect(result.current.authz.can("runs.review")).toBe(false);
+      expect(result.current.scope.data?.run.retained_fabric_input_scope).toBe(
+        undefined,
+      );
+    });
+    expect(reads).toEqual([null, "true"]);
+    expect(
+      runDetailsSchema.safeParse({
+        meta,
+        temporal_scope: null,
+        run: {
+          ...run,
+          root_artifacts: [retainedScope.projection.simulation_result_ref],
+          retained_fabric_input_scope: retainedScope,
+        },
+      }).success,
+    ).toBe(false);
   });
 
   it("loads the runs list and keeps sample queries on the longer stale window", async () => {

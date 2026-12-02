@@ -687,6 +687,40 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/control/jobs/{job_id}/pause": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Request a pause after a verified candidate computation */
+    post: operations["request_control_nl_job_pause"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/control/jobs/{job_id}/resume": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Resume a paused candidate job from its selected checkpoint */
+    post: operations["request_control_nl_job_resume"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/control/lex/graph/stats": {
     parameters: {
       query?: never;
@@ -7375,6 +7409,36 @@ export interface components {
       operation_id: string;
     };
     /**
+     * ControlJobPauseRequest
+     * @description Request a safe pause of one observed, running NL attempt.
+     */
+    ControlJobPauseRequest: {
+      /** Expected Attempt */
+      expected_attempt: number;
+      /** Operation Id */
+      operation_id: string;
+    };
+    /**
+     * ControlJobPausedCheckpointProjection
+     * @description Verified paused candidate outcome and its exact continuation selector.
+     */
+    ControlJobPausedCheckpointProjection: {
+      /**
+       * Authority Purpose
+       * @constant
+       */
+      authority_purpose: "candidate_scenario_n5_only";
+      checkpoint_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Originating Attempt */
+      originating_attempt: number;
+      simulation_result_ref: components["schemas"]["ArtifactRef-Output"];
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      status: "paused";
+    };
+    /**
      * ControlJobResponse
      * @description Represent durable control-job state and its open progress projection.
      *
@@ -7391,6 +7455,13 @@ export interface components {
       blocking_quality_failures?: components["schemas"]["ControlQualityFailure"][];
       /** Cancellation Disposition */
       cancellation_disposition?: "publication_fenced" | null;
+      /** Candidate Continuation */
+      candidate_continuation?:
+        | (
+            | components["schemas"]["ControlJobRunningPauseProjection"]
+            | components["schemas"]["ControlJobPausedCheckpointProjection"]
+          )
+        | null;
       capability_manifest_ref?:
         | components["schemas"]["ArtifactRef-Output"]
         | null;
@@ -7463,11 +7534,41 @@ export interface components {
        * State
        * @enum {string}
        */
-      state: "pending" | "running" | "completed" | "failed" | "cancelled";
+      state:
+        | "pending"
+        | "running"
+        | "paused"
+        | "completed"
+        | "failed"
+        | "cancelled";
       /** Submitted At */
       submitted_at?: string | null;
       /** Unresolved Authority Gaps */
       unresolved_authority_gaps?: components["schemas"]["ControlAuthorityGap"][];
+    };
+    /**
+     * ControlJobResumeRequest
+     * @description Resume the job from its exact selected candidate checkpoint.
+     */
+    ControlJobResumeRequest: {
+      checkpoint_ref: components["schemas"]["ArtifactRef-Input"];
+      /** Expected Attempt */
+      expected_attempt: number;
+      /** Operation Id */
+      operation_id: string;
+    };
+    /**
+     * ControlJobRunningPauseProjection
+     * @description Current cooperative pause state for the original actor's live job attempt.
+     */
+    ControlJobRunningPauseProjection: {
+      /** Originating Attempt */
+      originating_attempt: number;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      status: "pause_available" | "pause_requested";
     };
     /**
      * ControlOutboxEventInfo
@@ -19748,6 +19849,27 @@ export interface components {
       why_partial?: string[];
     };
     /**
+     * ResolvedInputBindingManifestRef
+     * @description Exact CAS view of a resolved candidate input selection.
+     */
+    ResolvedInputBindingManifestRef: {
+      artifact_id: string;
+      /**
+       * Kind
+       * @default foundry.resolved_input_binding_manifest
+       * @constant
+       */
+      kind: "foundry.resolved_input_binding_manifest";
+      /** Manifest Profile Sha256 */
+      manifest_profile_sha256: string;
+      /**
+       * Media Type
+       * @default application/json
+       * @constant
+       */
+      media_type: "application/json";
+    };
+    /**
      * ResponsibilityIntegrityCheck
      * @description S7 responsibility-integrity result for P26 and adjacent firewalls.
      */
@@ -19770,6 +19892,72 @@ export interface components {
        * @enum {string}
        */
       status: "pass" | "limit" | "block";
+    };
+    /**
+     * RetainedFabricInputScope
+     * @description Coordinates of one replayed Fabric observation used in a simulation.
+     */
+    RetainedFabricInputScope: {
+      /** Binding Id */
+      binding_id: string;
+      scope: components["schemas"]["ModelInputScope"];
+      /** Unit Id */
+      unit_id: string;
+    };
+    /**
+     * RetainedFabricInputScopeProjection
+     * @description Expose historical input coordinates for candidate replanning.
+     */
+    RetainedFabricInputScopeProjection: {
+      /**
+       * Authoritative For
+       * @default []
+       */
+      authoritative_for: unknown[];
+      /**
+       * Authority Purpose
+       * @default candidate_input_scope_review
+       * @constant
+       */
+      authority_purpose: "candidate_input_scope_review";
+      input_bindings_ref: components["schemas"]["SelectedVariableBindingRef"];
+      /**
+       * May Not Use For
+       * @default [
+       *       "evidence_admission",
+       *       "source_currentness",
+       *       "publication"
+       *     ]
+       */
+      may_not_use_for: [
+        "evidence_admission",
+        "source_currentness",
+        "publication",
+      ];
+      /** Observations */
+      observations: components["schemas"]["RetainedFabricInputScope"][];
+      /**
+       * Predicate Provenance
+       * @default recomputed
+       * @constant
+       */
+      predicate_provenance: "recomputed";
+      resolved_binding_manifest_ref: components["schemas"]["ResolvedInputBindingManifestRef"];
+      /** Run Id */
+      run_id: string;
+      /**
+       * Schema Version
+       * @default 1.0
+       * @constant
+       */
+      schema_version: "1.0";
+      simulation_result_ref: components["schemas"]["SelectedVariableBindingRef"];
+      /**
+       * Source Currentness Status
+       * @default not_established
+       * @constant
+       */
+      source_currentness_status: "not_established";
     };
     /**
      * RetrievalPhaseTelemetry
@@ -21667,6 +21855,9 @@ export interface components {
         | null;
       policy_design_case_projection?:
         | components["schemas"]["PolicyDesignCaseProjection"]
+        | null;
+      retained_fabric_input_scope?:
+        | components["schemas"]["RunRetainedFabricInputScope"]
         | null;
       /** Root Artifacts */
       root_artifacts?: components["schemas"]["ArtifactRef-Output"][];
@@ -24320,6 +24511,14 @@ export interface components {
       status: "partial";
     };
     /**
+     * RunRetainedFabricInputScope
+     * @description Exact run-owned projection for historical model input scope review.
+     */
+    RunRetainedFabricInputScope: {
+      projection: components["schemas"]["RetainedFabricInputScopeProjection"];
+      projection_ref: components["schemas"]["ArtifactRef-Output"];
+    };
+    /**
      * RunSensitivityDiagnosticProjection
      * @description E-value for the selected completed binary TMLE diagnostic.
      */
@@ -25431,6 +25630,19 @@ export interface components {
       threshold: number;
       /** Unit */
       unit: string;
+    };
+    /**
+     * SelectedVariableBindingRef
+     * @description Require an exact immutable CAS manifest view for a binding input.
+     */
+    SelectedVariableBindingRef: {
+      artifact_id: string;
+      /** Kind */
+      kind: string;
+      /** Manifest Profile Sha256 */
+      manifest_profile_sha256: string;
+      /** Media Type */
+      media_type: string;
     };
     /** @enum {string} */
     SessionAuthorityProvenance: "canonical_repo" | "verification";
@@ -30767,6 +30979,186 @@ export interface operations {
       };
     };
   };
+  request_control_nl_job_pause: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        job_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ControlJobPauseRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ControlJobResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  request_control_nl_job_resume: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        job_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ControlJobResumeRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ControlJobResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
   get_lex_graph_stats: {
     parameters: {
       query: {
@@ -35177,6 +35569,7 @@ export interface operations {
         branch?: string | null;
         snapshot_id?: string | null;
         scenario_id?: string | null;
+        include_retained_fabric_input_scope?: boolean;
       };
       header?: never;
       path: {

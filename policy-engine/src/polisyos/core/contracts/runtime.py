@@ -63,6 +63,7 @@ from .owned_attempt_anchor import (
     OwnedHTERequestContextV1,
 )
 from .policy_design_case_projection import PolicyDesignCaseProjection
+from .semantic_input_binding import RetainedFabricInputScopeProjection
 from .value_outer_set import ValueOuterSet
 from .variable_binding import ModelInputScope
 
@@ -9331,6 +9332,25 @@ class RunModelInputInitialObservationsProjection(BaseModel):
         return self
 
 
+class RunRetainedFabricInputScope(BaseModel):
+    """Exact run-owned projection for historical model input scope review."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    projection_ref: ArtifactRef
+    projection: RetainedFabricInputScopeProjection
+
+    @model_validator(mode="after")
+    def _require_selected_projection(self) -> RunRetainedFabricInputScope:
+        if (
+            self.projection_ref.kind != self.projection.ARTIFACT_KIND
+            or self.projection_ref.media_type != self.projection.ARTIFACT_MEDIA_TYPE
+            or self.projection_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("run_retained_fabric_input_scope_ref_invalid")
+        return self
+
+
 class RunDetails(RunRecordV1):
     """Run details public type."""
 
@@ -9356,6 +9376,9 @@ class RunDetails(RunRecordV1):
         default=None, exclude_if=lambda value: value is None
     )
     model_input_initial_observations: RunModelInputInitialObservationsProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    retained_fabric_input_scope: RunRetainedFabricInputScope | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     method_execution_producer_diagnostic: MethodExecutionProducerDiagnostic | None = None
@@ -11697,6 +11720,7 @@ __all__ = [
     "RunRecordV1",
     "RunRecursiveCycleBranchFailure",
     "RunRecursiveCycleCheckpoint",
+    "RunRetainedFabricInputScope",
     "RunSummary",
     "RunTimelineEvent",
     "RunTimelineResponse",

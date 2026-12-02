@@ -2564,6 +2564,8 @@ def _success_example_response_models() -> dict[str, Any]:
         "get_run_method_metrics": MethodMetricProjectionResponse,
         "get_run_method_metric_comparison": CompletedExAnteCandidateComparisonResponse,
         "cancel_control_job": ControlJobResponse,
+        "request_control_nl_job_pause": ControlJobResponse,
+        "request_control_nl_job_resume": ControlJobResponse,
         "get_control_job_status": ControlJobResponse,
         "register_sql_source": RegisteredSQLRegistrationResponse,
         "admit_registered_sql_materialization": RegisteredSQLMaterializationResponse,
@@ -2853,6 +2855,36 @@ def _cancel_control_job_success_examples() -> dict[str, Any]:
     )
 
 
+def _request_control_nl_job_pause_success_examples() -> dict[str, Any]:
+    return _synthetic_documentation_example(
+        "request_control_nl_job_pause",
+        {
+            "meta": _META_NO_SOURCE,
+            "job_id": "fixture-job-1",
+            "kind": "natural_language_run",
+            "state": "running",
+            "run_id": _RUN_ID_SAMPLE,
+            "effective_execution_profile": "dev",
+        },
+        "Synthetic acknowledgement while the job runs to its selected checkpoint",
+    )
+
+
+def _request_control_nl_job_resume_success_examples() -> dict[str, Any]:
+    return _synthetic_documentation_example(
+        "request_control_nl_job_resume",
+        {
+            "meta": _META_NO_SOURCE,
+            "job_id": "fixture-job-1",
+            "kind": "natural_language_run",
+            "state": "pending",
+            "run_id": _RUN_ID_SAMPLE,
+            "effective_execution_profile": "dev",
+        },
+        "Synthetic acknowledgement for the same job queued to resume",
+    )
+
+
 def _run_method_metric_comparison_success_examples() -> dict[str, Any]:
     return _synthetic_documentation_example(
         "get_run_method_metric_comparison",
@@ -2871,6 +2903,8 @@ def _run_method_metric_comparison_success_examples() -> dict[str, Any]:
 _SUCCESS_EXAMPLE_SETS_BY_OPERATION.update(
     {
         "cancel_control_job": _cancel_control_job_success_examples,
+        "request_control_nl_job_pause": _request_control_nl_job_pause_success_examples,
+        "request_control_nl_job_resume": _request_control_nl_job_resume_success_examples,
         "register_sql_source": _registered_sql_registration_success_examples,
         "admit_registered_sql_materialization": _registered_sql_materialization_success_examples,
         "withdraw_registered_sql_materialization": _registered_sql_withdrawal_success_examples,

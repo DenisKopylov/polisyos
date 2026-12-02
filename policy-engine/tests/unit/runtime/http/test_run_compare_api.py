@@ -67,6 +67,241 @@ def test_compare_runs_blocks_same_run_without_misleading_deltas(runtime_api_env)
     assert payload["deltas"] == []
 
 
+def test_compare_runs_refuses_incompatible_selected_causal_units(runtime_api_env) -> None:
+    import logging
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    import pytest
+
+    from polisyos.core.artifacts import (
+        ArtifactRef,
+        FileSystemCAS,
+        PutOptions,
+        SchemaInfo,
+        ensure_ir_artifact_store,
+        input_ref_from_artifact_ref,
+        load_core_json_artifact,
+    )
+    from polisyos.core.canon import CanonSpec
+    from polisyos.core.contracts.variable_binding import VariableRepresentation
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.foundry.methods.catalog.causal.did import StandardDifferenceInDifferences
+    from polisyos.foundry.methods.catalog.causal.protocols import PanelObservationalData
+    from polisyos.foundry.methods.registry import MethodRegistry
+    from polisyos.ir.analytics.causal import CausalEffectReport, persist_causal_effect_report
+    from polisyos.ir.observation.bundles import (
+        OBSERVATION_METHOD_INPUT_KIND,
+        OBSERVATION_METHOD_INPUT_SCHEMA_NAME,
+        OBSERVATION_METHOD_INPUT_SCHEMA_VERSION,
+        ObservationMethodInputEnvelope,
+    )
+    from polisyos.scientist.compute.job_spec import JobSpec
+    from polisyos.scientist.nodes.builtins.simulate.run_causal_evaluation import (
+        _run_primary_causal_job,
+    )
+    from tests._helpers.artifacts import (
+        make_variable_semantic_definition,
+        put_selected_variable_contract,
+    )
+    from tests._helpers.runtime_http import _finalize_fixture_run, _record_fixture_owner
+    from tests.unit.scientist.nodes import test_decision_packet_node_v3 as packet_owner
+
+    tenant = runtime_api_env["tenant_a"]
+    cell = runtime_api_env["cell_a"]
+    store = FileSystemCAS(runtime_api_env["cas_root"])
+    client = runtime_api_env["client"]
+    registry = runtime_api_env["registry_bundle_ref"]
+    method = StandardDifferenceInDifferences
+    MethodRegistry.get_instance().register(method, override=True)
+    candidates = {}
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        trinity = packet_owner._persist_trinity_bundle(store)
+        snapshot = packet_owner._persist_data_snapshot(store)
+        definitions = {
+            kind: make_variable_semantic_definition(store, f"ux06.{kind}")
+            for kind in ("mass", "duration")
+        }
+        for unit, quantity, scale, effect in (
+            ("g", "mass", 1.0, 3.0),
+            ("kg", "mass", 0.001, 3.0),
+            ("s", "duration", 1.0, 7.0),
+        ):
+            definition, definition_value = definitions[quantity]
+            representation = put_selected_variable_contract(
+                store,
+                VariableRepresentation(
+                    representation_id=f"fixture.ux06.{unit}",
+                    revision="1",
+                    semantic_definition_ref=definition,
+                    quantity_kind="outcome",
+                    measure_form="absolute",
+                    unit_id=unit,
+                    scale_to_unit=Decimal("1"),
+                    population_ref="fixture.ux06.panel",
+                    temporal_granularity="step",
+                    time_support="period_average",
+                    grain=("panel_unit", "period"),
+                    aggregation="identity",
+                ),
+                inputs=[input_ref_from_artifact_ref(definition, role="semantic_definition")],
+            )
+            data = PanelObservationalData(
+                outcome=[
+                    [
+                        scale * (10 + row + period + (effect + row - 1) * (row < 3 and period >= 3))
+                        for period in range(6)
+                    ]
+                    for row in range(6)
+                ],
+                treatment=[1, 1, 1, 0, 0, 0],
+                time_treatment=3,
+            )
+            envelope = ObservationMethodInputEnvelope(
+                contract_target={
+                    "contract_id": PanelObservationalData.contract_id,
+                    "contract_fqn": f"{PanelObservationalData.__module__}.{PanelObservationalData.__name__}",
+                },
+                contract_payload=data.model_dump(mode="json"),
+            )
+            source = store.put_json(
+                envelope,
+                PutOptions(
+                    kind=OBSERVATION_METHOD_INPUT_KIND,
+                    media_type="application/json",
+                    schema=SchemaInfo(
+                        name=OBSERVATION_METHOD_INPUT_SCHEMA_NAME,
+                        version=OBSERVATION_METHOD_INPUT_SCHEMA_VERSION,
+                    ),
+                    inputs=[
+                        input_ref_from_artifact_ref(representation, role="outcome_representation")
+                    ],
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+            input_refs = (
+                source,
+                *(
+                    ArtifactRef.model_validate(ref.model_dump(mode="json"))
+                    for ref in (
+                        representation,
+                        definition,
+                        *definition_value.definition_evidence_refs,
+                    )
+                ),
+            )
+            _record_fixture_owner(store, *input_refs, tenant_id=tenant, cell_id=cell)
+            run_id = f"R_ux06_{unit}"
+            state = packet_owner.ExperimentState(
+                run_id=run_id,
+                observational_data_ref=source,
+                causal_method_fqn=method.signature.fqn,
+            )
+            result = _run_primary_causal_job(
+                ctx=SimpleNamespace(store=store),
+                state=state,
+                spec=JobSpec(job_kind="method", method_fqn=method.signature.fqn, seed=731),
+                observational_data=data,
+            )
+            assert not result.issues and result.method_result_ref is not None, result.issues
+            _record_fixture_owner(store, result.method_result_ref, tenant_id=tenant, cell_id=cell)
+            report = CausalEffectReport.model_validate(
+                load_core_json_artifact(store, result.method_result_ref)["report"]
+            )
+            assert report.point_estimate == pytest.approx(effect * scale)
+            source_report = ArtifactRef.model_validate(
+                persist_causal_effect_report(
+                    ensure_ir_artifact_store(store),
+                    report,
+                    inputs=[
+                        input_ref_from_artifact_ref(
+                            result.method_result_ref, role="causal_method_result"
+                        )
+                    ],
+                    return_selected_profile=True,
+                ).model_dump(mode="json")
+            )
+            _record_fixture_owner(store, source_report, tenant_id=tenant, cell_id=cell)
+            run = packet_owner.RunContext.start(
+                store=store,
+                registry_bundle=registry,
+                run_id=run_id,
+                tenant_id=tenant,
+                cell_id=cell,
+            )
+            packet_state = packet_owner.ExperimentState(
+                run_id=run_id,
+                inputs={
+                    packet_owner.INPUT_TRINITY_BUNDLE_REF: trinity,
+                    packet_owner.INPUT_REGISTRY_BUNDLE_REF: registry,
+                    packet_owner.INPUT_DATA_SNAPSHOT_REF: snapshot,
+                },
+                artifacts_index={packet_owner.ARTIFACT_CAUSAL_REPORT_REF: source_report},
+            )
+            built = packet_owner.BuildDecisionPacketNode().execute(
+                packet_owner.ExecutionContext(
+                    store=store, run=run, logger=logging.getLogger(run_id)
+                ),
+                packet_state,
+            )
+            assert built.status == "ok", built
+            [artifact] = built.artifacts
+            packet = ArtifactRef.model_validate(artifact.model_dump(mode="json"))
+            _record_fixture_owner(store, packet, tenant_id=tenant, cell_id=cell)
+            for ref in (packet, source_report, result.method_result_ref, *input_refs):
+                run.add_output(ref)
+            _finalize_fixture_run(run, tenant_id=tenant, cell_id=cell, status="completed")
+            candidates[unit] = (run_id, packet, source_report)
+
+    for unit, (_run_id, packet, _report) in candidates.items():
+        response = client.get(
+            f"/api/v1/artifacts/{packet.artifact_id}/content",
+            params={
+                "manifest_profile_sha256": packet.manifest_profile_sha256,
+                "candidate_causal_preview": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        view = response.json()["artifact"]
+        assert view["manifest_profile_sha256"] == packet.manifest_profile_sha256
+        assert (
+            view["decision_packet_preview"]["causal"]["outcome_representation"]["unit_id"] == unit
+        )
+
+    def compare_to(unit):
+        response = client.get(
+            "/api/v1/runs/compare",
+            params={"a": candidates["g"][0], "b": candidates[unit][0]},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["comparison_frame"]["metric_set"] == []
+        assert payload["comparability"]["status"] == "blocked"
+        assert payload["deltas"] == []
+        return response, payload["comparability"]["blocked_reasons"]
+
+    incompatible, blockers = compare_to("s")
+    assert "no_compatible_metric_units" in blockers
+    assert incompatible.headers["Cache-Control"] == "no-store"
+    _, blockers = compare_to("kg")
+    assert blockers == ["no_overlapping_decision_metrics"]
+
+    report_id = candidates["s"][2].artifact_id.hex
+    blob = (
+        store.root / "artifacts" / "sha256" / report_id[:2] / report_id[2:4] / f"{report_id}.blob"
+    )
+    moved = blob.with_suffix(".withdrawn-test")
+    blob.rename(moved)
+    try:
+        _, blockers = compare_to("s")
+        assert blockers == ["no_overlapping_decision_metrics"]
+    finally:
+        moved.rename(blob)
+    _, blockers = compare_to("s")
+    assert "no_compatible_metric_units" in blockers
+
+
 def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
     monkeypatch,
     runtime_api_env,

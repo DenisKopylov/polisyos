@@ -5755,6 +5755,51 @@ export type MethodExecutionProducerDiagnosticView = z.output<
   typeof methodExecutionProducerDiagnosticSchema
 >;
 
+const selectedInputScopeRefSchema = coreArtifactRefSchema.extend({
+  media_type: z.literal("application/json"),
+  manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+});
+
+const runRetainedFabricInputScopeSchema = z.strictObject({
+  projection_ref: selectedInputScopeRefSchema.extend({
+    kind: z.literal("scientist.retained_fabric_input_scope"),
+  }),
+  projection: z.strictObject({
+    schema_version: z.literal("1.0"),
+    run_id: z.string().min(1),
+    simulation_result_ref: selectedInputScopeRefSchema.extend({
+      kind: z.literal("foundry.simulation_result"),
+    }),
+    input_bindings_ref: selectedInputScopeRefSchema.extend({
+      kind: z.literal("foundry.input_bindings"),
+    }),
+    resolved_binding_manifest_ref: selectedInputScopeRefSchema.extend({
+      kind: z.literal("foundry.resolved_input_binding_manifest"),
+    }),
+    observations: z
+      .array(
+        z.strictObject({
+          binding_id: z.string().min(1),
+          scope: calendarObservationScopeSchema.refine(
+            (scope) => scope.period_start <= scope.period_end,
+          ),
+          unit_id: z.string().min(1),
+        }),
+      )
+      .min(1)
+      .max(32),
+    authority_purpose: z.literal("candidate_input_scope_review"),
+    authoritative_for: z.tuple([]),
+    may_not_use_for: z.tuple([
+      z.literal("evidence_admission"),
+      z.literal("source_currentness"),
+      z.literal("publication"),
+    ]),
+    predicate_provenance: z.literal("recomputed"),
+    source_currentness_status: z.literal("not_established"),
+  }),
+});
+
 const runDetailsSchemaInner = z
   .object({
     run_id: z.string(),
@@ -5803,6 +5848,9 @@ const runDetailsSchemaInner = z
     // Exact model-input action job IDs are discovery selectors only; each
     // result is fetched and independently authorized by the run/job endpoint.
     model_input_use_actions: runModelInputUseActionsSchema.optional(),
+    retained_fabric_input_scope: runRetainedFabricInputScopeSchema
+      .nullable()
+      .optional(),
     // This conditional family diagnostic remains candidate-only and cannot
     // establish transport authority, source currentness, or legal eligibility.
     conditional_transport_candidate:
@@ -5813,7 +5861,24 @@ const runDetailsSchemaInner = z
     root_input_artifacts: z.array(coreArtifactRefSchema).optional(),
     warnings: z.array(z.string()).optional(),
   })
-  .strict();
+  .strict()
+  .refine((run) => {
+    const retained = run.retained_fabric_input_scope;
+    if (!retained) return true;
+    const { projection, projection_ref } = retained;
+    const observations = projection.observations;
+    const roots = run.root_artifacts ?? [];
+    return (
+      projection.run_id === run.run_id &&
+      roots.filter((ref) => sameCoreArtifactRefView(ref, projection_ref))
+        .length === 1 &&
+      roots.filter((ref) =>
+        sameCoreArtifactRefView(ref, projection.simulation_result_ref),
+      ).length === 1 &&
+      new Set(observations.map((row) => row.binding_id)).size ===
+        observations.length
+    );
+  }, "retained_fabric_input_scope_binding_invalid");
 
 export type RunDetailsView = z.output<typeof runDetailsSchemaInner>;
 

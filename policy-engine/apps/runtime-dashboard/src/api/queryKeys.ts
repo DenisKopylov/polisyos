@@ -309,8 +309,10 @@ export const queryKeys = {
     ] as const,
 
   // Control-plane keys
-  controlJobStatus: (jobId: string) =>
-    ["control", "jobs", jobId, "status"] as const,
+  controlJobStatus: (jobId: string, scope?: ControlJobStatusScope | null) =>
+    scope === undefined
+      ? (["control", "jobs", jobId, "status"] as const)
+      : (["control", "jobs", jobId, "status", { scope }] as const),
   controlPreAdmissionAttempt: (attemptId: string) =>
     ["control", "pre-admission-attempt", attemptId] as const,
   controlPreAdmissionRecovery: (
@@ -331,6 +333,14 @@ export const queryKeys = {
   lexSearchProfile: (outputDir: string) =>
     ["lex", "search-profile", outputDir] as const,
 };
+
+/** Verified identity snapshot that scopes one control-job status cache entry. */
+export type ControlJobStatusScope = Readonly<{
+  tenantId: string;
+  cellId: string;
+  userId: string;
+  sessionGeneration: number;
+}>;
 
 /** Distinct authority-query key kept outside the governed shared-key identity. */
 export const confidenceLedgerRiskSpendQueryKey = () =>

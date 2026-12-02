@@ -362,6 +362,12 @@
         "profileSha256": "SHA-256 профиля манифеста (необязательно)",
         "profileSelectorLegacy": "Оставьте поле пустым, чтобы сохранить legacy string selector.",
         "profileSelectorInvalid": "Используйте sha256: и 64 строчные шестнадцатеричные цифры.",
+        "retainedScopeTitle": "Область сохранённых входных данных",
+        "retainedScopeUse": "Использовать эту входную привязку",
+        "retainedScopeHistorical": "Исторические входные данные. Актуальность источника требует проверки.",
+        "retainedScopeGroup": "Группа",
+        "retainedScopePeriod": "Период наблюдения",
+        "retainedScopeUnit": "Единица",
         "profileSelectorRequiresView": "Селектор профиля манифеста требует запроса представления данных или входных привязок."
       },
       "placeholders": {
@@ -906,6 +912,8 @@
           "methodResult": "Результат метода и профиль",
           "observationalSource": "Источник наблюдений и профиль",
           "reportedScale": "Заявленный масштаб источника",
+          "measurementGranularity": "Заявленная временная детализация измерения",
+          "measurementTimeSupport": "Заявленный временной охват измерения",
           "measurementPopulation": "Заявленная популяция измерений",
           "nullEffect": "Статистический нулевой эффект",
           "statusReason": "Причина статуса",

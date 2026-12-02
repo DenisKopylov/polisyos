@@ -12,6 +12,7 @@ from polisyos.common import (
     async_tools as common_async_tools,
 )
 from polisyos.core.observability import get_metrics, get_tracer
+from polisyos.fabric import FastLaneResolutionPolicy
 from polisyos.runtime.http.access_audit import RuntimeDataAccessAuditTrail
 from polisyos.runtime.http.dependencies import (
     RuntimeApiContext,
@@ -245,6 +246,9 @@ class RuntimeContainerConfig:
     process_worker_profile_revision: str | None = None
     catalog_run_profile: CatalogRunProfile | None = None
     catalog_source_selection: CatalogServingSourceSelection | None = None
+    fastlane_resolution_policy: FastLaneResolutionPolicy = field(
+        default_factory=FastLaneResolutionPolicy
+    )
     repo_root: Path | None = None
     allow_candidate_run_predictive_calibration_surface: bool = True
     _resolved_process_worker_profile: common_async_tools.SharedExecutorProfile = field(
@@ -255,6 +259,8 @@ class RuntimeContainerConfig:
 
     def __post_init__(self) -> None:
         """Reject incomplete runtime profiles during composition."""
+        if type(self.fastlane_resolution_policy) is not FastLaneResolutionPolicy:
+            raise TypeError("fastlane_resolution_policy_must_be_typed")
         profile = common_async_tools.resolve_shared_executor_profile(
             capacity=self.process_worker_capacity,
             revision=self.process_worker_profile_revision,
@@ -823,6 +829,7 @@ class RuntimeServiceContainer:
                     generic_cycle_simulation_root_profile_id=(
                         self.generic_cycle_simulation_root_profile_id
                     ),
+                    fastlane_resolution_policy=self.config.fastlane_resolution_policy,
                     enable_contract_testing_credal_source_attempts=(
                         self.config.enable_contract_testing_credal_source_attempts
                     ),

@@ -13,6 +13,7 @@ import {
   connectorsQueryOptions,
   useConnectors,
 } from "@/api/hooks/useConnectors";
+import { useControlJobStatus } from "@/api/hooks/useControlJobStatus";
 import {
   dataIndexStatsQueryOptions,
   useDataIndexStats,
@@ -121,6 +122,18 @@ const promotionCandidatesPayload = {
       dataset_id: "macro",
     },
   ],
+};
+const controlJobStatusPayload = {
+  effective_execution_profile: "dev",
+  job_id: "job-a",
+  kind: "natural_language_run",
+  meta: {
+    generated_at: "2026-12-02T10:00:00Z",
+    request_id: "req-job-a",
+    source_kinds: ["control_job"],
+  },
+  run_id: "run-a",
+  state: "paused",
 };
 
 describe("control-plane query hooks", () => {
@@ -275,6 +288,35 @@ describe("control-plane query hooks", () => {
     expect(options.queryKey).toEqual(queryKeys.health());
     expect(options.staleTime).toBe(HEALTH_REFETCH_MS);
     expect(options.refetchInterval).toBe(HEALTH_REFETCH_MS);
+  });
+
+  it("reads control-job status without the browser HTTP cache under owner scope", async () => {
+    const getSpy = mockRuntimeGetSuccess(controlJobStatusPayload);
+    const scope = {
+      tenantId: "tenant-a",
+      cellId: "cell-a",
+      userId: "principal-a",
+      sessionGeneration: 4,
+    };
+    const { queryClient, wrapper } = createQueryHookHarness();
+    const { result } = renderHook(() => useControlJobStatus("job-a", scope), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.data).toEqual(controlJobStatusPayload);
+    });
+
+    expect(getSpy).toHaveBeenCalledWith("/api/v1/control/jobs/{job_id}", {
+      cache: "no-store",
+      params: { path: { job_id: "job-a" } },
+    });
+    expect(
+      queryClient.getQueryCache().find({
+        queryKey: queryKeys.controlJobStatus("job-a", scope),
+        exact: true,
+      }),
+    ).toBeDefined();
   });
 
   it("loads control-plane catalogs and indexes through shared query wrappers", async () => {

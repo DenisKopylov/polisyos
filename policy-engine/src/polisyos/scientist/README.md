@@ -37,6 +37,8 @@ governance, and publishes replayable decision artifacts across the `ir`,
   Core plugin and entry-point discovery in `polisyos.core.discovery`; keep each
   route package-qualified. The retired `polisyos.scientist.discovery` root is
   negative-tested and is not declared as an active compatibility root.
+- Runtime imports the typed `SchedulingDecision` through the root facade.
+  The VOI scheduler owns the decision class and its semantics.
 - Runtime's candidate HTE dispatch uses the root facade's
   `BlueprintHTEProfile`, `match_blueprint_hte_profile` and
   `prepare_blueprint_hte_context`. The Search owner verifies the selected

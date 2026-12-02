@@ -23,6 +23,8 @@ import type { RunLaunchResponse } from "@polisyos/runtime-api-client";
 import { useLaunchNlRun } from "@/api/hooks/useLaunchNlRun";
 import { useLaunchRun } from "@/api/hooks/useLaunchRun";
 import type { ModelProfileInfo } from "@/api/hooks/useLlmProfiles";
+import { useRunDetails } from "@/api/hooks/useRunDetails";
+import { readAuthSessionGeneration } from "@/app/auth/authSession";
 import { useAuthz } from "@/app/authz/AuthzProvider";
 import type { AuthorityLocalScope } from "@/app/offline/authorityLocalState";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -1712,6 +1714,10 @@ export function WorkflowComposerSection({
     resolver: zodResolver(workflowLaunchSchema),
   });
   const launchRunMutation = useLaunchRun();
+  const retainedRun = useRunDetails(fromRunId ?? undefined, {
+    includeRetainedFabricInputScope: true,
+  });
+  const retainedScope = retainedRun.data?.run.retained_fabric_input_scope;
   const workflowDraftKey = useMemo(
     () => buildComposerDraftKey("workflow", fromRunId),
     [fromRunId],
@@ -1900,6 +1906,76 @@ export function WorkflowComposerSection({
                 <p className="eyebrow">
                   {t("pages.composer.dataSourceBinding")}
                 </p>
+                {retainedScope ? (
+                  <section
+                    aria-label={t(
+                      "pages.composer.dataSource.retainedScopeTitle",
+                    )}
+                    className="mt-3 rounded-2xl border border-[rgba(23,25,29,0.08)] p-3"
+                  >
+                    <h4 className="text-sm font-semibold">
+                      {t("pages.composer.dataSource.retainedScopeTitle")}
+                    </h4>
+                    <p className="text-muted mt-1 text-xs">
+                      {t("pages.composer.dataSource.retainedScopeHistorical")}
+                    </p>
+                    {retainedScope.projection.observations.map(
+                      (observation) => (
+                        <dl
+                          key={observation.binding_id}
+                          className="mt-3 text-xs"
+                        >
+                          <dt className="text-muted">
+                            {t("pages.composer.dataSource.retainedScopeGroup")}
+                          </dt>
+                          <dd className="break-words">
+                            {observation.scope.population_ref}
+                          </dd>
+                          <dt className="text-muted mt-1">
+                            {t("pages.composer.dataSource.retainedScopePeriod")}
+                          </dt>
+                          <dd>
+                            {observation.scope.period_start} –{" "}
+                            {observation.scope.period_end}
+                          </dd>
+                          <dt className="text-muted mt-1">
+                            {t("pages.composer.dataSource.retainedScopeUnit")}
+                          </dt>
+                          <dd className="break-words">{observation.unit_id}</dd>
+                        </dl>
+                      ),
+                    )}
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="mt-3"
+                      onClick={() => {
+                        if (
+                          authz.sessionGeneration !==
+                            readAuthSessionGeneration() ||
+                          !authz.can("runs.review")
+                        ) {
+                          return;
+                        }
+                        const ref = retainedScope.projection.input_bindings_ref;
+                        const write = {
+                          shouldDirty: true,
+                          shouldValidate: true,
+                        };
+                        form.setValue("dataSourceType", "bindings", write);
+                        form.setValue("dataSourceRef", ref.artifact_id, write);
+                        form.setValue(
+                          "dataSourceProfileSha256",
+                          ref.manifest_profile_sha256,
+                          write,
+                        );
+                      }}
+                    >
+                      {t("pages.composer.dataSource.retainedScopeUse")}
+                    </Button>
+                  </section>
+                ) : null}
                 <div className="mt-3 space-y-2">
                   {(
                     [

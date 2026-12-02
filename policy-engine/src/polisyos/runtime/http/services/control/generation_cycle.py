@@ -7,7 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta  # Pydantic resolves at runtime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
@@ -29,6 +29,7 @@ from polisyos.runtime.quality.candidate_simulation import (
     CandidateSimulationContextHandoff,  # Pydantic model field
 )
 from polisyos.runtime.quality.design_axes.coupling_composition import (
+    RecursiveDesignGraph,
     derive_recursive_design_graph,
 )
 from polisyos.runtime.quality.design_axes.value_choice_provenance import (
@@ -59,6 +60,7 @@ from polisyos.runtime.quality.public_export import (
 )
 from polisyos.runtime.quality.recursive_generation_cycle import (
     ExecutionIntent,
+    RecursiveCycleBudget,
     RecursiveGenerationCyclePartialRunV2,
     RecursiveGenerationCyclePartialRunV3,
     RecursiveGenerationCyclePartialRunV4,
@@ -67,11 +69,13 @@ from polisyos.runtime.quality.recursive_generation_cycle import (
     build_default_recursive_generation_cycle_controller,
     verify_recursive_standard_n5_capacity_partial_run,
 )
+from polisyos.scientist import BudgetState
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from polisyos.core.contracts import CapabilityResolverPort, CatalogRunProfile
+    from polisyos.fabric import FastLaneResolutionPolicy
     from polisyos.runtime.http.services.control.nl_pipeline import (
         _DesignProblemGatewayClient,
         _SpanSupportVerifierClient,
@@ -105,19 +109,21 @@ if TYPE_CHECKING:
         EvalSafetyVerifierPort,
         EvaluationExecutionContext,
     )
-    from polisyos.runtime.quality.generation_cycle import N4GenerationPort
-    from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+    from polisyos.runtime.quality.generation_cycle import N4GenerationPort, _CandidateN5Cut
+    from polisyos.runtime.quality.generation_source import (
+        GenerationSourceHandoff,
+        GenerationSourceRepository,
+    )
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationRequest
     from polisyos.runtime.quality.open_world_risk import PromotionRuntime
     from polisyos.runtime.quality.recursive_generation_cycle import (
         ParentJointCandidateSelectionV2,
         ParentJointCandidateSelectionV3,
         ParentJointCandidateSelectionV4,
-        RecursiveCycleBudget,
         RecursiveGenerationCycleController,
+        _ConfiguredCandidateN5Replay,
     )
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourcePaths
-    from polisyos.scientist import BudgetState
     from polisyos.scientist.orchestration.engine import BudgetMiddleware
 
 COMPILED_RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION = (
@@ -1338,6 +1344,121 @@ class N4CandidateScenarioProposalOnlyExecution:
     limitation_code: str
 
 
+class _CandidateN5Composition(BaseModel):
+    """The selected single-root candidate composition at an N5 pause."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    graph: RecursiveDesignGraph
+    budget: RecursiveCycleBudget
+    budget_state: BudgetState
+    budget_resolution: RecursiveBudgetResolution | None
+    cycle_substrate_context_ref: str
+    nl_preflight_cost_events: tuple[AgentPipelineCostEvent, ...]
+    n4_generation_cost_events: tuple[AgentPipelineCostEvent, ...]
+    planning_n4_source_ref: ArtifactRef | None
+    child_profile_limitation_code: str | None
+
+
+class _NLCandidateN5PauseCallback(Protocol):
+    """Receive a verified numerical cut and its owning HTTP composition."""
+
+    def __call__(self, cut: _CandidateN5Cut, composition: _CandidateN5Composition, /) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _NLCandidateN5Resume:
+    """A selected historical N5 basis for continuing the candidate value stage."""
+
+    composition: _CandidateN5Composition
+    replay: _ConfiguredCandidateN5Replay
+    planning_source: GenerationSourceHandoff | None
+
+
+async def _resume_configured_candidate_composition(
+    resume: _NLCandidateN5Resume,
+    *,
+    controller: RecursiveGenerationCycleController,
+    handoff: CandidateSimulationContextHandoff,
+    currentness: Callable[[], bool],
+    leaf_context_owner: RecursiveLeafContextOwner,
+) -> CompiledRecursiveGenerationCycleRun:
+    composition, replay = resume.composition, resume.replay
+    problem = replay.source.problem
+    problem_ref = gy_content_hash(problem.model_dump(mode="json"))
+    root = f"design-problem://{problem_ref.removeprefix('sha256:')}"
+    if (
+        composition.graph.node_refs != [root]
+        or composition.graph.root_design_ref != root
+        or handoff.context.content_hash != composition.cycle_substrate_context_ref
+        or handoff.context_job_ref != replay.simulation.candidate_simulation_context_job_ref
+        or handoff.profile_config_ref != replay.simulation.candidate_simulation_profile_config_ref
+        or problem.candidate_acquisition_intents is not None
+        or not currentness()
+    ):
+        raise DesignProblemAuthorityError("candidate_n5_resume_composition_changed")
+    recursive_run = await controller.run(
+        composition.graph,
+        problems_by_node={root: problem},
+        budget_state=composition.budget_state.model_copy(deep=True),
+        recursive_budget=composition.budget,
+        candidate_n5_replay=replay,
+        cycle_substrate_contexts_by_node={root: handoff.context},
+        candidate_simulation_handoffs_by_node={root: handoff},
+        candidate_simulation_currentness_resolvers_by_node={root: currentness},
+        execution_intents_by_node={root: "simulate_only"},
+        leaf_context_owner=leaf_context_owner,
+    )
+    if type(recursive_run) is not RecursiveGenerationCycleRun:
+        raise DesignProblemAuthorityError("candidate_n5_resume_result_unavailable")
+    payload: dict[str, object] = {
+        "schema_version": (
+            COMPILED_RECURSIVE_GENERATION_CYCLE_COST_SCHEMA_VERSION
+            if (
+                composition.nl_preflight_cost_events
+                or composition.n4_generation_cost_events
+                or composition.planning_n4_source_ref is not None
+                or composition.child_profile_limitation_code is not None
+            )
+            else COMPILED_RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION
+        ),
+        "design_problem_ref": problem_ref,
+        "design_problem": problem.model_dump(mode="json"),
+        "cycle_substrate_context_ref": composition.cycle_substrate_context_ref,
+        "recursive_run": recursive_run.model_dump(mode="json", exclude={"leaf_nodes"}),
+    }
+    for key, values in (
+        ("nl_preflight_cost_events", composition.nl_preflight_cost_events),
+        ("n4_generation_cost_events", composition.n4_generation_cost_events),
+    ):
+        if values:
+            payload[key] = [value.model_dump(mode="json") for value in values]
+    if composition.budget_resolution is not None:
+        payload["recursive_budget_resolution"] = composition.budget_resolution.model_dump(
+            mode="json"
+        )
+    if composition.child_profile_limitation_code is not None:
+        payload["n4_child_profile_status"] = "not_established"
+        payload["n4_child_profile_limitation_code"] = composition.child_profile_limitation_code
+    if composition.planning_n4_source_ref is not None:
+        if resume.planning_source is None:
+            raise DesignProblemAuthorityError("candidate_n5_resume_planning_source_unavailable")
+        payload.update(
+            n4_recursive_source_ref=composition.planning_n4_source_ref.model_dump(mode="json"),
+            n4_recursive_source_job_id=handoff.job_id,
+            n4_recursive_source_run_id=handoff.run_id,
+            n4_recursive_source_tenant_id=handoff.tenant_id,
+            n4_recursive_source_cell_id=handoff.cell_id,
+            n4_recursive_source_context_job_ref=handoff.context_job_ref.model_dump(mode="json"),
+            n4_recursive_source_profile_config_ref=handoff.profile_config_ref,
+            n4_recursive_source_profile_selection_ref=handoff.profile.profile_selection_ref,
+            n4_recursive_source_result_status=resume.planning_source.generation_result.status,
+        )
+    return CompiledRecursiveGenerationCycleRun.model_validate(
+        {**payload, "recursive_run": recursive_run, "content_hash": gy_content_hash(payload)}
+    )
+
+
 def _parent_joint_simulation_requests_by_node(
     root_ref: str,
     root_problem: DesignProblem,
@@ -2041,6 +2162,8 @@ async def compile_and_run_recursive_generation_cycle(
     budget_state: BudgetState,
     recursive_budget: RecursiveCycleBudget,
     recursive_budget_resolution: RecursiveBudgetResolution | None = None,
+    candidate_n5_pause_callback: _NLCandidateN5PauseCallback | None = None,
+    candidate_n5_resume: _NLCandidateN5Resume | None = None,
     root_evaluation_context: EvaluationExecutionContext | None = (
         _ROOT_EVALUATION_CONTEXT_UNSET  # type: ignore[assignment]
     ),
@@ -2070,6 +2193,7 @@ async def compile_and_run_recursive_generation_cycle(
     target_world_scope_profile_id: str | None = None,
     catalog_run_profile: CatalogRunProfile | None = None,
     catalog_serving_source: CatalogServingSourcePaths | None = None,
+    fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
     capability_resolver: CapabilityResolverPort | None = None,
     promotion_runtime: PromotionRuntime | None = None,
     measurement_root_execution_binding: MeasurementRootExecutionBinding | None = None,
@@ -2089,6 +2213,21 @@ async def compile_and_run_recursive_generation_cycle(
     job owner. Caller and model context remain candidate input and cannot replace
     those identities in persisted DesignProblem provenance.
     """
+
+    from polisyos.fabric import FastLaneResolutionPolicy
+
+    if fastlane_resolution_policy is None:
+        fastlane_resolution_policy = FastLaneResolutionPolicy()
+    if type(fastlane_resolution_policy) is not FastLaneResolutionPolicy:
+        raise DesignProblemAuthorityError("recursive_fastlane_resolution_policy_invalid")
+    if (
+        controller is not None
+        and fastlane_resolution_policy != FastLaneResolutionPolicy()
+        and getattr(controller, "_fastlane_resolution_policy", None) != fastlane_resolution_policy
+    ):
+        raise DesignProblemAuthorityError(
+            "recursive_controller_fastlane_resolution_policy_mismatch"
+        )
 
     if n4_proposal_only_origin not in {"explicit", "derived_legacy_default"}:
         raise DesignProblemAuthorityError("n4_proposal_only_origin_not_canonical")
@@ -2234,6 +2373,46 @@ async def compile_and_run_recursive_generation_cycle(
         raise DesignProblemAuthorityError(
             "eval_safety_evaluator_owner_mismatch",
             "The root EvalSafety context must name the canonical Foundry value owner.",
+        )
+    if candidate_n5_resume is not None:
+        if (
+            execution_intent != "simulate_only"
+            or root_evaluation_context is not None
+            or joint_interaction_candidate_intent is not None
+            or controller is not None
+            or verified_nl_job_scope is None
+            or not verified_nl_job_scope._was_issued_by_verified_nl_execution_owner
+            or type(recursive_leaf_context_owner) is not RecursiveLeafContextOwner
+            or recursive_leaf_context_owner._verified_nl_job_scope is not verified_nl_job_scope
+            or cycle_substrate_context_resolver is None
+            or candidate_simulation_currentness_resolver is None
+            or promotion_runtime is None
+            or eval_safety_verifier is None
+        ):
+            raise DesignProblemAuthorityError("candidate_n5_resume_owner_not_established")
+        problem = candidate_n5_resume.replay.source.problem
+        if problem.nl_provenance.raw_request != raw_request:
+            raise DesignProblemAuthorityError("candidate_n5_resume_request_changed")
+        handoff = cycle_substrate_context_resolver(problem)
+        if type(handoff) is not CandidateSimulationContextHandoff:
+            raise DesignProblemAuthorityError("candidate_n5_resume_context_not_established")
+        return await _resume_configured_candidate_composition(
+            candidate_n5_resume,
+            controller=build_default_recursive_generation_cycle_controller(
+                repo_root=repo_root,
+                model_id=model_name,
+                catalog_run_profile=catalog_run_profile,
+                catalog_serving_source=catalog_serving_source,
+                fastlane_resolution_policy=fastlane_resolution_policy,
+                capability_resolver=capability_resolver,
+                promotion_runtime=promotion_runtime,
+                eval_safety_verifier=eval_safety_verifier,
+                measurement_root_execution_binding=measurement_root_execution_binding,
+                native_derivation_planning_selector=native_derivation_planning_selector,
+            ),
+            handoff=handoff,
+            currentness=candidate_simulation_currentness_resolver,
+            leaf_context_owner=recursive_leaf_context_owner,
         )
     from polisyos.runtime.http.services.control.response_shapes import (
         _project_call_event_cost,
@@ -2660,6 +2839,7 @@ async def compile_and_run_recursive_generation_cycle(
                     repo_root=repo_root,
                     catalog_run_profile=catalog_run_profile,
                     catalog_serving_source=catalog_serving_source,
+                    fastlane_resolution_policy=fastlane_resolution_policy,
                     cycle_substrate_context=root_handoff.context,
                     candidate_cycle_context_artifact_owner=(
                         recursive_leaf_context_owner._context_owner
@@ -2999,6 +3179,7 @@ async def compile_and_run_recursive_generation_cycle(
             model_id=model_name,
             catalog_run_profile=catalog_run_profile,
             catalog_serving_source=catalog_serving_source,
+            fastlane_resolution_policy=fastlane_resolution_policy,
             capability_resolver=capability_resolver,
             promotion_runtime=promotion_runtime,
             eval_safety_verifier=eval_safety_verifier,
@@ -3352,6 +3533,33 @@ async def compile_and_run_recursive_generation_cycle(
         _N4CandidateScenarioProposalOnlyError,
     )
 
+    def keep_candidate_n5_cut(cut: _CandidateN5Cut) -> None:
+        if (
+            candidate_n5_pause_callback is None
+            or len(recursive_graph.node_refs) != 1
+            or candidate_simulation_handoff is None
+            or cycle_substrate_context is None
+            or n4_child_profile_status == "resolved"
+            or generic_cycle_simulation_handoff is not None
+            or parent_joint_requests
+            or problem.candidate_acquisition_intents is not None
+        ):
+            return
+        candidate_n5_pause_callback(
+            cut,
+            _CandidateN5Composition(
+                graph=recursive_graph,
+                budget=recursive_budget,
+                budget_state=budget_state.model_copy(deep=True),
+                budget_resolution=recursive_budget_resolution,
+                cycle_substrate_context_ref=cycle_substrate_context.content_hash,
+                nl_preflight_cost_events=tuple(nl_preflight_cost_events),
+                n4_generation_cost_events=tuple(n4_generation_cost_events),
+                planning_n4_source_ref=n4_recursive_source_ref,
+                child_profile_limitation_code=n4_child_profile_limitation_code,
+            ),
+        )
+
     try:
         recursive_run = await resolved_controller.run(
             recursive_graph,
@@ -3360,6 +3568,11 @@ async def compile_and_run_recursive_generation_cycle(
             _producer_budget_reconciler=_producer_budget_reconciler,
             physical_n5_budget_scope=physical_n5_budget_scope,
             recursive_budget=recursive_budget,
+            **(
+                {"candidate_n5_pause_callback": keep_candidate_n5_cut}
+                if candidate_n5_pause_callback is not None
+                else {}
+            ),
             joint_simulation_requests_by_node=parent_joint_requests,
             joint_candidate_selections_by_node=parent_joint_candidate_selections,
             joint_candidate_currentness_resolvers_by_node=parent_joint_candidate_currentness,

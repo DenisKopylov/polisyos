@@ -139,7 +139,10 @@ def _absolute_approx(expected: float, bound: float) -> Any:
 
 
 def _produce(
-    root: Path, *, after_n5: Literal["continue", "fail", "interrupt"] = "continue"
+    root: Path,
+    *,
+    after_n5: Literal["continue", "fail", "interrupt", "pause"] = "continue",
+    browser_port: int | None = None,
 ) -> dict[str, Any]:
     import pytest
     from fastapi.testclient import TestClient
@@ -277,6 +280,8 @@ def _produce(
                     late_observations.append(simulation)
                     if after_n5 == "interrupt":
                         raise ExpectedRunInterruption
+                    if after_n5 == "pause":
+                        raise AssertionError("candidate value ran past the requested pause")
                     raise late_error from original_cause
                 return original_value(candidate_id, simulation)
 
@@ -302,19 +307,24 @@ def _produce(
             catalog_source_selection=catalog_selection,
             catalog_run_profile=catalog_selection.catalog_run_profile,
         )
+        launch_body = {
+            "request": problem.nl_provenance.raw_request,
+            "llm_model": str(recording["model_id"]),
+            "context": {
+                "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
+                    mode="json"
+                )
+            },
+        }
+        if browser_port is not None:
+            return _serve_ux05_browser(
+                root, app=app, port=browser_port, launch_body=launch_body, patch=patch
+            )
         with TestClient(app) as client:
             response = client.post(
                 "/api/v1/control/runs/nl",
                 headers={"Idempotency-Key": "cyc02-fresh-configured-ncm"},
-                json={
-                    "request": problem.nl_provenance.raw_request,
-                    "llm_model": str(recording["model_id"]),
-                    "context": {
-                        "evaluation_safety_attempt": _valid_intake_for_mode(
-                            "simulate_only"
-                        ).model_dump(mode="json")
-                    },
-                },
+                json=launch_body,
             )
             assert response.status_code == 200, response.text
             accepted = response.json()
@@ -334,6 +344,15 @@ def _produce(
                 return _interrupted_n5_retry(
                     root, service, client, accepted, simulation, dispatch, patch, gateway
                 )
+            if after_n5 == "pause":
+                outcome = _pause_nl_before_value(
+                    root, service, client, accepted, dispatch, patch, original_value
+                )
+                return {
+                    **outcome,
+                    "catalog_selection": catalog_selection.model_dump(mode="json"),
+                    "source_root": str(source_root),
+                }
 
             assert dispatch() == accepted["job_id"]
             job = service._control_store.get_job(accepted["job_id"])
@@ -388,6 +407,122 @@ def _produce(
                 handoff["witness"] = _witness(read)
                 handoff["simulation"] = cycle.simulation.model_dump(mode="json")
                 return handoff
+
+
+def _serve_ux05_browser(
+    root: Path, *, app: Any, port: int, launch_body: dict[str, Any], patch: Any
+) -> dict[str, Any]:
+    """Serve the configured synthetic profile through normal HTTP and ControlWorker."""
+    from contextlib import asynccontextmanager
+    from functools import partial
+    from threading import Event
+    from time import monotonic
+
+    import uvicorn
+
+    from polisyos.runtime.http.services.control import generation_cycle as cycle_service
+    from polisyos.runtime.http.services.control_worker import ControlWorker
+    from polisyos.runtime.quality import generation_cycle as engine
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
+
+    (root / "browser-launch.json").write_text(
+        json.dumps(launch_body, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+    )
+    observed_pause_request = Event()
+    stopping = Event()
+    attempts: list[tuple[str, str, int]] = []
+    configured_n5 = engine.GenerationCycleController._run_configured_candidate_scenario_n5
+    physical_n5 = JointSimulationHorizonController.run
+    physical_calls = 0
+
+    def observe_status(read_job_status: Callable[..., Any], job_id: str, **kwargs: Any) -> Any:
+        response = read_job_status(job_id, **kwargs)
+        continuation = response.candidate_continuation
+        if (
+            attempts
+            and (response.job_id, response.run_id) == attempts[0][:2]
+            and continuation is not None
+            and (continuation.status, continuation.originating_attempt) == ("pause_requested", 1)
+        ):
+            observed_pause_request.set()
+        return response
+
+    def wait_at_n5(controller: Any, **kwargs: Any) -> Any:
+        deadline = monotonic() + 75.0
+        while not observed_pause_request.is_set():
+            if stopping.wait(0.05) or monotonic() >= deadline:
+                raise TimeoutError(
+                    "the browser did not read the accepted pause before candidate N5"
+                )
+        if app.state._control_service._control_store.current_nl_job_pause_request() is None:
+            raise AssertionError("the worker could not reopen the browser's pause request")
+        return configured_n5(controller, **kwargs)
+
+    def count_physical_n5(*args: Any, **kwargs: Any) -> Any:
+        nonlocal physical_calls
+        physical_calls += 1
+        if physical_calls != 1:
+            raise AssertionError("the browser continuation tried another physical N5")
+        return physical_n5(*args, **kwargs)
+
+    def reject_new_work(*_args: Any, **_kwargs: Any) -> Never:
+        raise AssertionError("the browser continuation invoked a new compiler, N4 or N7 owner")
+
+    def run_job(service: Any, job: Any) -> None:
+        if job.kind != "natural_language_run" or not job.run_id:
+            raise AssertionError("unexpected job in the candidate browser fixture")
+        identity = (job.job_id, job.run_id)
+        if (
+            job.attempt != len(attempts) + 1
+            or len(attempts) >= 2
+            or (attempts and identity != attempts[0][:2])
+        ):
+            raise AssertionError("the browser sent another job or unexpected attempt")
+        attempts.append((*identity, job.attempt))
+        if job.attempt == 1:
+            service._process_control_job(job)
+        else:
+            with patch.context() as resume:
+                resume.setattr(
+                    cycle_service, "build_design_problem_from_nl_request", reject_new_work
+                )
+                resume.setattr(engine.N4GenerationPort, "__call__", reject_new_work)
+                resume.setattr(engine, "run_acquisition_closed_loop", reject_new_work)
+                service._process_control_job(job)
+
+    patch.setattr(
+        engine.GenerationCycleController, "_run_configured_candidate_scenario_n5", wait_at_n5
+    )
+    patch.setattr(JointSimulationHorizonController, "run", count_physical_n5)
+    original_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(application: Any) -> Any:
+        async with original_lifespan(application):
+            service = application.state._control_service
+            patch.setattr(
+                service, "get_job_status", partial(observe_status, service.get_job_status)
+            )
+            worker = ControlWorker(store=service._control_store, handler=partial(run_job, service))
+            worker.start()
+            try:
+                yield
+            finally:
+                stopping.set()
+                if not worker.stop(timeout=10):
+                    raise RuntimeError("the configured browser worker did not drain")
+                print(json.dumps(summary(), sort_keys=True), flush=True)
+
+    def summary() -> dict[str, Any]:
+        return {
+            "attempts": attempts,
+            "physical_n5_calls": physical_calls,
+            "pending_pause_read_observed": observed_pause_request.is_set(),
+        }
+
+    app.router.lifespan_context = lifespan
+    uvicorn.run(app, host="127.0.0.1", port=port, timeout_graceful_shutdown=10)
+    return summary()
 
 
 def _interrupted_n5_retry(
@@ -535,6 +670,267 @@ def _interrupted_n5_retry(
         "events": lifecycle,
         "retry_error": str(refusal.value),
     }
+
+
+def _pause_nl_before_value(
+    root: Path,
+    service: Any,
+    client: Any,
+    accepted: dict[str, Any],
+    dispatch: Callable[[], str | None],
+    patch: Any,
+    original_value: Callable[..., Any],
+) -> dict[str, Any]:
+    """Park a live worker and complete the same selected work on the replacement lease."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+    import pytest
+
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.http.services.control import generation_cycle as cycle_service
+    from polisyos.runtime.quality import generation_cycle as engine
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
+    from tests._helpers.control_worker import dispatch_one_control_job
+
+    store = service._control_store
+    job_id = accepted["job_id"]
+    job_url = f"/api/v1/control/jobs/{job_id}"
+    url = f"{job_url}/pause"
+    resume_url = f"{job_url}/resume"
+    pause_body = {"expected_attempt": 1, "operation_id": "ux05-pause-candidate-n5"}
+    actual_n5 = engine.GenerationCycleController._run_configured_candidate_scenario_n5
+    observed: list[Any] = []
+
+    class DropPauseReply(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            response = client._transport.handle_request(request)
+            try:
+                assert response.status_code == 202
+            finally:
+                response.close()
+            raise httpx.ReadError("pause acknowledgement did not arrive", request=request)
+
+    def request_pause() -> None:
+        wrong = client.post(url, json={**pause_body, "expected_attempt": 2})
+        assert wrong.status_code == 409, wrong.text
+        before = client.get(job_url)
+        assert before.status_code == 200, before.text
+        assert before.json()["candidate_continuation"] == {
+            "status": "pause_available",
+            "originating_attempt": 1,
+        }
+        with (
+            httpx.Client(transport=DropPauseReply(), base_url=client.base_url) as lost_reply,
+            pytest.raises(httpx.ReadError, match="pause acknowledgement did not arrive"),
+        ):
+            lost_reply.post(url, json=pause_body)
+        after = client.get(job_url)
+        assert after.status_code == 200, after.text
+        assert (after.json()["job_id"], after.json()["run_id"], after.json()["state"]) == (
+            job_id,
+            accepted["run_id"],
+            "running",
+        )
+        assert after.json()["candidate_continuation"] == {
+            "status": "pause_requested",
+            "originating_attempt": 1,
+        }
+        retry = client.post(url, json=pause_body)
+        assert retry.status_code == 202, retry.text
+        conflict = client.post(url, json={**pause_body, "operation_id": "ux05-different-pause"})
+        assert conflict.status_code == 409, conflict.text
+
+    def stop_after_real_n5(controller: engine.GenerationCycleController, **kwargs: Any) -> Any:
+        # The operator enters through HTTP, separately from the worker's context.
+        with ThreadPoolExecutor(max_workers=1) as actor:
+            actor.submit(request_pause).result(timeout=20)
+        result = actual_n5(controller, **kwargs)
+        observed.append(result)
+        return result
+
+    patch.setattr(
+        engine.GenerationCycleController,
+        "_run_configured_candidate_scenario_n5",
+        stop_after_real_n5,
+    )
+    assert dispatch() == job_id
+    (simulation,) = observed
+    selected = store.get_job(job_id)
+    assert selected is not None
+    assert (selected.state, selected.attempt) == ("paused", 1), selected.error_message
+    assert selected.run_id == accepted["run_id"] and selected.finished_at is None
+    assert selected.lease_owner is None and selected.lease_expires_at is None
+    assert dispatch_one_control_job(store=store, handler=service._process_control_job) is None
+    job_read = client.get(job_url)
+    assert job_read.status_code == 200, job_read.text
+    assert job_read.json()["state"] == "paused"
+    checkpoint_ref = store.read_paused_nl_job_checkpoint(selected)
+    assert job_read.json()["candidate_continuation"] == {
+        "status": "paused",
+        "originating_attempt": 1,
+        "checkpoint_ref": checkpoint_ref.model_dump(mode="json"),
+        "simulation_result_ref": simulation.simulation_result_ref.model_dump(mode="json"),
+        "authority_purpose": "candidate_scenario_n5_only",
+    }
+    assert "nl_candidate_pause" not in job_read.json()["progress"]
+    resume_body = {
+        "expected_attempt": 1,
+        "operation_id": "ux05-resume-candidate-n5",
+        "checkpoint_ref": checkpoint_ref.model_dump(mode="json"),
+    }
+    scope, _ = store._reconcile_control_job_creation_envelope(selected)
+    with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+        checkpoint = service._read_paused_candidate_n5_checkpoint(selected)
+        assert checkpoint.n5_result_ref == simulation.simulation_result_ref
+        assert checkpoint.pending_stage == "value_projection"
+        assert checkpoint.publication_authority is False
+        read = _read_selected(
+            service,
+            {
+                "job_id": job_id,
+                "control_run_id": selected.run_id,
+                "tenant_id": scope.tenant_id,
+                "cell_id": scope.cell_id,
+                "execution_ref": checkpoint.n5_execution_ref.model_dump(mode="json"),
+            },
+        )
+        witness = _witness(read)
+        checksum = str(checkpoint_ref.artifact_id).removeprefix("sha256:")
+        blob = root / ".polisyos" / "artifacts" / "sha256" / checksum[:2] / checksum[2:4]
+        blob /= f"{checksum}.blob"
+        withdrawn = blob.with_suffix(".withdrawn")
+        blob.rename(withdrawn)
+        try:
+            unavailable = client.get(job_url)
+            assert unavailable.status_code == 200, unavailable.text
+            assert unavailable.json()["state"] == "paused"
+            assert "candidate_continuation" not in unavailable.json()
+            denied = client.post(resume_url, json=resume_body)
+            assert denied.status_code == 409, denied.text
+            assert store.get_job(job_id).state == "paused"
+        finally:
+            withdrawn.rename(blob)
+        assert service._read_paused_candidate_n5_checkpoint(selected) == checkpoint
+
+    wrong_checkpoint = {
+        **resume_body["checkpoint_ref"],
+        "manifest_profile_sha256": "sha256:" + "a" * 64,
+    }
+    denied = client.post(resume_url, json={**resume_body, "checkpoint_ref": wrong_checkpoint})
+    assert denied.status_code == 409, denied.text
+    accepted_resume = client.post(resume_url, json=resume_body)
+    assert accepted_resume.status_code == 202, accepted_resume.text
+    assert (
+        accepted_resume.json()["job_id"],
+        accepted_resume.json()["run_id"],
+        accepted_resume.json()["state"],
+    ) == (job_id, selected.run_id, "pending")
+    retry_resume = client.post(resume_url, json=resume_body)
+    assert retry_resume.status_code == 202, retry_resume.text
+
+    def reject_old_work(*_args: Any, **_kwargs: Any) -> Never:
+        raise AssertionError("candidate resume invoked the compiler, N4, physical N5 or N7 owner")
+
+    value_inputs: list[Any] = []
+
+    def verify_replayed_value(candidate_id: str, replayed: Any) -> Any:
+        value_inputs.append(replayed.simulation_result_ref)
+        return original_value(candidate_id, replayed)
+
+    patch.setattr(cycle_service, "build_design_problem_from_nl_request", reject_old_work)
+    patch.setattr(engine.N4GenerationPort, "__call__", reject_old_work)
+    patch.setattr(JointSimulationHorizonController, "run", reject_old_work)
+    patch.setattr(engine, "run_acquisition_closed_loop", reject_old_work)
+    patch.setattr(engine, "_configured_candidate_value_observation", verify_replayed_value)
+    assert dispatch() == job_id
+    completed = store.get_job(job_id)
+    assert completed is not None and (completed.state, completed.attempt) == ("completed", 2), (
+        None if completed is None else completed.error_message
+    )
+    assert (completed.run_id, completed.payload_ref) == (selected.run_id, selected.payload_ref)
+    assert value_inputs == [checkpoint.n5_result_ref]
+    assert dispatch_one_control_job(store=store, handler=service._process_control_job) is None
+    with closing(sqlite3.connect(root / "control.sqlite3")) as conn:
+        assert conn.execute("SELECT run_id, job_id FROM control_jobs").fetchall() == [
+            (selected.run_id, selected.job_id)
+        ]
+        events = conn.execute(
+            "SELECT event_type FROM control_job_events WHERE job_id = ? "
+            "AND event_type IN ('job_running', 'job_pause_requested', 'job_paused', "
+            "'job_resume_requested', 'job_resume_claimed', 'job_completed', 'job_failed') "
+            "ORDER BY event_id",
+            (job_id,),
+        ).fetchall()
+    assert [row[0] for row in events] == [
+        "job_running",
+        "job_pause_requested",
+        "job_paused",
+        "job_resume_requested",
+        "job_running",
+        "job_resume_claimed",
+        "job_completed",
+    ]
+    return {
+        "producer_pid": os.getpid(),
+        "job_id": job_id,
+        "control_run_id": completed.run_id,
+        "core_run_id": completed.progress["core_run_id"],
+        "tenant_id": scope.tenant_id,
+        "cell_id": scope.cell_id,
+        "state": completed.state,
+        "checkpoint_ref": checkpoint_ref.model_dump(mode="json"),
+        "result_ref": witness["result_ref"],
+        "expected_effect": witness["expected_effect"],
+        "execution_ref": checkpoint.n5_execution_ref.model_dump(mode="json"),
+        "physical_work_units": len(read.result.physical_work_observations),
+        "events": [row[0] for row in events],
+    }
+
+
+def _read_resumed_candidate(root: Path, handoff: dict[str, Any]) -> dict[str, Any]:
+    """Use a fresh stock API and CAS reader for exactly the resumed selection."""
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
+    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
+
+    _environment(root)
+    selection = CatalogServingSourceSelection.model_validate(handoff["catalog_selection"])
+
+    def reject_n5(*_args: Any, **_kwargs: Any) -> Never:
+        raise AssertionError("fresh API started another N5")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(JointSimulationHorizonController, "run", reject_n5)
+        app = _app(
+            root,
+            candidate_simulation_profiles=(),
+            candidate_simulation_model_declarations=(),
+            repo_root=Path(handoff["source_root"]),
+            catalog_source_selection=selection,
+            catalog_run_profile=selection.catalog_run_profile,
+        )
+        with TestClient(app) as client:
+            observed_job = client.get("/api/v1/control/jobs/" + handoff["job_id"])
+            assert observed_job.status_code == 200, observed_job.text
+            assert observed_job.json()["state"] == "completed"
+            assert "candidate_continuation" not in observed_job.json()
+            served = client.get("/api/v1/runs/" + handoff["control_run_id"])
+            assert served.status_code == 200, served.text
+            run = served.json()["run"]
+            assert run["run_id"] == handoff["core_run_id"]
+            assert run["control_job_id"] == handoff["job_id"]
+            projection = run["candidate_simulation"]
+            assert projection["artifact_status"] == "resolved"
+            (observation,) = projection["n5_observations"]
+            assert observation["simulation_result_ref"] == handoff["result_ref"]
+            with tenant_scope(None, tenant_id=handoff["tenant_id"], cell_id=handoff["cell_id"]):
+                witness = _witness(_read_selected(app.state._control_service, handoff))
+                assert witness["result_ref"] == handoff["result_ref"]
+    return {"consumer_pid": os.getpid(), "effect": witness["expected_effect"]}
 
 
 def _consume(
@@ -1156,6 +1552,14 @@ def _main() -> None:
             result = _produce(root, after_n5="fail")
         elif sys.argv[1] == "interrupt_after_n5":
             result = _produce(root, after_n5="interrupt")
+        elif sys.argv[1] == "pause_before_value":
+            result = _produce(root, after_n5="pause")
+        elif sys.argv[1] == "serve_ux05_browser":
+            if len(sys.argv) != 4 or (root / "control.sqlite3").exists():
+                raise SystemExit("serve_ux05_browser requires a new fixture root and loopback port")
+            result = _produce(root, browser_port=int(sys.argv[3]))
+        elif sys.argv[1] == "read_resumed_candidate":
+            result = _read_resumed_candidate(root, json.load(sys.stdin))
         elif sys.argv[1] == "consume":
             result = _consume(root, json.load(sys.stdin))
         elif sys.argv[1] == "consume_late_fault":

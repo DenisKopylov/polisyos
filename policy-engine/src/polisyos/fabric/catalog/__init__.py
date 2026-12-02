@@ -21,7 +21,11 @@ from .discovery import (
     build_semantic_dataset_catalog,
 )
 from .registry import ContractHashMismatchError, ContractNotFoundError, DataContractRegistry
-from .resolver_fast_lane import FastLaneResolver, FastLaneResolveResult
+from .resolver_fast_lane import (
+    FastLaneResolutionPolicy,
+    FastLaneResolver,
+    FastLaneResolveResult,
+)
 from .search import MetricSearcher, SearchResponse, SearchResult
 from .semantic import (
     SemanticCatalogDocument,
@@ -52,6 +56,7 @@ __all__ = [
     "DatasetDiscoveryEvalReport",
     "DatasetDiscoveryEvidence",
     "DatasetResolutionPlan",
+    "FastLaneResolutionPolicy",
     "FastLaneResolveResult",
     "FastLaneResolver",
     "Granularity",

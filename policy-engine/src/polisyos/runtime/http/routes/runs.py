@@ -28,6 +28,7 @@ from polisyos.core.artifacts import (
     read_core_json_artifact,
     read_core_json_artifact_bounded,
     read_core_manifest_profile,
+    read_core_manifest_profile_bounded,
 )
 from polisyos.core.contracts.control import (
     ProductionApprovalOverrideRequest,
@@ -121,6 +122,7 @@ from polisyos.runtime.http.container import (
 from polisyos.runtime.http.dependencies import (
     RuntimeApiContext,
     build_meta,
+    enforce_artifact_tenant_access,
     enforce_run_tenant_access,
     ensure_request_id,
     get_runtime_api_context,
@@ -131,6 +133,7 @@ from polisyos.runtime.http.dependencies import (
 from polisyos.runtime.http.errors import (
     CANONICAL_PROFILE_REFUSAL_RESPONSES,
     RuntimeDependencyError,
+    RuntimeHTTPError,
     bad_request,
     conflict,
     forbidden,
@@ -138,7 +141,7 @@ from polisyos.runtime.http.errors import (
     service_unavailable,
     unprocessable_entity,
 )
-from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
 from polisyos.runtime.http.resource_binding import (
     BindingAuthority,
     BoundAuthorizationResource,
@@ -155,6 +158,10 @@ from polisyos.runtime.http.services.acquisition_n5_projection import (
 )
 from polisyos.runtime.http.services.acquisition_n5_projection import (
     n5_numerical_body_payload as _n5_numerical_body_payload,
+)
+from polisyos.runtime.http.services.artifact_inspector import (
+    INSPECTOR_MANIFEST_MAX_BYTES,
+    ArtifactSurfaceAdmissionError,
 )
 from polisyos.runtime.http.services.authority_values import (
     RunAuthorityProjection,
@@ -197,6 +204,9 @@ from polisyos.runtime.http.services.predictive_calibration import (
     PredictiveCalibrationResponse,
     load_run_predictive_calibration,
     produce_run_predictive_calibration,
+)
+from polisyos.runtime.http.services.retained_fabric_input_scope import (
+    read_retained_fabric_input_scope,
 )
 from polisyos.runtime.http.services.run_paper_contracts import (
     RunPaperPacket,
@@ -8373,6 +8383,73 @@ def _resolve_temporal_scope(
     return scope
 
 
+def _read_compare_candidate_causal_unit(
+    request: Request,
+    ctx: RuntimeApiContext,
+    run: IndexedRunRecord,
+) -> str | None:
+    """Reopen the exact report through candidate inspection for this scoped reader."""
+    scope = require_access_scope(request)
+    packet = run.decision_packet_ref
+    if (
+        scope.cell_id is None
+        or run.details.tenant_id != scope.tenant_id
+        or run.details.cell_id != scope.cell_id
+        or RuntimePermission.EVIDENCE_VIEW not in permissions_for_roles(scope.roles)
+        or run.source_kind != "core_run"
+        or run.details.status != "completed"
+        or packet is None
+        or packet.kind != "scientist.decision_packet"
+        or packet.manifest_profile_sha256 is None
+    ):
+        return None
+
+    def can_read(artifact_id: ArtifactID) -> bool:
+        try:
+            tenant = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=artifact_id)
+        except RuntimeHTTPError as exc:
+            if exc.status_code != 403:
+                raise
+            return False
+        return tenant is not None
+
+    if not can_read(packet.artifact_id):
+        return None
+    try:
+        manifest = read_core_manifest_profile_bounded(
+            ctx.store, packet, max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES
+        )
+        view = ctx.artifacts.get_content_preview(
+            packet.artifact_id,
+            manifest_read=manifest,
+            can_read_causal_report=can_read,
+            candidate_causal_preview=True,
+        )
+    except (
+        ArtifactIntegrityError,
+        ArtifactOwnershipError,
+        ArtifactSurfaceAdmissionError,
+        CanonicalProfileRefusalError,
+        OSError,
+    ):
+        return None
+
+    sidecar = view.decision_packet_preview
+    if (
+        view.manifest_profile_sha256 != packet.manifest_profile_sha256
+        or sidecar is None
+        or sidecar.causal_projection_status != "reconciled"
+        or sidecar.causal is None
+        or sidecar.causal.get("status") != "success"
+        or sidecar.causal.get("point_estimate") is None
+        or sidecar.causal.get("measurement_status") != "source_declared"
+    ):
+        return None
+    representation = sidecar.causal.get("outcome_representation")
+    unit = representation.get("unit_id") if isinstance(representation, Mapping) else None
+    return unit if isinstance(unit, str) else None
+
+
 def _resolve_compare_temporal_scope(
     ctx: RuntimeApiContext,
     run_a: Any,
@@ -8773,7 +8850,15 @@ if router is not None:
             run_a=run_a,
             run_b=run_b,
             temporal_scope=temporal_scope,
+            read_candidate_causal_unit=lambda run: _read_compare_candidate_causal_unit(
+                request, ctx, run
+            ),
         )
+        if comparability.blocked_reasons == [
+            "no_overlapping_decision_metrics",
+            "no_compatible_metric_units",
+        ]:
+            response.headers["Cache-Control"] = "no-store"
         record_data_access_audit(
             request,
             resource_id=f"{run_a_id}:{run_b_id}",
@@ -9340,11 +9425,14 @@ if router is not None:
         branch: str | None = Query(default=None),
         snapshot_id: str | None = Query(default=None),
         scenario_id: str | None = Query(default=None),
+        include_retained_fabric_input_scope: bool = Query(default=False),
         method_selection_authorization: OptionalActionPermissionResult = Depends(
             _GET_RUN_METHOD_SELECTION_AUTHZ
         ),
         ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     ) -> RunDetailsResponse:
+        if include_retained_fabric_input_scope:
+            response.headers["Cache-Control"] = "no-store"
         review_scope = require_access_scope(request)
         run = _resolve_method_execution_indexed_run(
             ctx,
@@ -9486,6 +9574,22 @@ if router is not None:
                         tenant_id=run.details.tenant_id,
                         outcome="conditional_transport_candidate_projected",
                         metadata={"view": "conditional_transport_candidate"},
+                    )
+
+            if include_retained_fabric_input_scope:
+                retained_scope = (
+                    read_retained_fabric_input_scope(run, store=ctx.store, scope=review_scope)
+                    if method_selection_authorization.allowed
+                    else None
+                )
+                if retained_scope is not None:
+                    updates["retained_fabric_input_scope"] = retained_scope
+                    record_data_access_audit(
+                        request,
+                        resource_id=run_id,
+                        resource_kind="runtime.run.retained_fabric_input_scope",
+                        tenant_id=run.details.tenant_id,
+                        metadata={"view": "retained_fabric_input_scope"},
                     )
 
             control_service = _control_service_from_request(request)

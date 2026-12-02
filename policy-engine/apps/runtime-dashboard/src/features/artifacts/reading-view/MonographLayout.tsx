@@ -432,6 +432,12 @@ export function buildDecisionPacketDocument(
                   measurement.populationRef
                     ? `${t?.("pages.runs.causal.candidateReport.measurementPopulation") ?? "Declared measurement population"} · ${measurement.populationRef}`
                     : null,
+                  measurement.temporalGranularity
+                    ? `${t?.("pages.runs.causal.candidateReport.measurementGranularity") ?? "Declared measurement granularity"} · ${measurement.temporalGranularity}`
+                    : null,
+                  measurement.timeSupport
+                    ? `${t?.("pages.runs.causal.candidateReport.measurementTimeSupport") ?? "Declared measurement time support"} · ${formatEnum(measurement.timeSupport)}`
+                    : null,
                   measurement.nullEffect !== null
                     ? `${t?.("pages.runs.causal.candidateReport.nullEffect") ?? "Statistical null effect"} · ${number(measurement.nullEffect)}`
                     : null,

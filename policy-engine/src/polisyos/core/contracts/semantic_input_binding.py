@@ -21,6 +21,7 @@ from .model_input_period_steps import ModelInputStepScope
 from .semantic_derived_binding import DerivedInputCorrespondenceRef, DerivedInputProfileRef
 from .variable_binding import (
     EntityVectorCorrespondenceBasisRef,
+    ModelInputScope,
     ScopedCorrespondenceBasisRef,
     ScopedMeasurementOccurrenceRef,
     SelectedEntityVectorSourceMeaningRef,
@@ -38,6 +39,74 @@ class ResolvedInputBindingManifestRef(SelectedVariableBindingRef):
         "foundry.resolved_input_binding_manifest"
     )
     media_type: Literal["application/json"] = "application/json"
+
+
+class RetainedFabricInputScope(BaseModel):
+    """Coordinates of one replayed Fabric observation used in a simulation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    binding_id: str = Field(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
+    scope: ModelInputScope
+    unit_id: str = Field(min_length=1)
+
+
+class RetainedFabricInputScopeProjection(BaseModel):
+    """Expose historical input coordinates for candidate replanning."""
+
+    ARTIFACT_KIND: ClassVar[str] = "scientist.retained_fabric_input_scope"
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.scientist.RetainedFabricInputScopeProjection"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_PRODUCER_COMPONENT: ClassVar[str] = (
+        "polisyos.scientist.nodes.builtins.simulate.run_simulation"
+    )
+    ARTIFACT_PRODUCER_VERSION: ClassVar[str] = "1.0.0"
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    run_id: str = Field(min_length=1)
+    simulation_result_ref: SelectedVariableBindingRef
+    input_bindings_ref: SelectedVariableBindingRef
+    resolved_binding_manifest_ref: ResolvedInputBindingManifestRef
+    observations: tuple[RetainedFabricInputScope, ...] = Field(min_length=1, max_length=32)
+    authority_purpose: Literal["candidate_input_scope_review"] = "candidate_input_scope_review"
+    authoritative_for: tuple[()] = ()
+    may_not_use_for: tuple[
+        Literal["evidence_admission"],
+        Literal["source_currentness"],
+        Literal["publication"],
+    ] = ("evidence_admission", "source_currentness", "publication")
+    predicate_provenance: Literal["recomputed"] = "recomputed"
+    source_currentness_status: Literal["not_established"] = "not_established"
+
+    @model_validator(mode="after")
+    def _require_selected_subjects(self) -> RetainedFabricInputScopeProjection:
+        for ref, kind in (
+            (self.simulation_result_ref, "foundry.simulation_result"),
+            (self.input_bindings_ref, "foundry.input_bindings"),
+        ):
+            if ref.kind != kind or ref.media_type != self.ARTIFACT_MEDIA_TYPE:
+                raise ValueError("retained_fabric_input_scope_ref_kind_mismatch")
+        if len({row.binding_id for row in self.observations}) != len(self.observations):
+            raise ValueError("retained_fabric_input_scope_binding_ids_duplicate")
+        if any(
+            row.scope.time_role != "observation_time" or row.scope.period_basis != "calendar_year"
+            for row in self.observations
+        ):
+            raise ValueError("retained_fabric_input_scope_time_coordinates_invalid")
+        return self
+
+    def lineage_inputs(self) -> list[InputRef]:
+        """Return exact direct subjects of the published candidate projection."""
+        return [
+            input_ref_from_artifact_ref(self.simulation_result_ref, role="simulation_result"),
+            input_ref_from_artifact_ref(self.input_bindings_ref, role="input_bindings"),
+            input_ref_from_artifact_ref(
+                self.resolved_binding_manifest_ref, role="resolved_binding_manifest"
+            ),
+        ]
 
 
 class ResolvedMeasurementInput(BaseModel):

@@ -91,6 +91,18 @@ def test_interrupted_nl_n5_without_checkpoint_requires_current_owner(tmp_path: P
     assert interrupted["retry_error"] == "control_job_terminal_owner_binding_not_current"
 
 
+@pytest.mark.integration
+def test_configured_candidate_nl_resumes_same_n5_and_reaches_fresh_api(tmp_path: Path) -> None:
+    """Finish the same job from its exact N5 result, then reopen it in a fresh API."""
+    resumed = _child("pause_before_value", tmp_path)
+    assert resumed["state"] == "completed"
+    assert resumed["expected_effect"] == 0.5
+    assert resumed["physical_work_units"] == 2
+    fresh = _child("read_resumed_candidate", tmp_path, resumed)
+    assert fresh["consumer_pid"] != resumed["producer_pid"]
+    assert fresh["effect"] == resumed["expected_effect"]
+
+
 def _assert_fresh_projection(produced: dict[str, Any], consumed: dict[str, Any]) -> None:
     """Check the selected public projection and conditional limits independently."""
     from polisyos.core.artifacts import ArtifactRef, artifact_ref_identity_key

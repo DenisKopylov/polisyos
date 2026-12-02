@@ -53,6 +53,7 @@ if TYPE_CHECKING:
         CatalogSourceRegistryEntry,
         CatalogSourceRegistrySpec,
     )
+    from polisyos.fabric import FastLaneResolutionPolicy
     from polisyos.fabric.connectors._registry_models import _ConnectorRegistrationBinding
     from polisyos.fabric.connectors.components import ConnectorComponent
     from polisyos.fabric.connectors.profiles import SourceProfileRegistry
@@ -552,10 +553,23 @@ class RetrievalService:
         tracer: PolicyOSTracer | None = None,
         metrics: MetricsRegistry | None = None,
         fastlane: FastLaneResolver | None = None,
+        fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
         executor: FetchExecutor | None = None,
         explore: ExploreLaneDiscovery | None = None,
         providers: RetrievalProviders | None = None,
     ) -> None:
+        from polisyos.fabric import FastLaneResolutionPolicy
+
+        if fastlane_resolution_policy is not None and type(
+            fastlane_resolution_policy
+        ) is not FastLaneResolutionPolicy:
+            raise TypeError("retrieval_service_fastlane_resolution_policy_invalid")
+        if (
+            fastlane is not None
+            and fastlane_resolution_policy is not None
+            and getattr(fastlane, "resolution_policy", None) != fastlane_resolution_policy
+        ):
+            raise ValueError("retrieval_service_fastlane_policy_resolver_conflict")
         resolved = providers or resolve_retrieval_providers(
             registry=registry,
             profiles=profiles,
@@ -569,6 +583,7 @@ class RetrievalService:
         self._fastlane = fastlane or FastLaneResolver(
             curated_dir=curated_dir,
             connector_registry=resolved_registry,
+            resolution_policy=fastlane_resolution_policy,
         )
         self._explore = explore or ExploreLaneDiscovery(
             providers=resolved,

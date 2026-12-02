@@ -49,13 +49,16 @@ maps the current bridges and their gaps.
 | `query_claims()` / `query_events()`     | Helpers for claim and world-event query paths.                                                       |
 | `WorldQueryRequest` / `WorldQueryError` | Request and error surface for governed world queries.                                                |
 | `FabricFetchReceipt`                    | Typed custody receipt for a catalog-bound fetch and its persisted payload.                           |
+| `FastLaneResolutionPolicy`               | Trusted, immutable bounds for candidate-list and fallback output.                                    |
 | `CatalogRegistrySchemaError`            | Typed refusal when supplied catalog-registry input is malformed or makes discovery incomplete.       |
 | `file_lock()` / `atomic_write_json()`   | Existing filesystem lock and atomic metadata writer, reused by durable runtime admission accounting. |
 | `world`                                 | Lazy-loaded `polisyos.fabric.world` subpackage for lower-level write and materialization helpers.    |
 
-`polisyos.fabric.__all__` is the stable public facade. Catalog and semantic
-discovery surfaces live under `polisyos.fabric.catalog` and are linked from the
-retrieval README rather than being part of the root facade contract. The scoped
+`polisyos.fabric.__all__` is the stable public facade. `FastLaneResolutionPolicy`
+is available here as a lazy re-export of the exact Catalog policy type. Other
+Catalog and semantic discovery surfaces live under `polisyos.fabric.catalog`
+and are linked from the retrieval README rather than being part of the root
+facade contract. The scoped
 runtime annotation contract for selected facade callables and class fields is
 documented in [Fabric runtime annotation compatibility](../../../docs/reference/fabric/runtime-annotations.md); it does not add facade exports or make annotations evidence of source authority.
 `fabric_get_data` continues probing independent providers after an unselected provider has a malformed

@@ -2128,6 +2128,7 @@ if TYPE_CHECKING:
     )
     from polisyos.core.llm import LLMProducerIntent, LLMProducerSettlement, LLMSettledResponse
     from polisyos.core.observability import MetricsRegistry, PolicyOSTracer
+    from polisyos.fabric import FastLaneResolutionPolicy
     from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
     from polisyos.fabric.connectors.registry import ConnectorRegistry
     from polisyos.fabric.retrieval import RetrievalProviders, RetrievalService
@@ -2160,6 +2161,8 @@ if TYPE_CHECKING:
         NormativeRunDisposition,
         NormativeRunEvidenceRefs,
         RecursiveBudgetResolution,
+        _NLCandidateN5PauseCallback,
+        _NLCandidateN5Resume,
     )
     from polisyos.runtime.http.services.control.nl_pipeline import (
         _DesignProblemGatewayClient,
@@ -8563,12 +8566,20 @@ class ControlPlaneService(
         generic_cycle_simulation_admission_owner: GenericCycleSimulationAdmissionOwner
         | None = None,
         generic_cycle_simulation_root_profile_id: str | None = None,
+        fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
         enable_contract_testing_credal_source_attempts: bool = False,
     ) -> None:
+        from polisyos.fabric import FastLaneResolutionPolicy
         from polisyos.fabric.retrieval import RetrievalService
+
+        if fastlane_resolution_policy is None:
+            fastlane_resolution_policy = FastLaneResolutionPolicy()
+        if type(fastlane_resolution_policy) is not FastLaneResolutionPolicy:
+            raise TypeError("fastlane_resolution_policy_must_be_typed")
 
         self._cas_root = cas_root
         self._core_runs_root = core_runs_root
+        self._fastlane_resolution_policy = fastlane_resolution_policy
         from polisyos.scientist.orchestration.engine import (
             FileBudgetLedger as _WorkflowFileBudgetLedger,
         )
@@ -9336,6 +9347,8 @@ class ControlPlaneService(
         budget_state: BudgetState,
         recursive_budget: RecursiveCycleBudget,
         recursive_budget_resolution: RecursiveBudgetResolution | None = None,
+        candidate_n5_pause_callback: _NLCandidateN5PauseCallback | None = None,
+        candidate_n5_resume: _NLCandidateN5Resume | None = None,
         target_world_scope_profile_id: str | None = None,
         cycle_substrate_context_resolver: Callable[[DesignProblem], object | None] | None = None,
         candidate_simulation_currentness_resolver: Callable[[], bool] | None = None,
@@ -9521,10 +9534,21 @@ class ControlPlaneService(
                 budget_state=budget_state,
                 recursive_budget=recursive_budget,
                 recursive_budget_resolution=recursive_budget_resolution,
+                **(
+                    {"candidate_n5_pause_callback": candidate_n5_pause_callback}
+                    if candidate_n5_pause_callback is not None
+                    else {}
+                ),
+                **(
+                    {"candidate_n5_resume": candidate_n5_resume}
+                    if candidate_n5_resume is not None
+                    else {}
+                ),
                 target_world_scope_profile_id=target_world_scope_profile_id,
                 capability_resolver=self._registry_providers.capability_resolver,
                 catalog_run_profile=self._catalog_run_profile,
                 catalog_serving_source=self._catalog_serving_source,
+                fastlane_resolution_policy=self._fastlane_resolution_policy,
                 cycle_substrate_context_resolver=cycle_substrate_context_resolver,
                 candidate_simulation_currentness_resolver=(
                     candidate_simulation_currentness_resolver
@@ -14992,12 +15016,20 @@ class ControlPlaneService(
             raise KeyError(job_id)
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
+        candidate_continuation = self._current_candidate_continuation(record)
         record = self._current_candidate_normative_applicability_job_record(record)
         record = self._current_normative_job_record(record)
         record = self._current_workflow_stress_job_record(
             record, include_scenario_evidence=include_stress_scenarios
         )
-        return self._current_producer_cost_job_record(record).to_response(request_id=request_id)
+        response = self._current_producer_cost_job_record(record).to_response(
+            request_id=request_id
+        )
+        if candidate_continuation is not None:
+            response = response.model_copy(
+                update={"candidate_continuation": candidate_continuation}
+            )
+        return response
 
     @staticmethod
     def _strip_candidate_normative_applicability_private_fields(value: object) -> object:

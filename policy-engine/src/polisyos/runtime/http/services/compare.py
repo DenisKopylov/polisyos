@@ -22,6 +22,7 @@ from polisyos.core.contracts.runtime import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
 
     from polisyos.runtime.http.services.lineage import LineageService
@@ -47,8 +48,9 @@ class CompareService:
         run_a: IndexedRunRecord,
         run_b: IndexedRunRecord,
         temporal_scope: TemporalScope | None,
+        read_candidate_causal_unit: Callable[[IndexedRunRecord], str | None] | None = None,
     ) -> tuple[ComparisonFrame, ComparabilityReport, list[DeltaQuantity]]:
-        """Return a comparison frame, report, and quantity-law deltas."""
+        """Return the ordinary quantity comparison and any verified causal unit blocker."""
         quantities_a = self._decision_quantities(run_a, temporal_scope)
         quantities_b = self._decision_quantities(run_b, temporal_scope)
         by_metric_a = _quantity_map(quantities_a)
@@ -62,6 +64,14 @@ class CompareService:
             by_metric_a=by_metric_a,
             by_metric_b=by_metric_b,
         )
+        if (
+            read_candidate_causal_unit is not None
+            and temporal_scope is None
+            and report.blocked_reasons == ["no_overlapping_decision_metrics"]
+        ):
+            unit_a = read_candidate_causal_unit(run_a)
+            if unit_a and _incompatible_candidate_units(unit_a, read_candidate_causal_unit(run_b)):
+                report.blocked_reasons.append("no_compatible_metric_units")
         frame = ComparisonFrame(
             run_a=run_a.run_id,
             run_b=run_b.run_id,
@@ -222,6 +232,19 @@ def _comparability_report(
 
 def _units_compatible(a: QuantityValue, b: QuantityValue) -> bool:
     return a.unit.code == b.unit.code and a.unit.system == b.unit.system
+
+
+def _incompatible_candidate_units(unit_a: str, unit_b: str | None) -> bool:
+    if not unit_b or unit_a == unit_b:
+        return False
+
+    from polisyos.fabric.connectors import FixedUnitFactorError, resolve_fixed_unit_factor
+
+    try:
+        resolve_fixed_unit_factor(unit_a, unit_b)
+    except FixedUnitFactorError as exc:
+        return exc.code == "unit_transform_incompatible_dimensions"
+    return False
 
 
 def _delta_for_metric(

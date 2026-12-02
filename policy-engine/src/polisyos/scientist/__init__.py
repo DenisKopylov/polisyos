@@ -29,6 +29,9 @@ if TYPE_CHECKING:
         TransferScopeRefusedError,
         anonymize_tenant_id,
     )
+    from polisyos.scientist.methods.search.voi_scheduler import (
+        SchedulingDecision as SchedulingDecision,
+    )
     from polisyos.scientist.nodes.builtins import (
         DistributionalIncomeUnit,
         DistributionalMeasurementBasis,

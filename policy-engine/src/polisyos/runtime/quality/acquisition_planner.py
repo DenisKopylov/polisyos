@@ -72,6 +72,7 @@ if TYPE_CHECKING:
         CatalogRunProfile,
         ResolvedAcquisitionAuthority,
     )
+    from polisyos.fabric import FastLaneResolutionPolicy
     from polisyos.fabric.retrieval.service import (
         FetchCapturePostflightView,
         FetchCapturePreflightView,
@@ -2118,6 +2119,15 @@ class RecordedAcquisitionOwnerGateway:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class _CandidateSnapshotScopeAssessment:
+    """Read-only result for matching one declared scope to the selected snapshot."""
+
+    disposition: Literal["matched", "different", "not_established"]
+    reason: str
+    limitations: tuple[str, ...] = ()
+
+
 class RealAcquisitionOwnerGateway:
     """Production gateway that records real Fabric/SKG/OpenAlex owner responses.
 
@@ -2140,14 +2150,20 @@ class RealAcquisitionOwnerGateway:
         | None = None,
         catalog_run_profile: CatalogRunProfile | None = None,
         catalog_serving_source: CatalogServingSourcePaths | None = None,
+        fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
         selected_data_snapshot_ref: object | None = None,
         measurement_root_execution_binding: object | None = None,
         captured_at: datetime | None = None,
         skg_source_snapshot: academic.SourceSnapshot | None = None,
     ) -> None:
         from polisyos.core.contracts import DataSnapshotRef
+        from polisyos.fabric import FastLaneResolutionPolicy
         from polisyos.runtime.quality.data_forge_binding import MeasurementRootExecutionBinding
 
+        if fastlane_resolution_policy is None:
+            fastlane_resolution_policy = FastLaneResolutionPolicy()
+        if type(fastlane_resolution_policy) is not FastLaneResolutionPolicy:
+            raise TypeError("n7_fastlane_resolution_policy_invalid")
         if selected_data_snapshot_ref is not None and (
             type(selected_data_snapshot_ref) is not DataSnapshotRef
             or selected_data_snapshot_ref.kind != "fabric.data_snapshot"
@@ -2172,6 +2188,7 @@ class RealAcquisitionOwnerGateway:
         self._allow_openalex_network = bool(allow_openalex_network)
         self._dataset_catalog_factory = dataset_catalog_factory
         self._retrieval_service_factory = retrieval_service_factory
+        self._fastlane_resolution_policy = fastlane_resolution_policy
         self._catalog_run_profile = _validated_catalog_run_profile(catalog_run_profile)
         from polisyos.runtime.quality.substrate_registry import (
             current_catalog_serving_source,
@@ -2189,6 +2206,100 @@ class RealAcquisitionOwnerGateway:
         """Return the live owner/network counter."""
 
         return self._network_counter
+
+    @property
+    def fastlane_resolution_policy(self) -> FastLaneResolutionPolicy:
+        """Return the server-composed FastLane output bounds."""
+
+        return self._fastlane_resolution_policy
+
+    def _new_retrieval_service(self, *, curated_dir: Path, graph: object) -> object:
+        """Build the normal service with this gateway's immutable resolution policy."""
+
+        from polisyos.fabric import FastLaneResolutionPolicy
+        from polisyos.fabric.retrieval import RetrievalService, resolve_retrieval_providers
+
+        if self._retrieval_service_factory is not None:
+            service = self._retrieval_service_factory(
+                curated_dir,
+                self._artifact_store,
+                graph,
+            )
+            if self._fastlane_resolution_policy != FastLaneResolutionPolicy():
+                resolver = getattr(service, "_fastlane", None)
+                if getattr(resolver, "resolution_policy", None) != self._fastlane_resolution_policy:
+                    raise ValueError("fabric_fastlane_runtime_policy_not_applied")
+            return service
+
+        providers = resolve_retrieval_providers()
+        return RetrievalService(
+            curated_dir=curated_dir,
+            artifact_store=self._artifact_store,
+            dataset_catalog=graph,
+            providers=providers,
+            fastlane_resolution_policy=self._fastlane_resolution_policy,
+        )
+
+    def _assess_candidate_scope_against_selected_snapshot(
+        self,
+        *,
+        compiled_requirement_spec: Mapping[str, Any],
+    ) -> _CandidateSnapshotScopeAssessment:
+        """Check one compiled requirement against this job's retained snapshot.
+
+        The assessment reuses the ordinary Fabric projection and selected
+        MeasurementRoot reader. It is an in-memory selector only: it does not
+        journal an action, persist an owner artifact, or execute a connector.
+        The ordinary N7 path still compiles, plans, records, and replays the
+        single selected requirement after this check.
+        """
+
+        from polisyos.core.contracts import DataSnapshotRef
+        from polisyos.runtime.quality.data_forge_binding import (
+            MeasurementRootExecutionBinding,
+        )
+
+        if (
+            type(self._selected_data_snapshot_ref) is not DataSnapshotRef
+            or type(self._measurement_root_execution_binding)
+            is not MeasurementRootExecutionBinding
+            or not self._measurement_root_execution_binding.authority_eligible
+            or self._measurement_root_execution_binding.selected_data_snapshot_ref
+            != self._selected_data_snapshot_ref
+            or self._artifact_store is None
+        ):
+            return _CandidateSnapshotScopeAssessment(
+                "not_established", "selected_snapshot_execution_binding_invalid"
+            )
+
+        before = self._network_counter.network_calls
+        try:
+            result = self._capture_fabric(
+                record=None,
+                spec=dict(compiled_requirement_spec),
+                candidate_scope_preselection=True,
+            )
+        except AcquisitionPlannerBindingError as exc:
+            assessment = _CandidateSnapshotScopeAssessment(
+                "not_established",
+                exc.source_refusal_code or "selected_snapshot_scope_refused",
+            )
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            assessment = _CandidateSnapshotScopeAssessment(
+                "not_established", f"selected_snapshot_scope_{type(exc).__name__.casefold()}"
+            )
+        else:
+            if type(result) is _CandidateSnapshotScopeAssessment:
+                assessment = result
+            else:
+                assessment = _CandidateSnapshotScopeAssessment(
+                    "not_established", "selected_snapshot_scope_response_untyped"
+                )
+        if self._network_counter.network_calls != before:
+            raise AcquisitionPlannerBindingError(
+                "n7_candidate_selected_snapshot_provider_call_not_established"
+            )
+        return assessment
 
     def acquire(
         self,
@@ -2245,14 +2356,18 @@ class RealAcquisitionOwnerGateway:
             return self._capture_openalex(record=record, spec=compiled_requirement_spec)
         if owner_component == "data_forge.skg":
             return self._capture_skg(record=record, spec=compiled_requirement_spec)
-        return self._capture_fabric(record=record, spec=compiled_requirement_spec)
+        result = self._capture_fabric(record=record, spec=compiled_requirement_spec)
+        if result is not None and type(result) is not AcquisitionOwnerArtifact:
+            raise AcquisitionPlannerBindingError("n7_candidate_scope_assessment_on_acquire")
+        return result
 
     def _capture_fabric(
         self,
         *,
-        record: AcquisitionActionRecord,
+        record: AcquisitionActionRecord | None,
         spec: Mapping[str, Any],
-    ) -> AcquisitionOwnerArtifact | None:
+        candidate_scope_preselection: bool = False,
+    ) -> AcquisitionOwnerArtifact | _CandidateSnapshotScopeAssessment | None:
         from polisyos.core.contracts.control import DataResolveRequest
         from polisyos.data_forge.read_api import catalog as catalog_read_api
         from polisyos.data_requirement import DataRequirementSpec
@@ -2271,6 +2386,11 @@ class RealAcquisitionOwnerGateway:
             compiled_requirement_spec=spec,
         )
         if requirement_projection.get("disposition") == "refused":
+            if candidate_scope_preselection:
+                return _CandidateSnapshotScopeAssessment(
+                    "not_established",
+                    str(requirement_projection.get("reason") or "catalog_projection_refused"),
+                )
             return _fabric_catalog_projection_refusal_artifact(
                 record=record,
                 spec=spec,
@@ -2312,18 +2432,10 @@ class RealAcquisitionOwnerGateway:
             captured_fetches: list[dict[str, Any]] = []
             if capture_fetches:
                 try:
-                    if self._retrieval_service_factory is not None:
-                        service = self._retrieval_service_factory(
-                            curated_dir,
-                            self._artifact_store,
-                            graph,
-                        )
-                    else:
-                        service = RetrievalService(
-                            curated_dir=curated_dir,
-                            artifact_store=self._artifact_store,
-                            dataset_catalog=graph,
-                        )
+                    service = self._new_retrieval_service(
+                        curated_dir=curated_dir,
+                        graph=graph,
+                    )
                     if not callable(getattr(service, "resolve", None)) or not callable(
                         getattr(service, "execute_persisted_fetch_capture", None)
                     ):
@@ -2354,6 +2466,7 @@ class RealAcquisitionOwnerGateway:
                             graph=graph,
                             data_needs=data_needs,
                             requirement_projection=requirement_projection,
+                            candidate_scope_preselection=candidate_scope_preselection,
                         )
                     preflight_views: list[FetchCapturePreflightView] = []
 
@@ -2436,10 +2549,9 @@ class RealAcquisitionOwnerGateway:
                     # optional non-source capture fallback.
                     raise _FabricCaptureError(exc) from exc
             else:
-                service = RetrievalService(
+                service = self._new_retrieval_service(
                     curated_dir=curated_dir,
-                    artifact_store=self._artifact_store,
-                    dataset_catalog=graph,
+                    graph=graph,
                 )
                 response = service.resolve(
                     request,
@@ -2466,11 +2578,16 @@ class RealAcquisitionOwnerGateway:
                         graph=graph,
                         data_needs=data_needs,
                         requirement_projection=requirement_projection,
+                        candidate_scope_preselection=candidate_scope_preselection,
                     )
         finally:
             close = getattr(graph, "close", None)
             if callable(close):
                 close()
+        if candidate_scope_preselection or record is None:
+            return _CandidateSnapshotScopeAssessment(
+                "not_established", "selected_snapshot_owner_response_missing"
+            )
         owner_response_kind = (
             "fabric_fetch_capture" if capture_fetches else "fabric_catalog_resolution"
         )
@@ -2524,7 +2641,7 @@ class RealAcquisitionOwnerGateway:
     def _capture_selected_measurement_root_snapshot(
         self,
         *,
-        record: AcquisitionActionRecord,
+        record: AcquisitionActionRecord | None,
         spec: Mapping[str, Any],
         plan: object,
         response: object,
@@ -2532,7 +2649,8 @@ class RealAcquisitionOwnerGateway:
         graph: object,
         data_needs: Sequence[DataNeed],
         requirement_projection: Mapping[str, Any],
-    ) -> AcquisitionOwnerArtifact:
+        candidate_scope_preselection: bool = False,
+    ) -> AcquisitionOwnerArtifact | _CandidateSnapshotScopeAssessment:
         """Consume the exact selected snapshot after rejoining current N7 owners.
 
         This path reads the already persisted result bytes from the admitted
@@ -2685,6 +2803,10 @@ class RealAcquisitionOwnerGateway:
                     refuse("n7_selected_measurement_root_catalog_binding_mismatch", exc)
                 refuse("n7_selected_measurement_root_snapshot_invalid", exc)
             fetch_receipt = captured.receipt
+            if fetch_receipt.used_plan != plan and candidate_scope_preselection:
+                return _CandidateSnapshotScopeAssessment(
+                    "different", "current_selected_fetch_plan_differs"
+                )
             if (
                 fetch_receipt.used_plan != plan
                 or fetch_receipt.result.data != snapshot.data_ref
@@ -2856,6 +2978,45 @@ class RealAcquisitionOwnerGateway:
                 "authority_scope": "selected_measurement_root_custody_only",
                 "candidate_only": True,
             }
+            if candidate_scope_preselection:
+                raw_profile = active_requirement.metadata.get("scope_profile")
+                if not isinstance(raw_profile, Mapping):
+                    return _CandidateSnapshotScopeAssessment(
+                        "not_established", "candidate_scope_profile_missing"
+                    )
+                try:
+                    occurrence = verify_candidate_scope_occurrence_profile(raw_profile)
+                except (TypeError, ValueError):
+                    occurrence = None
+                if (
+                    occurrence is None
+                    or not occurrence.measurement_unit
+                    or not occurrence.period_basis
+                ):
+                    return _CandidateSnapshotScopeAssessment(
+                        "not_established", "candidate_scope_unit_or_basis_incomplete"
+                    )
+                if any(
+                    limitation in observation_match_limitations
+                    for limitation in (
+                        "measurement_population_not_established",
+                        "measurement_source_unit_not_established",
+                    )
+                ):
+                    return _CandidateSnapshotScopeAssessment(
+                        "not_established",
+                        "selected_snapshot_scope_coordinate_not_established",
+                        tuple(observation_match_limitations),
+                    )
+                if record is not None:
+                    refuse("n7_candidate_scope_assessment_record_unexpected")
+                return _CandidateSnapshotScopeAssessment(
+                    "matched",
+                    "selected_snapshot_scope_matched",
+                    tuple(observation_match_limitations),
+                )
+            if record is None:
+                refuse("n7_candidate_scope_assessment_record_missing")
             payload = _fabric_response_payload(spec=spec, response=owner_response)
             return _artifact_from_owner_response(
                 owner_component="fabric.retrieval",

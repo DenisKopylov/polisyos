@@ -8,23 +8,41 @@ from typing import Any
 from pydantic import ValidationError
 
 from polisyos.common.logger import get_logger
+from polisyos.core.artifacts import PutOptions, artifact_ref_identity_key
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    ArtifactTenantContextInfo,
+    ProducerInfo,
+    SchemaInfo,
+)
 from polisyos.core.components import (
     Capability,
     ComponentId,
     ComponentKind,
     ComponentMetadata,
 )
+from polisyos.core.contracts import (
+    RetainedFabricInputScope,
+    RetainedFabricInputScopeProjection,
+    load_resolved_input_binding_manifest,
+)
 from polisyos.core.contracts.foundry import (
     ExecPlanRef,
     ExecuteRequest,
     FoundryExecConfig,
+    FoundryInputBindings,
     FoundryInputBindingsRef,
     ParameterOverrideBundleRef,
     SimulationResult,
+    SimulationResultRef,
+)
+from polisyos.core.contracts.variable_binding import (
+    FabricMeasurementOccurrence,
+    SelectedVariableBindingRef,
+    load_scoped_measurement_occurrence,
 )
 from polisyos.core.observability import get_metrics
 from polisyos.foundry.data_plane import load_input_bindings
@@ -67,6 +85,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_PROOF_BUNDLE_REF,
     ARTIFACT_PROOF_COMPOSABILITY_CERTIFICATE_REF,
     ARTIFACT_PROOF_WITNESS_INDEX_REF,
+    ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF,
     ARTIFACT_SBOM_REF,
     ARTIFACT_SIMULATION_CALIBRATION_RECEIPT_REF,
     ARTIFACT_SIMULATION_PROOF_BRIDGE_REF,
@@ -154,6 +173,7 @@ _SPEC = NodeSpec(
     state_writes=[
         f"inputs.{INPUT_PARAMETER_OVERRIDE_BUNDLE_REF}",
         f"artifacts_index.{ARTIFACT_SIMULATION_RESULT_REF}",
+        f"artifacts_index.{ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF}",
         f"artifacts_index.{ARTIFACT_METHOD_EXECUTION_BUNDLE_REF}",
         f"artifacts_index.{ARTIFACT_METHOD_METRIC_BINDING_SET_REF}",
         f"artifacts_index.{ARTIFACT_METRICS_REF}",
@@ -177,6 +197,7 @@ _SPEC = NodeSpec(
     ],
     produces=[
         ARTIFACT_SIMULATION_RESULT_REF,
+        ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF,
         ARTIFACT_METHOD_EXECUTION_BUNDLE_REF,
         ARTIFACT_METHOD_METRIC_BINDING_SET_REF,
         ARTIFACT_METRICS_REF,
@@ -243,6 +264,7 @@ class RunSimulationNode:
             write_paths=(
                 f"inputs.{INPUT_PARAMETER_OVERRIDE_BUNDLE_REF}",
                 f"artifacts_index.{ARTIFACT_SIMULATION_RESULT_REF}",
+                f"artifacts_index.{ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF}",
                 f"artifacts_index.{ARTIFACT_METHOD_EXECUTION_BUNDLE_REF}",
                 f"artifacts_index.{ARTIFACT_METHOD_METRIC_BINDING_SET_REF}",
                 f"artifacts_index.{ARTIFACT_METRICS_REF}",
@@ -267,6 +289,7 @@ class RunSimulationNode:
         ).state
         for artifact_key in (
             ARTIFACT_SIMULATION_RESULT_REF,
+            ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF,
             ARTIFACT_METHOD_EXECUTION_BUNDLE_REF,
             ARTIFACT_METHOD_METRIC_BINDING_SET_REF,
             "backtest_native_forecast_ref",
@@ -284,6 +307,7 @@ class RunSimulationNode:
             return NodeOutcome(status="fail", state=new_state, error=error)
 
         input_bindings_ref = new_state.inputs.get(INPUT_INPUT_BINDINGS_REF)
+        opened_bindings = None
         return_selected_profile = self.return_selected_profile
         if (
             not return_selected_profile
@@ -295,8 +319,8 @@ class RunSimulationNode:
                 selected_bindings = FoundryInputBindingsRef.model_validate(
                     input_bindings_ref.model_dump(mode="json")
                 )
-                bindings = load_input_bindings(ctx.store, selected_bindings)
-                return_selected_profile = bindings.resolved_binding_manifest_ref is not None
+                opened_bindings = load_input_bindings(ctx.store, selected_bindings)
+                return_selected_profile = opened_bindings.resolved_binding_manifest_ref is not None
             except _SIMULATION_LOAD_ERRORS as exc:
                 error = NodeError(
                     code=node_errors.ERROR_INVALID_STATE,
@@ -435,6 +459,7 @@ class RunSimulationNode:
             metrics.record_slo_simulation_run("error", method=method)
             return NodeOutcome(status="fail", state=new_state, error=error)
 
+        tenant_context = None
         if native_request_ref is None:
             tenant_context = ctx.run.artifact_tenant_context()
             if tenant_context is None:
@@ -462,6 +487,7 @@ class RunSimulationNode:
 
         artifacts = list(materialized_artifacts)
         simulation_payload: dict[str, Any] | None = None
+        simulation_result = None
 
         if result.simulation_result_ref is not None:
             new_state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF] = result.simulation_result_ref
@@ -476,15 +502,15 @@ class RunSimulationNode:
                 )
                 if isinstance(payload, dict):
                     simulation_payload = dict(payload)
-                sim_result = validate_core_model_json_artifact(
+                simulation_result = validate_core_model_json_artifact(
                     SimulationResult,
                     ctx.store,
                     result.simulation_result_ref,
                     raw_payload_bytes=raw_payload,
                 )
-                if sim_result.state_snapshot_ref is not None:
+                if simulation_result.state_snapshot_ref is not None:
                     new_state.artifacts_index[ARTIFACT_STATE_SNAPSHOT_REF] = (
-                        sim_result.state_snapshot_ref
+                        simulation_result.state_snapshot_ref
                     )
             except _SIMULATION_LOAD_ERRORS as exc:
                 simulation_payload = None
@@ -693,12 +719,114 @@ class RunSimulationNode:
                     )
                 )
 
+        if (
+            tenant_context is not None
+            and tenant_context.cell_id is not None
+            and result.simulation_result_ref is not None
+            and simulation_result is not None
+            and simulation_result.execution_source_status == "single_step_basis"
+        ):
+            try:
+                scope_ref = _persist_retained_fabric_input_scope(
+                    ctx,
+                    tenant_context=tenant_context,
+                    simulation_ref=result.simulation_result_ref,
+                    bindings_ref=request.input_bindings_ref,
+                    opened_bindings=opened_bindings,
+                )
+            except _SIMULATION_LOAD_ERRORS as exc:
+                runtime_events.append(
+                    NodeEvent(
+                        level="warn",
+                        code="retained_fabric_input_scope_not_established",
+                        message="The retained input scope could not be verified",
+                        attrs={"reason_type": type(exc).__name__},
+                    )
+                )
+            else:
+                if scope_ref is not None:
+                    new_state.artifacts_index[ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF] = scope_ref
+                    artifacts.append(scope_ref)
+
         return NodeOutcome(
             status="ok",
             state=new_state,
             artifacts=artifacts,
             events=[*runtime_events, *proof_events, *strategic_events],
         )
+
+
+def _persist_retained_fabric_input_scope(
+    ctx: ExecutionContext,
+    *,
+    tenant_context: ArtifactTenantContextInfo,
+    simulation_ref: SimulationResultRef,
+    bindings_ref: FoundryInputBindingsRef,
+    opened_bindings: FoundryInputBindings | None,
+) -> ArtifactRef | None:
+    """Publish the replayed coordinates of the exact consumed Fabric bindings."""
+    from polisyos.foundry.execute import admit_execution_source
+
+    if (
+        simulation_ref.manifest_profile_sha256 is None
+        or bindings_ref.manifest_profile_sha256 is None
+    ):
+        return None
+    bindings = opened_bindings or load_input_bindings(ctx.store, bindings_ref)
+    selected_ref = bindings.resolved_binding_manifest_ref
+    if selected_ref is None or bindings.registered_sql_admission_ref is not None:
+        return None
+    selection = load_resolved_input_binding_manifest(ctx.store, selected_ref)
+    if selection.schema_version != "1.0":
+        return None
+    observations = []
+    for row in selection.measurements:
+        occurrence = load_scoped_measurement_occurrence(ctx.store, row.selected_occurrence_ref)
+        if type(occurrence) is not FabricMeasurementOccurrence:
+            return None
+        observations.append(
+            RetainedFabricInputScope(
+                binding_id=row.binding_id,
+                scope=occurrence.source_scope,
+                unit_id=occurrence.canonical_unit,
+            )
+        )
+
+    admission = admit_execution_source(ctx.store, simulation_ref)
+    if (
+        admission.mode != "single_step_basis"
+        or admission.basis is None
+        or admission.simulation_manifest.tenant_context != tenant_context
+        or artifact_ref_identity_key(admission.basis.input_bindings_ref)
+        != artifact_ref_identity_key(bindings_ref)
+        or "source_currentness_not_established"
+        not in (admission.semantic_input_limitation_codes or ())
+    ):
+        raise ValueError("retained_fabric_input_scope_execution_binding_not_established")
+    view = RetainedFabricInputScopeProjection(
+        run_id=ctx.run.run_manifest.run_id,
+        simulation_result_ref=SelectedVariableBindingRef.model_validate(
+            simulation_ref.model_dump()
+        ),
+        input_bindings_ref=SelectedVariableBindingRef.model_validate(bindings_ref.model_dump()),
+        resolved_binding_manifest_ref=selected_ref,
+        observations=tuple(observations),
+    )
+    return ctx.store.put_json(
+        view,
+        PutOptions(
+            kind=view.ARTIFACT_KIND,
+            media_type=view.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(name=view.ARTIFACT_SCHEMA_NAME, version=view.ARTIFACT_SCHEMA_VERSION),
+            producer=ProducerInfo(
+                component=view.ARTIFACT_PRODUCER_COMPONENT,
+                version=view.ARTIFACT_PRODUCER_VERSION,
+            ),
+            tenant_context=tenant_context,
+            inputs=view.lineage_inputs(),
+        ),
+        return_selected_profile=True,
+    )
 
 
 def _materialize_simulation_proof_bridge(

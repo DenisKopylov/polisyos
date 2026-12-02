@@ -73,7 +73,49 @@ ExecutionProfile = Literal["dev", "research", "governed", "production"]
 PolicyAuthorityProfile = Literal["research", "governed", "production"]
 PolicyValidationProfile = Literal["fast", "mvp", "strict"]
 PolicyFallbackProfile = Literal["serious_fallback_fail_closed"]
-ControlJobState = Literal["pending", "running", "completed", "failed", "cancelled"]
+ControlJobState = Literal["pending", "running", "paused", "completed", "failed", "cancelled"]
+
+
+class ControlJobPauseRequest(BaseModel):
+    """Request a safe pause of one observed, running NL attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    expected_attempt: int = Field(gt=0, strict=True)
+    operation_id: str = Field(min_length=1, max_length=256, strict=True, pattern=r"^\S+$")
+
+
+class ControlJobResumeRequest(ControlJobPauseRequest):
+    """Resume the job from its exact selected candidate checkpoint."""
+
+    checkpoint_ref: ArtifactRef
+
+
+class ControlJobRunningPauseProjection(BaseModel):
+    """Current cooperative pause state for the original actor's live job attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: Literal["pause_available", "pause_requested"]
+    originating_attempt: int = Field(gt=0, strict=True)
+
+
+class ControlJobPausedCheckpointProjection(BaseModel):
+    """Verified paused candidate outcome and its exact continuation selector."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: Literal["paused"]
+    originating_attempt: int = Field(gt=0, strict=True)
+    checkpoint_ref: ArtifactRef
+    simulation_result_ref: ArtifactRef
+    authority_purpose: Literal["candidate_scenario_n5_only"]
+
+
+ControlJobCandidateContinuation = Annotated[
+    ControlJobRunningPauseProjection | ControlJobPausedCheckpointProjection,
+    Field(discriminator="status"),
+]
 
 
 class ControlJobCancellationRequest(BaseModel):
@@ -2419,6 +2461,9 @@ class ControlJobResponse(BaseModel):
     physical_stop_status: Literal["not_established"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    candidate_continuation: ControlJobCandidateContinuation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     failure: ControlFailureEnvelope | None = None
     execution_status: str | None = None
     quality_status: str | None = None
@@ -2684,8 +2729,13 @@ __all__ = [
     "ControlAuthorityGap",
     "ControlFailureEnvelope",
     "ControlJobCancellationRequest",
+    "ControlJobCandidateContinuation",
     "ControlJobKind",
+    "ControlJobPauseRequest",
+    "ControlJobPausedCheckpointProjection",
     "ControlJobResponse",
+    "ControlJobResumeRequest",
+    "ControlJobRunningPauseProjection",
     "ControlJobState",
     "ControlOutboxEventInfo",
     "ControlOutboxEventsResponse",

@@ -168,6 +168,8 @@ def _validate_owned_run_binding_context(
 
 _OWNED_PATH_RESOLVERS = {
     ("runtime.control_job.cancel", "job_id"): _ResolverKind.JOB,
+    ("runtime.control_job.pause", "job_id"): _ResolverKind.JOB,
+    ("runtime.control_job.resume", "job_id"): _ResolverKind.JOB,
     ("runtime.run.normative_evidence", "run_id"): _ResolverKind.RUN,
     ("runtime.run.epoch_staleness", "run_id"): _ResolverKind.RUN,
     ("runtime.run.feedback_evaluation", "run_id"): _ResolverKind.RUN,
@@ -1441,18 +1443,38 @@ def _bind_owned_existing_path(
     resolved_context: bytes | None = None
     policy_targets: tuple[BoundAuthorizationResource, ...] = ()
     if resolver_kind is _ResolverKind.JOB:
-        from polisyos.core.contracts.control import ControlJobCancellationRequest
+        from polisyos.core.contracts.control import (
+            ControlJobCancellationRequest,
+            ControlJobPauseRequest,
+            ControlJobResumeRequest,
+        )
 
+        request_model, action, resolved_context_kind = {
+            "runtime.control_job.cancel": (
+                ControlJobCancellationRequest,
+                "cancellation",
+                _CONTROL_JOB_CANCELLATION_CONTEXT_KIND,
+            ),
+            "runtime.control_job.pause": (
+                ControlJobPauseRequest,
+                "pause",
+                "polisyos.runtime.control_job_pause_request.v1",
+            ),
+            "runtime.control_job.resume": (
+                ControlJobResumeRequest,
+                "resume",
+                "polisyos.runtime.control_job_resume_request.v1",
+            ),
+        }[spec.resource_kind]
         try:
-            cancellation = ControlJobCancellationRequest.model_validate(body)
+            job_action = request_model.model_validate(body)
         except (TypeError, ValueError) as exc:
             raise bad_request(
-                "Control job cancellation request is invalid",
-                code="authorization_binding_job_cancellation_invalid",
+                f"Control job {action} request is invalid",
+                code=f"authorization_binding_job_{action}_invalid",
             ) from exc
-        resolved_context_kind = _CONTROL_JOB_CANCELLATION_CONTEXT_KIND
         resolved_context = canon.to_canonical_bytes(
-            cancellation.model_dump(mode="json"), _RESOLVED_CONTEXT_CANON
+            job_action.model_dump(mode="json"), _RESOLVED_CONTEXT_CANON
         )
     elif spec.resource_kind == "runtime.run.method_metrics":
         resolved_context_kind = _METHOD_METRIC_RUN_CONTEXT_KIND

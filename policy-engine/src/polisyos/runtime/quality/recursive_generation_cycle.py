@@ -6,6 +6,7 @@ import ast
 import hashlib
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -98,16 +99,27 @@ if TYPE_CHECKING:
     from polisyos.core import contracts as core_contracts
     from polisyos.core.artifacts import ArtifactStore, ArtifactWriteOptions
     from polisyos.core.contracts import CatalogRunProfile
+    from polisyos.fabric import FastLaneResolutionPolicy
     from polisyos.runtime.quality.acquisition_world_growth import NativeDerivationPlanningSelection
     from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContext
     from polisyos.runtime.quality.data_forge_binding import (
         MeasurementRootExecutionBinding,
     )
     from polisyos.runtime.quality.evaluation_safety import EvalSafetyVerifierPort
-    from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+    from polisyos.runtime.quality.generation_cycle import (
+        CandidateGroundingObservation,
+        CandidateSummary,
+        SimulationPortObservation,
+        _CandidateN5PauseCallback,
+    )
+    from polisyos.runtime.quality.generation_source import (
+        GenerationSourceRepository,
+        N4CandidateScenarioSourceRecordV2,
+        N4CandidateScenarioSourceRecordV3,
+    )
     from polisyos.runtime.quality.open_world_risk import PromotionRuntime
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourcePaths
-    from polisyos.scientist import BudgetState
+    from polisyos.scientist import BudgetState, SchedulingDecision
     from polisyos.scientist.orchestration.engine import (
         BudgetInvocationQuotaPolicy,
         BudgetLedgerProducerRunBinding,
@@ -126,6 +138,20 @@ RECURSIVE_GENERATION_CYCLE_PARTIAL_V4_SCHEMA_VERSION = (
 )
 _N4_CHILD_PROFILE_SET_CANON = canon.CanonSpec(forbid_floats=False)
 _GENERIC_LEAF_CAPSULE_CANON = canon.CanonSpec(forbid_floats=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _ConfiguredCandidateN5Replay:
+    """Reopened first-cycle work supplied by the ordinary continuation owner."""
+
+    n4_source_ref: CASArtifactRef
+    source: N4CandidateScenarioSourceRecordV2 | N4CandidateScenarioSourceRecordV3
+    simulation: SimulationPortObservation
+    schedule: SchedulingDecision
+    grounding: CandidateGroundingObservation
+    summary: CandidateSummary
+
+
 ExecutionIntent = Literal[
     "candidate_only",
     "simulate_only",
@@ -4346,6 +4372,7 @@ def build_default_recursive_generation_cycle_controller(
     model_id: str | None = None,
     catalog_run_profile: CatalogRunProfile | None = None,
     catalog_serving_source: CatalogServingSourcePaths | None = None,
+    fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
     capability_resolver: core_contracts.CapabilityResolverPort | None = None,
     measurement_root_execution_binding: MeasurementRootExecutionBinding | None = None,
     native_derivation_planning_selector: Callable[
@@ -4360,6 +4387,7 @@ def build_default_recursive_generation_cycle_controller(
         model_id=model_id,
         catalog_run_profile=catalog_run_profile,
         catalog_serving_source=catalog_serving_source,
+        fastlane_resolution_policy=fastlane_resolution_policy,
         capability_resolver=capability_resolver,
         measurement_root_execution_binding=measurement_root_execution_binding,
         native_derivation_planning_selector=native_derivation_planning_selector,
@@ -4378,6 +4406,7 @@ class RecursiveGenerationCycleController:
         model_id: str | None = None,
         catalog_run_profile: CatalogRunProfile | None = None,
         catalog_serving_source: CatalogServingSourcePaths | None = None,
+        fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
         capability_resolver: core_contracts.CapabilityResolverPort | None = None,
         measurement_root_execution_binding: MeasurementRootExecutionBinding | None = None,
         native_derivation_planning_selector: Callable[
@@ -4391,6 +4420,12 @@ class RecursiveGenerationCycleController:
         epoch_validity_gate: core_contracts.EpochValidityAuthorityGate | None = None,
         epoch_n9_evidence_resolver: core_contracts.EpochValidityN9EvidenceResolver | None = None,
     ) -> None:
+        from polisyos.fabric import FastLaneResolutionPolicy
+
+        if fastlane_resolution_policy is None:
+            fastlane_resolution_policy = FastLaneResolutionPolicy()
+        if type(fastlane_resolution_policy) is not FastLaneResolutionPolicy:
+            raise TypeError("recursive_fastlane_resolution_policy_invalid")
         if capability_resolver is not None:
             from polisyos.core.artifacts import matches_runtime_protocol
             from polisyos.core.contracts import CapabilityResolverPort
@@ -4414,6 +4449,7 @@ class RecursiveGenerationCycleController:
         self._leaf_model_id = model_id
         self._catalog_run_profile = catalog_run_profile
         self._catalog_serving_source = catalog_serving_source
+        self._fastlane_resolution_policy = fastlane_resolution_policy
         self._capability_resolver = capability_resolver
         self._measurement_root_execution_binding = measurement_root_execution_binding
         self._native_derivation_planning_selector = native_derivation_planning_selector
@@ -4457,6 +4493,8 @@ class RecursiveGenerationCycleController:
         _producer_budget_reconciler: Callable[[BudgetState], None] | None = None,
         physical_n5_budget_scope: VerifiedNLJobBudgetScope | None = None,
         recursive_budget: RecursiveCycleBudget,
+        candidate_n5_pause_callback: _CandidateN5PauseCallback | None = None,
+        candidate_n5_replay: _ConfiguredCandidateN5Replay | None = None,
         joint_simulation_requests_by_node: Mapping[str, JointSimulationRequest] | None = None,
         joint_candidate_selections_by_node: Mapping[
             str,
@@ -4554,6 +4592,17 @@ class RecursiveGenerationCycleController:
             raise RecursiveGenerationCycleError("recursive_node_budget_exhausted")
         if set(problems_by_node) != set(node_refs):
             raise RecursiveGenerationCycleError("recursive_problem_denominator_mismatch")
+        root_ref = recursive_graph.root_design_ref
+        if candidate_n5_replay is not None and (
+            len(node_refs) != 1
+            or set(candidate_simulation_handoffs_by_node or {}) != {root_ref}
+            or (execution_intents_by_node or {}).get(root_ref) != "simulate_only"
+            or evaluation_contexts_by_node
+            or joint_simulation_requests_by_node
+            or generic_simulation_handoffs_by_node
+            or generic_parent_handoff is not None
+        ):
+            raise RecursiveGenerationCycleError("candidate_n5_resume_composition_unavailable")
         generic_identity = bool(generic_simulation_handoffs_by_node) or (
             generic_parent_handoff is not None
         )
@@ -5051,6 +5100,7 @@ class RecursiveGenerationCycleController:
                         model_id=self._leaf_model_id,
                         catalog_run_profile=self._catalog_run_profile,
                         catalog_serving_source=self._catalog_serving_source,
+                        fastlane_resolution_policy=self._fastlane_resolution_policy,
                         capability_resolver=self._capability_resolver,
                         measurement_root_execution_binding=self._measurement_root_execution_binding,
                         cycle_substrate_context=context,
@@ -5139,6 +5189,19 @@ class RecursiveGenerationCycleController:
                         min_cycles=recursive_budget.min_cycles_per_leaf,
                         max_cycles=recursive_budget.max_cycles_per_leaf,
                         stable_design_problem_ref=problem_ref,
+                        **(
+                            {"candidate_n5_pause_callback": candidate_n5_pause_callback}
+                            if candidate_n5_pause_callback is not None
+                            and len(node_refs) == 1
+                            and node_ref in (candidate_simulation_handoffs_by_node or {})
+                            and (execution_intents_by_node or {}).get(node_ref) == "simulate_only"
+                            else {}
+                        ),
+                        **(
+                            {"candidate_n5_replay": candidate_n5_replay}
+                            if candidate_n5_replay is not None
+                            else {}
+                        ),
                     )
                 except Exception as exc:
                     raise _RecursiveLeafExecutionError(node_ref, exc) from exc

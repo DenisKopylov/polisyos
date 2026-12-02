@@ -14,6 +14,10 @@ import importlib.machinery
 import sys
 import warnings
 from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .catalog import FastLaneResolutionPolicy as FastLaneResolutionPolicy
 
 __all__ = [
     "AccessRef",
@@ -25,6 +29,7 @@ __all__ = [
     "FabricDecisionDataCoverage",
     "FabricDecisionDataResponse",
     "FabricFetchReceipt",
+    "FastLaneResolutionPolicy",
     "FederatedFetchResult",
     "FederationFetchAudit",
     "FederationFetchRequest",
@@ -158,6 +163,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "fabric_fact_to_quantity_value",
     ),
     "FabricFetchReceipt": ("polisyos.fabric.retrieval.custody", "FabricFetchReceipt"),
+    "FastLaneResolutionPolicy": (
+        "polisyos.fabric.catalog",
+        "FastLaneResolutionPolicy",
+    ),
     "LineageRef": ("polisyos.fabric.evidence.decision_data", "LineageRef"),
     "QualityRef": ("polisyos.fabric.evidence.decision_data", "QualityRef"),
     "ReplayRef": ("polisyos.fabric.evidence.decision_data", "ReplayRef"),

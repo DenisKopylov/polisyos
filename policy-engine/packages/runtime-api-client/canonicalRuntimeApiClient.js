@@ -732,6 +732,10 @@ export class RuntimeApiClient {
       ["branch"]: this.readWireParam(params, "branch"),
       ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
       ["scenario_id"]: this.readWireParam(params, "scenario_id"),
+      ["include_retained_fabric_input_scope"]: this.readWireParam(
+        params,
+        "include_retained_fabric_input_scope",
+      ),
     });
     return this.request("GET", path, query, undefined, undefined);
   }

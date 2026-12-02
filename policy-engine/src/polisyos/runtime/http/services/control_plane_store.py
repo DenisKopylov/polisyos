@@ -41,7 +41,9 @@ from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.contracts.control import (
     ControlFailureEnvelope,
     ControlJobKind,
+    ControlJobPauseRequest,
     ControlJobResponse,
+    ControlJobResumeRequest,
     ControlJobState,
     ControlQualityFailure,
     ControlQualityGate,
@@ -63,6 +65,7 @@ from polisyos.core.contracts.runtime import ApiMeta
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.security import AccessScope
     from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
     from polisyos.runtime.quality.acquisition_evaluation import (
         GenericModelInputEvaluationBasisV1,
@@ -342,7 +345,11 @@ def _progress_carrier_ref(
 
 
 _CONTROL_JOB_KINDS = frozenset(get_args(ControlJobKind))
-_CONTROL_JOB_STATES = frozenset({"pending", "running", "completed", "failed", "cancelled"})
+_CONTROL_JOB_STATES = frozenset(get_args(ControlJobState))
+_NL_N5_CHECKPOINT_KIND = "runtime.control.nl_candidate_n5_checkpoint"
+_NLContinuationEvent = Literal[
+    "job_pause_requested", "job_paused", "job_resume_requested", "job_resume_claimed"
+]
 _EXECUTION_PROFILES = frozenset({"dev", "research", "governed", "production"})
 _SERIOUS_EXECUTION_PROFILES = frozenset({"research", "governed", "production"})
 # Backward-compatible name for consumers; the Literal contract above is canonical.
@@ -1253,7 +1260,9 @@ class ControlJobRecord:
             quality_gates=quality_gates,
             blocking_quality_failures=blocking_quality_failures,
             operator_diagnostic=operator_diagnostic,
-            progress=dict(self.progress),
+            progress={
+                key: value for key, value in self.progress.items() if key != "nl_candidate_pause"
+            },
             runtime_quality_artifact_refs=self.progress.get(
                 "runtime_quality_artifact_refs",
                 {},
@@ -2600,6 +2609,17 @@ class _ControlJobTransactionAdmission:
     identity: tuple[str, str, int]
     lease_expires_at: datetime | None
     terminal_state: Literal["completed", "failed", "cancelled"] | None = None
+    paused_checkpoint_ref: ArtifactRef | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NLCandidatePauseSelection:
+    """One ordinary candidate pause selected by matching lifecycle and outbox records."""
+
+    checkpoint_ref: ArtifactRef
+    originating_attempt: int
+    lease_owner: str
+    pause_operation_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -9335,6 +9355,484 @@ class ControlPlaneStore:
             require_replacement=True,
         )
 
+    def _nl_pause_event(
+        self,
+        job: ControlJobRecord,
+        *,
+        event_type: _NLContinuationEvent,
+        attempt: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Reconcile one attempt's immutable lifecycle event and outbox copy."""
+        selected_attempt = job.attempt if attempt is None else attempt
+        topic = _job_event_topic(event_type)
+        event_key = f"{job.job_id}:{event_type}:attempt:{selected_attempt}"
+        outbox = self._get_outbox_event_by_key(topic=topic, event_key=event_key)
+        rows = self._fetchall(
+            "SELECT event_id, job_id, event_type, payload_json, created_at "
+            "FROM control_job_events WHERE job_id = ? AND event_type = ? ORDER BY event_id",
+            (job.job_id, event_type),
+        )
+        matches: list[dict[str, Any]] = []
+        for row in rows:
+            event = self._control_job_lifecycle_event_record_from_row(
+                row, expected_job_id=job.job_id, expected_event_type=event_type
+            )
+            number = event.payload.get("attempt")
+            if type(number) is not int or number < 1 or number > job.attempt:
+                raise ControlJobExecutionAdmissionError("nl_pause_event_attempt_invalid")
+            if number == selected_attempt:
+                matches.append(event.payload)
+        if outbox is None and not matches:
+            return None
+        if (
+            len(matches) != 1
+            or outbox is None
+            or (outbox.job_id, outbox.run_id) != (job.job_id, job.run_id)
+            or not _json_values_equal_strict(outbox.payload, matches[0])
+        ):
+            raise ControlJobExecutionAdmissionError("nl_pause_event_not_reconciled")
+        return matches[0]
+
+    @staticmethod
+    def _nl_pause_binding(job: ControlJobRecord, scope: ControlJobExecutionScope) -> dict[str, Any]:
+        if (
+            job.kind != "natural_language_run"
+            or not job.run_id
+            or not job.payload_ref
+            or scope.status != "established"
+            or not scope.actor_authenticated
+            or not scope.actor_subject
+            or not scope.tenant_id
+            or not scope.cell_id
+        ):
+            raise ControlJobExecutionAdmissionError("nl_pause_scope_not_established")
+        return {
+            "job_id": job.job_id,
+            "run_id": job.run_id,
+            "tenant_id": scope.tenant_id,
+            "cell_id": scope.cell_id,
+            "actor_sha256": hashlib.sha256(scope.actor_subject.encode("utf-8")).hexdigest(),
+            "payload_ref": job.payload_ref,
+            "attempt": job.attempt,
+        }
+
+    def _append_nl_pause_event(
+        self,
+        job: ControlJobRecord,
+        *,
+        event_type: _NLContinuationEvent,
+        payload: dict[str, Any],
+    ) -> None:
+        self.append_event(job_id=job.job_id, event_type=event_type, payload=payload)
+        self.enqueue_outbox_event(
+            topic=_job_event_topic(event_type),
+            event_key=f"{job.job_id}:{event_type}:attempt:{job.attempt}",
+            job_id=job.job_id,
+            run_id=job.run_id,
+            payload=payload,
+            require_new=True,
+        )
+
+    def _nl_continuation_actor(
+        self,
+        *,
+        job_id: str,
+        request: ControlJobPauseRequest | ControlJobResumeRequest,
+        authorization_proof: object,
+        action: Literal["pause", "resume"],
+    ) -> AccessScope:
+        from polisyos.core.security import get_current_access_scope_or_none
+        from polisyos.runtime.http.authorization import BoundActionPermissionVerification
+        from polisyos.runtime.http.permissions import RuntimePermission
+        from polisyos.runtime.http.resource_binding import (
+            BindingAuthority,
+            BoundAuthorizationResource,
+        )
+
+        access = get_current_access_scope_or_none()
+        model = ControlJobPauseRequest if action == "pause" else ControlJobResumeRequest
+        if (
+            type(request) is not model
+            or type(authorization_proof) is not BoundActionPermissionVerification
+            or access is None
+            or self._job_execution_fence.get() is not None
+        ):
+            raise ControlJobExecutionAdmissionError("nl_job_continuation_request_not_admitted")
+        verification = authorization_proof.verification
+        bound = authorization_proof.bound_resource
+        if (
+            verification.requirement.permission is not RuntimePermission.RUNS_LAUNCH
+            or verification.subject != access.user_sub
+            or verification.tenant_id != access.tenant_id
+            or verification.jwt_id != (access.delegation_jti or access.jwt_jti or access.spiffe_id)
+            or type(bound) is not BoundAuthorizationResource
+            or bound.requirement is not verification.requirement
+            or bound.authority is not BindingAuthority.OWNERSHIP_VERIFIED
+            or bound.requirement.resource_binding.resource_kind != f"runtime.control_job.{action}"
+            or bound.tenant_id != access.tenant_id
+            or bound.resolved_context_kind != f"polisyos.runtime.control_job_{action}_request.v1"
+            or bound.resolved_context is None
+            or dict(bound.canonical_selectors).get("job_id") != json.dumps(job_id)
+            or dict(bound.canonical_selectors).get("cell_id") != json.dumps(access.cell_id)
+        ):
+            raise ControlJobExecutionAdmissionError("nl_job_continuation_request_not_admitted")
+        if model.model_validate_json(bound.resolved_context) != request:
+            raise ControlJobExecutionAdmissionError("nl_job_continuation_request_not_admitted")
+        return access
+
+    def _require_nl_continuation_scope(
+        self, job: ControlJobRecord, access: AccessScope
+    ) -> ControlJobExecutionScope:
+        scope, _ = self._reconcile_control_job_creation_envelope(job)
+        if (access.tenant_id, access.cell_id, access.user_sub) != (
+            scope.tenant_id,
+            scope.cell_id,
+            scope.actor_subject,
+        ):
+            raise ControlJobExecutionAdmissionError("nl_job_continuation_request_not_admitted")
+        return scope
+
+    def _nl_job_accepts_pause(self, job: ControlJobRecord) -> bool:
+        """Use the durable owned intent and exclude already re-entering work."""
+        creation = self.get_job_created_event_payload(job.job_id).get("execution_intent_binding")
+        return (
+            isinstance(creation, dict)
+            and creation.get("intent_band") == "simulate_only_attempt"
+            and (
+                job.attempt <= 1
+                or self._nl_pause_event(
+                    job, event_type="job_resume_requested", attempt=job.attempt - 1
+                )
+                is None
+            )
+        )
+
+    def request_nl_job_pause(
+        self, *, job_id: str, request: ControlJobPauseRequest, authorization_proof: object
+    ) -> ControlJobRecord:
+        """Select one cooperative pause request from the job's current authorized actor."""
+        access = self._nl_continuation_actor(
+            job_id=job_id, request=request, authorization_proof=authorization_proof, action="pause"
+        )
+        with self._job_transaction():
+            self._lock_job_state(job_id)
+            job = self.get_job(job_id)
+            if job is None:
+                raise ControlJobExecutionAdmissionError("nl_job_continuation_request_not_admitted")
+            scope = self._require_nl_continuation_scope(job, access)
+            if job.attempt != request.expected_attempt:
+                raise ControlJobExecutionAdmissionError("nl_pause_attempt_not_current")
+            binding = self._nl_pause_binding(job, scope)
+            if not self._nl_job_accepts_pause(job):
+                raise ControlJobExecutionAdmissionError("nl_pause_candidate_profile_required")
+            operation_sha = hashlib.sha256(request.operation_id.encode("utf-8")).hexdigest()
+            prior = self._nl_pause_event(job, event_type="job_pause_requested")
+            if prior is not None:
+                if any(prior.get(key) != value for key, value in binding.items()) or (
+                    prior.get("operation_sha256") != operation_sha
+                ):
+                    raise ControlJobExecutionAdmissionError("nl_pause_request_conflict")
+                return job
+            if (
+                job.state != "running"
+                or not job.lease_owner
+                or job.lease_expires_at is None
+                or job.lease_expires_at <= _utc_now()
+            ):
+                raise ControlJobExecutionAdmissionError("nl_pause_attempt_not_current")
+            self._append_nl_pause_event(
+                job,
+                event_type="job_pause_requested",
+                payload={
+                    **binding,
+                    "lease_owner": job.lease_owner,
+                    "operation_sha256": operation_sha,
+                },
+            )
+            return job
+
+    def current_nl_job_pause_request(self) -> str | None:
+        """Read the exact pause request under the live producing lease."""
+        admission = self.current_execution_job_admission()
+        return self._selected_nl_job_pause_operation(admission.job, admission.scope)
+
+    def read_running_nl_job_pause(
+        self, job: ControlJobRecord, scope: ControlJobExecutionScope
+    ) -> Literal["pause_available", "pause_requested"] | None:
+        """Select the same live pause request for the already verified job owner."""
+        if job.state != "running" or not job.lease_owner:
+            return None
+        current = self._require_current_job_execution_record(
+            job_id=job.job_id, worker_id=job.lease_owner, attempt=job.attempt
+        )
+        if current.run_id != job.run_id or not self._nl_job_accepts_pause(current):
+            return None
+        operation = self._selected_nl_job_pause_operation(current, scope)
+        return "pause_available" if operation is None else "pause_requested"
+
+    def _selected_nl_job_pause_operation(
+        self, job: ControlJobRecord, scope: ControlJobExecutionScope
+    ) -> str | None:
+        binding = self._nl_pause_binding(job, scope)
+        prior = self._nl_pause_event(job, event_type="job_pause_requested")
+        if prior is None:
+            return None
+        operation_sha = prior.get("operation_sha256")
+        if (
+            any(prior.get(key) != value for key, value in binding.items())
+            or prior.get("lease_owner") != job.lease_owner
+            or not _is_sha256_ref(f"sha256:{operation_sha}")
+        ):
+            raise ControlJobExecutionAdmissionError("nl_pause_request_not_current")
+        return cast(str, operation_sha)
+
+    def pause_nl_job_at_n5_checkpoint(
+        self, *, operation_sha256: str, checkpoint_ref: ArtifactRef
+    ) -> ControlJobRecord:
+        """Park the live owner and atomically select its verified candidate checkpoint."""
+        if (
+            type(checkpoint_ref) is not ArtifactRef
+            or checkpoint_ref.kind != _NL_N5_CHECKPOINT_KIND
+            or checkpoint_ref.media_type != "application/json"
+            or checkpoint_ref.manifest_profile_sha256 is None
+        ):
+            raise ControlJobExecutionAdmissionError("nl_pause_checkpoint_ref_invalid")
+        with self._job_transaction():
+            admission = self.current_execution_job_admission()
+            job = admission.job
+            binding = self._nl_pause_binding(job, admission.scope)
+            if self.current_nl_job_pause_request() != operation_sha256:
+                raise ControlJobExecutionAdmissionError("nl_pause_request_not_current")
+            transaction = getattr(self._human_decision_transaction, "job_admission", None)
+            fence = self._job_execution_fence.get()
+            if transaction is None or fence != transaction.identity or not job.lease_owner:
+                raise ControlJobLeaseLostError("nl_pause_checkpoint_lease_required")
+            checkpoint = checkpoint_ref.model_dump(mode="json")
+            projection = {
+                "state": "paused",
+                "checkpoint_ref": checkpoint,
+                "originating_attempt": job.attempt,
+            }
+            self.upsert_progress(
+                job_id=job.job_id,
+                progress={**job.progress, "state": "paused", "nl_candidate_pause": projection},
+            )
+            self._append_nl_pause_event(
+                job,
+                event_type="job_paused",
+                payload={
+                    **binding,
+                    "lease_owner": job.lease_owner,
+                    "operation_sha256": operation_sha256,
+                    "checkpoint_ref": checkpoint,
+                },
+            )
+            owner = (job.lease_owner, job.attempt)
+            where, params = self._job_fence_where(job_id=job.job_id, fence=owner, now=_utc_now())
+            affected = self._execute(
+                f"UPDATE control_jobs SET state = 'paused', lease_owner = NULL, "
+                f"lease_expires_at = NULL WHERE {where}",
+                params,
+            )
+            self._require_fenced_write(job_id=job.job_id, fence=owner, affected_rows=affected)
+            transaction.paused_checkpoint_ref = checkpoint_ref
+            record = self.get_job(job.job_id)
+            if record is None or record.state != "paused":
+                raise ControlJobLeaseLostError("nl_pause_checkpoint_commit_unverified")
+            return record
+
+    def read_paused_nl_job_checkpoint(self, job: ControlJobRecord) -> ArtifactRef:
+        """Read the selected candidate checkpoint as evidence of a paused attempt."""
+        return self.read_paused_nl_job_selection(job).checkpoint_ref
+
+    def read_paused_nl_job_selection(self, job: ControlJobRecord) -> NLCandidatePauseSelection:
+        """Read the current paused record and reconcile its selected predecessor."""
+        current = self.get_job(job.job_id)
+        if (
+            current is None
+            or current.state != "paused"
+            or (current.run_id, current.attempt) != (job.run_id, job.attempt)
+        ):
+            raise ControlJobExecutionAdmissionError("nl_pause_attempt_not_current")
+        scope, _ = self._reconcile_control_job_creation_envelope(current)
+        return self._select_nl_pause_checkpoint(current, scope, originating_attempt=current.attempt)
+
+    def _select_nl_pause_checkpoint(
+        self,
+        job: ControlJobRecord,
+        scope: ControlJobExecutionScope,
+        *,
+        originating_attempt: int,
+    ) -> NLCandidatePauseSelection:
+        binding = {**self._nl_pause_binding(job, scope), "attempt": originating_attempt}
+        request = self._nl_pause_event(
+            job, event_type="job_pause_requested", attempt=originating_attempt
+        )
+        paused = self._nl_pause_event(job, event_type="job_paused", attempt=originating_attempt)
+        if (
+            request is None
+            or paused is None
+            or any(
+                request.get(key) != value or paused.get(key) != value
+                for key, value in binding.items()
+            )
+            or any(
+                request.get(key) != paused.get(key) for key in ("operation_sha256", "lease_owner")
+            )
+            or not _is_sha256_ref(f"sha256:{paused.get('operation_sha256')}")
+            or not isinstance(paused.get("lease_owner"), str)
+            or not paused["lease_owner"]
+        ):
+            raise ControlJobExecutionAdmissionError("nl_pause_checkpoint_not_selected")
+        checkpoint = ArtifactRef.model_validate(paused.get("checkpoint_ref"))
+        if (
+            checkpoint.kind != _NL_N5_CHECKPOINT_KIND
+            or checkpoint.media_type != "application/json"
+            or checkpoint.manifest_profile_sha256 is None
+            or not _json_values_equal_strict(
+                job.progress.get("nl_candidate_pause"),
+                {
+                    "state": "paused",
+                    "checkpoint_ref": checkpoint.model_dump(mode="json"),
+                    "originating_attempt": originating_attempt,
+                },
+            )
+        ):
+            raise ControlJobExecutionAdmissionError("nl_pause_checkpoint_not_selected")
+        return NLCandidatePauseSelection(
+            checkpoint_ref=checkpoint,
+            originating_attempt=originating_attempt,
+            lease_owner=paused["lease_owner"],
+            pause_operation_sha256=paused["operation_sha256"],
+        )
+
+    def request_nl_job_resume(
+        self,
+        *,
+        job_id: str,
+        request: ControlJobResumeRequest,
+        authorization_proof: object,
+        verified_checkpoint: ArtifactRef | None,
+    ) -> ControlJobRecord:
+        """Queue the same job once on the actor's exact selected paused checkpoint."""
+        access = self._nl_continuation_actor(
+            job_id=job_id, request=request, authorization_proof=authorization_proof, action="resume"
+        )
+        with self._job_transaction():
+            self._lock_job_state(job_id)
+            job = self.get_job(job_id)
+            if job is None:
+                raise ControlJobExecutionAdmissionError("nl_job_continuation_request_not_admitted")
+            scope = self._require_nl_continuation_scope(job, access)
+            checkpoint = request.checkpoint_ref.model_dump(mode="json")
+            operation = hashlib.sha256(request.operation_id.encode("utf-8")).hexdigest()
+            binding = {**self._nl_pause_binding(job, scope), "attempt": request.expected_attempt}
+            event_payload = {**binding, "checkpoint_ref": checkpoint, "operation_sha256": operation}
+            prior = self._nl_pause_event(
+                job, event_type="job_resume_requested", attempt=request.expected_attempt
+            )
+            if prior is not None:
+                if not _json_values_equal_strict(prior, event_payload):
+                    raise ControlJobExecutionAdmissionError("nl_resume_request_conflict")
+                return job
+            if (
+                job.state != "paused"
+                or job.attempt != request.expected_attempt
+                or job.lease_owner is not None
+                or job.lease_expires_at is not None
+                or verified_checkpoint != request.checkpoint_ref
+                or self.read_paused_nl_job_checkpoint(job) != request.checkpoint_ref
+            ):
+                raise ControlJobExecutionAdmissionError("nl_resume_checkpoint_not_current")
+            self._append_nl_pause_event(
+                job, event_type="job_resume_requested", payload=event_payload
+            )
+            self.upsert_progress(job_id=job_id, progress={**job.progress, "state": "pending"})
+            affected = self._execute(
+                "UPDATE control_jobs SET state = 'pending' WHERE job_id = ? AND state = 'paused' "
+                "AND attempt = ? AND lease_owner IS NULL AND lease_expires_at IS NULL",
+                (job_id, request.expected_attempt),
+            )
+            queued = self.get_job(job_id)
+            if affected != 1 or queued is None or queued.state != "pending":
+                raise ControlJobExecutionAdmissionError("nl_resume_queue_not_established")
+            return queued
+
+    def current_nl_job_resume_selection(self) -> NLCandidatePauseSelection | None:
+        """Find the explicitly requeued predecessor of this exact active attempt."""
+        admission = self.current_execution_job_admission()
+        job = admission.job
+        if job.kind != "natural_language_run" or job.attempt <= 1:
+            return None
+        origin = job.attempt - 1
+        request = self._nl_pause_event(job, event_type="job_resume_requested", attempt=origin)
+        if request is None:
+            return None
+        checkpoint = self._select_nl_pause_checkpoint(
+            job, admission.scope, originating_attempt=origin
+        )
+        binding = {**self._nl_pause_binding(job, admission.scope), "attempt": origin}
+        operation = request.get("operation_sha256")
+        if not _is_sha256_ref(f"sha256:{operation}") or not _json_values_equal_strict(
+            request,
+            {
+                **binding,
+                "checkpoint_ref": checkpoint.checkpoint_ref.model_dump(mode="json"),
+                "operation_sha256": operation,
+            },
+        ):
+            raise ControlJobExecutionAdmissionError("nl_resume_request_not_reconciled")
+        return checkpoint
+
+    def claim_nl_job_resume(self, selection: NLCandidatePauseSelection) -> None:
+        """Atomically claim the selected continuation and replace only its old owner."""
+        from polisyos.runtime.quality.phase_barriers import (
+            _execution_owner_binding_from_admission,
+            _validated_execution_owner_binding,
+        )
+
+        with self._job_transaction():
+            admission = self.current_execution_job_admission()
+            job = admission.job
+            if type(selection) is not NLCandidatePauseSelection or (
+                self.current_nl_job_resume_selection() != selection
+            ):
+                raise ControlJobExecutionAdmissionError("nl_resume_selection_not_current")
+            if self._nl_pause_event(job, event_type="job_resume_claimed") is not None:
+                raise ControlJobExecutionAdmissionError("nl_resume_already_claimed")
+            owner = _execution_owner_binding_from_admission(
+                admission,
+                expected_job_id=job.job_id,
+                expected_run_id=str(job.run_id),
+            )
+            if (
+                owner is None
+                or _validated_execution_owner_binding(
+                    job.progress.get("execution_owner_binding"),
+                    expected={
+                        **owner,
+                        "attempt": selection.originating_attempt,
+                        "lease_owner": selection.lease_owner,
+                    },
+                )
+                is None
+            ):
+                raise ControlJobLeaseLostError("nl_resume_previous_owner_not_current")
+            self.upsert_progress(
+                job_id=job.job_id,
+                progress={**job.progress, "state": "running", "execution_owner_binding": owner},
+            )
+            self._append_nl_pause_event(
+                job,
+                event_type="job_resume_claimed",
+                payload={
+                    **self._nl_pause_binding(job, admission.scope),
+                    "originating_attempt": selection.originating_attempt,
+                    "checkpoint_ref": selection.checkpoint_ref.model_dump(mode="json"),
+                    "lease_owner": job.lease_owner,
+                },
+            )
+
     def cancel_job(
         self,
         *,
@@ -14952,10 +15450,17 @@ class ControlPlaneStore:
         if record.state == "running" and record.lease_owner == worker_id:
             expires_at = record.lease_expires_at
         elif (
-            admission.terminal_state is not None
-            and record.state == admission.terminal_state
-            and record.lease_owner is None
+            record.lease_owner is None
             and record.lease_expires_at is None
+            and (
+                (admission.terminal_state is not None and record.state == admission.terminal_state)
+                or (
+                    admission.paused_checkpoint_ref is not None
+                    and record.state == "paused"
+                    and self.read_paused_nl_job_checkpoint(record)
+                    == admission.paused_checkpoint_ref
+                )
+            )
         ):
             expires_at = admission.lease_expires_at
         else:

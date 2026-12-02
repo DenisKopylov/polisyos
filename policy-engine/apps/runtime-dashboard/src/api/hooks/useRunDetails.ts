@@ -24,6 +24,7 @@ import { readAuthMeSessionGeneration } from "./useAuthMe";
 async function fetchRunDetails(
   runId: string,
   temporalScope?: TemporalScope | null,
+  includeRetainedFabricInputScope = false,
 ) {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/runs/{run_id}",
@@ -33,7 +34,12 @@ async function fetchRunDetails(
         path: {
           run_id: runId,
         },
-        query: toApiTemporalParams(temporalScope),
+        query: {
+          ...toApiTemporalParams(temporalScope),
+          ...(includeRetainedFabricInputScope
+            ? { include_retained_fabric_input_scope: true }
+            : {}),
+        },
       },
     },
   );
@@ -45,6 +51,17 @@ async function fetchRunDetails(
 }
 
 type RunDetailsObservation = Awaited<ReturnType<typeof fetchRunDetails>>;
+type RunDetailsOptions = {
+  liveTransport?: boolean;
+  resolveCurrentAlias?: boolean;
+  includeRetainedFabricInputScope?: boolean;
+};
+type RetainedScopeReader = {
+  tenantId: string;
+  cellId: string;
+  userId: string;
+  generation: number;
+};
 
 const reviewReaders = new WeakMap<RunDetailsObservation, AuthMePayload>();
 
@@ -70,23 +87,34 @@ function withoutReviewDetails(
   const hideMethodSelection =
     methodSelection != null &&
     (!keepWithheld || methodSelection.status !== "withheld");
-  if (!run.conditional_transport_candidate && !hideMethodSelection) {
+  if (
+    !run.conditional_transport_candidate &&
+    !run.retained_fabric_input_scope &&
+    !hideMethodSelection
+  ) {
     return response;
   }
 
   const visibleRun = { ...run };
   delete visibleRun.conditional_transport_candidate;
+  delete visibleRun.retained_fabric_input_scope;
   if (hideMethodSelection) delete visibleRun.method_execution_selection;
   return { ...response, run: visibleRun };
 }
 
 export function runDetailsQueryOptions(
   runId: string,
-  options?: { liveTransport?: boolean; resolveCurrentAlias?: boolean },
+  options?: RunDetailsOptions,
   temporalScope?: TemporalScope | null,
+  retainedScopeReader?: RetainedScopeReader,
 ) {
   const liveTransport = options?.liveTransport ?? false;
   const resolveCurrentAlias = options?.resolveCurrentAlias ?? false;
+  const retainedScopeRequested =
+    options?.includeRetainedFabricInputScope === true &&
+    retainedScopeReader !== undefined &&
+    !hasTemporalScope(temporalScope);
+  const baseKey = queryKeys.run(runId, temporalScope);
   type QueryRun = {
     finished_at?: string | null | undefined;
     run_id?: string | null | undefined;
@@ -112,8 +140,11 @@ export function runDetailsQueryOptions(
       ? ("always" as const)
       : false;
   return {
-    queryKey: queryKeys.run(runId, temporalScope),
-    queryFn: () => fetchRunDetails(runId, temporalScope),
+    queryKey: retainedScopeRequested
+      ? ([...baseKey, "retainedFabricInputScope", retainedScopeReader] as const)
+      : baseKey,
+    queryFn: () =>
+      fetchRunDetails(runId, temporalScope, retainedScopeRequested),
     // An equal reply can be a new observation under a different review grant.
     structuralSharing: false,
     // A stable route selector may resolve to a newer Core run after reissue.
@@ -124,7 +155,9 @@ export function runDetailsQueryOptions(
           refetchOnWindowFocus: shouldRefreshCurrentAlias,
         }
       : {}),
+    ...(retainedScopeRequested ? { refetchOnMount: "always" as const } : {}),
     staleTime: (query: QuerySnapshot) => {
+      if (retainedScopeRequested) return 0;
       const run = query.state.data?.run;
       if (resolveCurrentAlias && !isResolvedCurrentAlias(query)) {
         return RUN_ACTIVE_STALE_MS;
@@ -160,19 +193,31 @@ export function runDetailsQueryOptions(
 
 export function useRunDetails(
   runId: string | undefined,
-  options?: { liveTransport?: boolean; resolveCurrentAlias?: boolean },
+  options?: RunDetailsOptions,
 ) {
   const authz = useMaybeAuthz();
   const queryClient = useQueryClient();
   const temporalCursor = useMaybeTemporalCursor();
   const temporalScope = temporalCursor?.committedScope ?? null;
   const currentView = !hasTemporalScope(temporalScope);
+  const generation = readAuthSessionGeneration();
   const reviewer =
     currentView &&
     authz?.status === "ready" &&
-    authz.sessionGeneration === readAuthSessionGeneration() &&
+    authz.sessionGeneration === generation &&
     authz.can("runs.review")
       ? authz.user
+      : undefined;
+  const retainedScopeReader =
+    options?.includeRetainedFabricInputScope &&
+    reviewer?.tenant_id &&
+    reviewer.cell_id
+      ? {
+          tenantId: reviewer.tenant_id,
+          cellId: reviewer.cell_id,
+          userId: reviewer.user_id,
+          generation,
+        }
       : undefined;
 
   // The base query shares its cache with readers that only have runs.view.
@@ -194,10 +239,14 @@ export function useRunDetails(
     runId ?? "unknown",
     options,
     temporalScope,
+    retainedScopeReader,
   );
   const query = useQuery({
     ...runOptions,
-    enabled: Boolean(runId),
+    enabled:
+      Boolean(runId) &&
+      (!options?.includeRetainedFabricInputScope ||
+        retainedScopeReader !== undefined),
     queryFn: async () => {
       const generation = readAuthSessionGeneration();
       const response = await runOptions.queryFn();
@@ -225,7 +274,7 @@ export function useRunDetails(
       return;
     }
     const snapshot = queryClient.getQueryData<RunDetailsObservation>(
-      queryKeys.run(runId, temporalScope),
+      runOptions.queryKey,
     );
     if (
       snapshot &&
@@ -241,8 +290,8 @@ export function useRunDetails(
     refetch,
     reviewer,
     runId,
+    runOptions.queryKey,
     status,
-    temporalScope,
   ]);
 
   if (!query.data || (status === "success" && fetchStatus === "idle")) {

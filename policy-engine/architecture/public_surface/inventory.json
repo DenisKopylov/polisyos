@@ -2242,8 +2242,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 1009,
-          "known_export_count": 1009,
+          "export_count": 1012,
+          "known_export_count": 1012,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -2268,6 +2268,8 @@
             "ResolvedInputBindingManifest",
             "ResolvedInputBindingManifestRef",
             "ResolvedMeasurementInput",
+            "RetainedFabricInputScope",
+            "RetainedFabricInputScopeProjection",
             "RunCandidateSimulationN5ResultBody",
             "ScopedCorrespondenceBasis",
             "ScopedCorrespondenceBasisRef",
@@ -3226,6 +3228,7 @@
             "RegisteredDerivedInputProfile",
             "RunModelInputInitialObservation",
             "RunModelInputInitialObservationsProjection",
+            "RunRetainedFabricInputScope",
             "model_scalar_state_slot_spec_digest",
             "recompute_resolved_step_input_coverage",
             "reconcile_model_input_step_coverage",
@@ -3279,8 +3282,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 110480,
-                "sha256": "f33ba41ab550bda1f988c265c3c38844e5804d9ac86542e9e7562611e21b6232"
+                "bytes": 110829,
+                "sha256": "80edbf586ccb5ac22c3a6167fe0cbc2c77b46f2adae84f988b66398c04413c7e"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -10082,8 +10085,8 @@
         "polisyos.fabric.product_integration"
       ],
       "major_subsystem": true,
-      "export_count": 56,
-      "known_export_count": 56,
+      "export_count": 57,
+      "known_export_count": 57,
       "exports": [
         "AccessRef",
         "AuthoredText",
@@ -10094,6 +10097,7 @@
         "FabricDecisionDataCoverage",
         "FabricDecisionDataResponse",
         "FabricFetchReceipt",
+        "FastLaneResolutionPolicy",
         "FederatedFetchResult",
         "FederationFetchAudit",
         "FederationFetchRequest",
@@ -10151,8 +10155,8 @@
         {
           "module": "polisyos.fabric",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 56,
-          "known_export_count": 56,
+          "export_count": 57,
+          "known_export_count": 57,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10163,6 +10167,7 @@
             "FabricDecisionDataCoverage",
             "FabricDecisionDataResponse",
             "FabricFetchReceipt",
+            "FastLaneResolutionPolicy",
             "FederatedFetchResult",
             "FederationFetchAudit",
             "FederationFetchRequest",
@@ -10235,8 +10240,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 13830,
-                "sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
+                "bytes": 14104,
+                "sha256": "4f0a8997c49487a25c5fd4abfae7f5874653dd1408548da3e443017f12f4664a"
               },
               {
                 "path": "src/polisyos/fabric",
@@ -10418,8 +10423,8 @@
         {
           "module": "polisyos.fabric.api",
           "facade_mode_observed": "eager_exports",
-          "export_count": 56,
-          "known_export_count": 56,
+          "export_count": 57,
+          "known_export_count": 57,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10430,6 +10435,7 @@
             "FabricDecisionDataCoverage",
             "FabricDecisionDataResponse",
             "FabricFetchReceipt",
+            "FastLaneResolutionPolicy",
             "FederatedFetchResult",
             "FederationFetchAudit",
             "FederationFetchRequest",
@@ -10521,8 +10527,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 13830,
-                "sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
+                "bytes": 14104,
+                "sha256": "4f0a8997c49487a25c5fd4abfae7f5874653dd1408548da3e443017f12f4664a"
               },
               {
                 "path": "src/polisyos/fabric.py",
@@ -10552,8 +10558,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 13830,
-                "sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
+                "bytes": 14104,
+                "sha256": "4f0a8997c49487a25c5fd4abfae7f5874653dd1408548da3e443017f12f4664a"
               },
               {
                 "path": "src/polisyos/fabric/api",
@@ -15150,8 +15156,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15213,
-                "sha256": "39a67db2d5c5857b79e7e3e9156f4ec7305504e842801445dabe608b0e2b7878"
+                "bytes": 15335,
+                "sha256": "325ce79583732fe9e3f833b55c0e265b8a534fdc2069e4fa9e51c75a41502238"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -23626,8 +23632,8 @@
                 "path": "src/polisyos/data_forge/read_api/catalog.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 54056,
-                "sha256": "b94d4048de07d6a7214554e77d4fcf038919149a719132549c24cb7975dde1e4"
+                "bytes": 54570,
+                "sha256": "57b9a95e69a8e47ff3f479716a8fbb8955e45a0c496459ab409cf04a4fb3e82b"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",

@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from polisyos.fabric import FastLaneResolutionPolicy
 from polisyos.runtime.http.access_audit import (
     RuntimeAuthorizationOutcome,
     emit_runtime_authorization_audit_async,
@@ -137,6 +138,7 @@ def create_runtime_api_app(
     process_worker_profile_revision: str | None = None,
     catalog_run_profile: CatalogRunProfile | None = None,
     catalog_source_selection: CatalogServingSourceSelection | None = None,
+    fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
     repo_root: Path | None = None,
     enable_csrf_protection: bool | None = None,
     step_up_verifier: StepUpAssertionVerifier | None = None,
@@ -163,7 +165,8 @@ def create_runtime_api_app(
     candidate input only; it does not establish source provenance, freshness,
     currentness, or publication authority. ``repo_root`` selects the source-data
     root for owner-bound reads; it does not change CAS/output roots or
-    package-resource resolution.
+    package-resource resolution. ``fastlane_resolution_policy`` is a trusted
+    composition setting for candidate-list bounds; requests cannot override it.
     """
     if FastAPI is None:
         raise RuntimeError("Runtime HTTP API requires fastapi/starlette dependencies")
@@ -262,6 +265,8 @@ def create_runtime_api_app(
     security_middlewares_enabled = (
         enable_security_middlewares or deployment_policy.security_required
     )
+    if fastlane_resolution_policy is None:
+        fastlane_resolution_policy = FastLaneResolutionPolicy()
     runtime_container = RuntimeServiceContainer.build(
         config=RuntimeContainerConfig(
             cas_root=normalized_cas_root,
@@ -289,6 +294,7 @@ def create_runtime_api_app(
             process_worker_profile_revision=process_worker_profile_revision,
             catalog_run_profile=catalog_run_profile,
             catalog_source_selection=catalog_source_selection,
+            fastlane_resolution_policy=fastlane_resolution_policy,
             repo_root=repo_root,
         ),
         deployment_policy=deployment_policy,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 
 import pytest
@@ -21,6 +22,7 @@ from polisyos.core.contracts.model_input_requirements import load_model_input_ob
 from polisyos.core.contracts.semantic_input_binding import (
     ResolvedInputBindingManifest,
     ResolvedMeasurementInput,
+    RetainedFabricInputScopeProjection,
     persist_resolved_input_binding_manifest,
 )
 from polisyos.core.security import tenant_scope
@@ -38,6 +40,7 @@ from polisyos.runtime.http.deployment_security import (
 )
 from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 from polisyos.scientist.adapters.foundry_bridge import DefaultFoundryPort
+from polisyos.scientist.orchestration.engine.finalization import FINALIZATION_KIND
 from polisyos.scientist.policy_design.schema import (
     PolicyCandidateSchema,
     persist_policy_candidate_schema,
@@ -322,12 +325,136 @@ def test_retained_fabric_binding_runs_and_reopens_through_stock_workflow_api(
         response = reader.get(
             f"/api/v1/debug/runs/{run_id}/nodes/run_simulation/simulation-result", headers=headers()
         )
+        details = reader.get(f"/api/v1/runs/{run_id}", headers=headers())
+        assert details.status_code == 200, details.text
+        assert "retained_fabric_input_scope" not in details.json()["run"]
+        (projected_ref,) = (
+            ref
+            for ref in details.json()["run"]["root_artifacts"]
+            if ref["kind"] == RetainedFabricInputScopeProjection.ARTIFACT_KIND
+        )
+        refused_details = reader.get(f"/api/v1/runs/{refused_run}", headers=headers())
+        assert refused_details.status_code == 200, refused_details.text
+        assert all(
+            ref["kind"] != RetainedFabricInputScopeProjection.ARTIFACT_KIND
+            for ref in refused_details.json()["run"]["root_artifacts"]
+        )
+        artifact_url = f"/api/v1/artifacts/{projected_ref['artifact_id']}/content"
+        profile = {"manifest_profile_sha256": projected_ref["manifest_profile_sha256"]}
+        closeout_view = reader.get(artifact_url, headers=headers(), params=profile)
+        assert closeout_view.status_code == 409, closeout_view.text
+        closeout_problem = closeout_view.json()
+        assert closeout_problem["code"] == "authority_surface_admission_blocked"
+        decision = closeout_problem["extensions"]["authority_surface_decision"]
+        assert (decision["purpose"], decision["reason"], decision["integrity_status"]) == (
+            "runtime_closeout_authority",
+            "authority_surface_signal_missing",
+            "verified",
+        )
+        absent = reader.get(
+            artifact_url,
+            headers=headers(),
+            params={"manifest_profile_sha256": f"sha256:{'0' * 64}"},
+        )
+        assert absent.status_code == 404, absent.text
+        scope_requested = {"include_retained_fabric_input_scope": "true"}
+        scoped = reader.get(f"/api/v1/runs/{run_id}", headers=headers(), params=scope_requested)
+        assert scoped.status_code == 200, scoped.text
+        assert scoped.headers["cache-control"] == "no-store"
+        served_scope = scoped.json()["run"]["retained_fabric_input_scope"]
+        assert served_scope["projection_ref"] == projected_ref
+
+        viewer_claims = external._identity_payload(
+            "retained-scope-viewer", issued_at=int(time.time()), jti="retained-fabric-viewer"
+        ) | {"realm_access": {"roles": ["polisyos_viewer"]}}
+        viewer = reader.get(
+            f"/api/v1/runs/{run_id}",
+            headers={
+                "Authorization": f"Bearer {external.encode(viewer_claims)}",
+                "X-Tenant-ID": TENANT,
+            },
+            params=scope_requested,
+        )
+        assert viewer.status_code == 200, viewer.text
+        assert viewer.headers["cache-control"] == "no-store"
+        assert "retained_fabric_input_scope" not in viewer.json()["run"]
+
+        projection_ref = ArtifactRef.model_validate(projected_ref)
+        assert projection_ref.manifest_profile_sha256 is not None
+        projection_manifest_path = store._manifest_path_for_ref(
+            projection_ref.artifact_id, projection_ref.manifest_profile_sha256
+        )
+        with _withheld(projection_manifest_path, tmp_path / "withheld-scope-profile"):
+            unselected = reader.get(
+                f"/api/v1/runs/{run_id}", headers=headers(), params=scope_requested
+            )
+            assert unselected.status_code == 200, unselected.text
+            assert "retained_fabric_input_scope" not in unselected.json()["run"]
+
+        (finalizer,) = (
+            ArtifactRef.model_validate(ref)
+            for ref in details.json()["run"]["root_artifacts"]
+            if ref["kind"] == FINALIZATION_KIND
+        )
+        assert finalizer.manifest_profile_sha256 is not None
+        selected_finalizer_path = store._manifest_path_for_ref(
+            finalizer.artifact_id, finalizer.manifest_profile_sha256
+        )
+        with _withheld(selected_finalizer_path, tmp_path / "withheld-workflow-finalizer"):
+            unfinalized_scope = reader.get(
+                f"/api/v1/runs/{run_id}", headers=headers(), params=scope_requested
+            )
+            assert unfinalized_scope.status_code == 200, unfinalized_scope.text
+            assert unfinalized_scope.headers["cache-control"] == "no-store"
+            assert "retained_fabric_input_scope" not in unfinalized_scope.json()["run"]
+
+        other_cell_claims = external._identity_payload(
+            "acquisition-operator", issued_at=int(time.time()), jti="retained-fabric-other-cell"
+        ) | {"cell_id": "018f47a0-0000-7000-8000-000000000002"}
+        other_cell_headers = {
+            "Authorization": f"Bearer {external.encode(other_cell_claims)}",
+            "X-Tenant-ID": TENANT,
+        }
+        other_cell = reader.get(
+            f"/api/v1/runs/{run_id}", headers=other_cell_headers, params=scope_requested
+        )
+        assert other_cell.status_code == 403, other_cell.text
+        assert other_cell.json()["code"] == "cell_binding_mismatch"
     assert response.status_code == 200, response.text
     debug = response.json()["debug"]
     assert debug["artifact_ref"] == result.simulation_result_ref.model_dump(mode="json")
     assert "candidate_reference_only" in debug["notes"]
     with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
         cold = FileSystemCAS.open_existing_read_only(store.root)
+        projection = validate_core_model_json_artifact(
+            RetainedFabricInputScopeProjection, cold, projection_ref
+        )
+        assert served_scope["projection"] == projection.model_dump(mode="json")
+        assert cold.get_manifest(projection_ref).inputs == projection.lineage_inputs()
+        assert projection.run_id == run_id
+        assert artifact_ref_identity_key(
+            projection.simulation_result_ref
+        ) == artifact_ref_identity_key(result.simulation_result_ref)
+        assert artifact_ref_identity_key(
+            projection.input_bindings_ref
+        ) == artifact_ref_identity_key(binding_ref)
+        assert projection.source_currentness_status == "not_established"
+        assert projection.authoritative_for == ()
+        assert projection.model_dump(mode="json")["observations"] == [
+            {
+                "binding_id": "fabric-opening-stock",
+                "scope": {
+                    "population_ref": "population:treasury",
+                    "geography_ref": "UA",
+                    "jurisdiction_ref": "UA",
+                    "period_start": "2022-01-01",
+                    "period_end": "2022-12-31",
+                    "time_role": "observation_time",
+                    "period_basis": "calendar_year",
+                },
+                "unit_id": "usd",
+            }
+        ]
         admitted = admit_execution_source(cold, result.simulation_result_ref)
         assert admitted.basis.input_bindings_ref == binding_ref
         assert admitted.basis.data_snapshot_ref is not None

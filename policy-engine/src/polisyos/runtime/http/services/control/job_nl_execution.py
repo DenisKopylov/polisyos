@@ -2,33 +2,62 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.core.artifacts import ArtifactRef, ArtifactTenantContextInfo
 from polisyos.runtime.http.services.control.generation_cycle import (
     N4CandidateProposalExecution,
     N4CandidateScenarioProposalOnlyExecution,
+    _CandidateN5Composition,
+    _NLCandidateN5Resume,
 )
 from polisyos.runtime.quality.evaluation_modes import ExecutionIntentBand
+from polisyos.runtime.quality.generation_cycle import (
+    CandidateGroundingObservation,
+    CandidateSummary,
+    SimulationPortObservation,
+)
+from polisyos.runtime.quality.recursive_generation_cycle import _ConfiguredCandidateN5Replay
+from polisyos.scientist import SchedulingDecision
 
 from .job_nl_publication import _n4_proposal_progress_with_budget
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from polisyos.core.contracts.control import (
+        ControlJobCandidateContinuation,
+        ControlJobPauseRequest,
+        ControlJobResponse,
+        ControlJobResumeRequest,
+    )
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
     )
     from polisyos.runtime.http.services.control_plane_store import (
+        ControlJobExecutionScope,
+        ControlJobRecord,
         GenericModelInputInitialFrontierCAS,
+        NLCandidatePauseSelection,
     )
     from polisyos.runtime.quality.acquisition_evaluation import (
         GenericModelInputInitialReconciliationOutcome,
     )
     from polisyos.runtime.quality.candidate_simulation import CandidateSimulationExecutionV5
     from polisyos.runtime.quality.design_generation import _N4FirstDraftAdvisory
-    from polisyos.runtime.quality.generation_cycle import _GenerationCycleN5Completion
+    from polisyos.runtime.quality.generation_cycle import (
+        _CandidateN5Cut,
+        _GenerationCycleN5Completion,
+    )
+    from polisyos.runtime.quality.generation_source import (
+        GenerationSourceHandoff,
+        _CandidateSimulationV5NumericalRead,
+    )
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationRequest
 
     from .job_nl_context import _ControlNLJobContext
@@ -42,8 +71,169 @@ class _GenericInitialCompletion:
     request: JointSimulationRequest
 
 
+class _NLCandidateN5Checkpoint(BaseModel):
+    """Exact configured candidate proof pending its value projection."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["polisyos.runtime.nl_candidate_n5_checkpoint.v1"] = (
+        "polisyos.runtime.nl_candidate_n5_checkpoint.v1"
+    )
+    authority_purpose: Literal["candidate_scenario_n5_only"] = "candidate_scenario_n5_only"
+    publication_authority: Literal[False] = False
+    pending_stage: Literal["value_projection"] = "value_projection"
+    cycle_index: Literal[0] = 0
+    job_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    cell_id: str = Field(min_length=1)
+    actor_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    originating_attempt: int = Field(gt=0, strict=True)
+    lease_owner: str = Field(min_length=1)
+    pause_operation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    payload_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    capability_manifest_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    intent_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    originating_core_run_id: str = Field(min_length=1)
+    candidate_id: str = Field(min_length=1)
+    candidate_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    problem_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    world_model_record_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    n4_source_ref: ArtifactRef
+    context_job_ref: ArtifactRef
+    n5_input_ref: ArtifactRef
+    n5_execution_ref: ArtifactRef
+    n5_result_ref: ArtifactRef
+    schedule: SchedulingDecision
+    selected_grounding: CandidateGroundingObservation
+    candidate_summary: CandidateSummary
+    simulation: SimulationPortObservation
+    composition: _CandidateN5Composition
+
+
+class _PauseAfterCandidateN5(BaseException):
+    """Carry a prepared candidate checkpoint through normal executor unwinding."""
+
+    def __init__(self, *, ref: ArtifactRef, operation_sha256: str) -> None:
+        super().__init__("nl_candidate_paused_after_n5")
+        self.ref = ref
+        self.operation_sha256 = operation_sha256
+
+
 class ControlNLJobExecutionMixin:
     """Run admitted NL compilation and terminate handled candidate outcomes."""
+
+    def _current_candidate_continuation(
+        self, job: ControlJobRecord
+    ) -> ControlJobCandidateContinuation | None:
+        """Expose only the original actor's current request or verified checkpoint."""
+        from polisyos.core.contracts.control import (
+            ControlJobPausedCheckpointProjection,
+            ControlJobRunningPauseProjection,
+        )
+        from polisyos.core.security import get_current_access_scope_or_none
+        from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionAdmissionError,
+            ControlJobLeaseLostError,
+        )
+
+        if job.kind != "natural_language_run" or job.state not in {"running", "paused"}:
+            return None
+        access = get_current_access_scope_or_none()
+        if access is None:
+            return None
+        permissions = permissions_for_roles(access.roles)
+        if RuntimePermission.RUNS_VIEW not in permissions:
+            return None
+        store = self._control_store
+        try:
+            scope = store._require_nl_continuation_scope(job, access)
+            if job.state == "running":
+                status = store.read_running_nl_job_pause(job, scope)
+                if status is None or (
+                    status == "pause_available" and RuntimePermission.RUNS_LAUNCH not in permissions
+                ):
+                    return None
+                return ControlJobRunningPauseProjection(
+                    status=status, originating_attempt=job.attempt
+                )
+            selection = store.read_paused_nl_job_selection(job)
+            checkpoint, _, _ = self._open_candidate_n5_checkpoint(job, scope, selection)
+            if store.read_paused_nl_job_selection(job) != selection:
+                return None
+            return ControlJobPausedCheckpointProjection(
+                status="paused",
+                originating_attempt=selection.originating_attempt,
+                checkpoint_ref=selection.checkpoint_ref,
+                simulation_result_ref=checkpoint.n5_result_ref,
+                authority_purpose=checkpoint.authority_purpose,
+            )
+        except (
+            ControlJobExecutionAdmissionError,
+            ControlJobLeaseLostError,
+            OSError,
+            TypeError,
+            ValueError,
+        ):
+            return None
+
+    def request_nl_job_pause(
+        self,
+        *,
+        job_id: str,
+        request: ControlJobPauseRequest,
+        authorization_proof: object,
+        request_id: str | None = None,
+    ) -> ControlJobResponse:
+        """Record a cooperative pause for the exact admitted attempt."""
+        job = self._control_store.request_nl_job_pause(
+            job_id=job_id,
+            request=request,
+            authorization_proof=authorization_proof,
+        )
+        return job.to_response(request_id=request_id)
+
+    def request_nl_job_resume(
+        self,
+        *,
+        job_id: str,
+        request: ControlJobResumeRequest,
+        authorization_proof: object,
+        request_id: str | None = None,
+    ) -> ControlJobResponse:
+        """Verify the selected paused bytes before authorizing the same job to run."""
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionAdmissionError,
+        )
+
+        store = self._control_store
+        access = store._nl_continuation_actor(
+            job_id=job_id, request=request, authorization_proof=authorization_proof, action="resume"
+        )
+        job = store.get_job(job_id)
+        if job is None:
+            raise ControlJobExecutionAdmissionError("nl_job_continuation_request_not_admitted")
+        scope = store._require_nl_continuation_scope(job, access)
+        verified_ref = None
+        if job.state == "paused" and job.attempt == request.expected_attempt:
+            selection = store.read_paused_nl_job_selection(job)
+            if selection.checkpoint_ref != request.checkpoint_ref:
+                raise ControlJobExecutionAdmissionError("nl_resume_checkpoint_not_current")
+            try:
+                self._open_candidate_n5_checkpoint(job, scope, selection)
+            except (OSError, TypeError, ValueError) as error:
+                raise ControlJobExecutionAdmissionError(
+                    "nl_resume_checkpoint_unavailable"
+                ) from error
+            verified_ref = selection.checkpoint_ref
+        queued = store.request_nl_job_resume(
+            job_id=job_id,
+            request=request,
+            authorization_proof=authorization_proof,
+            verified_checkpoint=verified_ref,
+        )
+        return queued.to_response(request_id=request_id)
 
     def reconcile_completed_generic_initial_observation(
         self,
@@ -168,9 +358,47 @@ class ControlNLJobExecutionMixin:
         self, context: _ControlNLJobContext
     ) -> CompiledRecursiveGenerationCycleRun | None:
         """Compile one admitted NL job and persist any terminal candidate lane."""
+        resume = None
+        if context.job.attempt > 1:
+            selection = self._control_store.current_nl_job_resume_selection()
+            if selection is not None:
+                if context.intent_band is not ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT:
+                    raise ValueError("candidate_n5_resume_intent_changed")
+                checkpoint, selected, planning_source = self._open_candidate_n5_checkpoint(
+                    context.job, context.execution_scope, selection
+                )
+                resume = _NLCandidateN5Resume(
+                    composition=checkpoint.composition,
+                    replay=_ConfiguredCandidateN5Replay(
+                        n4_source_ref=checkpoint.n4_source_ref,
+                        source=selected.source,
+                        simulation=checkpoint.simulation,
+                        schedule=checkpoint.schedule,
+                        grounding=checkpoint.selected_grounding,
+                        summary=checkpoint.candidate_summary,
+                    ),
+                    planning_source=planning_source,
+                )
+                del selected
+                self._control_store.claim_nl_job_resume(selection)
         self._persist_current_nl_owner_projection(context)
         try:
-            compiled = self._compile_control_nl_job(context)
+            compiled = (
+                self._compile_control_nl_job(context, candidate_n5_resume=resume)
+                if resume is not None
+                else self._compile_control_nl_job(context)
+            )
+        except _PauseAfterCandidateN5 as pause:
+            # Producer scopes close before releasing the worker lease. The
+            # candidate's original Core trace still has no terminal output.
+            if context.core_run_context is None:
+                raise ValueError("nl_pause_originating_core_run_unavailable") from pause
+            context.core_run_context.suspend_for_resume()
+            parked = self._control_store.pause_nl_job_at_n5_checkpoint(
+                operation_sha256=pause.operation_sha256, checkpoint_ref=pause.ref
+            )
+            self._read_paused_candidate_n5_checkpoint(parked)
+            return None
         except Exception as error:
             from .job_attempt_publication import _clear_original_error_candidate_progress
 
@@ -247,6 +475,7 @@ class ControlNLJobExecutionMixin:
         context: _ControlNLJobContext,
         *,
         completion: _GenerationCycleN5Completion,
+        require_completed_work: bool = False,
     ) -> tuple[CandidateSimulationExecutionV5, tuple[ArtifactRef, ...]]:
         """Reconcile enclosing facts with the canonical scoped V5 artifact owner."""
         from polisyos.runtime.quality.candidate_simulation import (
@@ -325,7 +554,222 @@ class ControlNLJobExecutionMixin:
         )
         if any(ref.manifest_profile_sha256 is None for ref in retained_refs):
             raise ValueError("generation_cycle_partial_n5_selected_view_missing")
+        if require_completed_work:
+            work = resolved.result.physical_work_observations
+            if not work or any(item.status != "completed" for item in work):
+                raise ValueError("nl_pause_n5_physical_completion_not_established")
         return execution, retained_refs
+
+    def _pause_after_candidate_n5(
+        self,
+        context: _ControlNLJobContext,
+        cut: _CandidateN5Cut,
+        composition: _CandidateN5Composition,
+        /,
+    ) -> None:
+        """Prepare exact persisted candidate evidence while the producing attempt is live."""
+        from polisyos.core.artifacts import read_core_json_artifact
+        from polisyos.runtime.http.services.control_plane_store import _NL_N5_CHECKPOINT_KIND
+        from polisyos.runtime.quality.generation_cycle import _scheduler_allows_candidate_n5
+
+        completion, schedule = cut.completion, cut.schedule
+        selected_grounding, candidate_summaries = cut.selected_grounding, cut.candidate_summaries
+        if (
+            context.intent_band is not ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT
+            or completion.cycle_index != 0
+            or len(candidate_summaries) != 1
+        ):
+            return
+        operation = self._control_store.current_nl_job_pause_request()
+        if operation is None:
+            return
+        (summary,) = candidate_summaries
+        job, scope = context.job, context.execution_scope
+        if (
+            context.core_run_id is None
+            or not job.payload_ref
+            or not context.capability_manifest_ref
+            or not scope.actor_subject
+            or not job.lease_owner
+            or type(schedule) is not SchedulingDecision
+            or schedule.candidate_id != completion.candidate_id
+            or not _scheduler_allows_candidate_n5(schedule, configured=True)
+            or selected_grounding.candidate_id != completion.candidate_id
+            or (summary.candidate_id, summary.content_hash, summary.cycle_index)
+            != (completion.candidate_id, completion.candidate_hash, completion.cycle_index)
+        ):
+            raise ValueError("nl_pause_n5_checkpoint_basis_not_established")
+        execution, refs = self._reopen_owned_candidate_n5_completion(
+            context, completion=completion, require_completed_work=True
+        )
+        verified = completion.verified_scope
+        checkpoint = _NLCandidateN5Checkpoint(
+            job_id=job.job_id,
+            run_id=verified.run_id,
+            tenant_id=verified.tenant_id,
+            cell_id=verified.cell_id,
+            actor_sha256=hashlib.sha256(scope.actor_subject.encode("utf-8")).hexdigest(),
+            originating_attempt=job.attempt,
+            lease_owner=job.lease_owner,
+            pause_operation_sha256=operation,
+            payload_ref=job.payload_ref,
+            capability_manifest_ref=context.capability_manifest_ref,
+            intent_digest=verified.intent_digest,
+            originating_core_run_id=context.core_run_id,
+            candidate_id=completion.candidate_id,
+            candidate_hash=completion.candidate_hash,
+            problem_ref=execution.problem_ref,
+            world_model_record_hash=completion.world_model_record_hash,
+            n4_source_ref=completion.n4_source_ref,
+            context_job_ref=completion.context_job_ref,
+            n5_input_ref=completion.input_ref,
+            n5_execution_ref=completion.execution_ref,
+            n5_result_ref=completion.result_ref,
+            schedule=schedule,
+            selected_grounding=selected_grounding,
+            candidate_summary=summary,
+            simulation=cut.simulation,
+            composition=composition,
+        )
+        inputs = list(refs)
+        roles = ("n5_execution", "n5_input", "n4_source", "n5_result")
+        if composition.planning_n4_source_ref is not None:
+            inputs.append(composition.planning_n4_source_ref)
+            roles += ("n4_planning_source",)
+        checkpoint_ref = self._put_json_artifact_ref(
+            checkpoint.model_dump(mode="json"),
+            kind=_NL_N5_CHECKPOINT_KIND,
+            schema_name="polisyos.runtime.NLCandidateN5Checkpoint",
+            tenant_context=ArtifactTenantContextInfo(
+                tenant_id=verified.tenant_id, cell_id=verified.cell_id
+            ),
+            inputs=inputs,
+            input_roles=roles,
+        )
+        readback = read_core_json_artifact(self._artifact_store, checkpoint_ref)
+        if _NLCandidateN5Checkpoint.model_validate(readback.value).model_dump(
+            mode="json"
+        ) != checkpoint.model_dump(mode="json"):
+            raise ValueError("nl_pause_n5_checkpoint_content_mismatch")
+        raise _PauseAfterCandidateN5(ref=checkpoint_ref, operation_sha256=operation)
+
+    def _read_paused_candidate_n5_checkpoint(
+        self, job: ControlJobRecord
+    ) -> _NLCandidateN5Checkpoint:
+        """Reopen the SQL-selected checkpoint and its independently owned numerical output."""
+        store = self._control_store
+        selection = store.read_paused_nl_job_selection(job)
+        scope, _ = store._reconcile_control_job_creation_envelope(job)
+        checkpoint, _, _ = self._open_candidate_n5_checkpoint(job, scope, selection)
+        return checkpoint
+
+    def _open_candidate_n5_checkpoint(
+        self,
+        job: ControlJobRecord,
+        scope: ControlJobExecutionScope,
+        selection: NLCandidatePauseSelection,
+    ) -> tuple[
+        _NLCandidateN5Checkpoint,
+        _CandidateSimulationV5NumericalRead,
+        GenerationSourceHandoff | None,
+    ]:
+        """Verify historical candidate evidence without invoking the original producer."""
+        from polisyos.core.artifacts import read_core_json_artifact
+        from polisyos.runtime.http.services.adapters.core_run import derive_control_job_core_run_id
+        from polisyos.runtime.quality.generation_cycle import _scheduler_allows_candidate_n5
+        from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+
+        store = self._control_store
+        created = store.get_job_created_event_payload(job.job_id)
+        checkpoint = _NLCandidateN5Checkpoint.model_validate(
+            read_core_json_artifact(self._artifact_store, selection.checkpoint_ref).value
+        )
+        if (
+            not scope.actor_subject
+            or not job.run_id
+            or (checkpoint.job_id, checkpoint.run_id, checkpoint.tenant_id, checkpoint.cell_id)
+            != (job.job_id, job.run_id, scope.tenant_id, scope.cell_id)
+            or checkpoint.actor_sha256
+            != hashlib.sha256(scope.actor_subject.encode("utf-8")).hexdigest()
+            or checkpoint.intent_digest != created.get("intent_digest")
+            or checkpoint.payload_ref != job.payload_ref
+            or checkpoint.capability_manifest_ref != job.capability_manifest_ref
+            or checkpoint.originating_attempt != selection.originating_attempt
+            or checkpoint.lease_owner != selection.lease_owner
+            or checkpoint.pause_operation_sha256 != selection.pause_operation_sha256
+            or checkpoint.originating_core_run_id
+            != derive_control_job_core_run_id(
+                job_id=job.job_id, control_run_id=job.run_id, attempt=selection.originating_attempt
+            )
+        ):
+            raise ValueError("nl_pause_n5_checkpoint_source_mismatch")
+        repository = GenerationSourceRepository(self._artifact_store)
+        selected = repository._read_candidate_simulation_v5_numerical_output(
+            ref=checkpoint.n5_execution_ref,
+            expected_run_id=checkpoint.run_id,
+            expected_job_id=checkpoint.job_id,
+            expected_tenant_id=checkpoint.tenant_id,
+            expected_cell_id=checkpoint.cell_id,
+        )
+        execution = selected.execution
+        physical_work = selected.result.physical_work_observations
+        simulation = checkpoint.simulation
+        if (
+            execution.n4_source_ref != checkpoint.n4_source_ref
+            or execution.n5_input_ref != checkpoint.n5_input_ref
+            or execution.context_job_ref != checkpoint.context_job_ref
+            or execution.n5_result_ref != checkpoint.n5_result_ref
+            or execution.original_candidate_id != checkpoint.candidate_id
+            or execution.original_candidate_hash != checkpoint.candidate_hash
+            or execution.problem_ref != checkpoint.problem_ref
+            or execution.world_model_record_hash != checkpoint.world_model_record_hash
+            or simulation.status != "joint_simulated"
+            or simulation.candidate_id != checkpoint.candidate_id
+            or simulation.simulation_ref != execution.n5_result_content_hash
+            or simulation.simulation_result_ref != checkpoint.n5_result_ref
+            or simulation.candidate_simulation_n4_source_ref != checkpoint.n4_source_ref
+            or simulation.candidate_simulation_context_job_ref != checkpoint.context_job_ref
+            or simulation.candidate_simulation_n5_input_ref != checkpoint.n5_input_ref
+            or ArtifactRef.model_validate(
+                simulation.diagnostics.get("candidate_simulation_execution_selected_ref")
+            )
+            != checkpoint.n5_execution_ref
+            or simulation.k_world_ref_before != checkpoint.world_model_record_hash
+            or simulation.k_world_ref_after != checkpoint.world_model_record_hash
+            or simulation.candidate_simulation_profile_config_ref != execution.profile_config_ref
+            or checkpoint.schedule.candidate_id != checkpoint.candidate_id
+            or not _scheduler_allows_candidate_n5(checkpoint.schedule, configured=True)
+            or checkpoint.selected_grounding.candidate_id != checkpoint.candidate_id
+            or (
+                checkpoint.candidate_summary.candidate_id,
+                checkpoint.candidate_summary.content_hash,
+                checkpoint.candidate_summary.cycle_index,
+            )
+            != (checkpoint.candidate_id, checkpoint.candidate_hash, checkpoint.cycle_index)
+            or not physical_work
+            or any(item.status != "completed" for item in physical_work)
+        ):
+            raise ValueError("nl_pause_n5_checkpoint_execution_mismatch")
+        planning_source = None
+        planning_ref = checkpoint.composition.planning_n4_source_ref
+        if planning_ref is not None:
+            planning_source = repository.load(
+                planning_ref,
+                run_id=checkpoint.run_id,
+                expected_job_id=checkpoint.job_id,
+                expected_tenant_id=checkpoint.tenant_id,
+                expected_cell_id=checkpoint.cell_id,
+            )
+            if (
+                planning_source.problem != selected.source.problem
+                or planning_source.cycle_index != checkpoint.cycle_index
+                or planning_source.generation_result.design_problem_ref != checkpoint.problem_ref
+                or planning_source.cycle_substrate_context is None
+                or planning_source.cycle_substrate_context.content_hash
+                != checkpoint.composition.cycle_substrate_context_ref
+            ):
+                raise ValueError("nl_pause_n4_planning_source_scope_mismatch")
+        return checkpoint, selected, planning_source
 
     def _preserve_failed_nl_candidate_n5(
         self, context: _ControlNLJobContext, *, error: Exception
@@ -760,7 +1204,10 @@ class ControlNLJobExecutionMixin:
             )
 
     def _compile_control_nl_job(
-        self, context: _ControlNLJobContext
+        self,
+        context: _ControlNLJobContext,
+        *,
+        candidate_n5_resume: _NLCandidateN5Resume | None = None,
     ) -> (
         CompiledRecursiveGenerationCycleRun
         | N4CandidateProposalExecution
@@ -939,6 +1386,15 @@ class ControlNLJobExecutionMixin:
                 on_close=producer_basis.close_admission,
             ),
         ):
+            continuation = (
+                {"candidate_n5_resume": candidate_n5_resume}
+                if candidate_n5_resume is not None
+                else {
+                    "candidate_n5_pause_callback": partial(self._pause_after_candidate_n5, context)
+                }
+                if intent_band is ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT
+                else {}
+            )
             compiled = async_tools.run_coro_sync(
                 self.compile_and_run_recursive_generation_cycle(
                     raw_request=str(payload.get("request") or ""),
@@ -958,6 +1414,7 @@ class ControlNLJobExecutionMixin:
                     n4_proposal_only_origin="derived_legacy_default",
                     producer_run_id=(str(job.run_id) if job.run_id is not None else None),
                     producer_run_binding=producer_run_binding,
+                    **continuation,
                     compiler_gateway=None,
                     budget_state=BudgetState.model_validate(
                         {

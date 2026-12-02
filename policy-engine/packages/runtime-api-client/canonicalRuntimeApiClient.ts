@@ -535,8 +535,20 @@ export type ControlFailureEnvelope =
 export type ControlJobCancellationRequest =
   RuntimeApiComponents["schemas"]["ControlJobCancellationRequest"];
 
+export type ControlJobPauseRequest =
+  RuntimeApiComponents["schemas"]["ControlJobPauseRequest"];
+
+export type ControlJobPausedCheckpointProjection =
+  RuntimeApiComponents["schemas"]["ControlJobPausedCheckpointProjection"];
+
 export type ControlJobResponse =
   RuntimeApiComponents["schemas"]["ControlJobResponse"];
+
+export type ControlJobResumeRequest =
+  RuntimeApiComponents["schemas"]["ControlJobResumeRequest"];
+
+export type ControlJobRunningPauseProjection =
+  RuntimeApiComponents["schemas"]["ControlJobRunningPauseProjection"];
 
 export type ControlOutboxEventInfo =
   RuntimeApiComponents["schemas"]["ControlOutboxEventInfo"];
@@ -1672,8 +1684,17 @@ export type ReplayRef = RuntimeApiComponents["schemas"]["ReplayRef"];
 export type ReproducibilityView =
   RuntimeApiComponents["schemas"]["ReproducibilityView"];
 
+export type ResolvedInputBindingManifestRef =
+  RuntimeApiComponents["schemas"]["ResolvedInputBindingManifestRef"];
+
 export type ResponsibilityIntegrityCheck =
   RuntimeApiComponents["schemas"]["ResponsibilityIntegrityCheck"];
+
+export type RetainedFabricInputScope =
+  RuntimeApiComponents["schemas"]["RetainedFabricInputScope"];
+
+export type RetainedFabricInputScopeProjection =
+  RuntimeApiComponents["schemas"]["RetainedFabricInputScopeProjection"];
 
 export type RetrievalPhaseTelemetry =
   RuntimeApiComponents["schemas"]["RetrievalPhaseTelemetry"];
@@ -1939,6 +1960,9 @@ export type RunRecursiveCycleBranchFailure =
 export type RunRecursiveCycleCheckpoint =
   RuntimeApiComponents["schemas"]["RunRecursiveCycleCheckpoint"];
 
+export type RunRetainedFabricInputScope =
+  RuntimeApiComponents["schemas"]["RunRetainedFabricInputScope"];
+
 export type RunSensitivityDiagnosticProjection =
   RuntimeApiComponents["schemas"]["RunSensitivityDiagnosticProjection"];
 
@@ -2046,6 +2070,9 @@ export type SelectedArtifactRef =
 
 export type SelectedFiniteStressScenarios =
   RuntimeApiComponents["schemas"]["SelectedFiniteStressScenarios"];
+
+export type SelectedVariableBindingRef =
+  RuntimeApiComponents["schemas"]["SelectedVariableBindingRef"];
 
 export type SessionAuthorityProvenance =
   RuntimeApiComponents["schemas"]["SessionAuthorityProvenance"];
@@ -3603,6 +3630,7 @@ export class RuntimeApiClient {
     branch?: string | null;
     snapshot_id?: string | null;
     scenario_id?: string | null;
+    include_retained_fabric_input_scope?: boolean;
   }): Promise<RunDetailsResponse> {
     const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}`;
     const query = this.buildQuery({
@@ -3612,6 +3640,10 @@ export class RuntimeApiClient {
       ["branch"]: this.readWireParam(params, "branch"),
       ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
       ["scenario_id"]: this.readWireParam(params, "scenario_id"),
+      ["include_retained_fabric_input_scope"]: this.readWireParam(
+        params,
+        "include_retained_fabric_input_scope",
+      ),
     });
     return this.request<RunDetailsResponse>(
       "GET",

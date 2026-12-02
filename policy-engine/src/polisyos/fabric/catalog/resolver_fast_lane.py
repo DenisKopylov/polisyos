@@ -81,6 +81,23 @@ class FastLaneResolveResult:
     occurrences: tuple[_FastLaneOccurrence, ...] = field(default=(), compare=False, repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class FastLaneResolutionPolicy:
+    """Bound the amount of FastLane candidate and fallback-plan output."""
+
+    max_candidates_per_need: int = 5
+    max_fallbacks: int = 2
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.max_candidates_per_need) is not int
+            or not 1 <= self.max_candidates_per_need <= 50
+        ):
+            raise ValueError("fastlane_candidate_limit_out_of_range")
+        if type(self.max_fallbacks) is not int or not 0 <= self.max_fallbacks <= 50:
+            raise ValueError("fastlane_fallback_limit_out_of_range")
+
+
 @dataclass(frozen=True)
 class ResolvedMetricCandidate:
     """Intermediate metric-resolution candidate with explainable routing metadata."""
@@ -105,6 +122,7 @@ class FastLaneResolver:
         curated_dir: Path,
         bindings_filename: str = SourceBindingRegistry.DEFAULT_FILENAME,
         connector_registry: ConnectorRegistry | None = None,
+        resolution_policy: FastLaneResolutionPolicy | None = None,
     ) -> None:
         self._bindings = SourceBindingRegistry(
             curated_dir, filename=bindings_filename, strict=False
@@ -119,10 +137,17 @@ class FastLaneResolver:
         self._connector_registry = resolve_catalog_providers(
             connector_registry=connector_registry,
         ).connector_registry
+        self._resolution_policy = resolution_policy or FastLaneResolutionPolicy()
 
     @property
     def binding_registry(self) -> SourceBindingRegistry:
         return self._bindings
+
+    @property
+    def resolution_policy(self) -> FastLaneResolutionPolicy:
+        """Return the immutable candidate-output bounds used by default calls."""
+
+        return self._resolution_policy
 
     def refresh_search_index(self) -> list[str]:
         """Refresh lexical/semantic search state after binding or contract updates."""
@@ -136,12 +161,19 @@ class FastLaneResolver:
         self,
         data_needs: list[DataNeed],
         *,
-        max_candidates_per_need: int = 5,
-        max_fallbacks: int = 2,
+        max_candidates_per_need: int | None = None,
+        max_fallbacks: int | None = None,
     ) -> FastLaneResolveResult:
+        policy = self._resolution_policy
+        candidate_limit = (
+            policy.max_candidates_per_need
+            if max_candidates_per_need is None
+            else max_candidates_per_need
+        )
+        fallback_limit = policy.max_fallbacks if max_fallbacks is None else max_fallbacks
         occurrences = tuple(
             self._resolve_occurrence(
-                need, max_candidates=max_candidates_per_need, max_fallbacks=max_fallbacks
+                need, max_candidates=candidate_limit, max_fallbacks=fallback_limit
             )
             for need in data_needs
         )

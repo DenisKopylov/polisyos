@@ -44,6 +44,11 @@ models, and provenance payloads that let `fabric`, `foundry`, `scientist`, `lex`
   Semantic manifest 3.0 stores step-qualified derived selections without changing a port's scope
   envelope. Partial selections remain nonexecutable until actual source/physical replay and full
   horizon coverage. Direct measurement step transport is not supplied by the derived-input variant.
+- **Retained Fabric input scope** - `semantic_input_binding.py` defines the
+  historical group, observation period and unit of a selected Workflow input.
+  The stable Core facade also exposes the `RunRetainedFabricInputScope` response
+  wrapper. The projection carries exact artifact refs and a candidate review
+  purpose. Source currentness stays `not_established`.
 - **Bounded registered SQL input identity** - `decision_validity.py` owns
   `RegisteredSQLAdmissionBinding`, `RegisteredSQLUseContract`, and the selected
   `RegisteredSQLCapture`; `fabric.py` owns `data_snapshot_manifest_inputs_match`.

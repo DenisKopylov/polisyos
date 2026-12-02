@@ -233,6 +233,21 @@ job is complete, and a fresh run-detail read confirms the caller's tenant,
 cell, and job. A denied or unverified read leaves the working draft in place
 without presenting the old run as current.
 
+A configured candidate run can pause at a verified N5 checkpoint. Composer
+reads the current job status from Runtime without an HTTP cache. When the
+server offers a continuation for that job and attempt, Resume starts the next
+attempt of the same job. The completed run link resolves the selected Core run
+through the current public run alias.
+
+Workflow can show a prior run's retained group, observation period, and unit
+to a reviewer from the same cell. Use the explicit selection control to put
+that binding profile in the draft. Saving and reopening the draft preserves
+the selected profile for launch.
+
+Compare displays the incompatible-unit reason reported by Runtime and
+withholds a numeric difference when the selected units are incompatible. The
+selected report links remain available for inspection.
+
 The report route checks `runs.review`, resolves a current-run alias through
 the Runtime API, and fetches the run-paper packet with a policy that does not
 retain authority data after a failed refresh. The artifact inspector passes

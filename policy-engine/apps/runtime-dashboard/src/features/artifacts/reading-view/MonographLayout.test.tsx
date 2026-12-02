@@ -466,6 +466,99 @@ describe("MonographLayout", () => {
     },
   );
 
+  it("renders the selected estimate with untestable pretrends as descriptive only", () => {
+    const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
+    const limitation =
+      "Non-rejection cannot establish untreated potential-outcome parallel trends.";
+    const document = buildDecisionPacketDocument({
+      causal_projection_status: "reconciled",
+      causal: {
+        report_ref: digest("1"),
+        report_manifest_profile_sha256: digest("2"),
+        method_result_ref: {
+          artifact_id: digest("3"),
+          kind: "scientist.method_result.causal.inference.did",
+          media_type: "application/json",
+          manifest_profile_sha256: digest("4"),
+        },
+        observational_source_ref: {
+          artifact_id: digest("5"),
+          kind: "ir.observation_method_input",
+          media_type: "application/json",
+          manifest_profile_sha256: digest("6"),
+        },
+        status: "success",
+        point_estimate: 3,
+        method: "difference_in_differences",
+        inference_method: "asymptotic",
+        confidence_interval: [2, 4],
+        confidence_level: 0.95,
+        n_treated: 3,
+        n_control: 3,
+        pre_periods: 2,
+        post_periods: 4,
+        measurement_status: "source_declared",
+        outcome_representation: {
+          representation_ref: {
+            artifact_id: digest("7"),
+            kind: "catalog.variable_representation",
+            media_type: "application/json",
+            manifest_profile_sha256: digest("8"),
+          },
+          semantic_definition_ref: {
+            artifact_id: digest("9"),
+            kind: "catalog.variable_semantic_definition",
+            media_type: "application/json",
+            manifest_profile_sha256: digest("a"),
+          },
+          unit_id: "g",
+          scale_to_unit: "1",
+          population_ref: "fixture.ux06.panel",
+          temporal_granularity: "step",
+          time_support: "period_average",
+        },
+        diagnostics: [
+          {
+            test_name: "pre_trend_parallelism",
+            statistic: null,
+            p_value: null,
+            passed: false,
+            details: {
+              status: "not_testable",
+              reason: "insufficient_pre_periods",
+              identification_authority: false,
+              limitation,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(document?.sections.map((section) => section.id)).toEqual([
+      "candidate_causal_result",
+    ]);
+    render(<MonographLayout document={document!} />);
+    for (const text of [
+      "Point estimate · 3",
+      "Reported 95% confidence interval · 2 – 4",
+      "Unit · g",
+      "Declared measurement population · fixture.ux06.panel",
+      "Declared measurement granularity · step",
+      "Declared measurement time support · Period Average",
+      "Pre-treatment periods · 2",
+      "Post-treatment periods · 4",
+      "Active temporal scope not established.",
+      "Report diagnostics unavailable",
+      "Descriptive candidate view. Causal identification remains unestablished.",
+      limitation,
+    ]) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    expect(
+      screen.queryByText(/winner|recommendation/i),
+    ).not.toBeInTheDocument();
+  });
+
   it("builds and renders a glyphed reading document from a decision packet", () => {
     const document = buildDecisionPacketDocument(packetPreview);
     expect(document).not.toBeNull();

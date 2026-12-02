@@ -68,6 +68,9 @@ def _candidate_source_l3_row_counts(path: Path) -> dict[str, int]:
 
 _RECORDING_ID = "gy_n4_cgf_decisive_capture_1_20260704_092222_049411"
 _ORIGINAL_SECOND_CAPTURE_RECORDING_ID = "gy_n4_replay_20260704_095710_425807_7bf5552df372"
+_SERVED_WDI_N7_CANDIDATE_ONLY_SOURCE = (
+    "Proposals remain candidate-only until independent evidence supports any measured effect."
+)
 _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH = (
     "sha256:107f896fb1fd1c37170b74c88726c07169277d05d3ec5459ceb360919e692cb1"
 )
@@ -126,6 +129,7 @@ def _require_catalog_selection_source_path(
         or source.selection_basis != "explicit_path_candidate_only"
     ):
         raise ValueError("controlled_n4_external_catalog_selection_path_mismatch")
+
 
 def _validated_candidate_scm_overrides(
     overrides: object,
@@ -2129,14 +2133,26 @@ def _declared_fiscal_tax_problem(
     problem: Any,
     *,
     prior_balance_candidate_input: bool = False,
+    fiscal_comparison_candidate_input: bool = False,
 ) -> Any:
     """Declare a second scalar question with compatible source/target units."""
-    if type(prior_balance_candidate_input) is not bool:
+    if (
+        type(prior_balance_candidate_input) is not bool
+        or type(fiscal_comparison_candidate_input) is not bool
+    ):
         raise TypeError("served_fiscal_prior_balance_selector_invalid")
+    if fiscal_comparison_candidate_input and not prior_balance_candidate_input:
+        raise ValueError("served_fiscal_comparison_requires_prior_balance_input")
     payload = problem.model_dump(mode="json")
     raw_request = _FISCAL_TAX_SCOPE_SOURCE + " " + _FISCAL_TAX_CANDIDATE_SOURCE
     if prior_balance_candidate_input:
         raw_request = f"{raw_request} {_FISCAL_PRIOR_BALANCE_CANDIDATE_SOURCE}"
+        if fiscal_comparison_candidate_input:
+            raw_request = (
+                f"{raw_request} Also retain Germany's general government fiscal balance as a "
+                "separate prior observation for 2023; use the 2023 observation time, annual "
+                "frequency, calendar-year period, USD, and country scope."
+            )
         evidence = payload.get("evidence_acquisition_needs")
         needs = evidence.get("needs") if isinstance(evidence, dict) else None
         if not isinstance(needs, list):
@@ -2149,11 +2165,25 @@ def _declared_fiscal_tax_problem(
         needs.append(
             {
                 "need_id": "prior_balance_observation",
-                "question": "What was Ukraine's general government fiscal balance in 2023?",
+                "question": ("What was Ukraine's general government fiscal balance in 2023?"),
                 "required_for": "candidate fiscal measurement input",
                 "status": "required",
             }
         )
+        if fiscal_comparison_candidate_input:
+            if any(
+                isinstance(item, dict) and item.get("need_id") == "comparison_balance_observation"
+                for item in needs
+            ):
+                raise ValueError("served_fiscal_comparison_need_already_declared")
+            needs.append(
+                {
+                    "need_id": "comparison_balance_observation",
+                    "question": "What was Germany's general government fiscal balance in 2023?",
+                    "required_for": "candidate fiscal measurement input",
+                    "status": "required",
+                }
+            )
         payload["evidence_acquisition_needs"] = {"needs": needs}
     payload.update(
         {
@@ -2250,6 +2280,7 @@ async def prepare_generic_n4_served_replay(
     catalog_serving_source: CatalogServingSourcePaths | None = None,
     catalog_source_selection: CatalogServingSourceSelection | None = None,
     runtime_hints_overlay: Mapping[str, object] | None = None,
+    compiler_reply_factory: Callable[[Mapping[str, object]], Mapping[str, object]] | None = None,
     phase_callback: Any | None = None,
     candidate_scm_overrides_by_child_index: dict[int, dict[str, float]] | None = None,
     source_root: Path | None = None,
@@ -2260,8 +2291,9 @@ async def prepare_generic_n4_served_replay(
     synthetic_settled_provider: bool = False,
     condition_synthetic_provider_on_child_sources: bool = False,
     raw_request_override: str | None = None,
-    compiler_reply_factory: Callable[[Mapping[str, object]], Mapping[str, object]] | None = None,
+    wdi_candidate_only_source_text_override: str | None = None,
     fiscal_prior_balance_candidate_input: bool = False,
+    fiscal_comparison_candidate_input: bool = False,
 ) -> PreparedGenericN4ServedReplay:
     """Derive a source-bound N4 child family and all typed profiles for a served app.
 
@@ -2321,9 +2353,21 @@ async def prepare_generic_n4_served_replay(
             synthetic_settled_provider,
             condition_synthetic_provider_on_child_sources,
             fiscal_prior_balance_candidate_input,
+            fiscal_comparison_candidate_input,
         )
     ):
         raise TypeError("controlled_generic_ncm_profile_selector_invalid")
+    if fiscal_prior_balance_candidate_input and (
+        recording_mode != "served_tax_global_scalar"
+        or child_count != 1
+        or not materialize_source_parameters
+        or not synthetic_settled_provider
+        or condition_synthetic_provider_on_child_sources
+        or raw_request_override is None
+    ):
+        raise ValueError("served_fiscal_prior_balance_candidate_scope_invalid")
+    if fiscal_comparison_candidate_input and not fiscal_prior_balance_candidate_input:
+        raise ValueError("served_fiscal_comparison_requires_prior_balance_input")
     if declared_component_scopes and (recording_mode != "controlled_overlay" or child_count != 2):
         raise ValueError("declared_component_scopes_require_two_child_overlay")
     if supported_ncm_alternative_order is not None and (
@@ -2355,19 +2399,6 @@ async def prepare_generic_n4_served_replay(
         type(raw_request_override) is not str or not raw_request_override.strip()
     ):
         raise ValueError("controlled_n4_raw_request_override_invalid")
-    if fiscal_prior_balance_candidate_input and (
-        recording_mode != "served_tax_global_scalar"
-        or child_count != 1
-        or not materialize_source_parameters
-        or not synthetic_settled_provider
-        or condition_synthetic_provider_on_child_sources
-        or raw_request_override is None
-    ):
-        raise ValueError("served_fiscal_prior_balance_candidate_scope_invalid")
-    if catalog_source_selection is not None and (
-        not materialize_source_parameters or source_root is None or catalog_serving_source is None
-    ):
-        raise ValueError("controlled_n4_external_catalog_requires_materialized_source_pair")
     if materialize_source_parameters and source_root is None:
         # Choose and produce the admitted tiny input root before seeding any
         # selected source. The opt-in must not silently read the production
@@ -2401,6 +2432,10 @@ async def prepare_generic_n4_served_replay(
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
 
+    if catalog_source_selection is not None and (
+        not materialize_source_parameters or source_root is None or catalog_serving_source is None
+    ):
+        raise ValueError("controlled_n4_external_catalog_requires_materialized_source_pair")
     catalog_selection = None
     effective_catalog_source = catalog_serving_source
     selected_catalog_readback = None
@@ -2410,9 +2445,14 @@ async def prepare_generic_n4_served_replay(
     source_root_witness: dict[str, Any] = {}
     if selected_source_root is not None:
         if catalog_source_selection is not None:
-            from polisyos.runtime.quality.substrate_registry import resolve_catalog_serving_source
+            from polisyos.runtime.quality.substrate_registry import (
+                resolve_catalog_serving_source,
+            )
 
-            _require_catalog_selection_source_path(catalog_source_selection, catalog_serving_source)
+            _require_catalog_selection_source_path(
+                catalog_source_selection,
+                catalog_serving_source,
+            )
             selected_catalog_source = resolve_catalog_serving_source(
                 selected_source_root,
                 selection=catalog_source_selection,
@@ -2498,6 +2538,7 @@ async def prepare_generic_n4_served_replay(
         recorded_problem_override = _declared_fiscal_tax_problem(
             _current_compiler_problem(source_recording),
             prior_balance_candidate_input=fiscal_prior_balance_candidate_input,
+            fiscal_comparison_candidate_input=fiscal_comparison_candidate_input,
         )
     elif recording_mode == "served_wdi_global_scalar":
         if recording_id != _RECORDING_ID or child_count != 1:
@@ -2512,6 +2553,33 @@ async def prepare_generic_n4_served_replay(
             source_problem,
             raw_request=acquisition_chain.SERVED_WDI_FISCAL_REQUEST,
         )
+        if wdi_candidate_only_source_text_override is not None:
+            if wdi_candidate_only_source_text_override != _SERVED_WDI_N7_CANDIDATE_ONLY_SOURCE:
+                raise ValueError("served_wdi_candidate_only_override_not_registered")
+            problem_payload = recorded_problem_override.model_dump(mode="python")
+            constraints = problem_payload.get("constraints")
+            provenance = problem_payload.get("nl_provenance")
+            if not isinstance(constraints, list) or not isinstance(provenance, dict):
+                raise ValueError("served_wdi_candidate_only_override_owner_missing")
+            candidate_only_constraints = [
+                item
+                for item in constraints
+                if isinstance(item, dict) and item.get("constraint_id") == "no_authority_without_a"
+            ]
+            if (
+                len(candidate_only_constraints) != 1
+                or candidate_only_constraints[0].get("source_text")
+                != acquisition_chain.SERVED_WDI_CANDIDATE_ONLY_SOURCE
+            ):
+                raise ValueError("served_wdi_candidate_only_override_source_mismatch")
+            candidate_only_constraints[0]["source_text"] = wdi_candidate_only_source_text_override
+            provenance["raw_request"] = (
+                f"{acquisition_chain.SERVED_WDI_FISCAL_SCOPE_SOURCE} "
+                f"{wdi_candidate_only_source_text_override}"
+            )
+            recorded_problem_override = type(recorded_problem_override).model_validate(
+                problem_payload
+            )
         recording = acquisition_chain.controlled_served_wdi_generation_recording(
             source_recording,
             outcome_variable=recorded_problem_override.outcome_of_interest.target_variable,
@@ -2545,6 +2613,28 @@ async def prepare_generic_n4_served_replay(
         raise AssertionError("original_second_capture_recording_was_mutated")
     recorded_problem = recorded_problem_override or _current_compiler_problem(recording)
     if raw_request_override is not None:
+        request_scope = (
+            recording_mode == "controlled_overlay"
+            and child_count == 3
+            and materialize_source_parameters
+            and synthetic_settled_provider
+            and condition_synthetic_provider_on_child_sources
+        )
+        original_capture_scope_request = (
+            recording_mode == "original_second_capture"
+            and child_count == 2
+            and materialize_source_parameters
+            and synthetic_settled_provider
+            and not condition_synthetic_provider_on_child_sources
+        )
+        wdi_n7_scope_request = (
+            recording_mode == "served_wdi_global_scalar"
+            and child_count == 1
+            and materialize_source_parameters
+            and synthetic_settled_provider
+            and not condition_synthetic_provider_on_child_sources
+            and wdi_candidate_only_source_text_override == _SERVED_WDI_N7_CANDIDATE_ONLY_SOURCE
+        )
         fiscal_candidate_input_scope_request = (
             fiscal_prior_balance_candidate_input
             and recording_mode == "served_tax_global_scalar"
@@ -2553,15 +2643,51 @@ async def prepare_generic_n4_served_replay(
             and synthetic_settled_provider
             and not condition_synthetic_provider_on_child_sources
         )
-        request_scope = (
-            recording_mode == "controlled_overlay"
-            and child_count == 3
-            and materialize_source_parameters
-            and synthetic_settled_provider
-            and condition_synthetic_provider_on_child_sources
-        ) or fiscal_candidate_input_scope_request
         normalized_request = raw_request_override.casefold()
-        if fiscal_candidate_input_scope_request:
+        candidate_only_constraints = tuple(
+            constraint
+            for constraint in recorded_problem.constraints
+            if constraint.constraint_id == "no_authority_without_a"
+        )
+        if original_capture_scope_request:
+            # This narrow original-capture fixture extends the retained text
+            # with actual candidate observation coordinates. Preserve the
+            # original request verbatim as a prefix so the source-replay case
+            # stays recognizable and its captured response lineage is intact.
+            required_request_markers = (
+                "economic.gdp",
+                "ukraine",
+                "national economy",
+                "2024-01-01",
+                "2026-12-31",
+                "observation time",
+                "annual",
+                "calendar year",
+                "usd",
+                "country",
+                "candidate-only",
+            )
+            request_scope = raw_request_override.startswith(
+                recorded_problem.nl_provenance.raw_request
+            )
+        elif wdi_n7_scope_request:
+            required_request_markers = (
+                "economic.gdp",
+                "ukraine",
+                "national economy",
+                "2024-01-01",
+                "2024-12-31",
+                "observation time",
+                "annual",
+                "calendar year",
+                "usd",
+                "country",
+                "candidate-only",
+            )
+            request_scope = raw_request_override.startswith(
+                recorded_problem.nl_provenance.raw_request + " "
+            )
+        elif fiscal_candidate_input_scope_request:
             required_request_markers = (
                 "economic.fiscal_balance",
                 "ukraine",
@@ -2576,6 +2702,12 @@ async def prepare_generic_n4_served_replay(
                 "candidate-only",
                 "government.balance",
             )
+            if fiscal_comparison_candidate_input:
+                required_request_markers += (
+                    "germany",
+                    "separate prior observation",
+                )
+            request_scope = raw_request_override == recorded_problem.nl_provenance.raw_request
         else:
             required_request_markers = (
                 "tax_relief_rate",
@@ -2587,11 +2719,6 @@ async def prepare_generic_n4_served_replay(
                 "candidate-only",
                 "does not establish policy authority",
             )
-        candidate_only_constraints = tuple(
-            constraint
-            for constraint in recorded_problem.constraints
-            if constraint.constraint_id == "no_authority_without_a"
-        )
         if (
             not request_scope
             or any(marker not in normalized_request for marker in required_request_markers)

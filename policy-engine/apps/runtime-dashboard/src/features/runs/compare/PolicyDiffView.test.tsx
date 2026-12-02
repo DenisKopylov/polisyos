@@ -456,6 +456,12 @@ describe("PolicyDiffView", () => {
       expect(
         summary.queryByText(/1 comparable metric/i),
       ).not.toBeInTheDocument();
+      expect(
+        screen
+          .getAllByRole("link", { name: "Open run" })
+          .map((link) => link.getAttribute("href")),
+      ).toEqual(["/runs/run-a/overview", "/runs/run-b/overview"]);
+      expect(screen.queryByText(/winner|improved/i)).not.toBeInTheDocument();
       expect(requests).toEqual([["/api/v1/runs/compare", "run-a", "run-b"]]);
     });
   });

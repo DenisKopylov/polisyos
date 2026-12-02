@@ -477,6 +477,95 @@ describe("decision domain", () => {
     ).toBe(false);
   });
 
+  it.each([
+    {
+      name: "not testable",
+      status: "not_testable",
+      statistic: null,
+      p: null,
+      available: false,
+    },
+    {
+      name: "no detected pretrend",
+      status: "no_detected_pretrend",
+      statistic: 0,
+      p: 1,
+      available: true,
+    },
+    {
+      name: "detected violation",
+      status: "evidence_of_violation",
+      statistic: 2,
+      p: 0.01,
+      available: true,
+    },
+    {
+      name: "missing test statistic",
+      status: "no_detected_pretrend",
+      statistic: null,
+      p: 1,
+      available: false,
+    },
+    {
+      name: "unknown status",
+      status: "unknown",
+      statistic: 0,
+      p: 1,
+      available: false,
+    },
+  ])(
+    "preserves the selected estimate with a $name diagnostic",
+    ({ status, statistic, p, available }) => {
+      const digest = (digit: string) => `sha256:${digit.repeat(64)}`;
+      const report = parseDecisionCardPayload({
+        causal_projection_status: "reconciled",
+        causal: {
+          report_ref: digest("1"),
+          report_manifest_profile_sha256: digest("2"),
+          method_result_ref: {
+            artifact_id: digest("3"),
+            kind: "scientist.method_result.causal.inference.did",
+            media_type: "application/json",
+            manifest_profile_sha256: digest("4"),
+          },
+          observational_source_ref: {
+            artifact_id: digest("5"),
+            kind: "ir.observational_data",
+            media_type: "application/json",
+            manifest_profile_sha256: digest("6"),
+          },
+          status: "success",
+          method: "difference_in_differences",
+          inference_method: "asymptotic",
+          point_estimate: 3,
+          confidence_interval: [2, 4],
+          confidence_level: 0.95,
+          n_treated: 3,
+          n_control: 3,
+          pre_periods: status === "not_testable" ? 2 : 3,
+          post_periods: 4,
+          diagnostics: [
+            {
+              test_name: "pre_trend_parallelism",
+              statistic,
+              p_value: p,
+              details: { status, identification_authority: false },
+            },
+            { test_name: "parallel_trends_warning", details: { status } },
+          ],
+        },
+      })?.causalReport;
+
+      expect(report?.pointEstimate).toBe(3);
+      expect(report?.selectedBasis?.interval).toMatchObject({
+        lower: 2,
+        upper: 4,
+        level: 0.95,
+      });
+      expect(report?.diagnosticsAvailable).toBe(available);
+    },
+  );
+
   it("preserves opaque owner verdict labels without guessing a decision grade", () => {
     const novel = parseDecisionCardPayload({
       confidence: "medium",

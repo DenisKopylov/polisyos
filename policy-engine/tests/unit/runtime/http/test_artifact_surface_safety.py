@@ -456,9 +456,8 @@ def test_default_route_keeps_missing_blob_distinct_from_missing_profile(
             schema=SchemaInfo(name="surface.missing_blob", version="1.0"),
         ),
     )
-    blob_paths = list((cas_root / "artifacts" / "sha256").glob("*/*/*.blob"))
-    assert len(blob_paths) == 1
-    blob_path = blob_paths[0]
+    blob_path, _manifest_path = store._paths(ref.artifact_id)
+    assert blob_path.is_file()
     original_blob_bytes = blob_path.read_bytes()
     quarantine = tmp_path / "fixture-quarantine"
     quarantine.mkdir()

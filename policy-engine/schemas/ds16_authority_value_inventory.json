@@ -1,5 +1,5 @@
 {
-  "content_sha256": "sha256:96e70af6c5f9a540a7af6cff3134f63786724f7d538d580a88e8b061b7938cb1",
+  "content_sha256": "sha256:ca9fbefeb4b75cd793b2e286c8ec1136b6ebcc52f420e9fa4eae7eab5b8eb091",
   "inventory_version": "ds16-c05.1",
   "member_count": 11,
   "retired_modules": [
@@ -73,7 +73,7 @@
     },
     {
       "owner_surface": null,
-      "reason": "Identifiability state is served on QuantityUncertainty and was bound correctly by the retired surface. The REMEDY \u2014 which dataset, RCT or instrument would repair it, and its acquisition ref \u2014 requires an acquisition planner that does not exist in the source tree.",
+      "reason": "Identifiability state is served on QuantityUncertainty and was bound correctly by the retired surface. The run projection has no selected identification-remedy result. A dataset, RCT, or instrument recommendation requires a verified decision-specific causal diagnosis, its assumptions, and source evidence bound to that candidate remedy.",
       "refusal_code": "no_runtime_estimator",
       "retired_from": "apps/runtime-dashboard/src/features/runs/domain/scientificDepth.ts",
       "state": "refused",

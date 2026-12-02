@@ -158,34 +158,56 @@ describe("ModelInputUseN5ResultHistory", () => {
     }));
   });
 
-  it("makes no detail requests for a 128-row inventory until one row is opened", async () => {
-    renderInRunOverview(
-      <ModelInputUseN5ResultHistory inventory={actionInventory()} />,
-    );
+  it.each([404, 403])(
+    "keeps a 128-row history readable and only reads the selected result when it returns HTTP %s",
+    async (status) => {
+      apiState.get.mockResolvedValueOnce({
+        data: undefined,
+        error: {},
+        response: new Response(null, { status }),
+      });
+      renderInRunOverview(
+        <ModelInputUseN5ResultHistory inventory={actionInventory()} />,
+      );
 
-    await screen.findByTestId("model-input-use-action-list");
-    expect(
-      screen.getAllByTestId("model-input-use-action-selector"),
-    ).toHaveLength(128);
-    expect(apiState.get).not.toHaveBeenCalled();
+      await screen.findByTestId("model-input-use-action-list");
+      expect(
+        screen.getAllByTestId("model-input-use-action-selector"),
+      ).toHaveLength(128);
+      expect(apiState.get).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /action-job-000/i }));
-    await waitFor(() => expect(apiState.get).toHaveBeenCalledTimes(1));
-    expect(apiState.get.mock.calls[0]?.[0]).toBe(
-      "/api/v1/runs/{run_id}/model-input-use/{job_id}/n5-result",
-    );
-    expect(apiState.get.mock.calls[0]?.[1]).toMatchObject({
-      params: {
-        path: {
-          run_id: "control-run-owner-id",
-          job_id: "action-job-000",
-        },
-      },
-    });
-    expect(
-      await screen.findByTestId("model-input-use-result-unavailable"),
-    ).toBeInTheDocument();
-  });
+      const row = screen.getByRole("button", { name: /action-job-000/i });
+      fireEvent.click(row);
+      expect(
+        await screen.findByTestId("model-input-use-result-unavailable"),
+      ).toBeInTheDocument();
+      expect(row).toHaveAttribute("aria-expanded", "true");
+      expect(row).toHaveTextContent("completed");
+      expect(screen.queryByTestId("model-input-use-result-row")).toBeNull();
+      expect(screen.queryByTestId("model-input-use-result-body")).toBeNull();
+
+      fireEvent.click(row);
+      expect(row).toHaveAttribute("aria-expanded", "false");
+      expect(
+        screen.queryByTestId("model-input-use-selected-action"),
+      ).toBeNull();
+      expect(apiState.get.mock.calls).toEqual([
+        [
+          "/api/v1/runs/{run_id}/model-input-use/{job_id}/n5-result",
+          {
+            params: {
+              path: {
+                run_id: "control-run-owner-id",
+                job_id: "action-job-000",
+              },
+            },
+            signal: expect.any(AbortSignal),
+          },
+        ],
+      ]);
+      expect(apiState.post).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not query a job ID outside the discovered action list", async () => {
     renderInRunOverview(<ForeignActionQueryProbe />);

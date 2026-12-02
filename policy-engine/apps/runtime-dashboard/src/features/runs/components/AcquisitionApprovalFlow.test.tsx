@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import type { ControlJobResponse } from "@/api/hooks/useControlJobStatus";
 import type {
   AcquisitionDecisionRequestResponseCurrent,
   AcquisitionExecutionResponseCurrent,
@@ -433,8 +434,22 @@ describe("AcquisitionApprovalFlow", () => {
     );
   });
 
-  it("turns the refusal path into accountable approval and one fresh execution", async () => {
-    renderFlow();
+  it("executes one approved request and settles its confirmed acquisition once", async () => {
+    const route = runRoute();
+    const execution = acceptedExecution();
+    let selectedJob: ControlJobResponse = {
+      effective_execution_profile: "production",
+      job_id: execution.job_id,
+      kind: "acquisition",
+      meta: { request_id: "request-1" },
+      progress: { receipt_phase: "requested" },
+      run_id: route.run_id,
+      state: "pending",
+    };
+    mocks.useControlJobStatus.mockImplementation((jobId?: string) => ({
+      data: jobId === execution.job_id ? selectedJob : undefined,
+    }));
+    const { rerender } = renderFlow(route);
     const user = userEvent.setup();
 
     await user.click(
@@ -454,9 +469,42 @@ describe("AcquisitionApprovalFlow", () => {
       planner_report_hash: digest("p"),
       route_projection_hash: digest("r"),
     });
-    expect(
+    const timeline = within(
       screen.getByTestId("acquisition-execution-timeline"),
-    ).toHaveTextContent("requested");
+    );
+    expect(timeline.getByTestId("acquisition-job-phase")).toHaveTextContent(
+      "pending:requested",
+    );
+    expect(mocks.refetchGrowth).not.toHaveBeenCalled();
+
+    const terminalReceipt = digest("t");
+    expect(timeline.queryByRole("link", { name: terminalReceipt })).toBeNull();
+    selectedJob = {
+      ...selectedJob,
+      progress: {
+        receipt_phase: "terminal",
+        terminal_receipt_ref: terminalReceipt,
+      },
+      state: "completed",
+    };
+    rerender(flowTree(route));
+
+    expect(timeline.getByTestId("acquisition-job-phase")).toHaveTextContent(
+      "completed:terminal",
+    );
+    expect(timeline.getByRole("link", { name: terminalReceipt })).toBeVisible();
+    expect(mocks.refetchRoute).toHaveBeenCalledTimes(3);
+    expect(mocks.refetchGrowth).toHaveBeenCalledTimes(1);
+
+    selectedJob = { ...selectedJob, meta: { request_id: "request-2" } };
+    rerender(flowTree(route));
+    expect(timeline.getByTestId("acquisition-job-phase")).toHaveTextContent(
+      "completed:terminal",
+    );
+    expect(timeline.getByRole("link", { name: terminalReceipt })).toBeVisible();
+    expect(mocks.refetchRoute).toHaveBeenCalledTimes(3);
+    expect(mocks.refetchGrowth).toHaveBeenCalledTimes(1);
+    expect(mocks.execute).toHaveBeenCalledTimes(1);
   });
 
   it("recovers a pending decision without resubmitting before current gate checks", async () => {

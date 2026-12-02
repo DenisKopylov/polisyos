@@ -1803,11 +1803,11 @@ def _persist_authored_joint_candidate_requirements(
         UniversalAuthorityProfile,
     )
     from polisyos.ir.governance import PolicyLayerLevel
+    from polisyos.runtime.quality import RequirementToCapabilityResolver
     from polisyos.runtime.quality.acquisition_planner import (
         AuthoredJointRequirementReportSource,
         persist_and_verify_data_requirement_compilation_report,
     )
-    from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
     from polisyos.runtime.quality.recursive_generation_cycle import load_authored_joint_components
     from polisyos.runtime.quality.workspace.foundry_consumption import (
         _claim_decomposition_input_from_selected_graph,

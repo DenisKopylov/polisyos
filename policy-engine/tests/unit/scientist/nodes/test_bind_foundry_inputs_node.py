@@ -103,10 +103,11 @@ def _setup_ctx(store: FileSystemCAS, *, return_selected_profile: bool = True):
 def _put_data_snapshot(
     store: FileSystemCAS,
     *,
+    state: GlobalState | None = None,
     stats: dict[str, int | str] | None = None,
     return_selected_profile: bool = True,
 ) -> DataSnapshotRef:
-    base_state = GlobalState.empty(n_agents=5, n_firms=2)
+    base_state = GlobalState.empty(n_agents=5, n_firms=2) if state is None else state
     state_snapshot_ref = put_state_snapshot(
         store, state=base_state, step=0, return_selected_profile=return_selected_profile
     )
@@ -657,29 +658,78 @@ def test_bind_foundry_inputs_node_is_deterministic_for_identical_inputs(tmp_path
     )
 
 
-def test_bind_foundry_inputs_node_blocks_on_model_spec_mismatch(tmp_path) -> None:
+def test_bind_foundry_inputs_node_preserves_immutable_predecessor_for_changed_snapshot(
+    tmp_path,
+) -> None:
     store = FileSystemCAS(tmp_path)
     ctx, registry_bundle_ref = _setup_ctx(store)
-    data_snapshot_ref = _put_data_snapshot(store)
-    trinity_ref = _put_trinity_bundle(
+    base = GlobalState.empty(n_agents=5, n_firms=2)
+    original_snapshot = _put_data_snapshot(
+        store, state=base.replace(government_balance=base.government_balance * 0 + 10)
+    )
+    changed_snapshot = _put_data_snapshot(
+        store, state=base.replace(government_balance=base.government_balance * 0 + 24)
+    )
+    assert changed_snapshot.artifact_id != original_snapshot.artifact_id
+    original_trinity = _put_trinity_bundle(
         store,
         registry_bundle_ref=registry_bundle_ref,
-        data_snapshot_ref="sha256:" + ("1" * 64),
+        data_snapshot_ref=str(original_snapshot.artifact_id),
     )
-
     state = ExperimentState(
-        run_id="R_bind_mismatch",
+        run_id="R_bind_source_revision",
         inputs={
-            INPUT_TRINITY_BUNDLE_REF: trinity_ref,
+            INPUT_TRINITY_BUNDLE_REF: original_trinity,
             INPUT_REGISTRY_BUNDLE_REF: registry_bundle_ref,
-            INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
+            INPUT_DATA_SNAPSHOT_REF: original_snapshot,
         },
     )
-    outcome = BindFoundryInputsNode(strict_model_spec_match=True).execute(ctx, state)
+    node = BindFoundryInputsNode()
+    original = node.execute(ctx, state)
+    unchanged = node.execute(ctx, state.model_copy(deep=True))
+    assert original.status == unchanged.status == "ok", (original.error, unchanged.error)
+    assert (
+        original.state.inputs[INPUT_INPUT_BINDINGS_REF]
+        == unchanged.state.inputs[INPUT_INPUT_BINDINGS_REF]
+    )
+    original_bound = original.state.artifacts_index[ARTIFACT_STATE_SNAPSHOT_REF]
+    assert original_bound == unchanged.state.artifacts_index[ARTIFACT_STATE_SNAPSHOT_REF]
 
-    assert outcome.status == "fail"
-    assert outcome.error is not None
-    assert outcome.error.code == "node.invalid_state"
+    changed = state.model_copy(
+        update={"inputs": {**state.inputs, INPUT_DATA_SNAPSHOT_REF: changed_snapshot}}
+    )
+    mismatched = node.execute(ctx, changed)
+    assert mismatched.status == "fail"
+    assert mismatched.error is not None
+    assert mismatched.error.code == "node.invalid_state"
+    assert mismatched.error.details == {
+        "model_spec_data_snapshot_ref": str(original_snapshot.artifact_id),
+        "effective_data_snapshot_ref": str(changed_snapshot.artifact_id),
+    }
+    assert INPUT_INPUT_BINDINGS_REF not in mismatched.state.inputs
+
+    changed_trinity = _put_trinity_bundle(
+        store,
+        registry_bundle_ref=registry_bundle_ref,
+        data_snapshot_ref=str(changed_snapshot.artifact_id),
+    )
+    assert changed_trinity.artifact_id != original_trinity.artifact_id
+    rebound = node.execute(
+        ctx,
+        changed.model_copy(
+            update={"inputs": {**changed.inputs, INPUT_TRINITY_BUNDLE_REF: changed_trinity}}
+        ),
+    )
+    assert rebound.status == "ok", rebound.error
+    rebound_ref = rebound.state.inputs[INPUT_INPUT_BINDINGS_REF]
+    fresh = FileSystemCAS(tmp_path)
+    assert artifact_ref_identity_key(load_input_bindings(fresh, rebound_ref).data_snapshot_ref) == (
+        artifact_ref_identity_key(changed_snapshot)
+    )
+    changed_bound = rebound.state.artifacts_index[ARTIFACT_STATE_SNAPSHOT_REF]
+    assert changed_bound.artifact_id != original_bound.artifact_id
+    assert int(load_state_snapshot(fresh, snapshot_ref=original_bound).government_balance) == 10
+    assert int(load_state_snapshot(fresh, snapshot_ref=changed_bound).government_balance) == 24
 
 
 def test_bind_foundry_inputs_node_carries_shape_warning_for_survey_snapshots(tmp_path) -> None:

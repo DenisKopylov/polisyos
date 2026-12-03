@@ -36,6 +36,8 @@ from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 if TYPE_CHECKING:
     from types import ModuleType
 
+    from polisyos.core.artifacts import ArtifactRef
+
 FAMILY_ID = "policy-design-case-layer3-gy-loop-artifacts"
 HISTORY_FAMILY_ID = "policy-design-case-layer3-gy-loop-history-artifacts"
 L_PREDECESSOR_REVISION = "8a9b92b416aaf5b2bc68fc6901fc5dbe098ced11"
@@ -358,19 +360,15 @@ class CanonicalLoopRequest(BaseModel):
         """Return the existing real route request id."""
         return f"gy-loop-{self.catalog_mode}-{_slug(self.fixture_id)}"
 
-    def http_body(self, root_ref: str) -> dict[str, Any]:
+    def http_body(self, snapshot_ref: ArtifactRef, root_ref: ArtifactRef) -> dict[str, Any]:
         """Return the complete existing request body with its actual CAS input."""
-        return {
-            "data_source": {"data_snapshot_ref": root_ref},
-            "params": {
-                "slice0_fixture_id": self.fixture_id,
-                **(
-                    {"production_case_intake_ref": root_ref}
-                    if self.catalog_mode == "production"
-                    else {}
-                ),
-            },
+        body: dict[str, Any] = {
+            "data_source": {"data_snapshot_ref": snapshot_ref.model_dump(mode="json")},
+            "params": {"slice0_fixture_id": self.fixture_id},
         }
+        if self.catalog_mode == "production":
+            body["production_case_intake_ref"] = root_ref.model_dump(mode="json")
+        return body
 
 
 def canonical_loop_requests() -> tuple[CanonicalLoopRequest, ...]:
@@ -821,16 +819,17 @@ class _VerifiedLoopFamily(dict):
         return self.__exit_readback
 
 
-def _read_actual_cas(store: Any, ref: str) -> tuple[bytes, Any, Any]:
+def _read_actual_cas(store: Any, ref: str | ArtifactRef) -> tuple[bytes, Any, Any]:
     from polisyos.core.canon import from_canonical_bytes
 
+    artifact_id = ref if isinstance(ref, str) else str(ref.artifact_id)
     raw = store.get_bytes(ref)
     manifest = store.get_manifest(ref)
     manifest_raw = store.get_manifest_bytes(ref)
     digest = hashlib.sha256(raw).hexdigest()
     if (
-        ref != f"sha256:{digest}"
-        or str(manifest.artifact_id) != ref
+        artifact_id != f"sha256:{digest}"
+        or str(manifest.artifact_id) != artifact_id
         or manifest.byte_size != len(raw)
         or manifest.integrity.sha256 != digest
     ):
@@ -844,7 +843,7 @@ def _read_actual_cas(store: Any, ref: str) -> tuple[bytes, Any, Any]:
 
 def _compare_actual_cas_payload(
     store: Any,
-    ref: str,
+    ref: str | ArtifactRef,
     payload: object,
     *,
     kind: str,
@@ -867,7 +866,7 @@ def _compare_actual_cas_payload(
     if raw != to_canonical_bytes(payload, spec):
         raise LoopFamilyCustodyError("observation_cas_payload_drift")
     return decoded, {
-        "artifact_ref": ref,
+        "artifact_ref": str(manifest.artifact_id),
         "payload_sha256": f"sha256:{hashlib.sha256(raw).hexdigest()}",
         "byte_size": len(raw),
         "kind": manifest.kind,
@@ -1070,7 +1069,8 @@ def _verify_live_loop_observation(
     *,
     request: CanonicalLoopRequest,
     http_request: Any,
-    root_ref: str,
+    root_ref: ArtifactRef,
+    snapshot_ref: ArtifactRef,
     root_payload: dict[str, Any],
     service: Any,
     catalog_graph: Any,
@@ -1079,11 +1079,14 @@ def _verify_live_loop_observation(
     exit_capture: _LiveLoopExitCapture,
 ) -> _VerifiedLoopObservation:
     """Reconcile the actual request/job/CAS/replay before the store is closed."""
-    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts import (
+        input_ref_from_artifact_ref,
+        validate_core_model_json_artifact,
+    )
     from polisyos.core.contracts.control import WorkflowRunRequest
+    from polisyos.core.contracts.fabric import DataSnapshot
 
     # isort: split
-    import polisyos.runtime.http.services.control.run_lifecycle as run_lifecycle
     from polisyos.runtime.quality.authority import (
         OutcomeReplayProof,
         ProductionLoopRunProof,
@@ -1099,10 +1102,10 @@ def _verify_live_loop_observation(
     ):
         raise LoopFamilyCustodyError("live_loop_selected_profile_schema_not_current")
     actual_request = WorkflowRunRequest.model_validate(http_request)
+    expected_request = request.http_body(snapshot_ref, root_ref)
     if (
-        serialize_loop_artifact(http_request)
-        != serialize_loop_artifact(request.http_body(root_ref))
-        or actual_request.params != request.http_body(root_ref)["params"]
+        serialize_loop_artifact(http_request) != serialize_loop_artifact(expected_request)
+        or actual_request.params != expected_request["params"]
         or frozen["fixture_id"] != request.fixture_id
         or proof.http_request_id != request.http_request_id()
     ):
@@ -1140,18 +1143,10 @@ def _verify_live_loop_observation(
         schema="polisyos.runtime.ControlJobPayload",
     )
     state = job_payload["state_payload"]
-    ds_key, ds_value = run_lifecycle._resolve_data_source(actual_request.data_source)
-    expected_inputs = {
-        ds_key: run_lifecycle._make_artifact_ref(
-            ds_value, kind=run_lifecycle._DATA_SOURCE_KEYS[ds_key]
-        ).model_dump(mode="json")
-    }
-    for field, kind in run_lifecycle._OPTIONAL_INPUT_KEYS.items():
-        value = getattr(actual_request, field)
-        if value is not None:
-            expected_inputs[field] = run_lifecycle._make_artifact_ref(value, kind=kind).model_dump(
-                mode="json"
-            )
+    selected_inputs = {"data_snapshot_ref": snapshot_ref}
+    if request.catalog_mode == "production":
+        selected_inputs["production_case_intake_ref"] = root_ref
+    expected_inputs = {name: ref.model_dump(mode="json") for name, ref in selected_inputs.items()}
     if (
         state["run_id"] != proof.run_id
         or state["params"] != actual_request.params
@@ -1160,15 +1155,18 @@ def _verify_live_loop_observation(
         or job.requested_execution_profile != actual_request.execution_profile
     ):
         raise LoopFamilyCustodyError("live_loop_actual_request_payload_drift")
-    expected_input_refs = [
-        str(ArtifactRef.model_validate(value).artifact_id) for value in expected_inputs.values()
-    ]
-    if (
-        proof.input_artifacts != expected_input_refs
-        or root_ref not in expected_input_refs
-        or ds_value != root_ref
-    ):
+    expected_input_refs = [str(ref.artifact_id) for ref in selected_inputs.values()]
+    if proof.input_artifacts != expected_input_refs:
         raise LoopFamilyCustodyError("live_loop_actual_request_input_closure_drift")
+    selected_snapshot = validate_core_model_json_artifact(DataSnapshot, store, snapshot_ref)
+    if (
+        snapshot_ref.manifest_profile_sha256 is None
+        or root_ref.manifest_profile_sha256 is None
+        or selected_snapshot.data_ref != root_ref
+        or store.get_manifest(snapshot_ref).inputs
+        != [input_ref_from_artifact_ref(root_ref, role="data_ref")]
+    ):
+        raise LoopFamilyCustodyError("live_loop_actual_snapshot_source_drift")
     _compare_actual_cas_payload(
         store,
         root_ref,
@@ -1220,7 +1218,9 @@ def _verify_live_loop_observation(
         raise LoopFamilyCustodyError("live_loop_duplicate_input_identity")
     if len(proof.output_cas_refs) != len(set(proof.output_cas_refs)):
         raise LoopFamilyCustodyError("live_loop_duplicate_output_identity")
-    inputs = {ref: _read_actual_cas(store, ref)[2] for ref in proof.input_artifacts}
+    inputs = {
+        str(ref.artifact_id): _read_actual_cas(store, ref)[2] for ref in selected_inputs.values()
+    }
     for ref in proof.output_cas_refs:
         _read_actual_cas(store, ref)
     expected_replay = build_outcome_replay_proof(
@@ -1285,7 +1285,7 @@ def _verify_live_loop_observation(
             raise LoopFamilyCustodyError("production_default_has_no_actual_before_terminal_witness")
         frozen["production_default_witness"] = production_witness.checked_snapshot(
             verified,
-            request_ref=root_ref,
+            request_ref=str(root_ref.artifact_id),
             admission_ref=members[0]["payload_ref"],
         )
         if (
@@ -1296,7 +1296,13 @@ def _verify_live_loop_observation(
     custody = {
         "production_admission": production_admission,
         "recorded_production_evidence": (
-            _capture_j_recorded_evidence(observation=frozen, root_payload=root_payload, store=store)
+            _capture_j_recorded_evidence(
+                observation=frozen,
+                root_payload=root_payload,
+                root_ref=root_ref,
+                snapshot_ref=snapshot_ref,
+                store=store,
+            )
             if request.catalog_mode == "production"
             else None
         ),
@@ -2918,30 +2924,65 @@ class _RecordedProductionCAS:
     def __init__(self, bodies: dict[str, bytes], manifests: dict[str, bytes]) -> None:
         self._bodies, self._manifests = bodies, manifests
 
-    def get_bytes(self, ref: str) -> bytes:
-        raw = self._bodies[str(ref)]
-        if "sha256:" + hashlib.sha256(raw).hexdigest() != str(ref):
+    def get_bytes(self, ref: str | ArtifactRef) -> bytes:
+        artifact_id = ref if isinstance(ref, str) else str(ref.artifact_id)
+        raw = self._bodies[artifact_id]
+        if "sha256:" + hashlib.sha256(raw).hexdigest() != artifact_id:
             raise LoopFamilyCustodyError("recorded_cas_raw_hash_drift")
         return raw
 
-    def get_manifest_bytes(self, ref: str) -> bytes:
-        return self._manifests[str(ref)]
+    def get_manifest_bytes(self, ref: str | ArtifactRef) -> bytes:
+        return self._manifests[ref if isinstance(ref, str) else str(ref.artifact_id)]
 
-    def get_manifest(self, ref: str) -> Any:
+    def get_raw_manifest_bytes(
+        self, ref: str | ArtifactRef, *, manifest_profile_sha256: str | None = None
+    ) -> bytes:
+        from polisyos.core.artifacts import artifact_manifest_profile_sha256
+
+        raw = self.get_manifest_bytes(ref)
+        if manifest_profile_sha256 is not None and (
+            artifact_manifest_profile_sha256(self.get_manifest(ref)) != manifest_profile_sha256
+        ):
+            raise LoopFamilyCustodyError("recorded_cas_manifest_profile_drift")
+        return raw
+
+    def get_manifest(self, ref: str | ArtifactRef) -> Any:
         from polisyos.core.artifacts import ArtifactManifest
 
         return ArtifactManifest.model_validate_json(self.get_manifest_bytes(ref))
 
+    def intake_ref_for_admission(self, request_id: str, admission_id: str) -> str | ArtifactRef:
+        """Select the intake view carried by the native admission's retained input."""
+        from polisyos.core.artifacts import ArtifactRef
+
+        parents = self.get_manifest(admission_id).inputs
+        if len(parents) != 1 or parents[0].manifest_profile_sha256 is None:
+            return request_id
+        request_manifest = self.get_manifest(request_id)
+        return ArtifactRef(
+            artifact_id=request_manifest.artifact_id,
+            kind=request_manifest.kind,
+            media_type=request_manifest.media_type,
+            manifest_profile_sha256=parents[0].manifest_profile_sha256,
+        )
+
 
 def _capture_j_recorded_evidence(
-    *, observation: dict[str, Any], root_payload: dict[str, Any], store: Any
+    *,
+    observation: dict[str, Any],
+    root_payload: dict[str, Any],
+    root_ref: ArtifactRef,
+    snapshot_ref: ArtifactRef,
+    store: Any,
 ) -> dict[str, Any]:
     """Retain complete actual CAS closure, reusing already published payload bodies."""
     from polisyos.core.canon import CanonSpec, to_canonical_bytes
     from polisyos.runtime.quality.workspace.loop import PRODUCTION_CASE_ADMISSION_SCHEMA
 
     contract, proof = observation["search_exit_contract"], observation["proof"]
-    candidates = _j_payload_candidates(observation, root_payload)
+    request_id = str(root_ref.artifact_id)
+    input_views = {str(snapshot_ref.artifact_id): snapshot_ref, request_id: root_ref}
+    candidates = _j_payload_candidates(observation, root_payload, request_ref=request_id)
     members = [
         row
         for row in contract["artifact_envelopes"]
@@ -2962,7 +3003,8 @@ def _capture_j_recorded_evidence(
         ref = str(queue.pop())
         if ref in records:
             continue
-        raw, manifest, body = _read_actual_cas(store, ref)
+        selected = input_views.get(ref, ref)
+        raw, manifest, body = _read_actual_cas(store, selected)
         if manifest.canon is None or manifest.media_type != "application/json":
             raise LoopFamilyCustodyError(
                 "production_recorded_closure_requires_actual_json_contract"
@@ -2975,7 +3017,7 @@ def _capture_j_recorded_evidence(
         if not locators:
             additional[ref] = body
         records[ref] = {
-            "manifest_json": store.get_manifest_bytes(ref).decode("utf-8"),
+            "manifest_json": store.get_manifest_bytes(selected).decode("utf-8"),
             "payload_locator": locator,
         }
         queue.extend(str(parent.artifact_id) for parent in manifest.inputs)
@@ -2983,7 +3025,7 @@ def _capture_j_recorded_evidence(
         raise LoopFamilyCustodyError("production_recorded_closure_seed_missing")
     return {
         "schema_version": "policyos.gy.recorded_production_cas.v1",
-        "request_ref": proof["input_artifacts"][0],
+        "request_ref": request_id,
         "admission_ref": members[0]["payload_ref"],
         "intake_context": {
             key: value for key, value in root_payload.items() if key != "pinned_request"
@@ -3288,7 +3330,7 @@ def _recompute_j_family_semantics(
     admission = resolve_production_case_admission(
         store=store,
         receipt_ref=packet["admission_ref"],
-        request_ref=packet["request_ref"],
+        request_ref=store.intake_ref_for_admission(packet["request_ref"], packet["admission_ref"]),
         catalog=catalog,
         repo_root=repo_root,
     )
@@ -3531,7 +3573,7 @@ def _j_normalize_verified_values(
 
 
 def _j_payload_candidates(
-    observation: dict[str, Any], root_payload: dict[str, Any]
+    observation: dict[str, Any], root_payload: dict[str, Any], *, request_ref: str
 ) -> dict[str, Any]:
     contract = observation["search_exit_contract"]
     return {
@@ -3541,7 +3583,7 @@ def _j_payload_candidates(
         "outcome_replay": observation["outcome_replay_proof"],
         "search_ledger": contract["search_ledger"],
         "production_workspace": {
-            "request_ref": observation["proof"]["input_artifacts"][0],
+            "request_ref": request_ref,
             "workspace_contract": contract["workspace_contract"],
         },
     }
@@ -3593,8 +3635,14 @@ def _restore_j_recorded_evidence(
     *, outcome: dict[str, Any], replay_artifact: dict[str, Any], repo_root: Path
 ) -> tuple[dict[str, Any], _RecordedProductionCAS, dict[str, Any]]:
     """Resolve the pinned demand and every raw recorded payload before projection."""
-    from polisyos.core.artifacts import ArtifactManifest
+    from polisyos.core.artifacts import (
+        ArtifactManifest,
+        ArtifactRef,
+        input_ref_from_artifact_ref,
+        validate_core_model_json_artifact,
+    )
     from polisyos.core.canon import CanonSpec, to_canonical_bytes
+    from polisyos.core.contracts.fabric import DataSnapshot
     from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
         LAYER3_GX_PINNED_REQUEST_FILENAME,
         resolve_layer3_gx_data_home_selection,
@@ -3632,7 +3680,9 @@ def _restore_j_recorded_evidence(
         "proof_ref": outcome["production_loop_run_proof_ref"],
         "outcome_replay_proof": replay_artifact["replay_proof"],
     }
-    candidates = _j_payload_candidates(observation, intake.model_dump(mode="json"))
+    candidates = _j_payload_candidates(
+        observation, intake.model_dump(mode="json"), request_ref=packet["request_ref"]
+    )
     records, extra = packet["records"], packet["additional_payloads"]
     if not isinstance(records, dict) or not isinstance(extra, dict):
         raise LoopFamilyCustodyError("production_recorded_closure_not_mapping")
@@ -3685,6 +3735,20 @@ def _restore_j_recorded_evidence(
         visited.add(ref)
     if visited != set(records) or packet["request_ref"] not in proof["input_artifacts"]:
         raise LoopFamilyCustodyError("production_recorded_complete_closure_identity_drift")
+    snapshot_refs = [ref for ref in proof["input_artifacts"] if ref != packet["request_ref"]]
+    if snapshot_refs:
+        if len(snapshot_refs) != 1:
+            raise LoopFamilyCustodyError("production_recorded_snapshot_source_drift")
+        (snapshot_ref,) = snapshot_refs
+        snapshot = validate_core_model_json_artifact(DataSnapshot, store, snapshot_ref)
+        intake_ref = store.intake_ref_for_admission(packet["request_ref"], packet["admission_ref"])
+        if (
+            not isinstance(intake_ref, ArtifactRef)
+            or snapshot.data_ref != intake_ref
+            or store.get_manifest(snapshot_ref).inputs
+            != [input_ref_from_artifact_ref(intake_ref, role="data_ref")]
+        ):
+            raise LoopFamilyCustodyError("production_recorded_snapshot_source_drift")
     return packet, store, candidates
 
 
@@ -4460,9 +4524,10 @@ def _run_durable_workspace_loop_observation(
     repo_root: Path,
     catalog_mode: str,
 ) -> dict[str, Any]:
-    from polisyos.core.artifacts.manifest import SchemaInfo
+    from polisyos.core.artifacts.manifest import SchemaInfo, input_ref_from_artifact_ref
     from polisyos.core.artifacts.store import PutOptions
     from polisyos.core.canon import CanonSpec
+    from polisyos.core.contracts.fabric import DataSnapshot
     from polisyos.data_forge.read_api.catalog import build_slice0_fixture_catalog_graph
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.http.app import create_runtime_api_app
@@ -4561,11 +4626,25 @@ def _run_durable_workspace_loop_observation(
                 schema=SchemaInfo(name="polisyos.gy.loop.proof.root", version="1.0"),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        snapshot_ref = store.put_json(
+            DataSnapshot(data_ref=root_ref),
+            PutOptions(
+                kind=DataSnapshot.ARTIFACT_KIND,
+                media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(
+                    name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
+                    version=DataSnapshot.ARTIFACT_SCHEMA_VERSION,
+                ),
+                inputs=[input_ref_from_artifact_ref(root_ref, role="data_ref")],
+            ),
+            return_selected_profile=True,
         )
         if catalog_graph is None:
             catalog_graph = build_slice0_fixture_catalog_graph(root / "catalog")
         catalog_before = catalog_graph._store._fetch_source_identities()
-        http_request = request.http_body(str(root_ref.artifact_id))
+        http_request = request.http_body(snapshot_ref, root_ref)
         providers = resolve_control_registry_providers(gy_catalog_graph=catalog_graph)
         with ExitStack() as stack:
             production_witness = None
@@ -4639,12 +4718,18 @@ def _run_durable_workspace_loop_observation(
                 exit_capture.observe_envelope(loop, envelope)
                 return envelope
 
-            def observe_run(*, job: Any, **kwargs: Any) -> BaseModel:
+            def observe_run(
+                *, job: Any, **kwargs: Any
+            ) -> BaseModel | tuple[BaseModel, tuple[object, ...]]:
                 # Delegate the complete actual production or fixture arguments.
                 # No fixture invocation substitutes for a production request.
-                contract = original_run(job=job, **kwargs)
+                result = original_run(job=job, **kwargs)
+                if catalog_mode == "slice0_fixture":
+                    contract, _producer_profile_witnesses = result
+                else:
+                    contract = result
                 exit_capture.observe_contract(contract, job.job_id)
-                return contract
+                return result
 
             stack.enter_context(
                 patch.object(WorkspaceLoop, "_verifier_certified_envelope", new=observe_verifier)
@@ -4787,7 +4872,8 @@ def _run_durable_workspace_loop_observation(
                         observation,
                         request=request,
                         http_request=http_request,
-                        root_ref=str(root_ref.artifact_id),
+                        root_ref=root_ref,
+                        snapshot_ref=snapshot_ref,
                         root_payload=root_payload,
                         service=service,
                         catalog_graph=catalog_graph,

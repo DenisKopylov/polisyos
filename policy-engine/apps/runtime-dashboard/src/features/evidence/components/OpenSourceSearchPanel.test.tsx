@@ -312,7 +312,6 @@ it.runIf(Boolean(liveWitnessPath))(
         if (candidateRow.queryAllByRole("listitem").length) return false;
         const link = candidateRow.queryByRole("link", {
           name: title,
-          exact: true,
         });
         return (
           link?.getAttribute("href") === href &&

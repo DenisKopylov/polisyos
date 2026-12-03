@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -49,6 +50,7 @@ from polisyos.scientist.methods.search.measurement_voi import (
 )
 from polisyos.scientist.methods.search.voi_models import VOIRunReport
 from polisyos.scientist.methods.search.voi_scheduler import (
+    load_voi_run_report,
     persist_voi_run_report,
     voi_run_report_inputs,
 )
@@ -256,7 +258,7 @@ def _new_case(
             rivals=(
                 "staffing-capacity" if changed_meaning and qid == qids[0] else "calendar-pattern",
             ),
-        next_observation_cost_minor=950,
+            next_observation_cost_minor=950,
             currency="UAH",
         )
         for qid in qids
@@ -371,7 +373,9 @@ def test_native_cli_emits_voi_bound_deduplicated_o2_questions(tmp_path: Path) ->
         selected = _native_cli(store.root, trust_path, "--request", request_path)
         selected_ref = ArtifactRef.model_validate(selected["result_ref"])
         selected_reads.append((selected_ref, selected))
-        fresh = _native_cli(store.root, trust_path, "--read", _write_ref(tmp_path, selected_ref, number))
+        fresh = _native_cli(
+            store.root, trust_path, "--read", _write_ref(tmp_path, selected_ref, number)
+        )
         assert fresh == selected
 
     latest_ref, latest = selected_reads[-1]
@@ -417,9 +421,9 @@ def test_native_cli_emits_voi_bound_deduplicated_o2_questions(tmp_path: Path) ->
     questions_by_id = {q.question_id: q for q in plan.research_questions}
     profiles = {h.hypothesis_id: h for h in plan.hypotheses}
     renamed = questions_by_id["coverage-gap"].model_copy(update={"display_label": "Coverage check"})
-    assert o2._research_question_candidate_id(plan.scope, renamed, profiles) == o2._research_question_candidate_id(
-        plan.scope, questions_by_id["coverage-gap"], profiles
-    )
+    assert o2._research_question_candidate_id(
+        plan.scope, renamed, profiles
+    ) == o2._research_question_candidate_id(plan.scope, questions_by_id["coverage-gap"], profiles)
     changed_hypotheses = {
         **profiles,
         "coverage-mechanism": profiles["coverage-mechanism"].model_copy(
@@ -428,15 +432,11 @@ def test_native_cli_emits_voi_bound_deduplicated_o2_questions(tmp_path: Path) ->
     }
     assert o2._research_question_candidate_id(
         plan.scope, questions_by_id["coverage-gap"], changed_hypotheses
-    ) != o2._research_question_candidate_id(
-        plan.scope, questions_by_id["coverage-gap"], profiles
-    )
+    ) != o2._research_question_candidate_id(plan.scope, questions_by_id["coverage-gap"], profiles)
     other_scope = plan.scope.model_copy(update={"population": "rural-depots"})
     assert o2._research_question_candidate_id(
         other_scope, questions_by_id["coverage-gap"], profiles
-    ) != o2._research_question_candidate_id(
-        plan.scope, questions_by_id["coverage-gap"], profiles
-    )
+    ) != o2._research_question_candidate_id(plan.scope, questions_by_id["coverage-gap"], profiles)
 
     # A second signed plan under the same scope cannot silently open another ledger.
     renamed_plan_draft = plan.model_copy(
@@ -480,9 +480,7 @@ def test_native_cli_emits_voi_bound_deduplicated_o2_questions(tmp_path: Path) ->
         renamed_plan.scope,
         renamed_plan.research_questions[0],
         {row.hypothesis_id: row for row in renamed_plan.hypotheses},
-    ) == o2._research_question_candidate_id(
-        plan.scope, questions_by_id["coverage-gap"], profiles
-    )
+    ) == o2._research_question_candidate_id(plan.scope, questions_by_id["coverage-gap"], profiles)
     with pytest.raises(ExploratoryMonitoringError, match="preregistration_already_bound"):
         execute_exploratory_monitoring(
             store,
@@ -491,9 +489,7 @@ def test_native_cli_emits_voi_bound_deduplicated_o2_questions(tmp_path: Path) ->
             ),
             trust=trust,
         )
-    reopened_ledger = read_exploratory_monitoring(
-        store, latest_ref, trust=trust
-    ).hypothesis_ledger
+    reopened_ledger = read_exploratory_monitoring(store, latest_ref, trust=trust).hypothesis_ledger
     assert reopened_ledger is not None
     assert reopened_ledger.model_dump(mode="json") == ledger
 
@@ -573,6 +569,84 @@ def test_task_owner_revocation_after_input_selection_blocks_candidate_effect(
         opened.research_stop_ref,
         _trust_verifier(trust.task_owner),
     ).ok
+
+
+@pytest.mark.parametrize(
+    ("falsifier", "expected_error"),
+    [
+        ("gross_evsi", "research_question_voi_scope_or_objective_mismatch"),
+        ("commission_budget", "research_question_commission_budget_exceeded"),
+    ],
+)
+def test_signed_o2_plan_recomputes_value_and_budget_before_effect(
+    tmp_path: Path, falsifier: str, expected_error: str
+) -> None:
+    """A valid signature cannot advance an inflated VOI record or an over-budget plan."""
+    store = FileSystemCAS(tmp_path / "cas")
+    plan, plan_ref, trust, keys = _new_case(store, windows_count=1)
+    assert plan.commission_ref is not None
+    commission = ExploratoryResearchCommission.model_validate_json(
+        store.get_bytes(plan.commission_ref)
+    )
+    question = plan.research_questions[0]
+    changed_question = question
+    budget_ceiling = commission.budget_ceiling
+    if falsifier == "gross_evsi":
+        report = load_voi_run_report(store, question.value_of_information_ref)
+        measurement = report.decisions[0]
+        metadata = deepcopy(measurement.metadata)
+        objective = metadata["measurement_voi"]["objectives"][0]
+        assert objective["gross_evsi"] == pytest.approx(30)
+        objective["gross_evsi"] = 3000.0
+        changed_report = report.model_copy(
+            update={"decisions": [measurement.model_copy(update={"metadata": metadata})]}
+        )
+        changed_ref = persist_voi_run_report(store, changed_report)
+        assert store.verify(changed_ref).ok
+        assert (
+            store.get_manifest(changed_ref).inputs
+            == store.get_manifest(question.value_of_information_ref).inputs
+        )
+        changed_question = question.model_copy(update={"value_of_information_ref": changed_ref})
+    else:
+        budget_ceiling = 18
+
+    questions = (changed_question, *plan.research_questions[1:])
+    draft = plan.model_copy(update={"commission_ref": None, "research_questions": questions})
+    changed_commission = commission.model_copy(
+        update={
+            "budget_ceiling": budget_ceiling,
+            "plan_content_sha256": o2._plan_design_digest(draft),
+            "question_voi_refs": {
+                row.question_id: row.value_of_information_ref for row in questions
+            },
+        }
+    )
+    commission_ref = _sign(
+        store,
+        persist_exploratory_commission(store, changed_commission),
+        keys["task-owner"],
+        "task-owner",
+    )
+    changed_plan = draft.model_copy(update={"commission_ref": commission_ref})
+    changed_plan_ref = _sign(
+        store, persist_exploratory_plan(store, changed_plan), keys["designer"], "designer"
+    )
+    changed_request = ExploratoryMonitoringRequest.model_validate(
+        {"operation": {"kind": "register", "plan_ref": changed_plan_ref}}
+    )
+    assert not o2._frontier_path(store, plan.scope).exists()
+    with pytest.raises(ExploratoryMonitoringError, match=expected_error):
+        execute_exploratory_monitoring(store, changed_request, trust=trust)
+    assert not o2._frontier_path(store, plan.scope).exists()
+
+    valid_request = ExploratoryMonitoringRequest.model_validate(
+        {"operation": {"kind": "register", "plan_ref": plan_ref}}
+    )
+    accepted = execute_exploratory_monitoring(store, valid_request, trust=trust)
+    readback = read_exploratory_monitoring(store, accepted, trust=trust)
+    assert readback.observed_test_denominator == 0
+    assert readback.remaining_looks == 1
 
 
 def _trust_verifier(signer: MonitoringSigner) -> Ed25519Verifier:

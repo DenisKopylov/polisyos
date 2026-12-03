@@ -863,6 +863,9 @@ def _build_runtime_api_env_for_fixture_data(
                         "promotion_runtime": container.promotion_runtime,
                         "epoch_claim_lifecycle_bridge": container.epoch_claim_lifecycle_bridge,
                         "normative_authority_trust": container.config.normative_authority_trust,
+                        "exploratory_question_case_selection_owner": (
+                            container.config.overrides.exploratory_question_case_selection_owner
+                        ),
                         "cycle_substrate_context_admission_owner": (
                             container.candidate_simulation_context_admission_owner
                         ),

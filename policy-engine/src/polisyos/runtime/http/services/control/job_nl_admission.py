@@ -315,6 +315,44 @@ class ControlNLJobAdmissionMixin:
         start_core_attempt_callback: Callable[[], tuple[str, run.RunContext]],
     ) -> _ControlNLJobContext | None:
         """Resolve policy intent, evaluation-safety admission, and compiler inputs."""
+        from polisyos.core.contracts import NaturalLanguageRunRequest
+
+        raw_selection = payload.get("exploratory_question_selection")
+        case_opening = None
+        raw_snapshot = payload.get("nl_request_snapshot")
+        raw_request = raw_snapshot.get("request") if isinstance(raw_snapshot, Mapping) else None
+        if raw_selection is not None:
+            if not isinstance(raw_request, Mapping):
+                raise ValueError("nl_o2_case_authorized_request_snapshot_missing")
+            request = NaturalLanguageRunRequest.model_validate(dict(raw_request))
+            selection = request.exploratory_question_selection
+            if (
+                selection is None
+                or selection.model_dump(mode="json") != raw_selection
+                or execution_intent_binding.get("intent_band")
+                != ExecutionIntentBand.CANDIDATE_ONLY.value
+                or job.effective_execution_profile != "dev"
+            ):
+                raise ValueError("nl_o2_case_candidate_only_binding_mismatch")
+            self._validate_exploratory_question_request_shape(request)
+            case_opening = self._resolve_exploratory_question_case_opening(
+                selection,
+                recipient_identity=execution_scope.actor_subject,
+                tenant_id=execution_scope.tenant_id,
+                cell_id=execution_scope.cell_id,
+            )
+            if request.request != case_opening.question.display_label:
+                raise ValueError("nl_o2_case_opening_request_text_mismatch")
+            self._validate_exploratory_question_context(
+                request.context,
+                selected_question=case_opening.question.display_label,
+            )
+        else:
+            raw_context = payload.get("context")
+            self._validate_exploratory_question_context(
+                raw_context if isinstance(raw_context, Mapping) else {},
+                selected_question=None,
+            )
         advisory_memory_request = self._prepare_control_nl_advisory_memory_request(
             job=job,
             execution_scope=execution_scope,
@@ -378,6 +416,11 @@ class ControlNLJobAdmissionMixin:
         candidate_context = (
             dict(raw_candidate_context) if isinstance(raw_candidate_context, Mapping) else {}
         )
+        if case_opening is not None:
+            candidate_context["research_question"] = case_opening.question.display_label
+            candidate_context["exploratory_question_case_opening"] = case_opening.model_dump(
+                mode="json"
+            )
         candidate_context = {
             key: value
             for key, value in candidate_context.items()

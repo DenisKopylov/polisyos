@@ -11,6 +11,7 @@ import {
 } from "@/app/routes/loaders";
 import { TabBoundary } from "@/app/routes/TabBoundary";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { RunDetailErrorElement } from "@/features/runs/routes/RunDetailErrorElement";
 import { useFeatureFlag } from "@/app/providers/FeatureFlagProvider";
 import {
   buildRunCompareHref,
@@ -267,6 +268,7 @@ export const runsRoutes: RouteObject[] = [
     path: "runs/:runId",
     loader: runDetailLoader,
     handle: runDetailRouteHandle,
+    errorElement: <RunDetailErrorElement />,
     element: (
       <WorkspaceBoundary workspaceKey="runsDecisions">
         <RunInspectorLayout />

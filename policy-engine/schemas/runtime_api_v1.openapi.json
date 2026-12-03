@@ -23862,6 +23862,33 @@
         ],
         "type": "string"
       },
+      "ExploratoryQuestionSelection": {
+        "additionalProperties": false,
+        "description": "Let the commissioned recipient open one verified O2 question as a candidate case.",
+        "properties": {
+          "action": {
+            "const": "open_candidate_case",
+            "title": "Action",
+            "type": "string"
+          },
+          "candidate_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "result_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          }
+        },
+        "required": [
+          "action",
+          "result_ref",
+          "candidate_id"
+        ],
+        "title": "ExploratoryQuestionSelection",
+        "type": "object"
+      },
       "FabricDecisionData": {
         "additionalProperties": false,
         "description": "Decision-bearing Fabric value plus its trust envelope.",
@@ -36042,6 +36069,16 @@
             "title": "Expected Outputs",
             "type": "array"
           },
+          "exploratory_question_selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExploratoryQuestionSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "governance_constraints": {
             "items": {
               "additionalProperties": true,
@@ -40871,6 +40908,63 @@
         "title": "PolicyFlags",
         "type": "object"
       },
+      "PolicyRevisionBranch": {
+        "additionalProperties": false,
+        "description": "Expose a retained candidate and its exact historical base to authorized readers.",
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/PolicyRevisionDocument"
+          },
+          "author": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Author",
+            "type": "string"
+          },
+          "authority_purpose": {
+            "const": "local_candidate_design",
+            "default": "local_candidate_design",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "before": {
+            "$ref": "#/components/schemas/PolicyRevisionDocument"
+          },
+          "branch": {
+            "$ref": "#/components/schemas/PolicyRevisionLocator"
+          },
+          "current_edition": {
+            "minimum": 1.0,
+            "title": "Current Edition",
+            "type": "integer"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "resolved_editions": {
+            "default": [],
+            "items": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "title": "Resolved Editions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "branch",
+          "author",
+          "recorded_at",
+          "before",
+          "after",
+          "current_edition"
+        ],
+        "title": "PolicyRevisionBranch",
+        "type": "object"
+      },
       "PolicyRevisionDocument": {
         "additionalProperties": false,
         "description": "An editable document bound to a selected run, scope, and base edition.",
@@ -41198,6 +41292,16 @@
             ],
             "title": "Origin",
             "type": "string"
+          },
+          "source_branch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRevisionLocator"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -80596,6 +80700,573 @@
         "x-polisyos-resource-binding": {
           "allow_empty_body": true,
           "resource_kind": "runtime.policy_revision.read",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/control/policy-revisions/{run_id}/branches": {
+      "get": {
+        "description": "Read an exact retained candidate under the current reader scope.",
+        "operationId": "read_policy_revision_branch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manifest_profile_sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Manifest Profile Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "after": {
+                    "base": {
+                      "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    },
+                    "base_edition": 1,
+                    "channel": "counter",
+                    "district": "north",
+                    "group": "resident",
+                    "maximum_wait_days": 2,
+                    "run_id": "district-access-local",
+                    "schema_version": "policy_revision.document.v1",
+                    "stage": "intake",
+                    "title": "District access review",
+                    "variant_id": "shorter-intake"
+                  },
+                  "author": "local-editor",
+                  "authority_purpose": "local_candidate_design",
+                  "before": {
+                    "base": {
+                      "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    },
+                    "base_edition": 1,
+                    "channel": "counter",
+                    "district": "north",
+                    "group": "resident",
+                    "maximum_wait_days": 4,
+                    "run_id": "district-access-local",
+                    "schema_version": "policy_revision.document.v1",
+                    "stage": "intake",
+                    "title": "District access review",
+                    "variant_id": "shorter-intake"
+                  },
+                  "branch": {
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "current_edition": 1,
+                  "recorded_at": "2026-01-01T00:00:00Z",
+                  "resolved_editions": []
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyRevisionBranch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Read Policy Revision Branch",
+        "tags": [
+          "runtime-policy-revisions"
+        ],
+        "x-polisyos-action-permission": "runs.view",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.policy_revision.read",
+          "source": "tenant_collection"
+        }
+      },
+      "post": {
+        "description": "Retain an exact scoped candidate against its verified historical edition.",
+        "operationId": "create_policy_revision_branch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PolicyRevisionSubmission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "after": {
+                    "base": {
+                      "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    },
+                    "base_edition": 1,
+                    "channel": "counter",
+                    "district": "north",
+                    "group": "resident",
+                    "maximum_wait_days": 2,
+                    "run_id": "district-access-local",
+                    "schema_version": "policy_revision.document.v1",
+                    "stage": "intake",
+                    "title": "District access review",
+                    "variant_id": "shorter-intake"
+                  },
+                  "author": "local-editor",
+                  "authority_purpose": "local_candidate_design",
+                  "before": {
+                    "base": {
+                      "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    },
+                    "base_edition": 1,
+                    "channel": "counter",
+                    "district": "north",
+                    "group": "resident",
+                    "maximum_wait_days": 4,
+                    "run_id": "district-access-local",
+                    "schema_version": "policy_revision.document.v1",
+                    "stage": "intake",
+                    "title": "District access review",
+                    "variant_id": "shorter-intake"
+                  },
+                  "branch": {
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "current_edition": 1,
+                  "recorded_at": "2026-01-01T00:00:00Z",
+                  "resolved_editions": []
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyRevisionBranch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/policy-revisions/{run_id}/branches",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Create Policy Revision Branch",
+        "tags": [
+          "runtime-policy-revisions"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "resource_kind": "runtime.policy_revision.edit",
           "source": "tenant_collection"
         }
       }

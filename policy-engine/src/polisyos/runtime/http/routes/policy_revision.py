@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
-from polisyos.core.security import AccessScope
+from polisyos.core.security import AccessScope, UserIdentityClaims
 from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
     ResourceBindingSpec,
@@ -18,9 +19,16 @@ from polisyos.runtime.http.dependencies import (
     get_runtime_api_context,
     require_access_scope,
 )
-from polisyos.runtime.http.errors import RuntimeHTTPError, conflict, forbidden, not_found
-from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.errors import (
+    RuntimeHTTPError,
+    conflict,
+    forbidden,
+    not_found,
+    service_unavailable,
+)
+from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
 from polisyos.runtime.http.services.control.policy_revision import (
+    PolicyRevisionBranch,
     PolicyRevisionConflictError,
     PolicyRevisionDocument,
     PolicyRevisionForbiddenError,
@@ -32,8 +40,16 @@ from polisyos.runtime.http.services.control.policy_revision import (
     PolicyRevisionSubmission,
     PolicyRevisionUnavailableError,
 )
+from polisyos.runtime.http.services.organization_authority import (
+    OrganizationAuthorityDenied,
+    OrganizationAuthorityLedger,
+    OrganizationAuthorityUnavailable,
+    OrganizationPrincipal,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/v1/control/policy-revisions", tags=["runtime-policy-revisions"])
@@ -55,6 +71,7 @@ _EDIT = require_action_permission(
 _Scope = Annotated[AccessScope, Depends(require_access_scope)]
 _Context = Annotated[RuntimeApiContext, Depends(get_runtime_api_context)]
 _Run = Annotated[str, Path(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$")]
+_Digest = Annotated[str, Query(pattern=r"^sha256:[0-9a-f]{64}$")]
 
 _EXAMPLE_LOCATOR = PolicyRevisionLocator(
     artifact_id="sha256:" + "a" * 64, manifest_profile_sha256="sha256:" + "b" * 64
@@ -96,6 +113,14 @@ _EXAMPLE_PREVIEW = PolicyRevisionPreview(
     selected_cases=250,
     affected_readers=("case_reviewer", "decision_reader"),
 )
+_EXAMPLE_BRANCH = PolicyRevisionBranch(
+    branch=_EXAMPLE_LOCATOR,
+    author="local-editor",
+    recorded_at="2026-01-01T00:00:00Z",
+    before=_EXAMPLE_DOCUMENT,
+    after=_EXAMPLE_DOCUMENT.model_copy(update={"maximum_wait_days": 2}),
+    current_edition=1,
+)
 
 
 def _response(example: BaseModel) -> dict[int | str, dict[str, object]]:
@@ -121,6 +146,55 @@ def _response_error(exc: ValueError) -> RuntimeHTTPError:
     return conflict("Reopen the selected revision and review the proposed change.", code=str(exc))
 
 
+@contextmanager
+def _current_authority(
+    request: Request, scope: AccessScope, permission: RuntimePermission
+) -> Iterator[Callable[[], None]]:
+    """Fence current membership and appointment across the exact revision operation."""
+    directory = getattr(request.app.state, "runtime_organization_authority", None)
+    principal = getattr(request.state, "organization_principal", None)
+    if directory is None:
+        yield lambda: None
+        return
+    if type(directory) is not OrganizationAuthorityLedger or scope.cell_id is None:
+        raise PolicyRevisionForbiddenError("organization_identity_changed")
+    try:
+        if principal is None and not directory.applies_to(scope.tenant_id, scope.cell_id):
+            yield lambda: None
+            return
+        if type(principal) is not OrganizationPrincipal or (
+            principal.effective_subject,
+            principal.tenant_id,
+            principal.cell_id,
+        ) != (scope.user_sub, scope.tenant_id, scope.cell_id):
+            raise PolicyRevisionForbiddenError("organization_identity_changed")
+        claims = getattr(request.state, "user_claims", None)
+        with directory.hold_active_subject(
+            scope.tenant_id, scope.cell_id, scope.user_sub
+        ) as member:
+
+            def check() -> None:
+                if member.roles != scope.roles:
+                    raise PolicyRevisionForbiddenError("organization_membership_changed")
+                if not isinstance(claims, UserIdentityClaims) or claims.is_expired:
+                    raise PolicyRevisionForbiddenError("action_identity_expired")
+                decision = directory.appointments.decide(
+                    scope.tenant_id, scope.cell_id, scope.user_sub, permission
+                )
+                if decision is not None:
+                    if decision.status != "allowed":
+                        raise PolicyRevisionForbiddenError(decision.reason)
+                elif permission not in permissions_for_roles(member.roles):
+                    raise PolicyRevisionForbiddenError("action_permission_denied")
+
+            check()
+            yield check
+    except OrganizationAuthorityDenied as exc:
+        raise PolicyRevisionForbiddenError(str(exc)) from exc
+    except OrganizationAuthorityUnavailable as exc:
+        raise service_unavailable("Organization authority is unavailable", code=str(exc)) from exc
+
+
 @router.get(
     "/{run_id}",
     operation_id="read_policy_revision",
@@ -139,7 +213,74 @@ def read_policy_revision(
     """Read the exact current or historical candidate through the owned run."""
     response.headers["Cache-Control"] = "no-store"
     try:
-        return _owner(request, context, run_id).read(scope, run_id, revision)
+        with _current_authority(request, scope, RuntimePermission.RUNS_VIEW) as check:
+            result = _owner(request, context, run_id).read(scope, run_id, revision)
+            check()
+            return result
+    except (
+        PolicyRevisionConflictError,
+        PolicyRevisionForbiddenError,
+        PolicyRevisionUnavailableError,
+    ) as exc:
+        raise _response_error(exc) from exc
+
+
+@router.post(
+    "/{run_id}/branches",
+    operation_id="create_policy_revision_branch",
+    response_model=PolicyRevisionBranch,
+    responses=_response(_EXAMPLE_BRANCH),
+    dependencies=[Depends(_EDIT)],
+)
+def create_policy_revision_branch(
+    run_id: _Run,
+    body: PolicyRevisionSubmission,
+    request: Request,
+    response: Response,
+    scope: _Scope,
+    context: _Context,
+) -> PolicyRevisionBranch:
+    """Retain an exact scoped candidate against its verified historical edition."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        with _current_authority(request, scope, RuntimePermission.RUNS_LAUNCH) as check:
+            return _owner(request, context, run_id).create_branch(
+                scope, run_id, body, revalidate=check
+            )
+    except (
+        PolicyRevisionConflictError,
+        PolicyRevisionForbiddenError,
+        PolicyRevisionUnavailableError,
+    ) as exc:
+        raise _response_error(exc) from exc
+
+
+@router.get(
+    "/{run_id}/branches",
+    operation_id="read_policy_revision_branch",
+    response_model=PolicyRevisionBranch,
+    responses=_response(_EXAMPLE_BRANCH),
+    dependencies=[Depends(_READ)],
+)
+def read_policy_revision_branch(
+    run_id: _Run,
+    request: Request,
+    response: Response,
+    scope: _Scope,
+    context: _Context,
+    artifact_id: _Digest,
+    manifest_profile_sha256: _Digest,
+) -> PolicyRevisionBranch:
+    """Read an exact retained candidate under the current reader scope."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        selected = PolicyRevisionLocator(
+            artifact_id=artifact_id, manifest_profile_sha256=manifest_profile_sha256
+        )
+        with _current_authority(request, scope, RuntimePermission.RUNS_VIEW) as check:
+            result = _owner(request, context, run_id).read_branch(scope, run_id, selected)
+            check()
+            return result
     except (
         PolicyRevisionConflictError,
         PolicyRevisionForbiddenError,
@@ -166,7 +307,8 @@ def preview_policy_revision(
     """Inspect and bind a proposed diff to the authenticated editor."""
     response.headers["Cache-Control"] = "no-store"
     try:
-        return _owner(request, context, run_id).preview(scope, run_id, body)
+        with _current_authority(request, scope, RuntimePermission.RUNS_LAUNCH) as check:
+            return _owner(request, context, run_id).preview(scope, run_id, body, revalidate=check)
     except (
         PolicyRevisionConflictError,
         PolicyRevisionForbiddenError,
@@ -193,7 +335,8 @@ def confirm_policy_revision(
     """Record the choice and recalculate a still-current material edit."""
     response.headers["Cache-Control"] = "no-store"
     try:
-        return _owner(request, context, run_id).confirm(scope, run_id, body)
+        with _current_authority(request, scope, RuntimePermission.RUNS_LAUNCH) as check:
+            return _owner(request, context, run_id).confirm(scope, run_id, body, revalidate=check)
     except (
         PolicyRevisionConflictError,
         PolicyRevisionForbiddenError,

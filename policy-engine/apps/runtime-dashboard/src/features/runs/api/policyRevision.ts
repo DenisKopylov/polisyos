@@ -8,6 +8,10 @@ export type PolicyRevisionDocument =
   components["schemas"]["PolicyRevisionDocument"];
 export type PolicyRevisionPreview =
   components["schemas"]["PolicyRevisionPreview"];
+export type PolicyRevisionBranch =
+  components["schemas"]["PolicyRevisionBranch"];
+export type PolicyRevisionLocator =
+  components["schemas"]["PolicyRevisionLocator"];
 type RevisionSubmission = components["schemas"]["PolicyRevisionSubmission"];
 
 const REVISION = "/api/v1/control/policy-revisions/{run_id}";
@@ -49,6 +53,66 @@ export async function previewPolicyRevision(
   );
   if (!data || !response.ok) {
     throw createRuntimeApiError(response, error, "Unable to review the change");
+  }
+  return data;
+}
+
+function matchesLocator(
+  left: PolicyRevisionLocator,
+  right: PolicyRevisionLocator,
+) {
+  return (
+    left.artifact_id === right.artifact_id &&
+    left.manifest_profile_sha256 === right.manifest_profile_sha256
+  );
+}
+
+export async function retainPolicyRevisionBranch(
+  runId: string,
+  body: RevisionSubmission,
+) {
+  const { data, error, response } = await runtimeApiClient.POST(
+    `${REVISION}/branches`,
+    { baseUrl: runtimeApiBaseUrl(), params: { path: { run_id: runId } }, body },
+  );
+  if (!data || !response.ok) {
+    throw createRuntimeApiError(
+      response,
+      error,
+      "Unable to retain the candidate",
+    );
+  }
+  if (data.before.run_id !== runId || data.after.run_id !== runId) {
+    throw new TypeError("Candidate differs from the requested run");
+  }
+  return data;
+}
+
+export async function readPolicyRevisionBranch(
+  runId: string,
+  selected: PolicyRevisionLocator,
+) {
+  const { data, error, response } = await runtimeApiClient.GET(
+    `${REVISION}/branches`,
+    {
+      baseUrl: runtimeApiBaseUrl(),
+      cache: "no-store",
+      params: { path: { run_id: runId }, query: selected },
+    },
+  );
+  if (!data || !response.ok) {
+    throw createRuntimeApiError(
+      response,
+      error,
+      "Unable to open the candidate",
+    );
+  }
+  if (
+    data.before.run_id !== runId ||
+    data.after.run_id !== runId ||
+    !matchesLocator(data.branch, selected)
+  ) {
+    throw new TypeError("Candidate differs from the requested run or locator");
   }
   return data;
 }

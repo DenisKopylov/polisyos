@@ -1,6 +1,6 @@
 # Runtime Quality
 
-- Last updated: 2026-11-16
+- Last updated: 2026-12-03
 
 `polisyos.runtime.quality` owns Policy Design Case runtime-quality artifacts:
 the canonical quality-report role/file/ref map lives in `report_registry.py` so refs, scorecards, and canary assembly share one intake set.
@@ -28,6 +28,15 @@ available. Importing the package alone does not initialize unrelated quality
 owners; an error in a requested owner propagates and is not cached. Callers that
 need a subsystem's initialization should import that owner explicitly. This
 changes import timing, not authority, evidence admission or numerical semantics.
+
+## Commissioned exploratory questions
+
+- [exploratory_question_case_selection.py](exploratory_question_case_selection.py)
+  resolves one exact O2 ledger candidate through the current signed commission and
+  tenant/cell-scoped deployment trust. The immutable owner pins a separate O2 CAS
+  root and one NL candidate model. The Control launch and queued worker re-open
+  the selected O2 frontier; the resulting context remains `candidate_unverified`
+  and grants no data, acquisition, policy-execution or publication authority.
 
 ## Conditional design-cycle owners
 

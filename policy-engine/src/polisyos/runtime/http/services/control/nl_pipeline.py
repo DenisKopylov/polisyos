@@ -459,6 +459,7 @@ _PROMOTED_CONTEXT_PARAM_KEYS = frozenset(
         "benchmark_suite_path",
         "benchmark_report_path",
         "academic_demand_backlog_path",
+        "research_question",
         "lex_bundle_dir",
         "datasets_snapshot_dir",
         "academic_snapshot_dir",
@@ -967,8 +968,8 @@ def _merge_design_problem_runtime_context(
                 raise DesignProblemAuthorityError("candidate_acquisition_need_binding_not_unique")
             if matching_needs[0].get("status", "required") != "required":
                 raise DesignProblemAuthorityError("candidate_acquisition_need_not_required")
-        runtime_hints[DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY] = (
-            sidecar.model_dump(mode="json")
+        runtime_hints[DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY] = sidecar.model_dump(
+            mode="json"
         )
         merged["runtime_hints"] = runtime_hints
     supplied_schema_version = merged.get("schema_version")

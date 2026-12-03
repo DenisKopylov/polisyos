@@ -3287,8 +3287,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 111251,
-                "sha256": "b98503fd4e1ed07437a4e2eea89e8cd626677d2154128ce3dd2ef7d0603b636f"
+                "bytes": 111291,
+                "sha256": "8c23ebebc7abc32835ac421ba355f0f56b2f1f12f73be62abc4eb64d234f86f2"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -16187,6 +16187,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/scientist/methods/backtesting/dated_replay.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/scientist/methods/backtesting/distributional.py",
                 "operation": "is_file",
                 "status": "present",
@@ -20988,6 +20994,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/execution_handoff.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/explanation_reliability.py",
                 "operation": "is_file",
                 "status": "present",
@@ -20995,6 +21007,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/exploratory_monitoring.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/exploratory_question_case_selection.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21494,6 +21512,12 @@
               {
                 "path": "src/polisyos/runtime/quality/proving_ground",
                 "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/public_counterexample.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },

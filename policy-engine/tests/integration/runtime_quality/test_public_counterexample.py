@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from polisyos.core.artifacts import Ed25519Signer, FileSystemCAS, KeyPair, load_core_json_artifact
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.runtime.quality.public_counterexample import (
     PublicCounterexampleInput,
     PublicCounterexampleOwner,
@@ -18,7 +19,12 @@ from polisyos.runtime.quality.public_counterexample import (
     PublicCounterexampleUnavailableError,
     retain_public_counterexample_scope,
 )
+from polisyos.scientist.governance.continuous import (
+    load_lifecycle_bridge_result,
+    resolve_governance_monitor_event,
+)
 from tests.unit.runtime.http.test_public_export import (
+    _TENANT,
     _build_publication_case,
     _issue_and_read,
     _prepare_and_authorize,
@@ -32,8 +38,10 @@ if TYPE_CHECKING:
     from polisyos.scientist.governance.continuous import GovernedPublicRecordOwner
 
 _PUBLIC_GET = "/api/v1/public-decisions/verification"
+_VALIDITY_GET = "/api/v1/control/runs/packet-snapshot/decision-validity"
 _SCOPE_ISSUER = "test-counterexample-custodian"
 _REVIEWER = "test-independent-counterexample-reviewer"
+_COVERAGE_CLAIM_ID = "snapshot-claim"
 _OPEN_CLAIM = (
     "This trial's published coverage condition can be checked against its declared thresholds."
 )
@@ -47,7 +55,13 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
 
     def initialize_coverage_ledger(*, ledger: ClaimLedger, owner, store):
         claim = ledger.claims[0].model_copy(update={"text": _OPEN_CLAIM})
-        exact_ledger = ledger.model_copy(update={"claims": [claim]})
+        independent = claim.model_copy(
+            update={
+                "claim_id": "independent-claim",
+                "text": "The program's other finding is outside the coverage objection.",
+            }
+        )
+        exact_ledger = ledger.model_copy(update={"claims": [claim, independent]})
         return original_initialize(ledger=exact_ledger, owner=owner, store=store)
 
     monkeypatch.setattr(
@@ -60,6 +74,9 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
 
     with case.client() as author:
         record_id, issued = _issue_and_read(case, author)
+        headers = {"Authorization": f"Bearer {case.bearer}"}
+        before = author.get(_VALIDITY_GET, headers=headers)
+        assert before.status_code == 200 and before.json()["status"] == "active", before.text
         assert issued["public_document"]["ledger"]["current_claims"][0]["text"] == _OPEN_CLAIM
         publication = cast(
             "GovernedPublicRecordOwner",
@@ -70,7 +87,7 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
         current = start
         scope = PublicCounterexampleScope(
             binding=binding,
-            claim_id=binding.affected_claim_ids[0],
+            claim_id=_COVERAGE_CLAIM_ID,
             public_document_digest=issued["public_document_digest"],
             publication_issuer_id=issued["issuer_id"],
             scope_issuer_id=_SCOPE_ISSUER,
@@ -126,6 +143,10 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
         receipt = owner.submit(record_id, planned)
         comparison = owner.submit(record_id, planned.model_copy(update={"minimum_percent": 40}))
         assert receipt.status == comparison.status == "submitted"
+        with pytest.raises(
+            PublicCounterexampleUnavailableError, match="accepted_review_unavailable"
+        ):
+            owner.prepare_signature_review(record_id, receipt.receipt, directed_at=current)
         assert receipt.reason is None and receipt.reviewed_at is None
         assert owner.read(record_id, receipt.receipt) == receipt
         with pytest.raises(PublicCounterexampleUnavailableError, match="receipt_unavailable"):
@@ -160,6 +181,107 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
         assert completed.status == "accepted" and completed.reviewed_at == current
         assert completed.submitted_at == receipt.submitted_at
         assert owner.retain_review(record_id, comparison.receipt, control).status == "rejected"
+        with pytest.raises(
+            PublicCounterexampleUnavailableError, match="accepted_review_unavailable"
+        ):
+            owner.prepare_signature_review(record_id, comparison.receipt, directed_at=current)
+
+        service = author.app.state.runtime_container.control_service
+        assert author.get(_VALIDITY_GET, headers=headers).json()["status"] == "active"
+        current += timedelta(milliseconds=500)
+        for invalid_time in (start, current + timedelta(seconds=1), current.replace(tzinfo=None)):
+            with pytest.raises(
+                PublicCounterexampleUnavailableError, match="signature_review_time_unavailable"
+            ):
+                owner.prepare_signature_review(record_id, receipt.receipt, directed_at=invalid_time)
+        order_ref = owner.prepare_signature_review(record_id, receipt.receipt, directed_at=current)
+        assert (
+            owner.prepare_signature_review(record_id, receipt.receipt, directed_at=current)
+            == order_ref
+        )
+        publisher_key = case.publisher.public_pem().decode()
+        other_order_ref = owner.prepare_signature_review(
+            record_id, receipt.receipt, directed_at=current - timedelta(milliseconds=250)
+        )
+        events.sign_artifact(
+            other_order_ref,
+            Ed25519Signer(reviewer.private_key),
+            signer_identity=scope.publication_issuer_id,
+        )
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            with pytest.raises(
+                PublicCounterexampleUnavailableError, match="publication_signer_unavailable"
+            ):
+                owner.publish_signature_review(
+                    record_id,
+                    receipt.receipt,
+                    other_order_ref,
+                    publisher_public_key_pem=reviewer.public_pem().decode(),
+                    lifecycle_publisher=service.publish_published_signature_custody_event,
+                )
+            with pytest.raises(PublicCounterexampleUnavailableError, match="signature_unavailable"):
+                owner.publish_signature_review(
+                    record_id,
+                    receipt.receipt,
+                    order_ref,
+                    publisher_public_key_pem=publisher_key,
+                    lifecycle_publisher=service.publish_published_signature_custody_event,
+                )
+            events.sign_artifact(
+                order_ref,
+                Ed25519Signer(case.publisher.private_key),
+                signer_identity=scope.publication_issuer_id,
+            )
+            with pytest.raises(PublicCounterexampleUnavailableError, match="signature_unavailable"):
+                owner.publish_signature_review(
+                    record_id,
+                    receipt.receipt,
+                    order_ref,
+                    publisher_public_key_pem=reviewer.public_pem().decode(),
+                    lifecycle_publisher=service.publish_published_signature_custody_event,
+                )
+
+            def publish():
+                return owner.publish_signature_review(
+                    record_id,
+                    receipt.receipt,
+                    order_ref,
+                    publisher_public_key_pem=publisher_key,
+                    lifecycle_publisher=service.publish_published_signature_custody_event,
+                )
+
+            signer_review = publish()
+            assert publish() == signer_review
+            published = resolve_governance_monitor_event(
+                case.context.store,
+                signer_review.monitor_event_ref,
+            ).event
+            lifecycle = load_lifecycle_bridge_result(
+                case.context.store,
+                signer_review.lifecycle_bridge_result_ref,
+            )
+            outbox = service.list_control_outbox(limit=30)
+            [dispatch] = [
+                row
+                for row in outbox.events
+                if row.topic == "control.decision_validity.published_signature_custody"
+            ]
+        assert completed.reviewed_at < published.occurred_at == current
+        assert published.occurred_at < binding.published_at + timedelta(
+            seconds=binding.staleness_after_seconds,
+        )
+        assert published.metadata["accepted_scientific_review_ref"] == accepted.model_dump(
+            mode="json"
+        )
+        assert published.metadata["signature_review_order_ref"] == order_ref.model_dump(mode="json")
+        assert published.metadata["scientific_reviewed_at"] == completed.reviewed_at.isoformat()
+        assert dispatch.payload["monitor_event_ref"] == signer_review.monitor_event_ref.model_dump(
+            mode="json"
+        )
+        assert published.affected_claim_ids == [scope.claim_id]
+        assert lifecycle.public_revision_state.affected_claim_ids == [scope.claim_id]
+        assert lifecycle.public_revision_state.unaffected_claim_ids == ["independent-claim"]
+        assert lifecycle.reissue_packet is None and lifecycle.owner_event_outcome is None
         insufficient = owner.submit(
             record_id,
             planned.model_copy(update={"reproduced_count": None, "reproduced_population": None}),
@@ -183,10 +305,22 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
         )
         reopened = replace(owner, publication=new_publication)
         assert reopened.read(record_id, receipt.receipt) == completed
+        current_validity = fresh.get(_VALIDITY_GET, headers=headers)
+        assert current_validity.status_code == 200
+        assert current_validity.json()["status"] == "review_required"
+        assert current_validity.json()["superseded_by_ref"] is None
         edition = fresh.get(_PUBLIC_GET, params={"record_id": record_id}).json()
         assert edition["public_document_digest"] == issued["public_document_digest"]
         assert edition["dimensions"]["current_authority"] == "not_established"
         assert new_publication._revoke_public_read_closure_for_test(record_id) is True
+        with pytest.raises(PublicCounterexampleUnavailableError, match="scope_unavailable"):
+            reopened.publish_signature_review(
+                record_id,
+                receipt.receipt,
+                order_ref,
+                publisher_public_key_pem=publisher_key,
+                lifecycle_publisher=fresh.app.state.runtime_container.control_service.publish_published_signature_custody_event,
+            )
         with pytest.raises(PublicCounterexampleUnavailableError, match="scope_unavailable"):
             reopened.read(record_id, receipt.receipt)
         with pytest.raises(PublicCounterexampleUnavailableError, match="scope_unavailable"):
@@ -200,6 +334,21 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
         "variant_percent": planned.minimum_percent,
         "pending": receipt.status,
         "reviewed": completed.status,
+        "signer_review": {
+            "before": before.json()["status"],
+            "after": current_validity.json()["status"],
+            "affected_claim_ids": lifecycle.public_revision_state.affected_claim_ids,
+            "unaffected_claim_ids": lifecycle.public_revision_state.unaffected_claim_ids,
+            "monitor_event_ref": signer_review.monitor_event_ref.model_dump(mode="json"),
+            "lifecycle_bridge_result_ref": signer_review.lifecycle_bridge_result_ref.model_dump(
+                mode="json"
+            ),
+            "signed_order_ref": signer_review.order_ref.model_dump(mode="json"),
+            "scientific_reviewed_at": completed.reviewed_at.isoformat(),
+            "publisher_directed_at": published.occurred_at.isoformat(),
+            "lifecycle_outbox_records": 1,
+            "historical_digest": edition["public_document_digest"],
+        },
         "rejected_wrong_review_or_scope": True,
         "fresh_read": True,
         "revoked_read_and_submit": "refused",
@@ -253,7 +402,6 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         CounterexampleParticipant,
         PublicCounterexampleCommand,
     )
-    from tests.unit.runtime.http.test_public_export import _TENANT
     from tests.unit.runtime.http.test_runtime_api_authz import _claims, _fixture_bearer
 
     if which("opa") is None:
@@ -281,6 +429,7 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
     case.provider.put_claim(other_bearer, wrong_claims)
     user = {"Authorization": f"Bearer {participant_bearer}"}
     other = {"Authorization": f"Bearer {other_bearer}"}
+    author = {"Authorization": f"Bearer {case.bearer}"}
 
     def identity(claims):
         return CounterexampleParticipant(
@@ -310,9 +459,9 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
             reviewer_id=_REVIEWER,
             reviewer_public_key_pem=reviewer.public_pem().decode(),
             participant=identity(participant_claims),
-            measure="coverage",
+            measure="service_coverage",
             territory="north",
-            cohort="open",
+            cohort="open_trial",
             covered=(True, False, True, False),
             baseline_minimum_percent=40,
             permitted_minimum_percents=(40, 70),
@@ -374,12 +523,7 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
             ),
         ).model_dump(mode="json")
         assert app.post(route, json=command).status_code == 401
-        assert (
-            app.post(
-                route, headers={"Authorization": f"Bearer {case.bearer}"}, json=command
-            ).status_code
-            == 403
-        )
+        assert app.post(route, headers=author, json=command).status_code == 403
         assert app.post(route, headers=other, json=command).status_code == 404
         assert (
             app.post(
@@ -418,7 +562,29 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         events.sign_artifact(
             selection, Ed25519Signer(reviewer.private_key), signer_identity=_REVIEWER
         )
-        assert owner.retain_review(record_id, receipt, selection).status == "accepted"
+        scientific_review = owner.retain_review(record_id, receipt, selection)
+        assert scientific_review.status == "accepted"
+        assert app.get(_VALIDITY_GET, headers=author).json()["status"] == "active"
+        clock += timedelta(seconds=1)
+        order_ref = owner.prepare_signature_review(record_id, receipt, directed_at=clock)
+        events.sign_artifact(
+            order_ref,
+            Ed25519Signer(case.publisher.private_key),
+            signer_identity=scope.publication_issuer_id,
+        )
+        service = app.app.state.runtime_container.control_service
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            custody = owner.publish_signature_review(
+                record_id,
+                receipt,
+                order_ref,
+                publisher_public_key_pem=case.publisher.public_pem().decode(),
+                lifecycle_publisher=service.publish_published_signature_custody_event,
+            )
+            bridge = load_lifecycle_bridge_result(
+                case.context.store, custody.lifecycle_bridge_result_ref
+            )
+        assert bridge.public_revision_state.affected_claim_ids == [scope.claim_id]
 
     with case.client(
         counterexample_factory=configure, opa_client=_LocalCounterexampleRules()
@@ -426,7 +592,11 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         appointments(fresh)
         checked = fresh.get(route, headers={**user, receipt_name: receipt}, params=params)
         assert checked.status_code == 200 and checked.json()["status"] == "accepted"
+        assert checked.json()["authority_purpose"] == "scientific_review_only"
         assert "receipt" not in checked.json()
+        validity = fresh.get(_VALIDITY_GET, headers=author)
+        assert validity.status_code == 200 and validity.json()["status"] == "review_required"
+        assert validity.json()["superseded_by_ref"] is None
         clock = scope.valid_until
         assert (
             fresh.get(route, headers={**user, receipt_name: receipt}, params=params).status_code
@@ -435,3 +605,24 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         assert fresh.post(route, headers=user, json=command).status_code == 404
         still_public = fresh.get(_PUBLIC_GET, params=params)
         assert still_public.json()["public_document_digest"] == scope.public_document_digest
+        assert still_public.json()["dimensions"]["current_authority"] == "not_established"
+
+    (tmp_path / "appointed-signature-review-evidence.json").write_text(
+        json.dumps(
+            {
+                "record_id": record_id,
+                "publication_digest": scope.public_document_digest,
+                "measure": scope.measure,
+                "territory": scope.territory,
+                "cohort": scope.cohort,
+                "scope_ref": scope_ref.model_dump(mode="json"),
+                "scientific_review_ref": selection.model_dump(mode="json"),
+                "signature_review": custody.model_dump(mode="json"),
+                "affected_claim_ids": bridge.public_revision_state.affected_claim_ids,
+                "fresh_appointed_receipt": checked.json(),
+                "fresh_protected_validity": validity.json()["status"],
+                "fresh_public_authority": still_public.json()["dimensions"]["current_authority"],
+            },
+            indent=2,
+        )
+    )

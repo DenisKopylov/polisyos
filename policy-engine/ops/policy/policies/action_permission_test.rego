@@ -95,6 +95,11 @@ wrong_owned_action_contracts := {
 }
 
 protected_owned_action_examples := {
+	"runtime.artifact.policy_view": {
+		"method": "GET",
+		"path": "/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/policy-view",
+		"source": "canonical_role_permissions",
+	},
 	"runtime.control_job.cancel": {
 		"method": "POST",
 		"path": "/api/v1/control/jobs/job-a/cancel",
@@ -110,6 +115,20 @@ protected_owned_action_examples := {
 		"path": "/api/v1/runs/run-a/model-input-use/job-a/n5-result",
 		"source": "canonical_role_permissions",
 	},
+}
+
+test_policy_revision_branch_requires_exact_route_permission_and_tenant if {
+	path := "/api/v1/control/policy-revisions/run-a/branches"
+	reader := runtime_action_input("runs.view", "runtime.policy_revision.read", "tenant_collection", "tenant-a", ["runs.view"])
+	editor := runtime_action_input("runs.launch", "runtime.policy_revision.edit", "tenant_collection", "tenant-a", ["runs.launch"])
+	foreign := runtime_action_input("runs.launch", "runtime.policy_revision.edit", "tenant_collection", "tenant-b", ["runs.launch"])
+	source := "canonical_role_permissions"
+	action_permission.allow with input as runtime_action_input_at(reader, "GET", path, source)
+	action_permission.allow with input as runtime_action_input_at(editor, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(reader, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(editor, "GET", path, source)
+	not action_permission.allow with input as runtime_action_input_at(foreign, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(editor, "POST", sprintf("%s/extra", [path]), source)
 }
 
 owned_action_input(contract, authority, tenant, grants) := runtime_action_input_at(

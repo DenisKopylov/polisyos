@@ -977,6 +977,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/control/policy-revisions/{run_id}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Policy Revision Branch
+         * @description Read an exact retained candidate under the current reader scope.
+         */
+        get: operations["read_policy_revision_branch"];
+        put?: never;
+        /**
+         * Create Policy Revision Branch
+         * @description Retain an exact scoped candidate against its verified historical edition.
+         */
+        post: operations["create_policy_revision_branch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/control/policy-revisions/{run_id}/confirm": {
         parameters: {
             query?: never;
@@ -11957,6 +11981,20 @@ export interface components {
         /** @enum {string} */
         ExecutionStatus: "prepared" | "started" | "executed" | "refused" | "unexecuted";
         /**
+         * ExploratoryQuestionSelection
+         * @description Let the commissioned recipient open one verified O2 question as a candidate case.
+         */
+        ExploratoryQuestionSelection: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "open_candidate_case";
+            /** Candidate Id */
+            candidate_id: string;
+            result_ref: components["schemas"]["ArtifactRef-Input"];
+        };
+        /**
          * FabricDecisionData
          * @description Decision-bearing Fabric value plus its trust envelope.
          */
@@ -17168,6 +17206,7 @@ export interface components {
             expected_outputs?: {
                 [key: string]: unknown;
             }[];
+            exploratory_question_selection?: components["schemas"]["ExploratoryQuestionSelection"] | null;
             /** Governance Constraints */
             governance_constraints?: {
                 [key: string]: unknown;
@@ -19093,6 +19132,35 @@ export interface components {
             allow_mock_fallback?: boolean;
         };
         /**
+         * PolicyRevisionBranch
+         * @description Expose a retained candidate and its exact historical base to authorized readers.
+         */
+        PolicyRevisionBranch: {
+            after: components["schemas"]["PolicyRevisionDocument"];
+            /** Author */
+            author: string;
+            /**
+             * Authority Purpose
+             * @default local_candidate_design
+             * @constant
+             */
+            authority_purpose: "local_candidate_design";
+            before: components["schemas"]["PolicyRevisionDocument"];
+            branch: components["schemas"]["PolicyRevisionLocator"];
+            /** Current Edition */
+            current_edition: number;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /**
+             * Resolved Editions
+             * @default []
+             */
+            resolved_editions: number[];
+        };
+        /**
          * PolicyRevisionDocument
          * @description An editable document bound to a selected run, scope, and base edition.
          */
@@ -19215,6 +19283,7 @@ export interface components {
              * @enum {string}
              */
             origin: "form" | "editable_document";
+            source_branch?: _RuntimeApiRequestView_50_6f_6c_69_63_79_52_65_76_69_73_69_6f_6e_4c_6f_63_61_74_6f_72 | null;
         };
         /**
          * PolicySlice
@@ -33274,6 +33343,275 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["PolicyRevisionRead"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    read_policy_revision_branch: {
+        parameters: {
+            query: {
+                artifact_id: string;
+                manifest_profile_sha256: string;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "after": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 2,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "author": "local-editor",
+                     *       "authority_purpose": "local_candidate_design",
+                     *       "before": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 4,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "branch": {
+                     *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *       },
+                     *       "current_edition": 1,
+                     *       "recorded_at": "2026-01-01T00:00:00Z",
+                     *       "resolved_editions": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PolicyRevisionBranch"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    create_policy_revision_branch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyRevisionSubmission"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "after": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 2,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "author": "local-editor",
+                     *       "authority_purpose": "local_candidate_design",
+                     *       "before": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 4,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "branch": {
+                     *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *       },
+                     *       "current_edition": 1,
+                     *       "recorded_at": "2026-01-01T00:00:00Z",
+                     *       "resolved_editions": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PolicyRevisionBranch"];
                 };
             };
             /** @description Malformed request payload or parameters. */

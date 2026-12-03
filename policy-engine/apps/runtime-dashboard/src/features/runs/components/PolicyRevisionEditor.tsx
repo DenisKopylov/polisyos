@@ -24,12 +24,17 @@ import {
   confirmPolicyRevision,
   previewPolicyRevision,
   readPolicyRevision,
+  readPolicyRevisionBranch,
+  retainPolicyRevisionBranch,
   type PolicyRevision,
   type PolicyRevisionDocument,
+  type PolicyRevisionLocator,
   type PolicyRevisionPreview,
 } from "../api/policyRevision";
 
 const EDITION_PARAM = "policyRevision";
+const BRANCH_PARAM = "policyBranch";
+const BRANCH_PROFILE_PARAM = "policyBranchProfile";
 const MAX_DOCUMENT_BYTES = 16_384;
 const INPUT_CLASS = "w-full rounded-lg border border-line bg-surface p-2";
 
@@ -37,6 +42,8 @@ type LocalEdit = {
   source: PolicyRevisionDocument;
   title: string;
   maximumWaitDays: string;
+  sourceBranch?: PolicyRevisionLocator;
+  sourceBranchBaseEdition?: number;
 };
 
 function sameTarget(
@@ -246,6 +253,8 @@ function errorKey(error: unknown) {
     if (error.status === 403) return "policyRevision.denied";
     if (error.code === "policy_revision_stale_base")
       return "policyRevision.stale";
+    if (error.code === "policy_revision_branch_resolution_mismatch")
+      return "policyRevision.branchMismatch";
     if (
       error.code.startsWith("policy_revision_document_") ||
       error.code === "policy_revision_base_or_target_mismatch" ||
@@ -266,6 +275,9 @@ function PolicyRevisionForm({
   localEdit,
   setLocalEdit,
   revalidationRequired,
+  branchLink,
+  clearBranch,
+  resolvedEditions,
 }: {
   edition: PolicyRevision;
   historyLink: (revision?: number) => string;
@@ -275,6 +287,9 @@ function PolicyRevisionForm({
   localEdit: LocalEdit | null;
   setLocalEdit: (edit: LocalEdit | null) => void;
   revalidationRequired: boolean;
+  branchLink: (branch: PolicyRevisionLocator) => string;
+  clearBranch: () => void;
+  resolvedEditions: readonly number[] | undefined;
 }) {
   const { t } = useI18n();
   const network = useMaybeNetworkStatus();
@@ -318,6 +333,7 @@ function PolicyRevisionForm({
     title !== document.title || value !== document.maximum_wait_days;
   const canResolveLocal =
     mayEdit &&
+    operation === null &&
     online &&
     !revalidationRequired &&
     localEdit !== null &&
@@ -339,6 +355,7 @@ function PolicyRevisionForm({
     command: () => Promise<{
       origin: "form" | "editable_document";
       document: string;
+      source_branch?: PolicyRevisionLocator;
     }>,
   ) {
     if (!mayEdit || operation || !online || revalidationRequired) return;
@@ -370,8 +387,27 @@ function PolicyRevisionForm({
             return;
           }
           setLocalEdit(retained);
+          const branch = await retainPolicyRevisionBranch(
+            document.run_id,
+            submission,
+          );
+          requireSession();
+          if (
+            !sameBase(branch.before, retained.source) ||
+            !sameBase(branch.after, retained.source) ||
+            branch.after.title !== retained.title ||
+            branch.after.maximum_wait_days !== Number(retained.maximumWaitDays)
+          )
+            throw new TypeError(
+              "Retained candidate differs from the local file",
+            );
+          setLocalEdit({
+            ...retained,
+            sourceBranch: branch.branch,
+            sourceBranchBaseEdition: branch.before.base_edition,
+          });
         } catch {
-          setMessage("policyRevision.invalidDocument");
+          setMessage("policyRevision.branchSaveFailed");
           return;
         }
       }
@@ -581,11 +617,50 @@ function PolicyRevisionForm({
               source: document,
               title: resolvedTitle,
               maximumWaitDays: resolvedDays,
+              sourceBranch: localEdit.sourceBranch,
+              sourceBranchBaseEdition: localEdit.sourceBranchBaseEdition,
             });
             setMessage("policyRevision.localApplied");
           }}
           discard={() => setLocalEdit(null)}
         />
+      ) : null}
+      {localEdit?.sourceBranch ? (
+        <section className="border-line space-y-1 rounded-lg border p-3">
+          <p>{t("policyRevision.branchSaved")}</p>
+          <p>
+            {t("policyRevision.localBase")} {localEdit.sourceBranchBaseEdition}
+          </p>
+          <p>
+            {localEdit.title} · {localEdit.maximumWaitDays}
+          </p>
+          <Link className="underline" to={branchLink(localEdit.sourceBranch)}>
+            {t("policyRevision.branchLink")}
+          </Link>
+          {resolvedEditions ? (
+            <p>
+              {resolvedEditions.length
+                ? `${t("policyRevision.branchResolved")} ${resolvedEditions.join(", ")}`
+                : t("policyRevision.branchUnresolved")}
+            </p>
+          ) : null}
+          {matchingEdit && mayEdit ? (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                clearBranch();
+                setLocalEdit({
+                  source: document,
+                  title,
+                  maximumWaitDays: days,
+                });
+              }}
+            >
+              {t("policyRevision.branchUnlink")}
+            </Button>
+          ) : null}
+        </section>
       ) : null}
       <form
         className="space-y-3"
@@ -600,6 +675,9 @@ function PolicyRevisionForm({
                 title,
                 maximum_wait_days: value,
               }),
+              ...(matchingEdit?.sourceBranch
+                ? { source_branch: matchingEdit.sourceBranch }
+                : {}),
             }),
           );
         }}
@@ -619,6 +697,9 @@ function PolicyRevisionForm({
                   source: document,
                   title: nextTitle,
                   maximumWaitDays: days,
+                  sourceBranch: matchingEdit?.sourceBranch,
+                  sourceBranchBaseEdition:
+                    matchingEdit?.sourceBranchBaseEdition,
                 });
                 setProposal(null);
                 setMessage(null);
@@ -642,6 +723,9 @@ function PolicyRevisionForm({
                   source: document,
                   title,
                   maximumWaitDays: nextDays,
+                  sourceBranch: matchingEdit?.sourceBranch,
+                  sourceBranchBaseEdition:
+                    matchingEdit?.sourceBranchBaseEdition,
                 });
                 setProposal(null);
                 setMessage(null);
@@ -802,8 +886,16 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
   const online =
     network?.online ?? (typeof navigator === "undefined" || navigator.onLine);
   const { t } = useI18n();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const requested = search.get(EDITION_PARAM);
+  const branchId = search.get(BRANCH_PARAM);
+  const branchProfile = search.get(BRANCH_PROFILE_PARAM);
+  const branchRequested = branchId !== null || branchProfile !== null;
+  const validBranch =
+    branchId !== null &&
+    branchProfile !== null &&
+    /^sha256:[0-9a-f]{64}$/.test(branchId) &&
+    /^sha256:[0-9a-f]{64}$/.test(branchProfile);
   const revision = Number(requested);
   const valid =
     requested === null ||
@@ -850,6 +942,30 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
       { kind: "never_cache_authority" },
     ),
   );
+  const branchQuery = useGovernedQuery(
+    governedQueryOptions(
+      {
+        queryKey: [
+          "runtime",
+          "run",
+          runId,
+          "policy-revision-branch",
+          branchId,
+          branchProfile,
+          generation,
+          scopeKey,
+        ],
+        queryFn: () =>
+          readPolicyRevisionBranch(runId, {
+            artifact_id: branchId!,
+            manifest_profile_sha256: branchProfile!,
+          }),
+        enabled: validBranch && canView && generation !== null && online,
+        retry: false,
+      },
+      { kind: "never_cache_authority" },
+    ),
+  );
   const refetch = query.refetch;
   useEffect(() => {
     if (!online) {
@@ -890,9 +1006,26 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
 
   function historyLink(edition?: number) {
     const changed = new URLSearchParams(search);
+    changed.delete(BRANCH_PARAM);
+    changed.delete(BRANCH_PROFILE_PARAM);
     if (edition === undefined) changed.delete(EDITION_PARAM);
     else changed.set(EDITION_PARAM, String(edition));
     return `?${changed.toString()}`;
+  }
+
+  function branchLink(branch: PolicyRevisionLocator) {
+    const changed = new URLSearchParams();
+    changed.set(BRANCH_PARAM, branch.artifact_id);
+    changed.set(BRANCH_PROFILE_PARAM, branch.manifest_profile_sha256);
+    return `/runs/${encodeURIComponent(runId)}/overview?${changed.toString()}`;
+  }
+
+  function clearBranch() {
+    if (!branchRequested) return;
+    const changed = new URLSearchParams(search);
+    changed.delete(BRANCH_PARAM);
+    changed.delete(BRANCH_PROFILE_PARAM);
+    setSearch(changed, { replace: true });
   }
 
   if (!canView || generation === null || (requested === null && !query.data))
@@ -908,30 +1041,66 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
     );
   }
   if (!query.data) return <p role="status">{t("common.loading")}</p>;
+  if (
+    branchRequested &&
+    (!validBranch ||
+      branchQuery.isError ||
+      (branchQuery.data &&
+        (!sameBase(branchQuery.data.before, branchQuery.data.after) ||
+          !sameTarget(branchQuery.data.before, query.data.document))))
+  ) {
+    return (
+      <Card role="status" className="space-y-2">
+        <p>{t("policyRevision.branchUnavailable")}</p>
+        <Link className="underline" to={historyLink()}>
+          {t("policyRevision.current")}
+        </Link>
+      </Card>
+    );
+  }
+  if (branchRequested && !branchQuery.data)
+    return <p role="status">{t("common.loading")}</p>;
+  const reopenedEdit: LocalEdit | null = branchQuery.data
+    ? {
+        source: branchQuery.data.before,
+        title: branchQuery.data.after.title,
+        maximumWaitDays: String(branchQuery.data.after.maximum_wait_days),
+        sourceBranch: branchQuery.data.branch,
+        sourceBranchBaseEdition: branchQuery.data.before.base_edition,
+      }
+    : null;
+  const currentEdit =
+    scopeKey &&
+    retainedEdit?.generation === generation &&
+    retainedEdit.runId === runId &&
+    retainedEdit.scopeKey === scopeKey &&
+    (!branchRequested ||
+      (retainedEdit.edit.sourceBranch?.artifact_id === branchId &&
+        retainedEdit.edit.sourceBranch?.manifest_profile_sha256 ===
+          branchProfile))
+      ? retainedEdit.edit
+      : reopenedEdit;
   return (
     <PolicyRevisionForm
-      key={`${generation}:${scopeKey}:${query.data.document.base.artifact_id}`}
+      key={`${generation}:${scopeKey}:${query.data.document.base.artifact_id}:${branchId ?? ""}:${branchProfile ?? ""}`}
       edition={query.data}
       canEdit={canEdit}
       historyLink={historyLink}
       refresh={query.refetch}
       headingRef={headingRef}
+      branchLink={branchLink}
+      clearBranch={clearBranch}
+      resolvedEditions={branchQuery.data?.resolved_editions}
       revalidationRequired={
         online && (requiresRevalidation || query.isFetching)
       }
-      localEdit={
-        scopeKey &&
-        retainedEdit?.generation === generation &&
-        retainedEdit.runId === runId &&
-        retainedEdit.scopeKey === scopeKey
-          ? retainedEdit.edit
-          : null
-      }
-      setLocalEdit={(edit) =>
+      localEdit={currentEdit}
+      setLocalEdit={(edit) => {
+        if (!edit) clearBranch();
         setRetainedEdit(
           edit && scopeKey ? { generation, runId, scopeKey, edit } : null,
-        )
-      }
+        );
+      }}
     />
   );
 }

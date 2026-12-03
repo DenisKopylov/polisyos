@@ -112,6 +112,16 @@ class ControlJobPausedCheckpointProjection(BaseModel):
     authority_purpose: Literal["candidate_scenario_n5_only"]
 
 
+class ExploratoryQuestionSelection(BaseModel):
+    """Let the commissioned recipient open one verified O2 question as a candidate case."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    action: Literal["open_candidate_case"]
+    result_ref: ArtifactRef
+    candidate_id: str = Field(min_length=1, max_length=512, strict=True)
+
+
 ControlJobCandidateContinuation = Annotated[
     ControlJobRunningPauseProjection | ControlJobPausedCheckpointProjection,
     Field(discriminator="status"),
@@ -1023,6 +1033,7 @@ class NaturalLanguageRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", json_schema_extra=_natural_language_request_schema)
 
     request: str = Field(..., min_length=1, max_length=10_000)
+    exploratory_question_selection: ExploratoryQuestionSelection | None = None
     temporal_scope: TemporalScope | None = None
     joint_interaction_candidate_intent: (
         Literal["n4_unique_parent_source_members.v1", "authored_joint_components.v1"] | None
@@ -1103,6 +1114,8 @@ class NaturalLanguageRunRequest(BaseModel):
             serialized.pop("candidate_acquisition_intent", None)
         if "memory_use_intent" not in self.model_fields_set:
             serialized.pop("memory_use_intent", None)
+        if self.exploratory_question_selection is None:
+            serialized.pop("exploratory_question_selection", None)
         if "temporal_scope" not in self.model_fields_set:
             serialized.pop("temporal_scope", None)
         elif self.temporal_scope is not None and isinstance(serialized.get("temporal_scope"), dict):
@@ -2783,6 +2796,7 @@ __all__ = [
     "EpochValidityBatchResponse",
     "ExecutionMode",
     "ExecutionProfile",
+    "ExploratoryQuestionSelection",
     "FetchPlan",
     "FetchPlanFallback",
     "FetchPreview",

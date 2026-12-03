@@ -1,20 +1,30 @@
 id = "2026-12-03-l11-o2-research-questions"
-title = "Bind exploratory O2 questions to native measurement value"
+title = "Carry commissioned O2 questions into bounded candidate cases"
 type = "changed"
 component = "runtime-quality"
 owner = "team-polisyos"
-summary = "Commissioned exploratory O2 plans can bind competing mechanisms to a native Scientist measurement-value decision, record its bounded measurement-cost basis, and stop future looks through a signed task-owner receipt while keeping outputs candidate-only."
+summary = "Commissioned exploratory O2 plans bind competing mechanisms to native Scientist measurement value and can select a verified, still-current question through the ordinary Control NL route as a bounded candidate-only case."
 evidence = [
   "src/polisyos/runtime/quality/exploratory_monitoring.py",
+  "src/polisyos/runtime/quality/exploratory_question_case_selection.py",
+  "src/polisyos/runtime/quality/README.md",
+  "src/polisyos/core/contracts/control.py",
+  "src/polisyos/runtime/http/container.py",
+  "src/polisyos/runtime/http/services/control/run_lifecycle.py",
+  "src/polisyos/runtime/http/services/control/job_attempt_publication.py",
+  "src/polisyos/runtime/http/services/control/job_nl_admission.py",
+  "src/polisyos/runtime/http/services/control/nl_pipeline.py",
+  "tests/_helpers/runtime_http.py",
+  "tests/integration/runtime/http/test_nl_o2_question_selection.py",
   "tests/integration/runtime_quality/test_l11_exploratory_questions.py",
 ]
-compatibility = "Commission, question, and task-owner fields are opt-in; omission preserves legacy O2 plan serialization and existing signed-artifact readback. New commissioned plans require a verified finite commission and native VOI artifacts."
-change_class = "persisted-artifact-format"
-surface_classification = "public_experimental: polisyos.runtime.quality"
-migration = "No migration is needed for existing O2 artifacts. To use commissioned questions, supply two predeclared competing hypotheses per question, native Scientist VOI refs, and an owner-signed bounded commission."
-api = "The native O2 CLI and ledger expose scoped question candidates and exact recomputed VOI and measurement-cost accounting. No typed bridge to POST /api/v1/control/runs/nl is implemented; free-form context does not count as O2 evidence or authorization."
-limitations = "The local deterministic fixture uses a typed MeasurementCostBasis of 9.50 UAH and establishes four preregistered question-opportunities, two unique questions, and two within-stream deduplicated repeats. It includes no supplier-offer quote or independent outcome-usefulness/false-alarm labels; those rates remain not_established."
-generated_client_compatibility = "not_applicable"
+compatibility = "Commission, question, and task-owner fields remain opt-in; omission preserves legacy O2 plan serialization and signed-artifact readback. The new Control NL selection field is additive and omitted from requests without a selection; those existing requests retain their prior snapshot representation. Selected requests use the existing versioned snapshot path and bind the typed selection to the executable job payload."
+change_class = "schema-openapi-abi; python-public-api; persisted-artifact-format; python-runtime-behavior"
+surface_classification = "public_experimental: polisyos.runtime.quality; public_experimental: Control NL request.exploratory_question_selection"
+migration = "No migration is needed for existing O2 artifacts or NL clients that do not select a question. To enable selection, deployment composition must inject a frozen server owner with a distinct tenant/cell-scoped O2 CAS root, matching signed trust, and one pinned candidate model. The signed commission recipient must match the authenticated caller."
+api = "POST /api/v1/control/runs/nl accepts an optional typed open_candidate_case selection containing the exact O2 receipt ref and candidate ID. Launch and queued-worker dispatch both reopen the latest non-stopped O2 frontier, recheck commission recipient, tenant/cell, expiry, candidate posture, and observation time, then inject the signed question and verified candidate-only projection into compiler context. Free-form context cannot establish an O2 selection. The O2 path permits one server-pinned model, one iteration, serial execution, and strict checkpointing. The served proof cold-reads the completed job's exact selected payload and N4CandidateProposalRecordV3, linking the selected candidate to that job's DesignProblem. A separately queued job is refused after a signed task stop is committed before worker dispatch."
+limitations = "The completed served output is a candidate_limited N4 proposal; its limitation is cycle_substrate_context_unavailable and N5/N8/N9 remain not_run. The O2 route grants no data access, acquisition, policy execution, or publication authority. Local held-out labels cover 3 looks × 2 questions: TP=2, FP=1, TN=3, FN=0, with two unique candidate refs and one repeat. One distinct useful finding had a proposed 19.00 UAH measurement cost and actual disbursement 0. These small local results are not production rates or a general provider-cost guarantee; the served route proof uses the pinned local simulated model."
+generated_client_compatibility = "requires_regeneration"
 public_surface_inventory_reviewed = true
 migration_docs = []
 runbook_docs = []
@@ -29,5 +39,18 @@ version_owner = "team-polisyos"
 deprecation_window = "not_applicable"
 release_note = "Optional commissioned research-question and task-owner fields support native VOI accounting and an immutable stop boundary; legacy signed O2 plan bytes remain readable."
 generated_client_compatibility = "not_applicable"
+migration_docs = []
+runbook_docs = []
+
+[[compatibility_change]]
+id = "o2-control-nl-question-selection"
+change_class = "schema-openapi-abi; python-public-api"
+impact = "additive"
+surface = "POST /api/v1/control/runs/nl request.exploratory_question_selection"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "An authenticated commissioned recipient can select one exact current O2 question as a bounded candidate-only NL case; request context alone cannot assert that provenance."
+generated_client_compatibility = "requires_regeneration"
 migration_docs = []
 runbook_docs = []

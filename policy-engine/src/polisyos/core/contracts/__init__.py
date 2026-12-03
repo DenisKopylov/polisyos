@@ -253,6 +253,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "DecisionValiditySummaryResponse",
         "EpochValidityBatchRequest",
         "EpochValidityBatchResponse",
+        "ExploratoryQuestionSelection",
         "DataSourceBinding",
         "ExecutionProfile",
         "WorkflowDataSourceBinding",

@@ -118,7 +118,7 @@ def _is_run_predictive_calibration_path(path: str) -> bool:
 
 _CONTROL_OWNER_ACTIONS = {
     "observation-lifecycle": frozenset({"revisions", "rechecks", "advance"}),
-    "policy-revisions": frozenset({"preview", "confirm"}),
+    "policy-revisions": frozenset({"preview", "confirm", "branches"}),
 }
 
 

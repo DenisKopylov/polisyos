@@ -184,6 +184,7 @@ _NL_REQUEST_SNAPSHOT_SCHEMA_V4 = "polisyos.runtime.control_nl_request_snapshot.v
 _NL_REQUEST_SNAPSHOT_SCHEMA_V5 = "polisyos.runtime.control_nl_request_snapshot.v5"
 _NL_REQUEST_SNAPSHOT_SCHEMA_V6 = "polisyos.runtime.control_nl_request_snapshot.v6"
 _NL_REQUEST_SNAPSHOT_NEW_FIELDS = (
+    "exploratory_question_selection",
     "value_data_profile_ref",
     "value_data_unit_id",
     "model_spec_ref",
@@ -818,6 +819,10 @@ def _validate_nl_request_snapshot(
         request,
         schema_version=str(snapshot_schema),
     )
+    selection_in_request = request.exploratory_question_selection is not None
+    selection_in_payload = "exploratory_question_selection" in payload
+    if selection_in_request != selection_in_payload:
+        raise ValueError("nl_authorized_request_payload_mismatch")
     snapshot = {
         "schema_version": snapshot_schema,
         "digest_profile": _NL_REQUEST_SNAPSHOT_DIGEST_PROFILE,
@@ -851,6 +856,11 @@ def _validate_nl_request_snapshot(
         "governance_constraints": request.governance_constraints,
         "expected_outputs": request.expected_outputs,
     }
+    if selection_in_request:
+        selected = request.exploratory_question_selection
+        if selected is None:
+            raise ValueError("nl_authorized_request_payload_mismatch")
+        expected_payload["exploratory_question_selection"] = selected.model_dump(mode="json")
     if snapshot_schema == _NL_REQUEST_SNAPSHOT_SCHEMA_V1:
         if any(field_name in raw_request for field_name in _NL_REQUEST_SNAPSHOT_NEW_FIELDS):
             raise ValueError("nl_authorized_request_snapshot_v1_contains_v2_fields")
@@ -879,12 +889,13 @@ def _validate_nl_request_snapshot(
             if selected is None:
                 raise ValueError("nl_authorized_request_predictive_input_explicit_null")
             expected_payload[field_name] = (
-                selected.model_dump(mode="json") if isinstance(selected, ArtifactRef) else selected
+                selected.model_dump(mode="json") if isinstance(selected, BaseModel) else selected
             )
         scope_in_request = "temporal_scope" in raw_request
         scope_in_payload = "temporal_scope" in payload
         if snapshot_schema == _NL_REQUEST_SNAPSHOT_SCHEMA_V3 or (
-            snapshot_schema in {
+            snapshot_schema
+            in {
                 _NL_REQUEST_SNAPSHOT_SCHEMA_V4,
                 _NL_REQUEST_SNAPSHOT_SCHEMA_V5,
                 _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
@@ -937,9 +948,7 @@ def _validate_nl_request_snapshot(
             raise ValueError("nl_authorized_request_payload_mismatch")
         if request.memory_use_intent != "advisory_run_memory.v1":
             raise ValueError("nl_authorized_request_snapshot_memory_intent_not_affirmative")
-        expected_payload["memory_use_intent"] = request.model_dump(mode="json")[
-            "memory_use_intent"
-        ]
+        expected_payload["memory_use_intent"] = request.model_dump(mode="json")["memory_use_intent"]
     elif memory_in_request or memory_in_payload:
         raise ValueError("nl_authorized_request_payload_mismatch")
     _validate_nl_snapshot_payload_fields(payload, expected_payload)

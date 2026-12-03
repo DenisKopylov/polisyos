@@ -65,6 +65,7 @@ from polisyos.core.contracts import (
     ControlPreAdmissionAttemptResponse,
     ControlPreAdmissionOwnerBinding,
     DataSnapshot,
+    ExploratoryQuestionSelection,
     SearchRequest,
     WorkflowStressObjectiveAdmission,
 )
@@ -2222,6 +2223,12 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.design_problem import DesignProblem
     from polisyos.runtime.quality.epoch_certificate_issuance import (
         DecisionPacketEpochIssuanceOwner,
+    )
+    from polisyos.runtime.quality.exploratory_monitoring import (
+        ExploratoryQuestionCaseOpening,
+    )
+    from polisyos.runtime.quality.exploratory_question_case_selection import (
+        ExploratoryQuestionCaseSelectionOwner,
     )
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationAdmissionOwner,
@@ -8380,9 +8387,7 @@ def _read_original_run_budget_scope_historical(
         try:
             selected_request_ref = ArtifactRef.model_validate(selected_request_raw)
         except (TypeError, ValueError) as exc:
-            raise ValueError(
-                "candidate_unpriced_budget_selected_request_not_established"
-            ) from exc
+            raise ValueError("candidate_unpriced_budget_selected_request_not_established") from exc
         if (
             selected_request_ref.kind != "runtime.control_job_payload.natural_language_run"
             or selected_request_ref.media_type != "application/json"
@@ -8562,6 +8567,8 @@ class ControlPlaneService(
         evaluation_safety_promotion_source_slot: EvaluationSafetyPromotionSourceSlot | None = None,
         published_signature_population_provider: PublicSignaturePopulationProvider | None = None,
         normative_authority_trust: NormativeAuthorityTrust | None = None,
+        exploratory_question_case_selection_owner: ExploratoryQuestionCaseSelectionOwner
+        | None = None,
         llm_producer_settlement_store: BudgetMiddleware | None = None,
         workflow_continuation_registry: NodeRegistry | None = None,
         workflow_continuation_ledger: BudgetLedger | None = None,
@@ -8666,6 +8673,17 @@ class ControlPlaneService(
         self._normative_authority_trust = normative_authority_trust or NormativeAuthorityTrust()
         if type(self._normative_authority_trust) is not NormativeAuthorityTrust:
             raise TypeError("normative_deployment_trust_must_be_typed")
+        if exploratory_question_case_selection_owner is not None:
+            from polisyos.runtime.quality.exploratory_question_case_selection import (
+                ExploratoryQuestionCaseSelectionOwner as _ExploratoryQuestionCaseSelectionOwner,
+            )
+
+            if (
+                type(exploratory_question_case_selection_owner)
+                is not _ExploratoryQuestionCaseSelectionOwner
+            ):
+                raise TypeError("exploratory_question_case_selection_owner_must_be_typed")
+        self._exploratory_question_case_selection_owner = exploratory_question_case_selection_owner
         if cycle_substrate_context_admission_owner is not None and not callable(
             getattr(cycle_substrate_context_admission_owner, "admit_context", None)
         ):
@@ -15131,9 +15149,7 @@ class ControlPlaneService(
         record = self._current_workflow_stress_job_record(
             record, include_scenario_evidence=include_stress_scenarios
         )
-        response = self._current_producer_cost_job_record(record).to_response(
-            request_id=request_id
-        )
+        response = self._current_producer_cost_job_record(record).to_response(request_id=request_id)
         if candidate_continuation is not None:
             response = response.model_copy(
                 update={"candidate_continuation": candidate_continuation}
@@ -15275,9 +15291,7 @@ class ControlPlaneService(
 
             def completed_artifact_binding_matches(key: str) -> bool:
                 try:
-                    current_ref = ArtifactRef.model_validate(
-                        private_progress.get(key), strict=True
-                    )
+                    current_ref = ArtifactRef.model_validate(private_progress.get(key), strict=True)
                     completed_ref = ArtifactRef.model_validate(
                         completed_progress.get(key), strict=True
                     )
@@ -15337,11 +15351,10 @@ class ControlPlaneService(
                 )
             except (TypeError, ValueError):
                 return unavailable("completion_outbox_binding_not_established")
-            if (
-                private_progress.get("compiled_recursive_generation_cycle_ref")
-                != str(selected_compiled_ref.artifact_id)
-                or private_progress.get("manifest_ref")
-                != str(selected_core_manifest_ref.artifact_id)
+            if private_progress.get("compiled_recursive_generation_cycle_ref") != str(
+                selected_compiled_ref.artifact_id
+            ) or private_progress.get("manifest_ref") != str(
+                selected_core_manifest_ref.artifact_id
             ):
                 return unavailable("completion_outbox_binding_not_established")
 
@@ -15451,14 +15464,11 @@ class ControlPlaneService(
                 for item in projection_manifest.inputs
             )
             projection_schema = projection_manifest.artifact_schema
-            projection_matches_rebuilt = (
-                projection.model_dump(mode="json", exclude={"report"})
-                == rebuilt.model_dump(mode="json", exclude={"report"})
-                and to_canonical_bytes(
-                    projection.report, CanonSpec(forbid_floats=False)
-                )
-                == to_canonical_bytes(rebuilt.report, CanonSpec(forbid_floats=False))
-            )
+            projection_matches_rebuilt = projection.model_dump(
+                mode="json", exclude={"report"}
+            ) == rebuilt.model_dump(mode="json", exclude={"report"}) and to_canonical_bytes(
+                projection.report, CanonSpec(forbid_floats=False)
+            ) == to_canonical_bytes(rebuilt.report, CanonSpec(forbid_floats=False))
             if (
                 compiled_ref.manifest_profile_sha256 is None
                 or compiled_manifest.kind != "runtime.compiled_recursive_generation_cycle"
@@ -15939,9 +15949,7 @@ class ControlPlaneService(
                     ),
                 )
                 if item.selected_receipt_ref is None:
-                    raise PaidMethodJobUnresolvedError(
-                        "methodjob_compute_selected_receipt_missing"
-                    )
+                    raise PaidMethodJobUnresolvedError("methodjob_compute_selected_receipt_missing")
                 amount = item.actual_amount
                 total += amount
                 events.append(
@@ -20136,6 +20144,106 @@ class ControlPlaneService(
             reference,
         )
 
+    @staticmethod
+    def _validate_exploratory_question_context(
+        context: Mapping[str, Any], *, selected_question: str | None
+    ) -> None:
+        """Keep O2 provenance typed while preserving generic research-question hints."""
+        if selected_question is not None:
+            if not context:
+                return
+            if set(context) == {"research_question"}:
+                if context.get("research_question") == selected_question:
+                    return
+                raise ValueError("nl_o2_research_question_context_conflict")
+            raise ValueError("nl_o2_selected_context_must_match_authorized_question")
+
+        reserved = {
+            "exploratory_question_case_opening",
+            "exploratory_question_selection",
+            "o2_candidate_id",
+            "o2_candidate_ref",
+            "o2_result_ref",
+        }
+        pending: list[object] = [context]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, Mapping):
+                if any(key in reserved for key in current):
+                    raise ValueError("nl_o2_context_source_untyped")
+                pending.extend(current.values())
+            elif isinstance(current, list | tuple):
+                pending.extend(current)
+        # For generic NL runs, a caller may still provide a research-question
+        # hint. A typed O2 selection takes the stricter branch above.
+
+    def _validate_exploratory_question_request_shape(
+        self,
+        request: NaturalLanguageRunRequest,
+    ) -> None:
+        """Keep O2 case opening a bounded candidate-only NL launch."""
+        owner = self._exploratory_question_case_selection_owner
+        if owner is None:
+            raise ValueError("research_question_case_selection_owner_not_configured")
+        selected_inputs = (
+            request.temporal_scope,
+            request.joint_interaction_candidate_intent,
+            request.data_source,
+            request.target_world_scope_profile_id,
+            request.run_budget_usd,
+            request.run_budget_scope,
+            request.candidate_acquisition_intent,
+            request.memory_use_intent,
+            request.per_model_budget_usd,
+            request.execution_plan_ref,
+            request.execution_plan,
+            request.value_data_profile_ref,
+            request.value_data_unit_id,
+            request.model_spec_ref,
+            request.policy_spec_ref,
+            request.calibration_rule_ref,
+        )
+        if (
+            request.execution_profile not in (None, "dev")
+            or any(value is not None for value in selected_inputs)
+            or request.llm_model != owner.candidate_model_id
+            or request.llm_models is not None
+            or request.max_iterations != 1
+            or request.max_parallel_models != 1
+            or request.checkpoint_policy != "strict"
+            or request.domain_hint is not None
+            or request.policy_flags != PolicyFlags()
+            or request.stop_criteria
+            or request.governance_constraints
+            or request.expected_outputs
+        ):
+            raise ValueError("nl_o2_case_opening_requires_bounded_candidate_request")
+
+    def _resolve_exploratory_question_case_opening(
+        self,
+        selection: ExploratoryQuestionSelection,
+        *,
+        recipient_identity: str,
+        tenant_id: str | None,
+        cell_id: str | None,
+    ) -> ExploratoryQuestionCaseOpening:
+        """Resolve a server-owned O2 candidate for one exact authenticated caller scope."""
+        owner = self._exploratory_question_case_selection_owner
+        if owner is None:
+            raise ValueError("research_question_case_selection_owner_not_configured")
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("research_question_case_tenant_not_established")
+        if not isinstance(cell_id, str) or not cell_id.strip():
+            raise ValueError("research_question_case_cell_not_established")
+        if not recipient_identity.strip():
+            raise ValueError("research_question_case_recipient_not_authenticated")
+        return owner.resolve(
+            selection,
+            recipient_identity=recipient_identity,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+
     async def launch_nl_run(
         self,
         request: NaturalLanguageRunRequest,
@@ -20154,6 +20262,33 @@ class ControlPlaneService(
         if authorization_proof is None:
             raise ValueError("nl_route_authorization_proof_not_established")
         _validate_nl_request_json_values(request)
+        selection = request.exploratory_question_selection
+        try:
+            self._validate_exploratory_question_context(
+                request.context,
+                selected_question=None,
+            )
+            if selection is not None:
+                if principal is None or not principal.authenticated:
+                    raise ValueError("research_question_case_recipient_not_authenticated")
+                self._validate_exploratory_question_request_shape(request)
+                opening = self._resolve_exploratory_question_case_opening(
+                    selection,
+                    recipient_identity=principal.subject,
+                    tenant_id=principal.tenant_id,
+                    cell_id=principal.cell_id,
+                )
+                if request.request != opening.question.display_label:
+                    raise ValueError("nl_o2_case_opening_request_text_mismatch")
+                self._validate_exploratory_question_context(
+                    request.context,
+                    selected_question=opening.question.display_label,
+                )
+        except (TypeError, ValueError) as exc:
+            raise unprocessable_entity(
+                "The O2 question selection could not open a bounded candidate case.",
+                code=str(exc) or "nl_o2_case_opening_refused",
+            ) from exc
         if request.data_source is not None and isinstance(
             request.data_source.data_snapshot_ref, DataSnapshotRef
         ):
@@ -20224,6 +20359,11 @@ class ControlPlaneService(
             policy_flags=request.policy_flags,
             principal=principal,
         )
+        if selection is not None and policy.effective_profile != "dev":
+            raise unprocessable_entity(
+                "O2 question selections open candidate-only cases in the local dev profile.",
+                code="nl_o2_case_opening_requires_dev_candidate_profile",
+            )
         requested_models = _dedupe_models(list(request.llm_models or []))
         if request.llm_model and request.llm_model not in requested_models:
             requested_models.insert(0, request.llm_model)
@@ -20674,6 +20814,11 @@ class ControlPlaneService(
         nl_payload = {
             "run_id": run_id,
             "request": request.request,
+            **(
+                {"exploratory_question_selection": selection.model_dump(mode="json")}
+                if selection is not None
+                else {}
+            ),
             "joint_interaction_candidate_intent": request.joint_interaction_candidate_intent,
             "context": dict(request.context),
             "domain_hint": request.domain_hint,

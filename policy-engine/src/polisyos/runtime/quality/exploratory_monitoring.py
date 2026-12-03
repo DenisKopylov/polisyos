@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from fractions import Fraction
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -227,6 +228,8 @@ class MonitoringSigner(_Strict):
 class ExploratoryMonitoringTrust(_Strict):
     """Independent designer and two independent outcome journal holdership roles."""
 
+    tenant_id: _ID | None = Field(default=None, exclude_if=lambda value: value is None)
+    cell_id: _ID | None = Field(default=None, exclude_if=lambda value: value is None)
     designer: MonitoringSigner
     reference_holder: MonitoringSigner
     current_holder: MonitoringSigner
@@ -236,6 +239,8 @@ class ExploratoryMonitoringTrust(_Strict):
 
     @model_validator(mode="after")
     def _check_separation(self) -> Self:
+        if (self.tenant_id is None) != (self.cell_id is None):
+            raise ValueError("monitoring_trust_tenant_and_cell_must_be_paired")
         roles = tuple(
             row
             for row in (
@@ -297,6 +302,28 @@ class ExploratoryQuestionAccounting(_Strict):
     candidate_occurrences: int = Field(ge=0)
     unique_candidate_questions: int = Field(ge=0)
     deduplicated_occurrences: int = Field(ge=0)
+
+
+class ExploratoryQuestionCaseOpening(_Strict):
+    """Verified O2 candidate projection selected by its commissioned recipient."""
+
+    schema_version: Literal["polisyos.runtime.exploratory_question_case_opening.v1"] = (
+        "polisyos.runtime.exploratory_question_case_opening.v1"
+    )
+    action: Literal["open_candidate_case"]
+    result_ref: ArtifactRef
+    hypothesis_ledger_ref: ArtifactRef
+    plan_ref: ArtifactRef
+    commission_ref: ArtifactRef
+    candidate_id: str = Field(min_length=1, max_length=512)
+    question: ExploratoryResearchQuestion
+    competing_hypotheses: tuple[ExploratoryHypothesis, ExploratoryHypothesis]
+    natively_recomputed_measurement_value: dict[str, Any]
+    recipient_identity: _ID
+    commission_deadline: AwareDatetime
+    authority_purpose: Literal["candidate_only_case_seed"] = "candidate_only_case_seed"
+    admission_state: Literal["candidate_unverified"] = "candidate_unverified"
+    may_not_use_for: tuple[str, ...] = _FORBIDDEN
 
 
 class ExploratoryTestReading(_Strict):
@@ -456,10 +483,9 @@ def _selected_plan(
 ) -> ExploratoryMonitoringPlan:
     plan = _read(store, plan_ref, ExploratoryMonitoringPlan.KIND, ExploratoryMonitoringPlan)
     _signature(store, plan_ref, trust.designer)
-    if (
-        not store.verify(plan.scope.policy_ref).ok
-        or list(store.get_manifest(plan_ref).inputs) != _plan_inputs(plan)
-    ):
+    if not store.verify(plan.scope.policy_ref).ok or list(
+        store.get_manifest(plan_ref).inputs
+    ) != _plan_inputs(plan):
         raise ExploratoryMonitoringError("monitoring_plan_lineage_mismatch")
     if plan.research_questions:
         if plan.commission_ref is None or trust.task_owner is None:
@@ -620,7 +646,8 @@ def _selected_question_value(
         selected_inputs=selected_inputs,
     )
     objectives = tuple(
-        row for row in (projection.objectives if projection is not None else ())
+        row
+        for row in (projection.objectives if projection is not None else ())
         if row.objective == question.objective_id
     )
     if (
@@ -894,9 +921,7 @@ def _frontier_path(store: FileSystemCAS, scope: MonitoringScope) -> Path:
     return store.root / "exploratory-monitoring" / f"{scope.stream_key()}.json"
 
 
-def _research_task_path(
-    store: FileSystemCAS, plan: ExploratoryMonitoringPlan
-) -> Path | None:
+def _research_task_path(store: FileSystemCAS, plan: ExploratoryMonitoringPlan) -> Path | None:
     if plan.commission_ref is None:
         return None
     key = content_hash(to_canonical_bytes(plan.commission_ref.model_dump(mode="json")))
@@ -921,10 +946,9 @@ def _current_research_stop(
         raise ExploratoryMonitoringError("research_task_currentness_owner_mismatch")
     stop = _read(store, state.stop_ref, ExploratoryResearchStop.KIND, ExploratoryResearchStop)
     _signature(store, state.stop_ref, trust.task_owner)
-    if (
-        stop.commission_ref != plan.commission_ref
-        or list(store.get_manifest(state.stop_ref).inputs) != _stop_inputs(stop)
-    ):
+    if stop.commission_ref != plan.commission_ref or list(
+        store.get_manifest(state.stop_ref).inputs
+    ) != _stop_inputs(stop):
         raise ExploratoryMonitoringError("research_task_currentness_receipt_mismatch")
     return state.stop_ref, stop
 
@@ -1033,9 +1057,7 @@ def _replay_prefix(
             ledger_ref = receipt.hypothesis_ledger_ref
             ledger = None
             if ledger_ref is not None:
-                ledger = HypothesisLedger.model_validate(
-                    load_core_json_artifact(store, ledger_ref)
-                )
+                ledger = HypothesisLedger.model_validate(load_core_json_artifact(store, ledger_ref))
                 manifest = store.get_manifest(ledger_ref)
                 bare = receipt.model_copy(update={"hypothesis_ledger_ref": None})
                 if (
@@ -1262,4 +1284,130 @@ def read_exploratory_monitoring(
         research_stop_ref=research_stop[0] if research_stop is not None else None,
         research_stop=research_stop[1] if research_stop is not None else None,
         question_accounting=question_accounting,
+    )
+
+
+def resolve_exploratory_question_case_opening(
+    store: FileSystemCAS,
+    *,
+    result_ref: ArtifactRef,
+    candidate_id: str,
+    recipient_identity: str,
+    tenant_id: str,
+    cell_id: str,
+    trust: ExploratoryMonitoringTrust,
+    now: datetime | None = None,
+) -> ExploratoryQuestionCaseOpening:
+    """Reopen O2 provenance and authorize only the commissioned recipient's candidate handoff."""
+    if type(result_ref) is not ArtifactRef or result_ref.kind != _Receipt.KIND:
+        raise ExploratoryMonitoringError("research_question_case_result_ref_invalid")
+    if not candidate_id or len(candidate_id) > 512:
+        raise ExploratoryMonitoringError("research_question_case_candidate_id_invalid")
+    if type(trust) is not ExploratoryMonitoringTrust:
+        raise ExploratoryMonitoringError("research_question_case_trust_not_established")
+    if not recipient_identity.strip():
+        raise ExploratoryMonitoringError("research_question_case_recipient_not_authenticated")
+    if (
+        trust.tenant_id is None
+        or trust.cell_id is None
+        or trust.tenant_id != tenant_id
+        or trust.cell_id != cell_id
+    ):
+        raise ExploratoryMonitoringError("research_question_case_trust_scope_mismatch")
+
+    opened = read_exploratory_monitoring(store, result_ref, trust=trust)
+    if opened.research_stop_ref is not None:
+        raise ExploratoryMonitoringError("research_question_case_task_stopped")
+    if opened.hypothesis_ledger_ref is None or opened.hypothesis_ledger is None:
+        raise ExploratoryMonitoringError("research_question_case_candidate_missing")
+
+    plan = _selected_plan(store, opened.plan_ref, trust)
+    frontier_path = _frontier_path(store, plan.scope)
+    if not frontier_path.is_file():
+        raise ExploratoryMonitoringError("research_question_case_frontier_missing")
+    frontier = _Frontier.model_validate_json(frontier_path.read_bytes())
+    if (
+        frontier.plan_ref != opened.plan_ref
+        or not frontier.receipts
+        or artifact_ref_identity_key(frontier.receipts[-1]) != artifact_ref_identity_key(result_ref)
+    ):
+        raise ExploratoryMonitoringError("research_question_case_result_not_latest")
+    commission_ref = plan.commission_ref
+    if commission_ref is None or trust.task_owner is None:
+        raise ExploratoryMonitoringError("research_question_case_commission_missing")
+    commission = _read(
+        store,
+        commission_ref,
+        ExploratoryResearchCommission.KIND,
+        ExploratoryResearchCommission,
+    )
+    _signature(store, commission_ref, trust.task_owner)
+    if (
+        commission.recipient_identity != recipient_identity
+        or commission.plan_id != plan.plan_id
+        or commission.scope != plan.scope
+        or commission.plan_content_sha256 != _plan_design_digest(plan)
+    ):
+        raise ExploratoryMonitoringError("research_question_case_recipient_or_commission_mismatch")
+    selected_at = now or datetime.now(UTC)
+    if selected_at.tzinfo is None or selected_at.utcoffset() is None:
+        raise ExploratoryMonitoringError("research_question_case_selection_time_not_aware")
+    selected_at = selected_at.astimezone(UTC)
+    if not commission.issued_at <= selected_at < commission.deadline:
+        raise ExploratoryMonitoringError("research_question_case_commission_expired")
+
+    entries = [
+        entry for entry in opened.hypothesis_ledger.entries if entry.candidate_id == candidate_id
+    ]
+    if len(entries) != 1:
+        raise ExploratoryMonitoringError("research_question_case_candidate_not_in_selected_ledger")
+    entry = entries[0]
+    if (
+        entry.admission_state != "candidate_unverified"
+        or entry.source_class != "deterministic_producer"
+        or entry.candidate_kind != "preregistered_research_question"
+        or entry.candidate_ref != candidate_id
+        or entry.producer_validation_refs
+        or entry.reader_validation_refs
+    ):
+        raise ExploratoryMonitoringError("research_question_case_candidate_posture_mismatch")
+    hypotheses_by_id = {row.hypothesis_id: row for row in plan.hypotheses}
+    raw_question = entry.content.get("research_question")
+    matching_questions = [
+        question
+        for question in plan.research_questions
+        if _research_question_candidate_id(plan.scope, question, hypotheses_by_id) == candidate_id
+    ]
+    if len(matching_questions) != 1:
+        raise ExploratoryMonitoringError("research_question_case_candidate_question_invalid")
+    question = matching_questions[0]
+    if (
+        not isinstance(raw_question, dict)
+        or raw_question != question.model_dump(mode="json")
+        or not set(question.hypothesis_ids).issubset(hypotheses_by_id)
+        or commission.question_voi_refs.get(question.question_id)
+        != question.value_of_information_ref
+        or entry.provenance.get("plan_ref") != opened.plan_ref.model_dump(mode="json")
+    ):
+        raise ExploratoryMonitoringError("research_question_case_candidate_binding_mismatch")
+    source_look = entry.provenance.get("look")
+    if type(source_look) is not int or not 1 <= source_look <= len(plan.windows):
+        raise ExploratoryMonitoringError("research_question_case_source_look_invalid")
+    if selected_at < plan.windows[source_look - 1].end:
+        raise ExploratoryMonitoringError("research_question_case_candidate_not_yet_observed")
+    measurement_value = entry.content.get("natively_recomputed_measurement_value")
+    if not isinstance(measurement_value, dict):
+        raise ExploratoryMonitoringError("research_question_case_measurement_value_missing")
+    return ExploratoryQuestionCaseOpening(
+        action="open_candidate_case",
+        result_ref=result_ref,
+        hypothesis_ledger_ref=opened.hypothesis_ledger_ref,
+        plan_ref=opened.plan_ref,
+        commission_ref=commission_ref,
+        candidate_id=candidate_id,
+        question=question,
+        competing_hypotheses=tuple(hypotheses_by_id[item] for item in question.hypothesis_ids),
+        natively_recomputed_measurement_value=measurement_value,
+        recipient_identity=commission.recipient_identity,
+        commission_deadline=commission.deadline,
     )

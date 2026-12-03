@@ -32,7 +32,7 @@ from polisyos.scientist.policy_design import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from polisyos.core.artifacts import FileSystemCAS, InputRef
     from polisyos.core.security import AccessScope
@@ -44,6 +44,7 @@ _Days = Annotated[int, Field(strict=True, ge=0, le=3650)]
 _Effect = Literal["unchanged", "editorial", "recalculation"]
 _PREVIEW = "runtime.policy_revision.preview"
 _EDITION = "runtime.policy_revision.edition"
+_BRANCH = "runtime.policy_revision.branch"
 _VERSION = "policy_revision.wait_threshold.v1"
 _PRODUCER = ProducerInfo(component="runtime.policy_revision", version=_VERSION)
 _MAX_DOCUMENT_BYTES = 16_384
@@ -137,6 +138,20 @@ class PolicyRevisionSubmission(_Record):
     origin: Literal["form", "editable_document"]
     media_type: Literal["application/json"] = "application/json"
     document: Annotated[str, Field(min_length=2, max_length=_MAX_DOCUMENT_BYTES)]
+    source_branch: PolicyRevisionLocator | None = None
+
+
+class PolicyRevisionBranch(_Record):
+    """Expose a retained candidate and its exact historical base to authorized readers."""
+
+    branch: PolicyRevisionLocator
+    author: _Text
+    recorded_at: AwareDatetime
+    before: PolicyRevisionDocument
+    after: PolicyRevisionDocument
+    current_edition: _EditionNumber
+    resolved_editions: tuple[_EditionNumber, ...] = ()
+    authority_purpose: Literal["local_candidate_design"] = "local_candidate_design"
 
 
 class PolicyRevisionPreview(_Record):
@@ -180,6 +195,16 @@ class _PreviewRecord(_Record):
     enrollment: str
     origin: Literal["form", "editable_document"]
     subject: _Text
+    after: PolicyRevisionDocument
+    source_branch: PolicyRevisionLocator | None = None
+
+
+class _BranchRecord(_Record):
+    rule_version: Literal["policy_revision.wait_threshold.v1"] = _VERSION
+    enrollment: str
+    origin: Literal["form", "editable_document"]
+    subject: _Text
+    recorded_at: AwareDatetime
     after: PolicyRevisionDocument
 
 
@@ -239,6 +264,29 @@ def _effect(before: PolicyRevisionDocument, after: PolicyRevisionDocument) -> _E
     return "unchanged"
 
 
+def _branch_key(subject: str, origin: str, document: PolicyRevisionDocument) -> str:
+    return fingerprint(
+        {"subject": subject, "origin": origin, "document": document.model_dump(mode="json")}
+    )
+
+
+def _require_branch_resolution(
+    current: PolicyRevisionDocument,
+    after: PolicyRevisionDocument,
+    branch: PolicyRevisionBranch,
+) -> None:
+    excluded = {"base", "base_edition", "title", "maximum_wait_days"}
+    if current.model_dump(exclude=excluded) != branch.before.model_dump(exclude=excluded):
+        raise PolicyRevisionConflictError("policy_revision_branch_target_mismatch")
+    for field in ("title", "maximum_wait_days"):
+        baseline = getattr(branch.before, field)
+        local = getattr(branch.after, field)
+        current_value = getattr(current, field)
+        permitted = {current_value} if local == baseline else {current_value, local}
+        if getattr(after, field) not in permitted:
+            raise PolicyRevisionConflictError("policy_revision_branch_resolution_mismatch")
+
+
 class PolicyRevisionService:
     """Use the Scientist comparison owner behind a scoped append-only edition index."""
 
@@ -268,6 +316,15 @@ class PolicyRevisionService:
                     preview TEXT,
                     PRIMARY KEY (enrollment, number),
                     UNIQUE (enrollment, preview)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS policy_revision_branches (
+                    enrollment TEXT NOT NULL,
+                    content_key TEXT NOT NULL,
+                    locator TEXT NOT NULL,
+                    PRIMARY KEY (enrollment, content_key),
+                    UNIQUE (enrollment, locator)
                 )
             """)
             present = conn.execute(
@@ -357,9 +414,16 @@ class PolicyRevisionService:
         )
         return comparison, variant, scenario, variant.stage_change
 
-    def _inputs(self, record: _EditionRecord | _PreviewRecord) -> list[InputRef]:
-        if isinstance(record, _PreviewRecord):
-            return [input_ref_from_artifact_ref(record.after.base.ref(_EDITION), role="base")]
+    def _inputs(self, record: _EditionRecord | _PreviewRecord | _BranchRecord) -> list[InputRef]:
+        if isinstance(record, _PreviewRecord | _BranchRecord):
+            inputs = [input_ref_from_artifact_ref(record.after.base.ref(_EDITION), role="base")]
+            if isinstance(record, _PreviewRecord) and record.source_branch is not None:
+                inputs.append(
+                    input_ref_from_artifact_ref(
+                        record.source_branch.ref(_BRANCH), role="source_branch"
+                    )
+                )
+            return inputs
         refs = [
             input_ref_from_artifact_ref(
                 record.comparison.ref("scientist.current_policy_comparison"), role="comparison"
@@ -376,10 +440,17 @@ class PolicyRevisionService:
             )
         return refs
 
-    def _put(self, record: _EditionRecord | _PreviewRecord, kind: str) -> PolicyRevisionLocator:
+    def _put(
+        self, record: _EditionRecord | _PreviewRecord | _BranchRecord, kind: str
+    ) -> PolicyRevisionLocator:
+        excluded = (
+            {"source_branch"}
+            if isinstance(record, _PreviewRecord) and record.source_branch is None
+            else set()
+        )
         return PolicyRevisionLocator.selected(
             self._store.put_json(
-                record.model_dump(mode="json"),
+                record.model_dump(mode="json", exclude=excluded),
                 PutOptions(
                     kind=kind,
                     schema=SchemaInfo(name=kind, version="1.0"),
@@ -392,7 +463,7 @@ class PolicyRevisionService:
             )
         )
 
-    def _open[T: (_EditionRecord, _PreviewRecord)](
+    def _open[T: (_EditionRecord, _PreviewRecord, _BranchRecord)](
         self, locator: PolicyRevisionLocator, kind: str, model: type[T]
     ) -> T:
         try:
@@ -517,8 +588,132 @@ class PolicyRevisionService:
             observed = (current, locator) if number is None else self._find(conn, number)
             return self._read(scope, *observed, current.number)
 
+    def _read_branch(
+        self,
+        scope: AccessScope,
+        conn: sqlite3.Connection,
+        selected: PolicyRevisionLocator,
+        head: int,
+    ) -> PolicyRevisionBranch:
+        row = conn.execute(
+            "SELECT content_key FROM policy_revision_branches WHERE enrollment = ? AND locator = ?",
+            (self._identity, selected.model_dump_json()),
+        ).fetchone()
+        if row is None:
+            raise PolicyRevisionUnavailableError("policy_revision_branch_unavailable")
+        record = self._open(selected, _BRANCH, _BranchRecord)
+        if row[0] != _branch_key(record.subject, record.origin, record.after):
+            raise PolicyRevisionConflictError("policy_revision_branch_index_mismatch")
+        base, locator = self._find(conn, record.after.base_edition)
+        if locator != record.after.base:
+            raise PolicyRevisionConflictError("policy_revision_branch_base_mismatch")
+        before = self._read(scope, base, locator, head).document
+        _effect(before, record.after)
+        branch = PolicyRevisionBranch(
+            branch=selected,
+            author=record.subject,
+            recorded_at=record.recorded_at,
+            before=before,
+            after=record.after,
+            current_edition=head,
+        )
+        editions = conn.execute(
+            "SELECT number, preview FROM policy_revision_editions "
+            "WHERE enrollment = ? AND number >= 2 ORDER BY number",
+            (self._identity,),
+        ).fetchall()
+        resolved = []
+        for number, preview_json in editions:
+            edition, _ = self._find(conn, number)
+            try:
+                preview = PolicyRevisionLocator.model_validate_json(preview_json)
+            except ValueError as exc:
+                raise PolicyRevisionConflictError(
+                    "policy_revision_branch_resolution_unverified"
+                ) from exc
+            proposal = self._open(preview, _PREVIEW, _PreviewRecord)
+            if proposal.source_branch != selected:
+                continue
+            previous, previous_ref = self._find(conn, number - 1)
+            if (
+                edition.preview != preview
+                or edition.predecessor != previous_ref
+                or edition.selected_by != proposal.subject
+                or proposal.after.base != previous_ref
+                or edition.title != proposal.after.title
+                or edition.maximum_wait_days != proposal.after.maximum_wait_days
+            ):
+                raise PolicyRevisionConflictError("policy_revision_branch_resolution_unverified")
+            prior_document = self._read(scope, previous, previous_ref, head).document
+            _effect(prior_document, proposal.after)
+            _require_branch_resolution(prior_document, proposal.after, branch)
+            resolved.append(number)
+        return branch.model_copy(update={"resolved_editions": tuple(resolved)})
+
+    def create_branch(
+        self,
+        scope: AccessScope,
+        run_id: str,
+        submission: PolicyRevisionSubmission,
+        *,
+        revalidate: Callable[[], None] | None = None,
+    ) -> PolicyRevisionBranch:
+        """Retain one scoped candidate against a verified historical edition."""
+        if submission.source_branch is not None:
+            raise PolicyRevisionConflictError("policy_revision_branch_source_not_applicable")
+        with self._access(scope, run_id, write=True), _connection(self._path, write=True) as conn:
+            after = _document(submission)
+            current, _ = self._find(conn)
+            base, locator = self._find(conn, after.base_edition)
+            if locator != after.base:
+                raise PolicyRevisionConflictError("policy_revision_branch_base_mismatch")
+            before = self._read(scope, base, locator, current.number).document
+            _effect(before, after)
+            key = _branch_key(scope.user_sub, submission.origin, after)
+            row = conn.execute(
+                "SELECT locator FROM policy_revision_branches "
+                "WHERE enrollment = ? AND content_key = ?",
+                (self._identity, key),
+            ).fetchone()
+            if row is None:
+                if revalidate is not None:
+                    revalidate()
+                selected = self._put(
+                    _BranchRecord(
+                        enrollment=self._identity,
+                        origin=submission.origin,
+                        subject=scope.user_sub,
+                        recorded_at=datetime.now(UTC),
+                        after=after,
+                    ),
+                    _BRANCH,
+                )
+                conn.execute(
+                    "INSERT INTO policy_revision_branches VALUES (?, ?, ?)",
+                    (self._identity, key, selected.model_dump_json()),
+                )
+            else:
+                selected = PolicyRevisionLocator.model_validate_json(row[0])
+            branch = self._read_branch(scope, conn, selected, current.number)
+            if revalidate is not None:
+                revalidate()
+            return branch
+
+    def read_branch(
+        self, scope: AccessScope, run_id: str, selected: PolicyRevisionLocator
+    ) -> PolicyRevisionBranch:
+        """Reopen an indexed candidate using the live reader and exact selected profile."""
+        with self._access(scope, run_id, write=False), _connection(self._path) as conn:
+            current, _ = self._find(conn)
+            return self._read_branch(scope, conn, selected, current.number)
+
     def preview(
-        self, scope: AccessScope, run_id: str, submission: PolicyRevisionSubmission
+        self,
+        scope: AccessScope,
+        run_id: str,
+        submission: PolicyRevisionSubmission,
+        *,
+        revalidate: Callable[[], None] | None = None,
     ) -> PolicyRevisionPreview:
         """Retain the exact proposed diff without advancing the accepted candidate."""
         with self._access(scope, run_id, write=True), _connection(self._path) as conn:
@@ -528,16 +723,22 @@ class PolicyRevisionService:
                 raise PolicyRevisionConflictError("policy_revision_stale_base")
             before = self._read(scope, current, locator, current.number)
             change = _effect(before.document, after)
+            if submission.source_branch is not None:
+                branch = self._read_branch(scope, conn, submission.source_branch, current.number)
+                _require_branch_resolution(before.document, after, branch)
+            if revalidate is not None:
+                revalidate()
             receipt = self._put(
                 _PreviewRecord(
                     enrollment=self._identity,
                     origin=submission.origin,
                     subject=scope.user_sub,
                     after=after,
+                    source_branch=submission.source_branch,
                 ),
                 _PREVIEW,
             )
-            return PolicyRevisionPreview(
+            result = PolicyRevisionPreview(
                 preview=receipt,
                 effect=change,
                 before=before.document,
@@ -547,9 +748,17 @@ class PolicyRevisionService:
                 if change == "recalculation"
                 else (),
             )
+            if revalidate is not None:
+                revalidate()
+            return result
 
     def confirm(
-        self, scope: AccessScope, run_id: str, selected: PolicyRevisionLocator
+        self,
+        scope: AccessScope,
+        run_id: str,
+        selected: PolicyRevisionLocator,
+        *,
+        revalidate: Callable[[], None] | None = None,
     ) -> PolicyRevisionRead:
         """Record the actor's choice and advance only the still-current candidate."""
         with self._access(scope, run_id, write=True), _connection(self._path, write=True) as conn:
@@ -562,13 +771,29 @@ class PolicyRevisionService:
                 (self._identity, selected.model_dump_json()),
             ).fetchone()
             if existing is not None:
-                return self._read(scope, *self._find(conn, existing[0]), current.number)
+                if proposal.source_branch is not None:
+                    branch = self._read_branch(scope, conn, proposal.source_branch, current.number)
+                    base, base_locator = self._find(conn, proposal.after.base_edition)
+                    if base_locator != proposal.after.base:
+                        raise PolicyRevisionConflictError("policy_revision_branch_base_mismatch")
+                    before = self._read(scope, base, base_locator, current.number).document
+                    _effect(before, proposal.after)
+                    _require_branch_resolution(before, proposal.after, branch)
+                result = self._read(scope, *self._find(conn, existing[0]), current.number)
+                if revalidate is not None:
+                    revalidate()
+                return result
             after = proposal.after
             if after.base_edition != current.number or after.base != locator:
                 raise PolicyRevisionConflictError("policy_revision_stale_base")
             before = self._read(scope, current, locator, current.number)
             change = _effect(before.document, after)
+            if proposal.source_branch is not None:
+                branch = self._read_branch(scope, conn, proposal.source_branch, current.number)
+                _require_branch_resolution(before.document, after, branch)
             if change == "unchanged":
+                if revalidate is not None:
+                    revalidate()
                 return before
             comparison = current.comparison
             if change == "recalculation":
@@ -607,5 +832,10 @@ class PolicyRevisionService:
                 selected_by=scope.user_sub,
                 selected_at=datetime.now(UTC),
             )
+            if revalidate is not None:
+                revalidate()
             new_locator = self._append(conn, edition)
-            return self._read(scope, edition, new_locator, edition.number)
+            result = self._read(scope, edition, new_locator, edition.number)
+            if revalidate is not None:
+                revalidate()
+            return result

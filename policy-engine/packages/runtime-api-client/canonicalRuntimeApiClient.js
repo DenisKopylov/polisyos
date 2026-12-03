@@ -450,6 +450,19 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async readPolicyRevisionBranch(params) {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/branches`;
+    const query = this.buildQuery({
+      ["artifact_id"]: this.readWireParam(params, "artifact_id", true),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async confirmPolicyRevision(params) {
     const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/confirm`;
     const query = undefined;

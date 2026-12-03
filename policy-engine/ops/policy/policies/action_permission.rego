@@ -242,11 +242,11 @@ protected_resource_paths := {
 	},
 	"runtime.policy_revision.read": {
 		"method": "GET",
-		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$"},
+		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}(/branches)?$"},
 	},
 	"runtime.policy_revision.edit": {
 		"method": "POST",
-		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}/(preview|confirm)$"},
+		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}/(preview|confirm|branches)$"},
 	},
 	"runtime.evidence.acquisition.candidate_experiment": {
 		"method": "POST",

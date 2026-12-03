@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,12 +23,16 @@ from polisyos.core.security import (
     CellRegistry,
     CellSpec,
     CellTier,
+    PolicyOSRole,
     SPIFFEIdentityProvider,
     TenantSpec,
     tenant_scope,
 )
 from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.routes import policy_revision as revision_routes
 from polisyos.runtime.http.services.control.policy_revision import (
+    PolicyRevisionBranch,
     PolicyRevisionConfigurationError,
     PolicyRevisionEnrollment,
     PolicyRevisionLocator,
@@ -33,6 +40,20 @@ from polisyos.runtime.http.services.control.policy_revision import (
     PolicyRevisionRead,
     PolicyRevisionService,
     PolicyRevisionSubmission,
+)
+from polisyos.runtime.http.services.organization_appointments import (
+    OrganizationAppointment,
+    OrganizationMandateAction,
+    OrganizationMandateTrust,
+    SignedOrganizationAppointment,
+)
+from polisyos.runtime.http.services.organization_authority import (
+    MembershipGroupBinding,
+    OrganizationAuthorityLedger,
+    OrganizationMembershipEvent,
+    OrganizationMembershipSource,
+    OrganizationPrincipal,
+    SignedOrganizationMembership,
 )
 from polisyos.scientist.policy_design import compare_current_policy, read_current_policy_comparison
 from tests._helpers.current_policy import persist_district_access_fixture
@@ -58,7 +79,12 @@ _OTHER = "independent-policy-editor"
 _READER = "independent-policy-reader"
 
 
-def _app(root: Path, provider: SPIFFEIdentityProvider) -> FastAPI:
+def _app(
+    root: Path,
+    provider: SPIFFEIdentityProvider,
+    *,
+    organization: OrganizationAuthorityLedger | None = None,
+) -> FastAPI:
     registry = CellRegistry()
     cell = CellSpec(cell_id=_CELL, tier=CellTier.SHARED, region="us-gov-west-1")
     registry.register_cell(cell)
@@ -74,6 +100,7 @@ def _app(root: Path, provider: SPIFFEIdentityProvider) -> FastAPI:
         cell_registry=registry,
         opa_client=_LocalPolicy(),
         allow_fixture_identity=False,
+        organization_authority=organization,
     )
 
 
@@ -417,3 +444,386 @@ def test_candidate_edit_preserves_history_and_recomputes_only_the_selected_group
             indent=2,
         )
     )
+
+
+def test_scoped_branch_survives_restart_and_binds_explicit_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile_path = seed_policy_revision_case(tmp_path)
+    for name, value in {
+        "POLISYOS_EXECUTION_PROFILE": "dev",
+        "POLISYOS_CONTROL_WORKER_BACKEND": "external",
+        "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
+        "POLISYOS_CONTROL_SQLITE_PATH": str(tmp_path / "control.sqlite3"),
+        "POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE": "1",
+        "POLISYOS_CACHE_HOME": str(tmp_path / "cache"),
+        "POLISYOS_LLM_SIMULATION_MODE": "1",
+        "POLISYOS_LLM_GATEWAY_BASE_URL": "http://127.0.0.1:1/v1",
+        "POLISYOS_LLM_GATEWAY_API_KEY": "branch-test-local",
+        "POLISYOS_POLICY_REVISION_PROFILE_FILE": str(profile_path),
+        "POLISYOS_POLICY_REVISION_SQLITE_PATH": str(tmp_path / "editor.sqlite3"),
+    }.items():
+        monkeypatch.setenv(name, value)
+    key = Ed25519PrivateKey.generate()
+    provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url=_ISSUER,
+        keycloak_jwks_uri=f"{_ISSUER}/jwks",
+        expected_audience=_AUDIENCE,
+        allowed_jwt_kids=frozenset({_KEY_ID}),
+    )
+    public_key = SimpleNamespace(key=key.public_key())
+    monkeypatch.setattr(
+        provider,
+        "_get_jwks_client",
+        lambda _: SimpleNamespace(get_signing_key_from_jwt=lambda _: public_key),
+    )
+    manager = _access_headers(key, _AUTHOR)
+    author = _access_headers(key, _OTHER)
+    reader = _access_headers(key, _READER)
+    outsider = _access_headers(key, "outside-enrollment")
+
+    with TestClient(_app(tmp_path, provider)) as client:
+        first = _read(client.get(_API, headers=reader))
+        local = first.document.model_copy(update={"maximum_wait_days": 9})
+        manager_document = first.document.model_copy(
+            update={"title": "Current manager title", "maximum_wait_days": 15}
+        )
+        manager_preview = client.post(
+            f"{_API}/preview",
+            json={"origin": "form", "document": manager_document.model_dump_json()},
+            headers=manager,
+        )
+        assert manager_preview.status_code == 200, manager_preview.text
+        selected = PolicyRevisionPreview.model_validate_json(manager_preview.text).preview
+        current = _read(
+            client.post(f"{_API}/confirm", json=selected.model_dump(mode="json"), headers=manager)
+        )
+        assert current.document.base_edition == 2
+
+        submission = {"origin": "editable_document", "document": local.model_dump_json()}
+        stale = client.post(f"{_API}/preview", json=submission, headers=author)
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "policy_revision_stale_base"
+        response = client.post(f"{_API}/branches", json=submission, headers=author)
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        branch = PolicyRevisionBranch.model_validate_json(response.text)
+        assert branch.author == _OTHER
+        assert branch.before == first.document
+        assert branch.after == local
+        assert branch.current_edition == 2
+        assert branch.resolved_editions == ()
+        retry = client.post(f"{_API}/branches", json=submission, headers=author)
+        assert PolicyRevisionBranch.model_validate_json(retry.text) == branch
+        other_author = client.post(f"{_API}/branches", json=submission, headers=manager)
+        assert other_author.status_code == 200
+        assert PolicyRevisionBranch.model_validate_json(other_author.text).branch != branch.branch
+        denied = client.post(f"{_API}/branches", json=submission, headers=reader)
+        assert denied.status_code == 403
+        foreign = local.model_copy(update={"group": "different-group"})
+        rejected = client.post(
+            f"{_API}/branches",
+            json={"origin": "editable_document", "document": foreign.model_dump_json()},
+            headers=author,
+        )
+        assert rejected.status_code == 409
+        assert rejected.json()["code"] == "policy_revision_base_or_target_mismatch"
+        params = branch.branch.model_dump(mode="json")
+        reopened = client.get(f"{_API}/branches", params=params, headers=reader)
+        assert reopened.status_code == 200, reopened.text
+        assert PolicyRevisionBranch.model_validate_json(reopened.text) == branch
+        assert client.get(f"{_API}/branches", params=params, headers=outsider).status_code == 403
+        wrong = {**params, "manifest_profile_sha256": "sha256:" + "f" * 64}
+        assert client.get(f"{_API}/branches", params=wrong, headers=reader).status_code == 404
+
+        bad_resolution = current.document.model_copy(
+            update={"title": "Injected title", "maximum_wait_days": 9}
+        )
+        bad = client.post(
+            f"{_API}/preview",
+            json={
+                "origin": "form",
+                "document": bad_resolution.model_dump_json(),
+                "source_branch": params,
+            },
+            headers=author,
+        )
+        assert bad.status_code == 409
+        assert bad.json()["code"] == "policy_revision_branch_resolution_mismatch"
+        resolved = current.document.model_copy(update={"maximum_wait_days": 9})
+        preview_response = client.post(
+            f"{_API}/preview",
+            json={
+                "origin": "form",
+                "document": resolved.model_dump_json(),
+                "source_branch": params,
+            },
+            headers=author,
+        )
+        assert preview_response.status_code == 200, preview_response.text
+        resolution_preview = PolicyRevisionPreview.model_validate_json(
+            preview_response.text
+        ).preview
+        confirmed = _read(
+            client.post(
+                f"{_API}/confirm", json=resolution_preview.model_dump(mode="json"), headers=author
+            )
+        )
+        assert confirmed.document.base_edition == 3
+        assert confirmed.document.title == "Current manager title"
+        assert confirmed.document.maximum_wait_days == 9
+        assert confirmed.selected_by == _OTHER
+        assert (
+            _read(
+                client.post(
+                    f"{_API}/confirm",
+                    json=resolution_preview.model_dump(mode="json"),
+                    headers=author,
+                )
+            )
+            == confirmed
+        )
+        resolved_branch = PolicyRevisionBranch.model_validate_json(
+            client.get(f"{_API}/branches", params=params, headers=reader).text
+        )
+        assert resolved_branch.resolved_editions == (3,)
+
+        # An older delivery stays idempotent even after a different later edition.
+        later_document = confirmed.document.model_copy(update={"title": "Later independent title"})
+        later_preview_response = client.post(
+            f"{_API}/preview",
+            json={"origin": "form", "document": later_document.model_dump_json()},
+            headers=manager,
+        )
+        assert later_preview_response.status_code == 200, later_preview_response.text
+        later_preview = PolicyRevisionPreview.model_validate_json(later_preview_response.text)
+        later = _read(
+            client.post(
+                f"{_API}/confirm",
+                json=later_preview.preview.model_dump(mode="json"),
+                headers=manager,
+            )
+        )
+        assert later.document.base_edition == 4
+        old_replay = _read(
+            client.post(
+                f"{_API}/confirm", json=resolution_preview.model_dump(mode="json"), headers=author
+            )
+        )
+        assert old_replay.document == confirmed.document
+        assert old_replay.current_edition == 4
+        assert _read(client.get(_API, headers=reader)).document == later.document
+        resolved_branch = PolicyRevisionBranch.model_validate_json(
+            client.get(f"{_API}/branches", params=params, headers=reader).text
+        )
+        assert resolved_branch.resolved_editions == (3,)
+        assert resolved_branch.current_edition == 4
+
+    with TestClient(_app(tmp_path, provider)) as fresh:
+        fresh_branch = fresh.get(f"{_API}/branches", params=params, headers=reader)
+        assert fresh_branch.status_code == 200, fresh_branch.text
+        assert PolicyRevisionBranch.model_validate_json(fresh_branch.text) == resolved_branch
+        assert _read(fresh.get(_API, headers=reader)).document == later.document
+        assert (
+            _read(fresh.get(_API, params={"revision": 2}, headers=reader)).document
+            == current.document
+        )
+
+    profile = PolicyRevisionEnrollment.model_validate_json(profile_path.read_bytes())
+    profile_path.write_text(
+        profile.model_copy(update={"editor_subjects": frozenset({_AUTHOR})}).model_dump_json(),
+        encoding="utf-8",
+    )
+    with TestClient(_app(tmp_path, provider)) as revoked:
+        assert revoked.get(f"{_API}/branches", params=params, headers=author).status_code == 200
+        assert revoked.post(f"{_API}/branches", json=submission, headers=author).status_code == 403
+        assert (
+            revoked.post(
+                f"{_API}/confirm", json=resolution_preview.model_dump(mode="json"), headers=author
+            ).status_code
+            == 403
+        )
+        assert _read(revoked.get(_API, headers=reader)).document == later.document
+    (tmp_path / "policy-revision-branch-evidence.json").write_text(
+        json.dumps(
+            {
+                "initial": first.model_dump(mode="json"),
+                "server": current.model_dump(mode="json"),
+                "branch": branch.model_dump(mode="json"),
+                "resolution": confirmed.model_dump(mode="json"),
+                "later_independent_edition": later.model_dump(mode="json"),
+                "old_replay_after_later_edition": old_replay.model_dump(mode="json"),
+                "resolved_branch": resolved_branch.model_dump(mode="json"),
+                "preview": resolution_preview.model_dump(mode="json"),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An independently verified cancellation wins between route admission and effect."""
+    actor = OrganizationPrincipal(
+        issuer=_ISSUER, audience=_AUDIENCE, subject=_OTHER, tenant_id=_TENANT, cell_id=_CELL
+    )
+    subjects = frozenset({actor.effective_subject})
+    profile_path = seed_policy_revision_case(
+        tmp_path, reader_subjects=subjects, editor_subjects=subjects
+    )
+    for name, value in {
+        "POLISYOS_EXECUTION_PROFILE": "dev",
+        "POLISYOS_CONTROL_WORKER_BACKEND": "external",
+        "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
+        "POLISYOS_CONTROL_SQLITE_PATH": str(tmp_path / "control.sqlite3"),
+        "POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE": "1",
+        "POLISYOS_CACHE_HOME": str(tmp_path / "cache"),
+        "POLISYOS_LLM_SIMULATION_MODE": "1",
+        "POLISYOS_LLM_GATEWAY_BASE_URL": "http://127.0.0.1:1/v1",
+        "POLISYOS_LLM_GATEWAY_API_KEY": "branch-revocation-local",
+        "POLISYOS_POLICY_REVISION_PROFILE_FILE": str(profile_path),
+        "POLISYOS_POLICY_REVISION_SQLITE_PATH": str(tmp_path / "editor.sqlite3"),
+    }.items():
+        monkeypatch.setenv(name, value)
+    login_key, membership_key, issuer_key, verifier_key = (
+        Ed25519PrivateKey.generate() for _ in range(4)
+    )
+    source = OrganizationMembershipSource(
+        tenant_id=_TENANT,
+        cell_id=_CELL,
+        issuer=_ISSUER,
+        audience=_AUDIENCE,
+        verification_key=membership_key.public_key().public_bytes_raw().hex(),
+        group_bindings=(MembershipGroupBinding(group_id="editors", role=PolicyOSRole.ADMIN),),
+    )
+    trust = OrganizationMandateTrust(
+        tenant_id=_TENANT,
+        cell_id=_CELL,
+        institutional_issuer="local-revision-issuer",
+        issuer_key=issuer_key.public_key().public_bytes_raw().hex(),
+        independent_verifier="independent-revision-verifier",
+        verifier_key=verifier_key.public_key().public_bytes_raw().hex(),
+        competent_actions=frozenset({RuntimePermission.RUNS_LAUNCH}),
+    )
+    directory = OrganizationAuthorityLedger(
+        tmp_path / "organization.sqlite3", membership_sources=(source,), mandate_trust=(trust,)
+    )
+    event = OrganizationMembershipEvent(
+        principal=actor,
+        revision=1,
+        state="active",
+        group_ids=frozenset({"editors"}),
+        event_at=datetime.now(UTC),
+    )
+    directory.apply_membership(
+        SignedOrganizationMembership(
+            event=event, signature=membership_key.sign(event.signature_payload()).hex()
+        )
+    )
+
+    def appointment(revision: int, *, cancelled: bool) -> None:
+        now = datetime.now(UTC)
+        document = (
+            "Local policy revision appointment.\nCandidate revision preparation is allowed.\n"
+        )
+        order = OrganizationAppointment(
+            appointment_id="local-policy-revision",
+            revision=revision,
+            institutional_issuer=trust.institutional_issuer,
+            principal=actor,
+            source_document_sha256=hashlib.sha256(document.encode()).hexdigest(),
+            first_line=2,
+            last_line=2,
+            selected_fragment=document.splitlines()[1],
+            delegation_ref="independent-local-delegation",
+            actions=(
+                OrganizationMandateAction(permission=RuntimePermission.RUNS_LAUNCH, effect="allow"),
+            ),
+            issued_at=now - timedelta(minutes=2),
+            effective_at=now - timedelta(minutes=1),
+            expires_at=now + timedelta(hours=1),
+            cancelled=cancelled,
+        )
+        signed = SignedOrganizationAppointment(
+            appointment=order,
+            issuer_signature=issuer_key.sign(order.signature_payload()).hex(),
+            verification_signature=verifier_key.sign(
+                order.verification_payload(trust.independent_verifier)
+            ).hex(),
+        )
+        assert directory.appointments.record(signed, source_document=document).outcome == "verified"
+
+    appointment(1, cancelled=False)
+    provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url=_ISSUER,
+        keycloak_jwks_uri=f"{_ISSUER}/jwks",
+        expected_audience=_AUDIENCE,
+        allowed_jwt_kids=frozenset({_KEY_ID}),
+    )
+    public_key = SimpleNamespace(key=login_key.public_key())
+    monkeypatch.setattr(
+        provider,
+        "_get_jwks_client",
+        lambda _: SimpleNamespace(get_signing_key_from_jwt=lambda _: public_key),
+    )
+    headers = _access_headers(login_key, _OTHER)
+    original_fence = revision_routes._current_authority
+    pending: list[tuple[str, int]] = []
+
+    @contextmanager
+    def revoke_after_admission(request, scope, permission):
+        if pending and request.url.path.endswith(pending[0][0]):
+            _, number = pending.pop(0)
+            appointment(number, cancelled=True)
+        with original_fence(request, scope, permission) as check:
+            yield check
+
+    monkeypatch.setattr(revision_routes, "_current_authority", revoke_after_admission)
+    with TestClient(_app(tmp_path, provider, organization=directory)) as client:
+        current = _read(client.get(_API, headers=headers))
+        local = current.document.model_copy(update={"maximum_wait_days": 9})
+        response = client.post(
+            f"{_API}/branches",
+            json={"origin": "editable_document", "document": local.model_dump_json()},
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+        branch = PolicyRevisionBranch.model_validate_json(response.text)
+        preview = client.post(
+            f"{_API}/preview",
+            json={
+                "origin": "form",
+                "document": local.model_dump_json(),
+                "source_branch": branch.branch.model_dump(mode="json"),
+            },
+            headers=headers,
+        )
+        assert preview.status_code == 200, preview.text
+        locator = PolicyRevisionPreview.model_validate_json(preview.text).preview
+        pending.append(("/confirm", 2))
+        denied = client.post(
+            f"{_API}/confirm", json=locator.model_dump(mode="json"), headers=headers
+        )
+        assert not pending
+        assert denied.status_code == 403, denied.text
+        assert _read(client.get(_API, headers=headers)).document == current.document
+        retained = client.get(
+            f"{_API}/branches", params=branch.branch.model_dump(mode="json"), headers=headers
+        )
+        assert retained.status_code == 200, retained.text
+        assert PolicyRevisionBranch.model_validate_json(retained.text).resolved_editions == ()
+        appointment(3, cancelled=False)
+        pending.append(("/branches", 4))
+        new_local = local.model_copy(update={"maximum_wait_days": 10})
+        denied_branch = client.post(
+            f"{_API}/branches",
+            json={"origin": "editable_document", "document": new_local.model_dump_json()},
+            headers=headers,
+        )
+        assert not pending
+        assert denied_branch.status_code == 403, denied_branch.text
+        with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
+            assert conn.execute("SELECT count(*) FROM policy_revision_branches").fetchone() == (1,)
+            assert conn.execute("SELECT count(*) FROM policy_revision_editions").fetchone() == (1,)

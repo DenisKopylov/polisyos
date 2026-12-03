@@ -46,6 +46,9 @@ from polisyos.runtime.quality.cycle_substrate import (
 from polisyos.runtime.quality.design_axes.value_choice_provenance import (
     NormativeAuthorityTrust,
 )
+from polisyos.runtime.quality.exploratory_question_case_selection import (
+    ExploratoryQuestionCaseSelectionOwner,
+)
 from polisyos.runtime.quality.open_world_risk import PromotionRuntime
 from polisyos.scientist import (
     BudgetState,
@@ -252,6 +255,9 @@ class RuntimeContainerOverrides:
         Callable[[GovernedPublicRecordOwner], PublicCounterexampleOwner] | None
     ) = field(default=None, kw_only=True)
     blueprint_hte_profile: BlueprintHTEProfile | None = field(default=None, kw_only=True)
+    exploratory_question_case_selection_owner: ExploratoryQuestionCaseSelectionOwner | None = field(
+        default=None, kw_only=True
+    )
 
 
 @dataclass(frozen=True)
@@ -690,6 +696,22 @@ class RuntimeServiceContainer:
                 raise ValueError("generic_cycle_simulation_context_owner_override_mismatch")
         if type(config.normative_authority_trust) is not NormativeAuthorityTrust:
             raise TypeError("normative_deployment_trust_must_be_typed")
+        case_selection_owner = overrides.exploratory_question_case_selection_owner
+        if case_selection_owner is not None:
+            if type(case_selection_owner) is not ExploratoryQuestionCaseSelectionOwner:
+                raise TypeError("exploratory_question_case_selection_owner_must_be_typed")
+            try:
+                case_store_root = case_selection_owner.store.root.resolve(strict=True)
+                runtime_store_root = config.cas_root.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise ValueError("exploratory_question_case_store_root_invalid") from exc
+            if case_store_root == runtime_store_root:
+                raise ValueError("exploratory_question_case_store_must_be_pre_pinned_separate")
+        if overrides.control_service is not None and (
+            overrides.control_service._exploratory_question_case_selection_owner
+            is not case_selection_owner
+        ):
+            raise ValueError("exploratory_question_case_selection_owner_override_mismatch")
         if overrides.control_service is not None and (
             overrides.control_service._normative_authority_trust != config.normative_authority_trust
         ):
@@ -896,6 +918,9 @@ class RuntimeServiceContainer:
                     promotion_runtime=self.promotion_runtime,
                     epoch_claim_lifecycle_bridge=self.epoch_claim_lifecycle_bridge,
                     normative_authority_trust=self.config.normative_authority_trust,
+                    exploratory_question_case_selection_owner=(
+                        self.config.overrides.exploratory_question_case_selection_owner
+                    ),
                     published_signature_population_provider=(
                         PublicVerificationRecordPopulationProvider(
                             source=self.public_decision_verification_service,

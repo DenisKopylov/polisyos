@@ -2,7 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
 import {
@@ -19,23 +19,46 @@ const identity = vi.hoisted(() => ({
   tenant_id: "tenant-a",
   cell_id: "cell-a",
   user_id: "editor-a",
+  canEdit: true,
 }));
 vi.mock("@/app/authz/AuthzProvider", () => ({
   useMaybeAuthz: () => ({
     sessionGeneration: 1,
     user: identity,
-    decision: { kind: "verified", can: () => true },
+    decision: {
+      kind: "verified",
+      can: (permission: string) =>
+        permission !== "runs.launch" || identity.canEdit,
+    },
   }),
 }));
 
 const runId = initialPolicyRevision.document.run_id;
 const route = `*/api/v1/control/policy-revisions/${runId}`;
+const branchLocator = {
+  artifact_id: `sha256:${"7".repeat(64)}`,
+  manifest_profile_sha256: `sha256:${"8".repeat(64)}`,
+};
+
+function savedBranch(document: typeof initialPolicyRevision.document) {
+  return {
+    branch: branchLocator,
+    author: "editor-a",
+    recorded_at: "2026-12-03T12:00:00Z",
+    before: initialPolicyRevision.document,
+    after: document,
+    current_edition: 2,
+    resolved_editions: [],
+    authority_purpose: "local_candidate_design",
+  };
+}
 
 describe("PolicyRevisionEditor", () => {
   afterEach(() => {
     identity.tenant_id = "tenant-a";
     identity.cell_id = "cell-a";
     identity.user_id = "editor-a";
+    identity.canEdit = true;
     Object.defineProperty(navigator, "onLine", {
       configurable: true,
       value: true,
@@ -196,6 +219,7 @@ describe("PolicyRevisionEditor", () => {
 
   it("retains an authenticated stale file for a deliberate rebase on the current edition", async () => {
     const preview = vi.fn();
+    const previewBody = vi.fn();
     const confirmation = vi.fn();
     const current = {
       ...issuedPolicyRevision,
@@ -216,6 +240,7 @@ describe("PolicyRevisionEditor", () => {
       }),
       http.post(`${route}/preview`, async ({ request }) => {
         const body = (await request.json()) as { document: string };
+        previewBody(body);
         const submitted = JSON.parse(body.document);
         preview(submitted);
         if (submitted.base_edition === 1) {
@@ -229,6 +254,10 @@ describe("PolicyRevisionEditor", () => {
           before: current.document,
           after: submitted,
         });
+      }),
+      http.post(`${route}/branches`, async ({ request }) => {
+        const body = (await request.json()) as { document: string };
+        return HttpResponse.json(savedBranch(JSON.parse(body.document)));
       }),
       http.post(`${route}/confirm`, () => {
         confirmation();
@@ -267,9 +296,20 @@ describe("PolicyRevisionEditor", () => {
       "20 / 9",
     );
     expect(
+      screen.getByText(
+        /Keeping all current values does not record a conflict resolution/,
+      ),
+    ).toBeVisible();
+    expect(
       screen.getByRole("spinbutton", { name: "Maximum wait in days" }),
     ).toHaveValue(20);
     expect(confirmation).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("link", { name: "Open or share this saved candidate" }),
+    ).toHaveAttribute(
+      "href",
+      `/runs/${runId}/overview?policyBranch=${encodeURIComponent(branchLocator.artifact_id)}&policyBranchProfile=${encodeURIComponent(branchLocator.manifest_profile_sha256)}`,
+    );
     expect(
       screen.getByRole("button", {
         name: "Apply local values to current edition",
@@ -294,6 +334,11 @@ describe("PolicyRevisionEditor", () => {
       ...current.document,
       maximum_wait_days: 9,
     });
+    expect(previewBody).toHaveBeenLastCalledWith({
+      origin: "form",
+      document: JSON.stringify({ ...current.document, maximum_wait_days: 9 }),
+      source_branch: branchLocator,
+    });
     expect(confirmation).not.toHaveBeenCalled();
   });
 
@@ -307,6 +352,7 @@ describe("PolicyRevisionEditor", () => {
       },
     };
     const historyReads = vi.fn();
+    const retain = vi.fn();
     server.use(
       http.get(route, ({ request }) => {
         const historical =
@@ -329,6 +375,11 @@ describe("PolicyRevisionEditor", () => {
           },
           { status: 409 },
         );
+      }),
+      http.post(`${route}/branches`, async ({ request }) => {
+        const body = (await request.json()) as { document: string };
+        retain();
+        return HttpResponse.json(savedBranch(JSON.parse(body.document)));
       }),
     );
     const user = userEvent.setup();
@@ -367,6 +418,7 @@ describe("PolicyRevisionEditor", () => {
       }),
     ).not.toBeInTheDocument();
     expect(historyReads).toHaveBeenCalledTimes(1);
+    expect(retain).not.toHaveBeenCalled();
     const malformed = JSON.stringify(original).replace(
       '"run_id":',
       '"run_id":"foreign","run_id":',
@@ -374,6 +426,7 @@ describe("PolicyRevisionEditor", () => {
     await upload(malformed);
     await screen.findByText(/Use an editable JSON file/);
     expect(historyReads).toHaveBeenCalledTimes(1);
+    expect(retain).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("button", {
         name: "Apply local values to current edition",
@@ -381,6 +434,7 @@ describe("PolicyRevisionEditor", () => {
     ).not.toBeInTheDocument();
     await upload(JSON.stringify(original));
     await screen.findByText("Local file and current edition");
+    expect(retain).toHaveBeenCalledTimes(1);
     const apply = screen.getByRole("button", {
       name: "Apply local values to current edition",
     });
@@ -395,6 +449,120 @@ describe("PolicyRevisionEditor", () => {
     expect(
       screen.getByRole("spinbutton", { name: "Maximum wait in days" }),
     ).toHaveValue(9);
+  });
+
+  it("reopens the exact saved candidate for an enrolled reader and refuses revoked access", async () => {
+    identity.canEdit = false;
+    const readBranch = vi.fn();
+    const local = { ...initialPolicyRevision.document, maximum_wait_days: 9 };
+    server.use(
+      http.get(route, () => HttpResponse.json(issuedPolicyRevision)),
+      http.get(`${route}/branches`, ({ request }) => {
+        const url = new URL(request.url);
+        readBranch(url.searchParams, request.cache);
+        return HttpResponse.json(savedBranch(local));
+      }),
+    );
+    const params = new URLSearchParams({
+      policyBranch: branchLocator.artifact_id,
+      policyBranchProfile: branchLocator.manifest_profile_sha256,
+    });
+    const entry = `/runs/${runId}?${params}`;
+    const tree = () => (
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter initialEntries={[entry]}>
+          <LocaleProvider>
+            <PolicyRevisionEditor runId={runId} />
+          </LocaleProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const mounted = render(tree());
+    expect(
+      await screen.findByText(/This candidate is saved for enrolled readers/),
+    ).toBeVisible();
+    expect(
+      screen.getByText("No confirmed edition uses this saved candidate yet."),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Review change" }),
+    ).toBeDisabled();
+    expect(readBranch).toHaveBeenCalledTimes(1);
+    const [query, cache] = readBranch.mock.calls[0] as [
+      URLSearchParams,
+      string,
+    ];
+    expect(Object.fromEntries(query)).toEqual(branchLocator);
+    expect(cache).toBe("no-store");
+
+    mounted.unmount();
+    server.use(
+      http.get(`${route}/branches`, () =>
+        HttpResponse.json(
+          { code: "policy_revision_forbidden" },
+          { status: 403 },
+        ),
+      ),
+    );
+    render(tree());
+    expect(
+      await screen.findByText(/This saved candidate is unavailable/),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/This candidate is saved/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not substitute a retained edit when a different saved candidate is opened", async () => {
+    const other = {
+      artifact_id: `sha256:${"9".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
+    };
+    function branchEntry(branch: typeof branchLocator) {
+      const params = new URLSearchParams({
+        policyBranch: branch.artifact_id,
+        policyBranchProfile: branch.manifest_profile_sha256,
+      });
+      return `/runs/${runId}?${params}`;
+    }
+    server.use(
+      http.get(route, () => HttpResponse.json(issuedPolicyRevision)),
+      http.get(`${route}/branches`, ({ request }) => {
+        const selected = new URL(request.url).searchParams.get("artifact_id");
+        const isOther = selected === other.artifact_id;
+        return HttpResponse.json({
+          ...savedBranch({
+            ...initialPolicyRevision.document,
+            maximum_wait_days: isOther ? 5 : 9,
+          }),
+          branch: isOther ? other : branchLocator,
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter initialEntries={[branchEntry(branchLocator)]}>
+          <LocaleProvider>
+            <Link to={branchEntry(other)}>Open another saved candidate</Link>
+            <PolicyRevisionEditor runId={runId} />
+          </LocaleProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(/Current \/ local wait/);
+    await user.click(screen.getByRole("radio", { name: "Local file 9" }));
+    await user.click(
+      screen.getByRole("button", {
+        name: "Apply local values to current edition",
+      }),
+    );
+    await user.click(
+      screen.getByRole("link", { name: "Open another saved candidate" }),
+    );
+    expect(await screen.findByText(/Current \/ local wait/)).toHaveTextContent(
+      "20 / 5",
+    );
   });
 
   it("does not carry a retained candidate to another subject in the same session generation", async () => {

@@ -997,6 +997,9 @@ export type ExecPlanRefOutput =
 export type ExecutionStatus =
   RuntimeApiComponents["schemas"]["ExecutionStatus"];
 
+export type ExploratoryQuestionSelection =
+  RuntimeApiComponents["schemas"]["ExploratoryQuestionSelection"];
+
 export type FabricDecisionData =
   RuntimeApiComponents["schemas"]["FabricDecisionData"];
 
@@ -1715,6 +1718,9 @@ export type PolicyEditionValidity =
   RuntimeApiComponents["schemas"]["PolicyEditionValidity"];
 
 export type PolicyFlags = RuntimeApiComponents["schemas"]["PolicyFlags"];
+
+export type PolicyRevisionBranch =
+  RuntimeApiComponents["schemas"]["PolicyRevisionBranch"];
 
 export type PolicyRevisionDocument =
   RuntimeApiComponents["schemas"]["PolicyRevisionDocument"];
@@ -3315,6 +3321,29 @@ export class RuntimeApiClient {
       ["revision"]: this.readWireParam(params, "revision"),
     });
     return this.request<PolicyRevisionRead>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async readPolicyRevisionBranch(params: {
+    run_id: string;
+    artifact_id: string;
+    manifest_profile_sha256: string;
+  }): Promise<PolicyRevisionBranch> {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/branches`;
+    const query = this.buildQuery({
+      ["artifact_id"]: this.readWireParam(params, "artifact_id", true),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request<PolicyRevisionBranch>(
       "GET",
       path,
       query,

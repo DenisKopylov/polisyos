@@ -1,0 +1,216 @@
+import {
+  isRouteErrorResponse,
+  matchPath,
+  useLocation,
+  useRouteError,
+} from "react-router-dom";
+
+import {
+  governedQueryOptions,
+  useGovernedQuery,
+} from "@/api/governedQueryPolicy";
+import { isRuntimeApiRequestError } from "@/api/http";
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
+import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
+import { RouteErrorElement } from "@/app/routes/RouteErrorElement";
+import {
+  readPolicyRevisionBranch,
+  type PolicyRevisionDocument,
+  type PolicyRevisionLocator,
+} from "@/features/runs/api/policyRevision";
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { Card } from "@polisyos/atlas-ui";
+
+const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/;
+
+function exactSelection(pathname: string, search: string) {
+  const match = matchPath(
+    { path: "/runs/:runId/overview", end: true },
+    pathname,
+  );
+  const runId = match?.params.runId;
+  const query = new URLSearchParams(search);
+  const keys = [...query.keys()];
+  const artifact = query.getAll("policyBranch");
+  const profile = query.getAll("policyBranchProfile");
+  if (
+    !runId ||
+    !RUN_ID.test(runId) ||
+    keys.length !== 2 ||
+    artifact.length !== 1 ||
+    profile.length !== 1 ||
+    !DIGEST.test(artifact[0]) ||
+    !DIGEST.test(profile[0])
+  )
+    return null;
+  return {
+    runId,
+    locator: { artifact_id: artifact[0], manifest_profile_sha256: profile[0] },
+  };
+}
+
+function sameTarget(
+  before: PolicyRevisionDocument,
+  after: PolicyRevisionDocument,
+) {
+  return (
+    before.schema_version === after.schema_version &&
+    before.run_id === after.run_id &&
+    before.base_edition === after.base_edition &&
+    before.base.artifact_id === after.base.artifact_id &&
+    before.base.manifest_profile_sha256 ===
+      after.base.manifest_profile_sha256 &&
+    before.variant_id === after.variant_id &&
+    before.stage === after.stage &&
+    before.district === after.district &&
+    before.group === after.group &&
+    before.channel === after.channel
+  );
+}
+
+const labels = {
+  en: {
+    before: "Original edition",
+    after: "Saved candidate",
+    author: "Saved by",
+    exact: "Exact selected documents",
+  },
+  uk: {
+    before: "Початкова редакція",
+    after: "Збережений варіант",
+    author: "Автор збереження",
+    exact: "Точні вибрані документи",
+  },
+} as const;
+
+function ProtectedBranchRead({
+  runId,
+  locator,
+}: {
+  runId: string;
+  locator: PolicyRevisionLocator;
+}) {
+  const authz = useMaybeAuthz();
+  const { flags } = useFeatureFlags();
+  const { locale, t } = useI18n();
+  const generation = authz?.sessionGeneration ?? null;
+  const scope = authz?.user;
+  const enabled =
+    flags.enableRunsWorkspace &&
+    authz?.decision.kind === "verified" &&
+    authz.decision.can("runs.view") &&
+    generation !== null &&
+    Boolean(scope?.tenant_id && scope.cell_id && scope.user_id);
+  const query = useGovernedQuery(
+    governedQueryOptions(
+      {
+        queryKey: [
+          "runtime",
+          "run",
+          runId,
+          "protected-policy-branch",
+          locator.artifact_id,
+          locator.manifest_profile_sha256,
+          generation,
+          scope?.tenant_id,
+          scope?.cell_id,
+          scope?.user_id,
+        ],
+        queryFn: () => readPolicyRevisionBranch(runId, locator),
+        enabled,
+        retry: false,
+      },
+      { kind: "never_cache_authority" },
+    ),
+  );
+  if (
+    !enabled ||
+    query.isError ||
+    query.isPaused ||
+    (query.data && !sameTarget(query.data.before, query.data.after))
+  ) {
+    return (
+      <Card role="alert">
+        <p>{t("policyRevision.branchUnavailable")}</p>
+      </Card>
+    );
+  }
+  if (!query.data) return <p role="status">{t("common.loading")}</p>;
+  const branch = query.data;
+  const copy = labels[locale];
+  return (
+    <Card
+      role="region"
+      aria-label={t("policyRevision.heading")}
+      className="space-y-3"
+      data-testid="protected-policy-branch"
+    >
+      <h1>{t("policyRevision.heading")}</h1>
+      <p>{t("policyRevision.branchSaved")}</p>
+      <p>
+        {t("policyRevision.localBase")} {branch.before.base_edition}
+      </p>
+      <p>
+        {copy.author}: {branch.author}
+      </p>
+      <p>
+        {branch.resolved_editions.length
+          ? `${t("policyRevision.branchResolved")} ${branch.resolved_editions.join(", ")}`
+          : t("policyRevision.branchUnresolved")}
+      </p>
+      {[
+        { label: copy.before, document: branch.before },
+        { label: copy.after, document: branch.after },
+      ].map(({ label, document }) => (
+        <section
+          key={label}
+          aria-label={label}
+          className="border-line rounded-lg border p-3"
+        >
+          <h2>{label}</h2>
+          <p>
+            {t("policyRevision.title")}: {document.title}
+          </p>
+          <p>
+            {t("policyRevision.maximumWait")}: {document.maximum_wait_days}
+          </p>
+          <p>
+            {t("policyRevision.scope")}:{" "}
+            {[
+              document.stage,
+              document.district,
+              document.group,
+              document.channel,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          <details>
+            <summary>{copy.exact}</summary>
+            <pre className="overflow-auto text-xs">
+              {JSON.stringify(document, null, 2)}
+            </pre>
+          </details>
+        </section>
+      ))}
+    </Card>
+  );
+}
+
+/** A denied broad run may still expose its independently authorized exact candidate. */
+export function RunDetailErrorElement() {
+  const error = useRouteError();
+  const location = useLocation();
+  const status = isRouteErrorResponse(error)
+    ? error.status
+    : isRuntimeApiRequestError(error)
+      ? error.status
+      : null;
+  const selected = exactSelection(location.pathname, location.search);
+  return status === 403 && selected ? (
+    <ProtectedBranchRead {...selected} />
+  ) : (
+    <RouteErrorElement />
+  );
+}

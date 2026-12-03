@@ -1,0 +1,419 @@
+"""Exercise an exact editable candidate on the ordinary authorized HTTP surface."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from polisyos.core.artifacts import FileSystemCAS
+from polisyos.core.registry import build_default_registry_bundle
+from polisyos.core.run.context import RunContext
+from polisyos.core.security import (
+    CellRegistry,
+    CellSpec,
+    CellTier,
+    SPIFFEIdentityProvider,
+    TenantSpec,
+    tenant_scope,
+)
+from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.services.control.policy_revision import (
+    PolicyRevisionConfigurationError,
+    PolicyRevisionEnrollment,
+    PolicyRevisionLocator,
+    PolicyRevisionPreview,
+    PolicyRevisionRead,
+    PolicyRevisionService,
+    PolicyRevisionSubmission,
+)
+from polisyos.scientist.policy_design import compare_current_policy, read_current_policy_comparison
+from tests._helpers.current_policy import persist_district_access_fixture
+from tests._helpers.runtime_http import _finalize_fixture_run
+from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx import Response
+
+    from polisyos.core.artifacts import ArtifactRef
+
+_REPO = Path(__file__).resolve().parents[4]
+_RUN = "R_policy_revision_district_access"
+_API = f"/api/v1/control/policy-revisions/{_RUN}"
+_TENANT = "0f828d0d-8949-4993-84cf-2f75c5d08582"
+_CELL = "019ad511-8a50-7ca0-8fa4-f9db4c120001"
+_ISSUER = "https://local-revision.test/issuer"
+_AUDIENCE = "polisyos-web"
+_KEY_ID = "policy-revision-test"
+_AUTHOR = "local-policy-author"
+_OTHER = "independent-policy-editor"
+_READER = "independent-policy-reader"
+
+
+def _app(root: Path, provider: SPIFFEIdentityProvider) -> FastAPI:
+    registry = CellRegistry()
+    cell = CellSpec(cell_id=_CELL, tier=CellTier.SHARED, region="us-gov-west-1")
+    registry.register_cell(cell)
+    registry.register_tenant(
+        TenantSpec(tenant_id=_TENANT, name=_TENANT, region=cell.region), cell.cell_id
+    )
+    return create_runtime_api_app(
+        cas_root=root / "cas",
+        core_runs_root=root / "runs",
+        repo_root=_REPO,
+        enable_security_middlewares=True,
+        identity_provider=provider,
+        cell_registry=registry,
+        opa_client=_LocalPolicy(),
+        allow_fixture_identity=False,
+    )
+
+
+def seed_policy_revision_case(
+    root: Path,
+    *,
+    cas_root: Path | None = None,
+    runs_root: Path | None = None,
+    registry_bundle: ArtifactRef | None = None,
+    tenant_id: str = _TENANT,
+    cell_id: str = _CELL,
+    reader_subjects: frozenset[str] = frozenset({_AUTHOR, _OTHER, _READER}),
+    editor_subjects: frozenset[str] = frozenset({_AUTHOR, _OTHER}),
+) -> Path:
+    """Persist an actual signed comparison and the local operator's enrollment file."""
+    store = FileSystemCAS(cas_root or root / "cas", tenant_id=tenant_id, cell_id=cell_id)
+    run_dir = (runs_root or root / "runs") / _RUN
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        fixture = persist_district_access_fixture(store)
+        original = compare_current_policy(store, fixture.request, trust=fixture.rules.trust)
+        if registry_bundle is None:
+            registry_bundle = build_default_registry_bundle(
+                store, return_selected_profile=True
+            ).bundle_ref
+        run = RunContext.start(
+            store=store,
+            registry_bundle=registry_bundle,
+            run_dir=run_dir,
+            run_id=_RUN,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        run.add_output(original)
+        _finalize_fixture_run(run, tenant_id=tenant_id, cell_id=cell_id, status="completed")
+    profile = PolicyRevisionEnrollment(
+        run_id=_RUN,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        case_id=fixture.request.case_id,
+        variant_id="repair-intake",
+        initial_comparison=PolicyRevisionLocator.selected(original),
+        trust=fixture.rules.trust,
+        reader_subjects=reader_subjects,
+        editor_subjects=editor_subjects,
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    profile_file = root / "policy-revision-enrollment.json"
+    profile_file.write_text(profile.model_dump_json(indent=2), encoding="utf-8")
+    return profile_file
+
+
+def _access_headers(key: Ed25519PrivateKey, subject: str) -> dict[str, str]:
+    now = datetime.now(UTC)
+    token = jwt.encode(
+        {
+            "iss": _ISSUER,
+            "aud": _AUDIENCE,
+            "sub": subject,
+            "tenant_id": _TENANT,
+            "cell_id": _CELL,
+            "realm_access": {"roles": ["polisyos_admin"]},
+            "amr": ["otp"],
+            "jti": f"policy-revision-{subject}",
+            "iat": now - timedelta(seconds=1),
+            "exp": now + timedelta(hours=1),
+        },
+        key,
+        algorithm="EdDSA",
+        headers={"kid": _KEY_ID},
+    )
+    return {"Authorization": f"Bearer {token}", "X-Tenant-ID": _TENANT}
+
+
+def _read(response: Response) -> PolicyRevisionRead:
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    return PolicyRevisionRead.model_validate_json(response.text)
+
+
+def _preview(
+    client: TestClient,
+    selected: PolicyRevisionRead,
+    *,
+    editable_file: Path | None = None,
+    headers: dict[str, str] | None = None,
+) -> PolicyRevisionPreview:
+    if editable_file is not None:
+        command = PolicyRevisionSubmission(
+            origin="editable_document", document=editable_file.read_text(encoding="utf-8")
+        )
+    else:
+        command = PolicyRevisionSubmission(
+            origin="form",
+            document=selected.document.model_copy(
+                update={"title": "Open district-access review"}
+            ).model_dump_json(),
+        )
+    response = client.post(f"{_API}/preview", json=command.model_dump(mode="json"), headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    return PolicyRevisionPreview.model_validate_json(response.text)
+
+
+def _comparison_ids(root: Path) -> set[str]:
+    return {
+        data["artifact_id"]
+        for manifest in (root / "cas" / "artifacts" / "sha256").glob("*/*/*.manifest.json")
+        if (data := json.loads(manifest.read_bytes()))["kind"]
+        == "scientist.current_policy_comparison"
+    }
+
+
+def test_revision_configuration_is_explicit_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    monkeypatch.delenv("POLISYOS_POLICY_REVISION_PROFILE_FILE", raising=False)
+    monkeypatch.delenv("POLISYOS_POLICY_REVISION_SQLITE_PATH", raising=False)
+    assert PolicyRevisionService.from_environment(store=store) is None
+    path = tmp_path / "editor.sqlite3"
+    monkeypatch.setenv("POLISYOS_POLICY_REVISION_SQLITE_PATH", str(path))
+    with pytest.raises(PolicyRevisionConfigurationError, match="Select both"):
+        PolicyRevisionService.from_environment(store=store)
+    profile = tmp_path / "profile.json"
+    profile.write_text('{"run_id":"bad","run_id":"duplicate"}', encoding="utf-8")
+    monkeypatch.setenv("POLISYOS_POLICY_REVISION_PROFILE_FILE", str(profile))
+    with pytest.raises(PolicyRevisionConfigurationError, match="could not be opened"):
+        PolicyRevisionService.from_environment(store=store)
+    assert not path.exists()
+
+
+def test_candidate_edit_preserves_history_and_recomputes_only_the_selected_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile_path = seed_policy_revision_case(tmp_path)
+    for name, value in {
+        "POLISYOS_EXECUTION_PROFILE": "dev",
+        "POLISYOS_CONTROL_WORKER_BACKEND": "external",
+        "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
+        "POLISYOS_CONTROL_SQLITE_PATH": str(tmp_path / "control.sqlite3"),
+        "POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE": "1",
+        "POLISYOS_CACHE_HOME": str(tmp_path / "cache"),
+        "POLISYOS_LLM_SIMULATION_MODE": "1",
+        "POLISYOS_LLM_GATEWAY_BASE_URL": "http://127.0.0.1:1/v1",
+        "POLISYOS_LLM_GATEWAY_API_KEY": "revision-test-local",
+        "POLISYOS_POLICY_REVISION_PROFILE_FILE": str(profile_path),
+        "POLISYOS_POLICY_REVISION_SQLITE_PATH": str(tmp_path / "editor.sqlite3"),
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    key = Ed25519PrivateKey.generate()
+    provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url=_ISSUER,
+        keycloak_jwks_uri=f"{_ISSUER}/jwks",
+        expected_audience=_AUDIENCE,
+        allowed_jwt_kids=frozenset({_KEY_ID}),
+    )
+    public_key = SimpleNamespace(key=key.public_key())
+    keys = SimpleNamespace(get_signing_key_from_jwt=lambda _: public_key)
+    monkeypatch.setattr(provider, "_get_jwks_client", lambda _: keys)
+    author_headers = _access_headers(key, _AUTHOR)
+    other_headers = _access_headers(key, _OTHER)
+    reader_headers = _access_headers(key, _READER)
+    store = FileSystemCAS(tmp_path / "cas", tenant_id=_TENANT, cell_id=_CELL)
+    profile = PolicyRevisionEnrollment.model_validate_json(profile_path.read_bytes())
+    initial_ids = _comparison_ids(tmp_path)
+    assert initial_ids == {profile.initial_comparison.artifact_id}
+    replay_headers = {"X-Idempotency-Key": "same-tenant-legacy-replay"}
+    with TestClient(_app(tmp_path, provider), headers=author_headers) as client:
+        first = _read(client.get(_API))
+        assert first.document.maximum_wait_days == 2
+        assert first.outcome.selected_cases == 250
+        assert first.authority_purpose == "local_candidate_design"
+        unchanged = PolicyRevisionSubmission(
+            origin="form", document=first.document.model_dump_json()
+        )
+        unchanged_response = client.post(f"{_API}/preview", json=unchanged.model_dump(mode="json"))
+        assert unchanged_response.status_code == 200, unchanged_response.text
+        no_change = PolicyRevisionPreview.model_validate_json(unchanged_response.text)
+        assert no_change.effect == "unchanged"
+        replay = client.post(f"{_API}/confirm", json=no_change.preview.model_dump(mode="json"))
+        assert _read(replay) == first
+        assert _comparison_ids(tmp_path) == initial_ids
+
+        editorial = _preview(client, first)
+        assert editorial.effect == "editorial"
+        assert _read(client.get(_API)) == first
+        second = _read(
+            client.post(f"{_API}/confirm", json=editorial.preview.model_dump(mode="json"))
+        )
+        assert second.document.base_edition == 2
+        assert second.selected_by == _AUTHOR
+        assert second.comparison == first.comparison
+        assert second.outcome == first.outcome
+        assert _comparison_ids(tmp_path) == initial_ids
+
+        # Keep every exported selection marker and change the deciding field.
+        before_file = tmp_path / "policy-revision-input-before.json"
+        edited_file = tmp_path / "policy-revision-input-edited.json"
+        before_file.write_text(second.document.model_dump_json(indent=2), encoding="utf-8")
+        edit = json.loads(before_file.read_bytes())
+        edit["maximum_wait_days"] = 20
+        edited_file.write_text(json.dumps(edit, indent=2), encoding="utf-8")
+        material = _preview(client, second, editable_file=edited_file, headers=replay_headers)
+        assert material.effect == "recalculation"
+        assert material.before.base == material.after.base == second.document.base
+        assert material.selected_cases == 250
+        assert material.affected_readers == ("case_reviewer", "decision_reader")
+        assert _read(client.get(_API)) == second
+        assert _comparison_ids(tmp_path) == initial_ids
+        second_author = _preview(
+            client, second, editable_file=edited_file, headers={**other_headers, **replay_headers}
+        )
+        assert second_author.preview != material.preview
+        rejected = client.post(
+            f"{_API}/confirm",
+            json=material.preview.model_dump(mode="json"),
+            headers={**other_headers, **replay_headers},
+        )
+        assert rejected.status_code == 403
+        assert rejected.json()["code"] == "policy_revision_preview_actor_mismatch"
+        issued = _read(
+            client.post(
+                f"{_API}/confirm",
+                json=material.preview.model_dump(mode="json"),
+                headers=replay_headers,
+            )
+        )
+        assert issued.document.base_edition == 3
+        assert issued.document.maximum_wait_days == 20
+        assert issued.predecessor_edition == 2
+        assert issued.comparison != second.comparison
+        assert issued.outcome.completed_cases < second.outcome.completed_cases
+        assert issued.outcome.limitations == second.outcome.limitations
+        assert _comparison_ids(tmp_path) - initial_ids == {issued.comparison.artifact_id}
+
+        after_own = client.post(
+            f"{_API}/confirm",
+            json=second_author.preview.model_dump(mode="json"),
+            headers=other_headers,
+        )
+        assert after_own.status_code == 409
+        assert after_own.json()["code"] == "policy_revision_stale_base"
+        after_first = client.post(
+            f"{_API}/confirm",
+            json=material.preview.model_dump(mode="json"),
+            headers={**other_headers, **replay_headers},
+        )
+        assert after_first.status_code == 403
+        assert after_first.json()["code"] == "policy_revision_preview_actor_mismatch"
+
+        response = client.post(
+            f"{_API}/preview",
+            json={"origin": "editable_document", "document": material.after.model_dump_json()},
+            headers={**reader_headers, **replay_headers},
+        )
+        assert response.status_code == 403
+        duplicated = client.post(
+            f"{_API}/confirm",
+            json=material.preview.model_dump(mode="json"),
+            headers=replay_headers,
+        )
+        assert _read(duplicated) == issued
+        for malformed in (
+            '{"run_id":"one","run_id":"two"}',
+            issued.document.model_copy(
+                update={"variant_id": "widen-eligibility"}
+            ).model_dump_json(),
+            issued.document.model_dump_json().replace(
+                '"maximum_wait_days":20', '"maximum_wait_days":"20"'
+            ),
+            json.dumps({**edit, "copied_citation": first.comparison.model_dump(mode="json")}),
+            issued.document.model_copy(update={"base": first.document.base}).model_dump_json(),
+        ):
+            response = client.post(
+                f"{_API}/preview", json={"origin": "editable_document", "document": malformed}
+            )
+            assert response.status_code == 409
+        refused_office = client.post(
+            f"{_API}/preview",
+            json={
+                "origin": "editable_document",
+                "media_type": "application/vnd.ms-word.document.macroEnabled.12",
+                "document": "not a supported editable document",
+            },
+        )
+        assert refused_office.status_code == 422
+
+    with TestClient(_app(tmp_path, provider), headers=reader_headers) as fresh:
+        assert _read(fresh.get(_API)) == issued.model_copy(update={"can_edit": False})
+        old = _read(fresh.get(_API, params={"revision": 1}))
+        assert old.document == first.document
+        assert old.outcome == first.outcome
+        assert old.current_edition == 3
+        assert old.can_edit is False
+        edited = _read(fresh.get(_API, params={"revision": 2}))
+        assert edited.comparison == old.comparison
+
+    def _read_comparison(locator: PolicyRevisionLocator):
+        return read_current_policy_comparison(
+            store, locator.ref("scientist.current_policy_comparison"), trust=profile.trust
+        ).comparison
+
+    with tenant_scope(None, tenant_id=_TENANT, cell_id=_CELL):
+        before_native = _read_comparison(first.comparison)
+        after_native = _read_comparison(issued.comparison)
+        assert before_native is not None
+        assert after_native is not None
+        left = {scenario.variant_id: scenario for scenario in before_native.scenarios}
+        right = {scenario.variant_id: scenario for scenario in after_native.scenarios}
+        assert left["widen-eligibility"] == right["widen-eligibility"]
+        assert left["continue_practice"] == right["continue_practice"]
+        left_target = left["repair-intake"]
+        right_target = right["repair-intake"]
+        assert left_target != right_target
+        assert all(
+            (row.scope.district, row.scope.group, row.scope.channel)
+            == ("north", "resident", "counter")
+            for row in right_target.altered_cases
+        )
+        assert right_target.stage_change is not None
+        assert right_target.stage_change.maximum_wait_days == 20
+        assert all(
+            row.after.completed_on is None or row.after.completed_on <= date(2026, 1, 25)
+            for row in right_target.altered_cases
+        )
+    (tmp_path / "policy-revision-http-evidence.json").write_text(
+        json.dumps(
+            {
+                "initial": first.model_dump(mode="json"),
+                "editorial": second.model_dump(mode="json"),
+                "preview": material.model_dump(mode="json"),
+                "recomputed": issued.model_dump(mode="json"),
+                "historical": old.model_dump(mode="json"),
+                "new_comparison_ids": sorted(_comparison_ids(tmp_path) - initial_ids),
+                "stale_second_editor": after_own.json()["code"],
+                "same_tenant_replay": after_first.json()["code"],
+                "file_changed_fields": ["maximum_wait_days"],
+                "independent_unchanged_scenarios": ["continue_practice", "widen-eligibility"],
+            },
+            indent=2,
+        )
+    )

@@ -64,6 +64,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_NORM_IMPACT_REPORT_REF,
     ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF,
     ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF,
+    ARTIFACT_POLICY_OUTPUT_BUNDLE_REF,
     ARTIFACT_POLICY_RECOMMENDATION_REF,
     ARTIFACT_PROGRAM_GRAPH_REF,
     ARTIFACT_REISSUE_PACKET_REF,
@@ -506,6 +507,15 @@ def _build_manifest_inputs(
             for existing in refs
         ):
             refs.append(ref)
+    bundle_link = packet_payload.get("policy_output_bundle")
+    bundle_role = f"artifact.{ARTIFACT_POLICY_OUTPUT_BUNDLE_REF}"
+    selected_bundle = source_refs_by_role.get(bundle_role)
+    if isinstance(bundle_link, Mapping) and selected_bundle is not None:
+        if ArtifactID.model_validate(bundle_link.get("bundle_ref")) != selected_bundle.artifact_id:
+            raise ValueError("decision_packet_manifest_input_profile_mismatch")
+        _record_manifest_input(
+            input_ref_from_artifact_ref(selected_bundle, role=bundle_role), bundle_role, collected
+        )
     for section_name, prefix in (
         ("inputs", "input"),
         ("artifacts", "artifact"),

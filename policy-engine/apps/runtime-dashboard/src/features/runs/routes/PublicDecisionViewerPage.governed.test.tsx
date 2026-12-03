@@ -1,8 +1,18 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { createHash, webcrypto } from "node:crypto";
+
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
 import { publicDecisionViewerRoute } from "@/features/runs/routes.public";
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
+import * as dataExport from "@/shared/ui/dataExport";
 
 const recordId = `gpr_${"a".repeat(32)}`;
 const notEstablished = {
@@ -67,10 +77,7 @@ function governedRecord(version: "v1" | "v2" = "v1") {
             claim_id: claimId,
             run_id: runId,
             claim_type: "factual",
-            claim_family: null,
-            claim_use: null,
             text: "The retained observation applies only within the declared interval.",
-            normalized_subject: null,
             support_status: "supported",
             publishability: "publishable",
             readiness_level: "research_artifact",
@@ -82,11 +89,16 @@ function governedRecord(version: "v1" | "v2" = "v1") {
             alternative_refs: [],
             comparison_refs: [],
             method_need_preconditions: [],
-            decomposition_source_class: null,
             evidence_refs: version === "v2" ? selectedViews : [],
             counterevidence_refs: [],
-            uncertainty_profile_ref: null,
-            provenance_ref: null,
+            ...(version === "v1" && {
+              claim_family: null,
+              claim_use: null,
+              normalized_subject: null,
+              decomposition_source_class: null,
+              uncertainty_profile_ref: null,
+              provenance_ref: null,
+            }),
             source_attribution: [],
             reviewer_refs: [],
             blocked_reasons: [],
@@ -204,6 +216,64 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("governed public record viewer", () => {
+  it("rechecks a selected review window without changing the historical issuance", async () => {
+    const record = governedRecord("v2");
+    const observation = {
+      rule_version: "published-signature-window.v1",
+      review_due_at: "2026-09-13T12:00:00Z",
+      observed_at: "2026-09-12T12:15:00Z",
+      status: "within_signed_window",
+      observation_coverage: "complete_for_selected_cut",
+      custody_disposition: "monitored",
+    };
+    fetchVerification
+      .mockResolvedValueOnce(
+        jsonResponse({ ...record, signature_window: observation }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...record,
+          signature_window: {
+            ...observation,
+            observed_at: "2026-09-13T12:15:00Z",
+            status: "review_due",
+            observation_coverage: "gap",
+            custody_disposition: "review_required",
+          },
+        }),
+      );
+    renderPublicRoute();
+
+    expect(
+      await screen.findByText("Within the signed review window."),
+    ).toHaveAttribute("role", "status");
+    expect(screen.getByText(observation.review_due_at)).toHaveAttribute(
+      "datetime",
+      observation.review_due_at,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh verification" }),
+    );
+
+    expect(await screen.findByText("Signature review is due.")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(
+      screen.getByText("A required observation is missing"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("verification-dimension-current_authority"),
+    ).toHaveTextContent("Not established");
+    expect(screen.getByText(record.public_document_digest)).toBeInTheDocument();
+    expect(
+      JSON.parse(
+        screen.getByTestId("governed-public-document").textContent ?? "",
+      ),
+    ).toEqual(record.public_document);
+    expect(fetchVerification).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["trusted", "revoked"])(
     "preserves the v1 document and independent dimensions with a %s signing key",
     async (reportKeyStatus) => {
@@ -271,6 +341,20 @@ describe("governed public record viewer", () => {
       }
       expect(screen.getByText("Bounded public custody")).toBeInTheDocument();
       expect(screen.getByText("Current policy authority")).toBeInTheDocument();
+      const machine = screen.getByRole("link", {
+        name: "Machine-readable verification",
+      });
+      const machineUrl = new URL(machine.getAttribute("href") ?? "");
+      expect(machineUrl.pathname).toBe("/api/v1/public-decisions/verification");
+      expect(machineUrl.searchParams.get("record_id")).toBe(record.record_id);
+      expect(machineUrl.searchParams.has("representation")).toBe(false);
+      expect(
+        Boolean(
+          screen.queryByRole("button", {
+            name: "Download the verified public document",
+          }),
+        ),
+      ).toBe(reportKeyStatus === "trusted");
       expect(
         screen.queryByText("Decision verified", { exact: true }),
       ).not.toBeInTheDocument();
@@ -285,6 +369,63 @@ describe("governed public record viewer", () => {
       );
     },
   );
+
+  it("negotiates the exact attachment anonymously and withholds changed bytes", async () => {
+    const record = governedRecord("v2");
+    const bytes = new TextEncoder().encode(
+      JSON.stringify(record.public_document),
+    );
+    const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    const mediaType = "application/vnd.polisyos.public-decision+json";
+    const headers = { "Content-Type": mediaType };
+    const saveFile = vi
+      .spyOn(dataExport, "exportCapturedResponseBytes")
+      .mockImplementation(() => undefined);
+    vi.stubGlobal("crypto", webcrypto);
+    try {
+      fetchVerification
+        .mockResolvedValueOnce(
+          jsonResponse({
+            ...record,
+            public_document_digest: digest,
+            promoted_record: {
+              ...record.promoted_record,
+              public_document_digest: digest,
+            },
+          }),
+        )
+        .mockResolvedValueOnce(new Response(bytes, { headers }))
+        .mockResolvedValueOnce(new Response("changed document", { headers }));
+      renderPublicRoute();
+      const button = await screen.findByRole("button", {
+        name: "Download the verified public document",
+      });
+      fireEvent.click(button);
+      await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+      const [filename, savedBytes, mimeType] = saveFile.mock.calls[0]!;
+      expect(filename).toBe("public-decision.json");
+      expect(Array.from(savedBytes)).toEqual(Array.from(bytes));
+      expect(mimeType).toBe("application/json");
+      expect(fetchVerification).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining(`record_id=${record.record_id}`),
+        expect.objectContaining({
+          cache: "no-store",
+          credentials: "omit",
+          redirect: "error",
+          headers: { Accept: mediaType },
+        }),
+      );
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "The exact public document could not be downloaded.",
+      );
+      expect(saveFile).toHaveBeenCalledTimes(1);
+    } finally {
+      saveFile.mockRestore();
+    }
+  });
 
   it("renders the v2 governed record and preserves its complete public document", async () => {
     const record = governedRecord("v2");

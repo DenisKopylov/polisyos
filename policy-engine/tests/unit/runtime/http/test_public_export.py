@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -34,6 +35,7 @@ from polisyos.runtime.http.container import RuntimeContainerOverrides
 from polisyos.runtime.http.dependencies import RuntimeApiContext, build_runtime_api_context
 from polisyos.runtime.http.services.control import ControlPlaneService
 from polisyos.scientist.evidence.claims.head_index import (
+    ClaimLedgerHeadResolutionNonReceipt,
     ClaimLedgerOwnerPort,
     PacketBoundClaimLedgerSnapshot,
     UnappointedClaimLedgerOwner,
@@ -62,6 +64,7 @@ from tests.unit.scientist.evidence.claims.test_head_index import _build_packet_b
 
 _TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _FOREIGN_TENANT = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_PUBLIC_DOCUMENT_REQUEST = {"Accept": "application/vnd.polisyos.public-decision+json"}
 
 
 @dataclass
@@ -392,6 +395,33 @@ def test_public_decision_projection_is_custody_bound(publication_case: _Publicat
         assert result["dimensions"]["projection_faithfulness"] == "established"
         assert result["dimensions"]["current_authority"] == "not_established"
         assert result["dimensions"]["public_history_establishment"] == "not_established"
+        machine = client.get(
+            "/api/v1/public-decisions/verification",
+            params={"record_id": record_id},
+            headers={"Accept": "application/json"},
+        )
+        assert machine.json()["promoted_record"] == result["promoted_record"]
+        assert machine.json()["public_document"] == document
+        assert "Accept" in machine.headers["vary"]
+        download = client.get(
+            "/api/v1/public-decisions/verification",
+            params={"record_id": record_id},
+            headers=_PUBLIC_DOCUMENT_REQUEST,
+        )
+        assert download.status_code == 200, download.text
+        assert "authorization" not in download.request.headers
+        assert "cookie" not in download.request.headers
+        assert download.headers["content-type"] == "application/vnd.polisyos.public-decision+json"
+        assert download.headers["cache-control"] == "no-store"
+        assert download.headers["content-disposition"] == (
+            'attachment; filename="public-decision.json"'
+        )
+        assert download.headers["content-encoding"] == "identity"
+        assert download.headers["x-content-type-options"] == "nosniff"
+        assert "Accept" in download.headers["vary"]
+        download_digest = f"sha256:{hashlib.sha256(download.content).hexdigest()}"
+        assert download_digest == result["public_document_digest"]
+        assert download.json() == document
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
             snapshot = case.claim_owner.resolve_current_for_packet(
                 decision_packet_ref=case.packet_ref
@@ -406,6 +436,7 @@ def test_public_decision_projection_is_custody_bound(publication_case: _Publicat
             snapshot.ledger.events[0].event_id,
         ):
             assert private not in serialized
+            assert private.encode() not in download.content
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
             control = client.app.state.runtime_container.control_service
             watched = control.run_published_signature_custody_maintenance()
@@ -430,6 +461,54 @@ def test_public_decision_projection_is_custody_bound(publication_case: _Publicat
         assert population.snapshot.members[0].signature_ref == binding.signature_ref
         assert population.snapshot.members[0].decision_packet_ref == case.packet_ref
         assert population.snapshot.members[0].affected_claim_ids == ("snapshot-claim",)
+
+
+def test_exact_native_policy_bundle_refuses_without_claim_admission(
+    publication_case: _PublicationCase,
+) -> None:
+    """A private exact-view grant gives no public permission for that edition."""
+    from tests._helpers.policy_bundle_views import issue_policy_edition
+
+    case = publication_case
+    run_id = "shared-policy-edition"
+    edition = issue_policy_edition(
+        case.context.store,
+        tenant_id=_TENANT,
+        cell_id=case.cell_id,
+        run_id=run_id,
+        limited=True,
+    )
+    with case.client() as client:
+        headers = {"Authorization": f"Bearer {case.bearer}"}
+        view_url = f"/api/v1/artifacts/{edition.packet.artifact_id}/policy-view"
+        selection = {"manifest_profile_sha256": edition.packet.manifest_profile_sha256}
+        private_view = client.get(view_url, params=selection, headers=headers)
+        assert private_view.status_code == 200, private_view.text
+        assert private_view.json()["selected_packet"] == edition.packet.model_dump(mode="json")
+        assert private_view.json()["selected_bundle"] == edition.bundle.model_dump(mode="json")
+        assert private_view.json()["audience"] == "expert"
+        assert client.get(view_url, params=selection).status_code == 401
+
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            snapshot = case.claim_owner.resolve_current_for_packet(
+                decision_packet_ref=edition.packet
+            )
+        assert isinstance(snapshot, ClaimLedgerHeadResolutionNonReceipt), snapshot
+        assert snapshot.status == "not_established"
+
+        post_url = f"/api/v1/runs/{run_id}/public-verification-record"
+        result = client.post(
+            post_url,
+            params={"publication_class": "governed_public_record"},
+            headers=headers,
+        )
+        assert result.status_code == 409, result.text
+        assert result.json()["detail"] == "source_owner_not_admitted"
+        assert "public_path" not in result.json()
+        assert (
+            client.app.state.runtime_container.public_decision_verification_service.issued_record_ids()
+            == ()
+        )
 
 
 def test_anonymous_publication_refuses_after_only_current_closure_is_withdrawn(
@@ -487,6 +566,17 @@ def test_anonymous_publication_refuses_after_only_current_closure_is_withdrawn(
         assert body["cryptographic_signature"] == "not_established"
         assert body["reason_codes"] == ["public_read_closure_not_established"]
         assert body["public_document"] is None
+        refused_file = client.get(
+            "/api/v1/public-decisions/verification",
+            params={"record_id": record_id},
+            headers=_PUBLIC_DOCUMENT_REQUEST,
+        )
+        assert refused_file.status_code == 409, refused_file.text
+        assert refused_file.headers["cache-control"] == "no-store"
+        assert "Accept" in refused_file.headers["vary"]
+        assert "content-disposition" not in refused_file.headers
+        assert refused_file.json()["code"] == "verified_public_document_not_established"
+        assert "public_document" not in refused_file.json()
         assert owner._index(record_id) == locator
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
             control_service = client.app.state.runtime_container.control_service
@@ -1113,6 +1203,14 @@ def test_governed_http_corruption_removes_public_content_and_custody_membership(
         ).json()
         assert refused["report_authentication"] == "invalid", refused
         assert refused["public_document"] is None and refused["promoted_record"] is None
+        refused_file = client.get(
+            "/api/v1/public-decisions/verification",
+            params={"record_id": record_id},
+            headers=_PUBLIC_DOCUMENT_REQUEST,
+        )
+        assert refused_file.status_code == 409, refused_file.text
+        assert "content-disposition" not in refused_file.headers
+        assert refused_file.json()["code"] == "verified_public_document_not_established"
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
             watched = container.control_service.run_published_signature_custody_maintenance()
         assert watched.status == "not_established"

@@ -41,6 +41,8 @@ _GENERATED_POST_OPERATION_IDS = frozenset(
         "revise_observation_lifecycle",
         "recheck_observation_lifecycle",
         "advance_observation_lifecycle",
+        "preview_policy_revision",
+        "confirm_policy_revision",
     }
 )
 ResponseMode = Literal["json", "array_buffer"]

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { RouteIconProvider } from "@/app/providers/RouteIconProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { exportCapturedResponseBytes } from "@/shared/ui/dataExport";
 import {
   epochNonreceipt,
   TimeSemanticsLabel,
@@ -11,8 +12,10 @@ import { Badge, Button } from "@polisyos/atlas-ui";
 
 import {
   fetchPublicDecisionVerification,
+  fetchVerifiedPublicDocument,
   isAuthenticatedVerificationRecord,
   isGovernedPublicRecordVerification,
+  publicDecisionVerificationUrl,
   publicVerificationReason,
   type AuthenticatedGovernedPublicRecord,
   type PublicDecisionVerification,
@@ -20,8 +23,124 @@ import {
 
 type VerificationResult = {
   recordId: string;
+  read: number;
   response: PublicDecisionVerification | null;
 };
+
+function SignatureReview({
+  observation,
+}: {
+  observation: NonNullable<
+    AuthenticatedGovernedPublicRecord["signature_window"]
+  >;
+}) {
+  const { t } = useI18n();
+  return (
+    <section
+      className="border-line mt-6 rounded-lg border p-4"
+      aria-labelledby="public-signature-review-title"
+    >
+      <h2 id="public-signature-review-title" className="text-lg font-semibold">
+        {t("phase35.viewer.governed.signatureReview.title")}
+      </h2>
+      <p role="status" className="mt-2 text-sm">
+        {t(
+          `phase35.viewer.governed.signatureReview.states.${observation.status}`,
+        )}
+      </p>
+      <dl className="mt-3 space-y-2 text-sm">
+        <div>
+          <dt>{t("trust.reviewDueLabel")}</dt>
+          <dd>
+            <time dateTime={observation.review_due_at}>
+              {observation.review_due_at}
+            </time>
+          </dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.signatureReview.coverage")}</dt>
+          <dd>
+            {t(
+              `phase35.viewer.governed.signatureReview.areas.${observation.observation_coverage}`,
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.signatureReview.custody")}</dt>
+          <dd>
+            {t(
+              `phase35.viewer.governed.signatureReview.dispositions.${observation.custody_disposition}`,
+            )}
+          </dd>
+        </div>
+        {observation.observed_at && (
+          <div>
+            <dt>{t("phase35.viewer.governed.signatureReview.observedAt")}</dt>
+            <dd>
+              <time dateTime={observation.observed_at}>
+                {observation.observed_at}
+              </time>
+            </dd>
+          </div>
+        )}
+      </dl>
+    </section>
+  );
+}
+
+function PublicDocumentDownload({
+  recordId,
+  digest,
+}: {
+  recordId: string;
+  digest: string;
+}) {
+  const { t } = useI18n();
+  const pending = useRef<AbortController | null>(null);
+  const [status, setStatus] = useState<"ready" | "pending" | "error">("ready");
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function download() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setStatus("pending");
+    try {
+      const bytes = await fetchVerifiedPublicDocument(
+        recordId,
+        digest,
+        controller.signal,
+      );
+      controller.signal.throwIfAborted();
+      exportCapturedResponseBytes(
+        "public-decision.json",
+        bytes,
+        "application/json",
+      );
+      setStatus("ready");
+    } catch {
+      if (!controller.signal.aborted) setStatus("error");
+    } finally {
+      pending.current = null;
+    }
+  }
+
+  return (
+    <div>
+      <Button
+        className="underline"
+        variant="ghost"
+        disabled={status === "pending"}
+        onClick={() => void download()}
+      >
+        {t("phase35.viewer.governed.downloadDocument")}
+      </Button>
+      {status === "error" && (
+        <p role="alert">{t("phase35.viewer.governed.downloadUnavailable")}</p>
+      )}
+    </div>
+  );
+}
 
 function GovernedPublicRecordView({
   response,
@@ -81,6 +200,24 @@ function GovernedPublicRecordView({
           {t("phase35.viewer.governed.revokedCaveat")}
         </p>
       )}
+      {response.signature_window && (
+        <SignatureReview observation={response.signature_window} />
+      )}
+      <div className="mt-4 flex flex-wrap items-baseline gap-4 text-sm">
+        <a
+          className="underline"
+          href={publicDecisionVerificationUrl(response.record_id)}
+          referrerPolicy="no-referrer"
+        >
+          {t("phase35.viewer.governed.machineVerification")}
+        </a>
+        {response.report_key_status === "trusted" && (
+          <PublicDocumentDownload
+            recordId={response.record_id}
+            digest={response.public_document_digest}
+          />
+        )}
+      </div>
       <h2 className="mt-6 text-lg font-semibold">
         {t("phase35.viewer.dimensionsTitle")}
       </h2>
@@ -184,25 +321,27 @@ export default function PublicDecisionViewerPage() {
   const { t } = useI18n();
   const { signedId = "" } = useParams<{ signedId: string }>();
   const [result, setResult] = useState<VerificationResult | null>(null);
+  const [read, setRead] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     void fetchPublicDecisionVerification(signedId, controller.signal)
       .then((response) => {
         if (!controller.signal.aborted) {
-          setResult({ recordId: signedId, response });
+          setResult({ recordId: signedId, read, response });
         }
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setResult({ recordId: signedId, response: null });
+          setResult({ recordId: signedId, read, response: null });
         }
       });
     return () => controller.abort();
-  }, [signedId]);
+  }, [signedId, read]);
 
   // A prior route's retained response cannot authenticate the newly requested record.
-  const current = result?.recordId === signedId ? result : null;
+  const current =
+    result?.recordId === signedId && result.read === read ? result : null;
   const response = current?.response;
   const governed =
     response && isGovernedPublicRecordVerification(response) ? response : null;
@@ -242,6 +381,17 @@ export default function PublicDecisionViewerPage() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6">
+        {signedId.startsWith("gpr_") && (
+          <div className="mb-4">
+            <Button
+              variant="ghost"
+              disabled={!current}
+              onClick={() => setRead((count) => count + 1)}
+            >
+              {t("phase35.viewer.governed.signatureReview.refresh")}
+            </Button>
+          </div>
+        )}
         {(authenticatedGoverned || authenticated) && (
           <section
             className="border-line bg-panel mb-4 rounded-2xl border p-4"

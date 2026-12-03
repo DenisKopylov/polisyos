@@ -208,6 +208,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/artifacts/{artifact_id}/policy-view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Policy Bundle View
+         * @description Read one policy edition with current effective role and source rights.
+         */
+        get: operations["get_policy_bundle_view"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/artifacts/{artifact_id}/predictive-coverage-diagnostic": {
         parameters: {
             query?: never;
@@ -931,6 +951,66 @@ export interface paths {
         get: operations["list_control_outbox"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/control/policy-revisions/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Policy Revision
+         * @description Read the exact current or historical candidate through the owned run.
+         */
+        get: operations["read_policy_revision"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/control/policy-revisions/{run_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Policy Revision
+         * @description Record the choice and recalculate a still-current material edit.
+         */
+        post: operations["confirm_policy_revision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/control/policy-revisions/{run_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Policy Revision
+         * @description Inspect and bind a proposed diff to the authenticated editor.
+         */
+        post: operations["preview_policy_revision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2239,6 +2319,23 @@ export interface paths {
          * @description Expose one exact packet's candidate HTE after required run authorization.
          */
         get: operations["get_run_candidate_hte_packet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/design-workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the selected local design workspace for a verified case */
+        get: operations["get_run_design_workspace"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5352,6 +5449,25 @@ export interface components {
             watermark: string;
         };
         /**
+         * BureaucraticEditableDocx
+         * @description Editable OOXML draft bound to the selected document beside it.
+         */
+        BureaucraticEditableDocx: {
+            /** Byte Size */
+            byte_size: number;
+            /** Content Base64 */
+            content_base64: string;
+            /** Content Sha256 */
+            content_sha256: string;
+            /**
+             * Content Type
+             * @constant
+             */
+            content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            /** Filename */
+            filename: string;
+        };
+        /**
          * BureaucraticEpistemicSummary
          * @description Document-level block-origin proportions shown in the epistemic legend.
          */
@@ -5414,6 +5530,12 @@ export interface components {
              */
             genre: "postanova_kmu" | "zakonoproekt" | "expert_vysnovok" | "analitichna_zapyska";
             /**
+             * Include Editable Docx
+             * @description Include the editable draft for this exact selected artifact view.
+             * @default false
+             */
+            include_editable_docx?: boolean;
+            /**
              * Jurisdiction
              * @default ua
              */
@@ -5438,6 +5560,7 @@ export interface components {
          */
         BureaucraticRenderResponse: {
             document: components["schemas"]["BureaucraticDocument"];
+            editable_docx?: components["schemas"]["BureaucraticEditableDocx"] | null;
             meta: components["schemas"]["ApiMeta"];
         };
         /**
@@ -10095,6 +10218,54 @@ export interface components {
             role?: string | null;
             /** Stakeholder Id */
             stakeholder_id: string;
+        };
+        /**
+         * DesignWorkspaceAlternative
+         * @description Feasibility and conditional study basis for one rollout option.
+         */
+        DesignWorkspaceAlternative: {
+            /** Assumed Incremental Effect */
+            assumed_incremental_effect: string;
+            /** Cost With Delay Minor */
+            cost_with_delay_minor: number;
+            /** Delivered People */
+            delivered_people: number;
+            /** Limitations */
+            limitations: string[];
+            /** Next Signal */
+            next_signal: string;
+            /**
+             * Route Status
+             * @enum {string}
+             */
+            route_status: "feasible" | "infeasible" | "conditional";
+            /** Stop Condition */
+            stop_condition: string;
+            /** Strategy Id */
+            strategy_id: string;
+            /** Study Reasons */
+            study_reasons: string[];
+            /**
+             * Study Status
+             * @enum {string}
+             */
+            study_status: "conditional" | "underpowered" | "unavailable";
+        };
+        /**
+         * DesignWorkspaceClaim
+         * @description The run's recorded claim, with its original support and release states.
+         */
+        DesignWorkspaceClaim: {
+            /** Blocked Reasons */
+            blocked_reasons: string[];
+            /** Claim Id */
+            claim_id: string;
+            /** Counterevidence Refs */
+            counterevidence_refs: components["schemas"]["ArtifactRef-Output"][];
+            publishability: components["schemas"]["ClaimPublishability"];
+            support_status: components["schemas"]["ClaimSupportStatus"];
+            /** Text */
+            text: string;
         };
         /**
          * DirectMethodExecutionHTEResourceEvidence
@@ -18306,6 +18477,49 @@ export interface components {
             treatment_variable_status: "declared" | "not_established";
         };
         /**
+         * PolicyBundleAudience
+         * @description Identify the allowed private view of a policy edition.
+         * @enum {string}
+         */
+        PolicyBundleAudience: "reader" | "reviewer" | "expert" | "machine";
+        /**
+         * PolicyBundleNextAction
+         * @description Describe a read-side next step for the selected edition.
+         * @enum {string}
+         */
+        PolicyBundleNextAction: "read_candidate" | "review_basis" | "check_current_validity";
+        /**
+         * PolicyBundleView
+         * @description Allowlisted material and read semantics for one exact policy edition.
+         */
+        PolicyBundleView: {
+            /** Assumptions */
+            assumptions?: string[] | null;
+            audience: components["schemas"]["PolicyBundleAudience"];
+            /** Candidate Id */
+            candidate_id: string;
+            /** Candidate Readiness */
+            candidate_readiness: string;
+            /** Constraint Notes */
+            constraint_notes?: string[] | null;
+            /** Executive Summary */
+            executive_summary: string;
+            next_action: components["schemas"]["PolicyBundleNextAction"];
+            selected_brief?: components["schemas"]["ArtifactRef-Output"] | null;
+            selected_bundle: components["schemas"]["ArtifactRef-Output"];
+            /**
+             * Selected Bundle Created At
+             * Format: date-time
+             */
+            selected_bundle_created_at: string;
+            selected_packet: components["schemas"]["ArtifactRef-Output"];
+            /** Title */
+            title: string;
+            /** Uncertainty */
+            uncertainty: string[];
+            validity: components["schemas"]["PolicyEditionValidity"];
+        };
+        /**
          * PolicyDesignCaseAudience
          * @description Audience tier for a Policy Design Case projection.
          * @enum {string}
@@ -18851,6 +19065,20 @@ export interface components {
             verified_at: string;
         };
         /**
+         * PolicyEditionValidity
+         * @description Keep the recorded issue-time evaluation distinct from the current evaluation.
+         */
+        PolicyEditionValidity: {
+            /** Current Evaluated At */
+            current_evaluated_at: string | null;
+            /** Current Review Required */
+            current_review_required: boolean | null;
+            current_status: components["schemas"]["DecisionValidityStatus"] | null;
+            /** Issue Evaluated At */
+            issue_evaluated_at: string | null;
+            issue_status: components["schemas"]["DecisionValidityStatus"] | null;
+        };
+        /**
          * PolicyFlags
          * @description Carry opt-in execution relaxations requested by the client.
          *
@@ -18863,6 +19091,142 @@ export interface components {
              * @default false
              */
             allow_mock_fallback?: boolean;
+        };
+        /**
+         * PolicyRevisionDocument
+         * @description An editable document bound to a selected run, scope, and base edition.
+         */
+        PolicyRevisionDocument: {
+            base: components["schemas"]["PolicyRevisionLocator"];
+            /** Base Edition */
+            base_edition: number;
+            /** Channel */
+            channel: string | null;
+            /** District */
+            district: string | null;
+            /** Group */
+            group: string;
+            /** Maximum Wait Days */
+            maximum_wait_days: number;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Schema Version
+             * @default policy_revision.document.v1
+             * @constant
+             */
+            schema_version: "policy_revision.document.v1";
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "intake" | "eligibility" | "delivery";
+            /** Title */
+            title: string;
+            /** Variant Id */
+            variant_id: string;
+        };
+        /**
+         * PolicyRevisionLocator
+         * @description Select the immutable bytes and manifest profile of an edition or a preview.
+         */
+        PolicyRevisionLocator: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+        };
+        /**
+         * PolicyRevisionOutcome
+         * @description Read only aggregate effects in the enrolled comparison scope.
+         */
+        PolicyRevisionOutcome: {
+            /** Altered Cases */
+            altered_cases: number;
+            /** Completed Cases */
+            completed_cases: number;
+            /** Latest Projected Completion On */
+            latest_projected_completion_on: string | null;
+            /** Limitations */
+            limitations: string[];
+            /** Next Action */
+            next_action: string | null;
+            /** Selected Cases */
+            selected_cases: number;
+        };
+        /**
+         * PolicyRevisionPreview
+         * @description Describe an exact proposed edit before performing native calculation.
+         */
+        PolicyRevisionPreview: {
+            /** Affected Readers */
+            affected_readers: string[];
+            after: components["schemas"]["PolicyRevisionDocument"];
+            before: components["schemas"]["PolicyRevisionDocument"];
+            /**
+             * Effect
+             * @enum {string}
+             */
+            effect: "unchanged" | "editorial" | "recalculation";
+            preview: components["schemas"]["PolicyRevisionLocator"];
+            /** Selected Cases */
+            selected_cases: number;
+        };
+        /**
+         * PolicyRevisionRead
+         * @description Expose exact edition history, current state, and the local authority limit.
+         */
+        PolicyRevisionRead: {
+            /**
+             * Authority Purpose
+             * @default local_candidate_design
+             * @constant
+             */
+            authority_purpose: "local_candidate_design";
+            /** Can Edit */
+            can_edit: boolean;
+            comparison: components["schemas"]["PolicyRevisionLocator"];
+            /** Current Edition */
+            current_edition: number;
+            document: components["schemas"]["PolicyRevisionDocument"];
+            outcome: components["schemas"]["PolicyRevisionOutcome"];
+            /** Predecessor Edition */
+            predecessor_edition: number | null;
+            /** Selected At */
+            selected_at: string | null;
+            /** Selected By */
+            selected_by: string | null;
+        };
+        /**
+         * PolicyRevisionSubmission
+         * @description Carry a bounded JSON document from the form or a local editable file.
+         */
+        PolicyRevisionSubmission: {
+            /** Document */
+            document: string;
+            /**
+             * Media Type
+             * @default application/json
+             * @constant
+             */
+            media_type?: "application/json";
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "form" | "editable_document";
+        };
+        /**
+         * PolicySlice
+         * @description The joint geographical, population and delivery-channel coordinates of a case.
+         */
+        PolicySlice: {
+            /** Channel */
+            channel: string;
+            /** District */
+            district: string;
+            /** Group */
+            group: string;
         };
         /**
          * PositiveCertificateRegister
@@ -22356,6 +22720,69 @@ export interface components {
              * @constant
              */
             source_currentness: "unknown";
+        };
+        /**
+         * RunDesignWorkspaceProjection
+         * @description Bundle completeness for local review under a selected rule and owner.
+         */
+        RunDesignWorkspaceProjection: {
+            /** Alternatives */
+            alternatives: components["schemas"]["DesignWorkspaceAlternative"][];
+            /**
+             * Authority Purpose
+             * @default local_candidate_review
+             * @constant
+             */
+            authority_purpose: "local_candidate_review";
+            /** Candidate Strategy Id */
+            candidate_strategy_id?: string | null;
+            capacity_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            /** Case Id */
+            case_id: string;
+            claim_ledger_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            comparison_claim?: components["schemas"]["DesignWorkspaceClaim"] | null;
+            /** Counterexample Candidate Strategy Id */
+            counterexample_candidate_strategy_id?: string | null;
+            counterexample_claim?: components["schemas"]["DesignWorkspaceClaim"] | null;
+            /** Currency */
+            currency?: string | null;
+            incumbent_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            /**
+             * Missing Input Policy
+             * @default show-available-hold-release.v1
+             * @constant
+             */
+            missing_input_policy: "show-available-hold-release.v1";
+            /** Missing Inputs */
+            missing_inputs: ("rollout" | "comparison_claim" | "counterexample_claim")[];
+            /** Outcome Id */
+            outcome_id?: string | null;
+            /** Outcome Unit */
+            outcome_unit?: string | null;
+            /** Owner */
+            owner: string;
+            /**
+             * Release Status
+             * @default held_for_authorized_review
+             * @constant
+             */
+            release_status: "held_for_authorized_review";
+            rollout_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            /**
+             * Rule Version
+             * @default run-design-workspace.v1
+             * @constant
+             */
+            rule_version: "run-design-workspace.v1";
+            /** Run Id */
+            run_id: string;
+            run_manifest_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            scope: components["schemas"]["PolicySlice"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "missing" | "mixed" | "complete";
         };
         /**
          * RunDetails
@@ -28616,6 +29043,129 @@ export interface operations {
             };
         };
     };
+    get_policy_bundle_view: {
+        parameters: {
+            query: {
+                /** @description The exact manifest profile of the decision packet. */
+                manifest_profile_sha256: string;
+            };
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "audience": "reader",
+                     *       "candidate_id": "transit-pilot",
+                     *       "candidate_readiness": "research_artifact",
+                     *       "executive_summary": "The candidate covers the first quarter of the local transit pilot.",
+                     *       "next_action": "review_basis",
+                     *       "selected_bundle": {
+                     *         "artifact_id": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                     *         "kind": "scientist.policy_artifact_bundle",
+                     *         "manifest_profile_sha256": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+                     *         "media_type": "application/json"
+                     *       },
+                     *       "selected_bundle_created_at": "2026-10-06T14:23:01Z",
+                     *       "selected_packet": {
+                     *         "artifact_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                     *         "kind": "scientist.decision_packet",
+                     *         "manifest_profile_sha256": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                     *         "media_type": "application/json"
+                     *       },
+                     *       "title": "Transit pilot",
+                     *       "uncertainty": [
+                     *         "Applying the design outside the pilot is unverified."
+                     *       ],
+                     *       "validity": {
+                     *         "current_evaluated_at": "2026-10-07T09:12:47Z",
+                     *         "current_review_required": true,
+                     *         "current_status": "stale",
+                     *         "issue_evaluated_at": "2026-10-06T14:26:14Z",
+                     *         "issue_status": "active"
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PolicyBundleView"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
     get_predictive_coverage_diagnostic: {
         parameters: {
             query?: {
@@ -29005,7 +29555,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["RuntimeApiProblem"];
                 };
             };
-            /** @description Requested representation is not supported for this resource. */
+            /** @description The exact editable draft could not be produced. */
             406: {
                 headers: {
                     [name: string]: unknown;
@@ -32599,6 +33149,394 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ControlOutboxEventsResponse"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    read_policy_revision: {
+        parameters: {
+            query?: {
+                revision?: number | null;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "authority_purpose": "local_candidate_design",
+                     *       "can_edit": true,
+                     *       "comparison": {
+                     *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *       },
+                     *       "current_edition": 1,
+                     *       "document": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 4,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "outcome": {
+                     *         "altered_cases": 250,
+                     *         "completed_cases": 180,
+                     *         "latest_projected_completion_on": "2026-01-19",
+                     *         "limitations": [
+                     *           "candidate_timing_requires_process_owner_confirmation"
+                     *         ],
+                     *         "next_action": "Confirm the scoped timing change with the named process owner.",
+                     *         "selected_cases": 250
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PolicyRevisionRead"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    confirm_policy_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": _RuntimeApiRequestView_50_6f_6c_69_63_79_52_65_76_69_73_69_6f_6e_4c_6f_63_61_74_6f_72;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "authority_purpose": "local_candidate_design",
+                     *       "can_edit": true,
+                     *       "comparison": {
+                     *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *       },
+                     *       "current_edition": 1,
+                     *       "document": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 4,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "outcome": {
+                     *         "altered_cases": 250,
+                     *         "completed_cases": 180,
+                     *         "latest_projected_completion_on": "2026-01-19",
+                     *         "limitations": [
+                     *           "candidate_timing_requires_process_owner_confirmation"
+                     *         ],
+                     *         "next_action": "Confirm the scoped timing change with the named process owner.",
+                     *         "selected_cases": 250
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PolicyRevisionRead"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    preview_policy_revision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyRevisionSubmission"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "affected_readers": [
+                     *         "case_reviewer",
+                     *         "decision_reader"
+                     *       ],
+                     *       "after": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 2,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "before": {
+                     *         "base": {
+                     *           "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *           "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *         },
+                     *         "base_edition": 1,
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident",
+                     *         "maximum_wait_days": 4,
+                     *         "run_id": "district-access-local",
+                     *         "schema_version": "policy_revision.document.v1",
+                     *         "stage": "intake",
+                     *         "title": "District access review",
+                     *         "variant_id": "shorter-intake"
+                     *       },
+                     *       "effect": "recalculation",
+                     *       "preview": {
+                     *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                     *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                     *       },
+                     *       "selected_cases": 250
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PolicyRevisionPreview"];
                 };
             };
             /** @description Malformed request payload or parameters. */
@@ -37555,7 +38493,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description Verification metadata by default. Set Accept explicitly to application/vnd.polisyos.public-decision+json for the exact verified attachment. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -37583,6 +38521,7 @@ export interface operations {
                      *     }
                      */
                     "application/json": components["schemas"]["PublicDecisionVerificationResponse"] | components["schemas"]["GovernedPublicRecordVerificationResponse"];
+                    "application/vnd.polisyos.public-decision+json": string;
                 };
             };
             /** @description Malformed request payload or parameters. */
@@ -37629,6 +38568,13 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["RuntimeApiProblem"];
                 };
+            };
+            /** @description The exact verified public document is unavailable. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -39455,6 +40401,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CandidateDecisionPacketHTEProjection"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    get_run_design_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "alternatives": [],
+                     *       "authority_purpose": "local_candidate_review",
+                     *       "case_id": "district-access",
+                     *       "missing_input_policy": "show-available-hold-release.v1",
+                     *       "missing_inputs": [
+                     *         "rollout",
+                     *         "comparison_claim",
+                     *         "counterexample_claim"
+                     *       ],
+                     *       "owner": "local-district-service-owner",
+                     *       "release_status": "held_for_authorized_review",
+                     *       "rule_version": "run-design-workspace.v1",
+                     *       "run_id": "R_example_local_district_access",
+                     *       "run_manifest_ref": {
+                     *         "artifact_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                     *         "kind": "core.run_manifest",
+                     *         "manifest_profile_sha256": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                     *         "media_type": "application/json"
+                     *       },
+                     *       "scope": {
+                     *         "channel": "counter",
+                     *         "district": "north",
+                     *         "group": "resident"
+                     *       },
+                     *       "status": "missing"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["RunDesignWorkspaceProjection"];
                 };
             };
             /** @description Malformed request payload or parameters. */
@@ -43138,6 +44200,12 @@ type _RuntimeApiRequestView_4f_75_74_63_6f_6d_65_4f_66_49_6e_74_65_72_65_73_74 =
             query_coordinate_status?: "candidate_proposed_unverified" | null;
             /** Target Variable */
             target_variable: string;
+        };
+type _RuntimeApiRequestView_50_6f_6c_69_63_79_52_65_76_69_73_69_6f_6e_4c_6f_63_61_74_6f_72 = {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
         };
 type _RuntimeApiRequestView_50_72_6f_6a_65_63_74_69_6f_6e_49_64 = "depth-n-cycle-board" | "value-gate" | "generation-cycle-disposition" | "engine-census" | "fork-b-relation-census" | "acquisition-routing-contract" | "n13a-acquisition-census" | "n13a-live-probe-journal" | "acquisition-growth" | "capability-reality" | "cluster-ownership" | "layer3-health-metrics" | "legacy-proving-ground" | "surface-readiness";
 type _RuntimeApiRequestView_51_75_61_6e_74_69_74_79_55_6e_63_65_72_74_61_69_6e_74_79 = {

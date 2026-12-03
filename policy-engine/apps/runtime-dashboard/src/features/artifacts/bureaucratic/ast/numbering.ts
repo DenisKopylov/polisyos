@@ -59,13 +59,21 @@ function numberBlock(
   locale: Locale,
 ): BureaucraticBlock {
   const number = numberForKind(block, counters, locale);
+  const label = block.number ?? number;
+  // Older draft ASTs included the generated annex number in the title.
+  const prefix =
+    block.kind === "annex" && label ? `${label.replace(/\.$/u, "")}. ` : "";
   const children = block.children?.map((child) =>
     numberBlock(child, counters, locale),
   );
   return {
     ...block,
     children,
-    number: block.number ?? number,
+    number: label,
+    title:
+      prefix && block.title?.startsWith(prefix)
+        ? block.title.slice(prefix.length)
+        : block.title,
   };
 }
 

@@ -151,6 +151,21 @@ def _review_world_learning(args: argparse.Namespace, store: FileSystemCAS) -> Ba
     return read_world_learning(store, selected, trust=trust)
 
 
+def _review_execution_handoff(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.runtime.quality.execution_handoff import (
+        ExecutionHandoffRequest,
+        ExecutionHandoffTrust,
+        apply_execution_handoff,
+        read_execution_handoff,
+    )
+
+    trust = ExecutionHandoffTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, ExecutionHandoffRequest)
+    if isinstance(selected, ExecutionHandoffRequest):
+        return apply_execution_handoff(store, selected, trust=trust)
+    return read_execution_handoff(store, selected, trust=trust)
+
+
 def run_lifecycle_review(args: argparse.Namespace) -> int:
     """Execute or reopen an exact selected review and return its typed JSON projection."""
     from polisyos.core.artifacts import FileSystemCAS
@@ -176,6 +191,8 @@ def run_lifecycle_review(args: argparse.Namespace) -> int:
                 result = _explore_policy_outcomes(args, store)
             case "review-world-learning":
                 result = _review_world_learning(args, store)
+            case "review-execution-handoff":
+                result = _review_execution_handoff(args, store)
             case _:
                 raise ValueError(f"Unknown policy lifecycle command: {args.scientist_command}")
     sys.stdout.write(result.model_dump_json(indent=2) + "\n")

@@ -1549,6 +1549,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ("evaluate-diagnosis-holdout", "Replay sealed diagnosis risk and coverage"),
         ("explore-policy-outcomes", "Register or replay a bounded exploratory observation"),
         ("review-world-learning", "Verify held effects and scenario branch transitions"),
+        ("review-execution-handoff", "Review an exact executor package and its evidence"),
     ):
         add_review_arguments(
             scientist_sub.add_parser(command, help=summary), dispatch="policy_lifecycle_review"

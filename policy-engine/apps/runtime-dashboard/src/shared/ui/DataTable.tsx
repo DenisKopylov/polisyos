@@ -21,6 +21,7 @@ export type DataTableProps<Row> = {
   label?: string;
 };
 
+/* eslint-disable jsx-a11y/no-noninteractive-tabindex -- The named scroll region needs keyboard focus. */
 export function DataTable<Row>({
   className,
   columns,
@@ -32,8 +33,9 @@ export function DataTable<Row>({
     <div
       aria-label={label}
       role="region"
+      tabIndex={0}
       className={cn(
-        "border-line overflow-x-auto rounded-2xl border",
+        "border-line overflow-x-auto rounded-2xl border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--focus-ring)]",
         className,
       )}
     >
@@ -78,3 +80,4 @@ export function DataTable<Row>({
     </div>
   );
 }
+/* eslint-enable jsx-a11y/no-noninteractive-tabindex */

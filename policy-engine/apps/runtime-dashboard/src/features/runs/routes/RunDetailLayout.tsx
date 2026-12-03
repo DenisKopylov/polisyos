@@ -23,6 +23,7 @@ import {
   epochSemanticsFromProjection,
 } from "@/features/runs/components/EpochStalenessView";
 import { OperatorCraftPanel } from "@/features/runs/components/OperatorCraftPanel";
+import { PolicyRevisionEditor } from "@/features/runs/components/PolicyRevisionEditor";
 import { PublicSectorReadinessPanel } from "@/features/runs/components/PublicSectorReadinessPanel";
 import { PublicationReadinessPanel } from "@/features/runs/components/PublicationReadinessPanel";
 import { RunBreadcrumbs } from "@/features/runs/components/RunBreadcrumbs";
@@ -139,7 +140,7 @@ function RunBootstrapState({ runId }: { runId: string }) {
 
   return (
     <div
-      className="space-y-5"
+      className="min-w-0 space-y-5"
       data-print-hidden="true"
       data-run-detail-screen-only="true"
       data-testid="run-detail-page"
@@ -172,11 +173,11 @@ function RunBootstrapState({ runId }: { runId: string }) {
         data-testid="run-tab-nav"
         className="bg-panel/85 border-line shadow-panel rounded-2xl border px-3 py-3 backdrop-blur"
       >
-        <div className="flex min-w-max gap-2 overflow-x-auto">
+        <div className="flex min-w-0 gap-2 overflow-x-auto">
           {tabs.map((tab) => (
             <span
               key={tab.key}
-              className="border-line bg-surface text-muted rounded-full border px-3 py-1.5 text-xs font-semibold tracking-wide uppercase"
+              className="border-line bg-surface text-muted shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold tracking-wide whitespace-nowrap uppercase"
             >
               {t(tab.labelKey)}
             </span>
@@ -534,7 +535,7 @@ function RunInspectorContent() {
   if (summary.runDetailsQuery.isError) {
     return (
       <div
-        className="space-y-5"
+        className="min-w-0 space-y-5"
         data-print-hidden="true"
         data-run-detail-screen-only="true"
         data-testid="run-detail-page"
@@ -595,7 +596,7 @@ function RunInspectorContent() {
   return (
     <EpochSemanticsProvider value={epochSemantics}>
       <div
-        className="space-y-5"
+        className="min-w-0 space-y-5"
         data-print-hidden="true"
         data-run-detail-screen-only="true"
         data-testid="run-detail-page"
@@ -1171,7 +1172,7 @@ function RunInspectorContent() {
                 data-testid="run-tab-nav"
                 className="bg-panel/85 border-line shadow-panel rounded-2xl border px-3 py-3 backdrop-blur"
               >
-                <div className="flex min-w-max gap-2 overflow-x-auto">
+                <div className="flex min-w-0 gap-2 overflow-x-auto">
                   {tabs.map((tab) => (
                     <PrefetchNavLink
                       key={tab.key}
@@ -1180,7 +1181,7 @@ function RunInspectorContent() {
                       prefetch="intent"
                       className={({ isActive }) =>
                         cn(
-                          "rounded-full border px-3 py-1.5 text-xs font-semibold tracking-wide uppercase",
+                          "shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold tracking-wide whitespace-nowrap uppercase",
                           isActive
                             ? "border-accent/30 bg-accent/10 text-accent"
                             : "border-line bg-surface text-muted",
@@ -1193,6 +1194,13 @@ function RunInspectorContent() {
                 </div>
               </nav>
 
+              {run.root_artifacts?.some(
+                (artifact) =>
+                  artifact.kind === "scientist.current_policy_comparison",
+              ) ||
+              new URLSearchParams(location.search).has("policyRevision") ? (
+                <PolicyRevisionEditor runId={runId} />
+              ) : null}
               <PageErrorBoundary
                 resetKey={location.pathname}
                 title={t("pages.runs.tabErrorTitle")}

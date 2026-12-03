@@ -127,6 +127,30 @@ work leaves the reserve and receipts for current signature obligations
 available. Each returned selected CAS reference identifies the corresponding
 edition, source progress, or accounting evidence.
 
+## Selected policy revision
+
+On an authenticated development Runtime with tenant and cell artifact scoping
+enforced, set `POLISYOS_POLICY_REVISION_PROFILE_FILE` to the selected enrollment
+JSON and `POLISYOS_POLICY_REVISION_SQLITE_PATH` to its durable edition index.
+The enrollment binds the run, tenant, cell, case, editable variant, exact
+baseline manifest, trust profile, and current readers and editors. Every
+editor must also be a reader. An incomplete or invalid configuration fails
+startup.
+
+- `GET /api/v1/control/policy-revisions/{run_id}` opens the current candidate
+  edition. Use `?revision=<number>` to reopen a prior edition.
+- `POST /api/v1/control/policy-revisions/{run_id}/preview` compares an edit
+  against the selected current edition and returns a preview bound to the
+  authenticated editor.
+- `POST /api/v1/control/policy-revisions/{run_id}/confirm` consumes that exact
+  preview. A label change records a cosmetic revision without a recalculation.
+  A change to the selected wait threshold recalculates through the current
+  policy comparison owner. Repeating a confirmed preview returns the existing
+  edition after admission. An outdated or foreign preview is refused.
+
+Each operation rechecks the actor and run binding. These responses use
+`Cache-Control: no-store` and carry candidate revision state.
+
 ## Endpoint Summary
 
 These tables summarize the operations discussed here; they are not a complete

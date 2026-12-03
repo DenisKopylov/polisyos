@@ -1,4 +1,61 @@
 {
+  "policyRevision": {
+    "heading": "Policy revision",
+    "history": "Edition history",
+    "currentEdition": "Current edition {edition}",
+    "historicalEdition": "Historical edition {edition}",
+    "previous": "Open previous edition",
+    "current": "Open current edition",
+    "calculationBasis": "Open calculation basis",
+    "scope": "Affected group",
+    "selectedCases": "Cases in scope",
+    "completedCases": "Projected completions",
+    "alteredCases": "Cases with projected changes",
+    "projectedCompletion": "Latest projected completion among changed cases",
+    "selection": "Selected by {actor}",
+    "limited": "Candidate projection. Confirm the timing with the process owner before using it for a decision.",
+    "evidenceLimits": "Limits of the underlying evidence",
+    "title": "Edition title",
+    "maximumWait": "Maximum wait in days",
+    "review": "Review change",
+    "reviewHelp": "Review the effect before confirming this edition.",
+    "historicalReadOnly": "Open the current edition to propose a change.",
+    "denied": "Ask an assigned editor to review the proposed change.",
+    "pending": "The request is in progress.",
+    "invalidFields": "Enter a title and a whole number between 0 and 3650.",
+    "invalidDocument": "Use an editable JSON file from the current edition, up to 16 KB, or enter the changes in the form.",
+    "unavailable": "The selected edition could not be opened. Open the current edition and try again.",
+    "stale": "Another editor changed the current edition. Open it and review the change again.",
+    "download": "Download editable JSON",
+    "upload": "Review an edited JSON file",
+    "proposedChange": "Proposed change",
+    "waitChange": "Maximum wait in days changes from {before} to {after}.",
+    "recalculationBasis": "The comparison uses the same rule, population, and delivery records to calculate this change.",
+    "readers": "Affected readers",
+    "confirm": "Confirm revision",
+    "decline": "Decline change",
+    "declined": "The proposed change was declined.",
+    "unchanged": "The existing edition is current.",
+    "effects": {
+      "unchanged": "The proposal matches the current edition.",
+      "editorial": "The title will change. The same calculation will be used.",
+      "recalculation": "Confirm to run a new calculation for the affected group."
+    },
+    "audience": {
+      "case_reviewer": "Case reviewers",
+      "decision_reader": "Decision readers"
+    },
+    "findings": {
+      "journal_not_available_at_knowledge_cutoff": "The delivery journal was unavailable at the selected knowledge date.",
+      "journal_measurement_version_incomparable": "The delivery journal uses a different measurement version.",
+      "source_population_empty_at_effective_cutoff": "The selected observation date has no in-scope population.",
+      "delivery_coverage_incomplete": "Delivery observations cover only part of the population.",
+      "observed_admission_outside_selected_rule": "Observed admission extends beyond the selected rule.",
+      "delivery_observations_span_other_rule_edition": "The observations include delivery under another rule edition.",
+      "observation_cutoff_precedes_effective_cutoff": "The observation period ends before the selected effective date.",
+      "scenario_future_delivery_uses_described_process_assumptions": "Future delivery projections use assumptions about the described process."
+    }
+  },
   "common": {
     "loading": "Loading...",
     "unavailable": "Unavailable",
@@ -857,6 +914,72 @@
       }
     },
     "runs": {
+      "designWorkspace": {
+        "counterexampleCandidate": "Runtime candidate under the counterexample",
+        "saveAvailable": "Save the selected option for this edition.",
+        "saveChoose": "Choose an available option to save it.",
+        "title": "Compare rollout options",
+        "bundle": {
+          "missing": "The selected evidence is unavailable for local review.",
+          "mixed": "Part of the selected evidence is available for local review.",
+          "complete": "The selected evidence bundle is available for local review."
+        },
+        "missing": {
+          "rollout": "The selected rollout comparison could not be reopened.",
+          "comparison_claim": "The run’s comparison claim could not be verified.",
+          "counterexample_claim": "The run’s counterexample could not be verified."
+        },
+        "claimStatus": {
+          "unsupported": "Unsupported",
+          "weakly_supported": "Weak support",
+          "supported": "Supported within the stated scope",
+          "contested": "Contested",
+          "refuted": "Refuted",
+          "not_evaluable": "Evidence cannot evaluate this claim"
+        },
+        "counterevidence": "Counterevidence",
+        "limits": "Limits and assumptions",
+        "stop": "When to stop",
+        "nextSignal": "Evidence to look for next",
+        "outcome": "Target outcome",
+        "strategy": {
+          "simultaneous": "Deliver simultaneously",
+          "staged": "Deliver in stages",
+          "adapted": "Adapt delivery",
+          "stop_after_pilot": "Stop after the pilot",
+          "observe_no_change": "Keep the current measure and observe"
+        },
+        "feasibility": {
+          "feasible": "Feasibility verified for the declared resources",
+          "infeasible": "Infeasible with the declared resources",
+          "conditional": "Delivery depends on the stated conditions"
+        },
+        "study": {
+          "conditional": "Causal effect remains conditional",
+          "underpowered": "Study may be too small to distinguish effects",
+          "unavailable": "Causal effect unavailable"
+        },
+        "projectedChange": "Assumed change from the current measure",
+        "delivered": "Planned people served",
+        "cost": "Cost including delay, minor currency units",
+        "readBasis": "Read basis",
+        "candidate": "Runtime candidate",
+        "comparison": "Comparison claim",
+        "counterexample": "Counterexample from the run",
+        "choice": "Your rollout option",
+        "choose": "Choose an option",
+        "save": "Save choice on this device",
+        "saveFailed": "This device could not save the choice.",
+        "saved": "Choice saved for this exact edition on this device for 24 hours.",
+        "releaseHeld": "Release is held for authorized review.",
+        "references": "Open evidence references",
+        "owner": "Owner and review rule",
+        "run": "Run manifest",
+        "incumbent": "Current measure",
+        "capacity": "Capacity source",
+        "rollout": "Rollout comparison edition",
+        "claimLedger": "Claim ledger"
+      },
       "title": "Runs & Decisions",
       "subtitle": "Inspect run lifecycle, decisions, governance, and provenance in one workspace.",
       "fleetEyebrow": "Decision fleet",
@@ -1165,6 +1288,7 @@
         "agents": "agents",
         "models": "models",
         "workflow": "workflow",
+        "causal": "Causal analysis",
         "workflowLineage": "workflow and lineage",
         "governance": "governance",
         "debug": "debug",
@@ -1760,9 +1884,9 @@
         "countObserved": "Returned {count} · limit {limit}",
         "countUnobserved": "Result count unobserved",
         "coverage": {
-          "bounded": "Bounded coverage · {count} selected routes",
-          "partial": "Partial coverage · {count} selected routes",
-          "unobserved": "Coverage unobserved · {count} selected routes"
+          "bounded": "Bounded coverage · {count, plural, one {# selected route} other {# selected routes}}",
+          "partial": "Partial coverage · {count, plural, one {# selected route} other {# selected routes}}",
+          "unobserved": "Coverage unobserved · {count, plural, one {# selected route} other {# selected routes}}"
         },
         "family": {
           "academic": "Academic indexes",
@@ -2000,6 +2124,7 @@
         "draftArtifact": "PolicyOS draft artifact",
         "packet": "Packet",
         "packetHash": "Packet hash",
+        "manifestProfile": "Manifest profile",
         "rendered": "Rendered",
         "status": "Status",
         "annexes": "Annexes",
@@ -2010,7 +2135,12 @@
         "sealHint": "Placeholder only. No official seal is rendered.",
         "print": "Print",
         "htmlDownload": "Download HTML",
+        "csvDownload": "Download CSV",
         "docxUnavailable": "DOCX unavailable",
+        "docxDownload": "Download editable DOCX",
+        "docxPreparing": "Preparing DOCX…",
+        "docxError": "The editable DOCX could not be downloaded.",
+        "exportError": "The selected edition could not be reopened for export.",
         "htmlValidationStatus": "AST {ast}, HTML parity {parity}",
         "validationStatus": "AST {ast}; export parity {parity}; {filename}",
         "printPdf": "Print / PDF",
@@ -4043,9 +4173,35 @@
           "first_publication": "First publication"
         },
         "limitations": "Record limitations",
+        "machineVerification": "Machine-readable verification",
+        "downloadDocument": "Download the verified public document",
+        "downloadUnavailable": "The exact public document could not be downloaded. Refresh verification to check its status.",
         "completeDocument": "Complete public document",
         "documentDescription": "All retained claims, conditions, statuses, lifecycle events and document fields are shown as issued. Reference handles identify public record entries; they do not provide the underlying private evidence.",
-        "issuanceRecord": "Issuance record"
+        "issuanceRecord": "Issuance record",
+        "signatureReview": {
+          "title": "Signature review",
+          "refresh": "Refresh verification",
+          "coverage": "Observation coverage",
+          "custody": "Review disposition",
+          "observedAt": "Observed at",
+          "states": {
+            "within_signed_window": "Within the signed review window.",
+            "review_due": "Signature review is due.",
+            "signing_key_revoked": "The signing key has been revoked."
+          },
+          "areas": {
+            "not_established": "Not established",
+            "complete_for_selected_cut": "Complete for the selected observation period",
+            "gap": "A required observation is missing"
+          },
+          "dispositions": {
+            "not_established": "Not established",
+            "monitored": "Under observation",
+            "review_required": "Review required",
+            "protected_review_recorded": "Protected review recorded"
+          }
+        }
       },
       "recordAuthenticated": "Verification record authenticated",
       "candidateCaveat": "This authenticated record contains a candidate document preview. It does not establish publication authority or verify the decision.",

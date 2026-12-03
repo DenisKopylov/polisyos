@@ -105,6 +105,12 @@ function sourceHref(
 export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
   const locale = exportLocale(document.language);
   const labels = exportLabels(locale);
+  const manifestProfile = document.metadata?.source_manifest_profile_sha256;
+  const exactProfile =
+    typeof manifestProfile === "string" &&
+    /^sha256:[0-9a-f]{64}$/u.test(manifestProfile)
+      ? manifestProfile
+      : null;
   const epoch = bureaucraticEpochSemantics(document);
   const selectedScope = describeSelectedTemporalScope(
     document.temporal_scope,
@@ -135,6 +141,7 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
     },
     details: [
       [labels.packetHash, document.packet_hash],
+      ...(exactProfile ? [[labels.manifestProfile, exactProfile]] : []),
       [labels.rendered, document.render_timestamp],
       [labels.selectedTemporalScope, selectedScope.visible],
       [labels.epochValidity, epochText],
@@ -144,6 +151,9 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
       "document-id": document.id,
       "packet-id": document.packet_id,
       "packet-hash": document.packet_hash,
+      ...(exactProfile
+        ? { "source-manifest-profile-sha256": exactProfile }
+        : {}),
       watermark: document.watermark,
       "template-id": document.template.id,
       "template-version": document.template.version,

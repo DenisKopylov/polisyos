@@ -17,6 +17,11 @@ import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
 import type { components } from "../types";
 import { bureaucraticRenderSchema } from "../validators";
+import {
+  readInArtifactScope,
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "./useArtifactReadScope";
 
 export type BureaucraticRenderRequest = {
   genre: components["schemas"]["BureaucraticRenderRequest"]["genre"];
@@ -26,30 +31,35 @@ export type BureaucraticRenderRequest = {
   trustView?: boolean;
 };
 
-async function fetchBureaucraticRender(
+/** Read the selected preview without reusing a cached response. */
+export async function fetchBureaucraticRender(
   expectedRef: EvidenceArtifactRef,
   request: BureaucraticRenderRequest,
+  options: { editableDocx?: boolean; signal?: AbortSignal } = {},
 ) {
+  const temporalScope = toApiTemporalParams(request.temporalScope);
+  const body = {
+    genre: request.genre,
+    jurisdiction: request.jurisdiction ?? "ua",
+    manifest_profile_sha256: expectedRef.manifest_profile_sha256 ?? undefined,
+    template_version: request.templateVersion ?? undefined,
+    temporal_scope: Object.keys(temporalScope).length
+      ? temporalScope
+      : undefined,
+    trust_view: request.trustView ?? false,
+    ...(options.editableDocx ? { include_editable_docx: true } : {}),
+  };
   const { data, error, response } = await runtimeApiClient.POST(
     "/api/v1/artifacts/{packet_id}/render",
     {
-      body: {
-        genre: request.genre,
-        jurisdiction: request.jurisdiction ?? "ua",
-        manifest_profile_sha256:
-          expectedRef.manifest_profile_sha256 ?? undefined,
-        template_version: request.templateVersion ?? undefined,
-        temporal_scope: Object.keys(toApiTemporalParams(request.temporalScope))
-          .length
-          ? toApiTemporalParams(request.temporalScope)
-          : undefined,
-        trust_view: request.trustView ?? false,
-      },
+      body,
       params: {
         path: {
           packet_id: expectedRef.artifact_id,
         },
       },
+      signal: options.signal,
+      cache: "no-store",
     },
   );
 
@@ -106,17 +116,44 @@ async function fetchBureaucraticRender(
   return parsed;
 }
 
+/** Request fresh editable bytes for the exact selected preview. */
+export async function fetchBureaucraticEditableDocx(
+  expectedRef: EvidenceArtifactRef,
+  request: BureaucraticRenderRequest,
+  signal: AbortSignal,
+) {
+  if (!expectedRef.manifest_profile_sha256) {
+    throw new Error("An editable draft requires an exact manifest profile");
+  }
+  const rendered = await fetchBureaucraticRender(expectedRef, request, {
+    editableDocx: true,
+    signal,
+  });
+  if (!rendered.editable_docx) {
+    throw new Error("The exact editable draft is unavailable");
+  }
+  return rendered.editable_docx;
+}
+
 export function bureaucraticRenderQueryOptions(
   artifact: string | EvidenceArtifactRef,
   request: BureaucraticRenderRequest,
+  owner: ReturnType<typeof useArtifactReadScope> = null,
 ) {
   const expectedRef = artifactRefForRequest(artifact);
   if (!expectedRef) {
     throw new Error("Bureaucratic rendering requires an artifact reference");
   }
   return queryOptions({
-    queryKey: queryKeys.bureaucraticRender(expectedRef, request),
-    queryFn: () => fetchBureaucraticRender(expectedRef, request),
+    queryKey: scopedArtifactReadKey(
+      queryKeys.bureaucraticRender(expectedRef, request),
+      owner,
+    ),
+    queryFn: ({ signal }) => {
+      const read = () =>
+        fetchBureaucraticRender(expectedRef, request, { signal });
+      return owner ? readInArtifactScope(owner, read) : read();
+    },
   });
 }
 
@@ -126,10 +163,12 @@ export function useBureaucraticRender(
   options: { enabled?: boolean } = {},
 ) {
   const expectedRef = artifactRefForRequest(artifact);
+  const owner = useArtifactReadScope();
   return useQuery({
     ...bureaucraticRenderQueryOptions(
       expectedRef ?? { artifact_id: "unknown" },
       request,
+      owner,
     ),
     enabled: Boolean(expectedRef) && (options.enabled ?? true),
   });

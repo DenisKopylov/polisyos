@@ -8301,9 +8301,22 @@ export const artifactLineageSchema = z.object({
   lineage: artifactLineageViewSchema,
 });
 
+export const bureaucraticEditableDocxSchema = z
+  .object({
+    filename: z.string().regex(/^[a-z0-9_-]+\.docx$/u),
+    content_type: z.literal(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    content_base64: z.string().min(4),
+    content_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    byte_size: z.number().int().positive(),
+  })
+  .strict();
+
 export const bureaucraticRenderSchema = z.object({
   meta: apiMetaSchema,
   document: bureaucraticDocumentSchema,
+  editable_docx: bureaucraticEditableDocxSchema.optional(),
 });
 
 export const bureaucraticExportSchema = z.object({

@@ -771,6 +771,107 @@ describe("ArtifactInspectorPage", () => {
     },
   );
 
+  it("reopens the exact policy edition with current role and shows issue and current status", async () => {
+    const packet = {
+      artifact_id: `sha256:${"a".repeat(64)}`,
+      kind: "scientist.decision_packet",
+      media_type: "application/json",
+      manifest_profile_sha256: DEFAULT_PROFILE,
+    };
+    const bundle = {
+      ...packet,
+      artifact_id: `sha256:${"b".repeat(64)}`,
+      kind: "scientist.policy_artifact_bundle",
+    };
+    const brief = {
+      ...packet,
+      artifact_id: `sha256:${"d".repeat(64)}`,
+      kind: "scientist.policy_brief",
+    };
+    const body = {
+      audience: "expert",
+      selected_packet: packet,
+      selected_bundle: bundle,
+      selected_bundle_created_at: "2026-12-01T00:00:00Z",
+      title: "Fiscal pilot",
+      candidate_id: "fiscal-pilot",
+      executive_summary: "The candidate covers the fiscal pilot.",
+      candidate_readiness: "research_artifact",
+      next_action: "review_basis",
+      validity: {
+        issue_status: "active",
+        issue_evaluated_at: "2026-12-01T00:00:00Z",
+        current_status: "stale",
+        current_evaluated_at: "2026-12-02T00:00:00Z",
+        current_review_required: true,
+      },
+      assumptions: ["Expert-only elasticity assumption."],
+      uncertainty: ["The pilot covers one fiscal quarter."],
+      selected_brief: brief,
+    } satisfies components["schemas"]["PolicyBundleView"];
+    useArtifactManifestMock.mockReturnValue({
+      ...DEFAULT_MANIFEST_QUERY_RESULT,
+      data: {
+        artifact: {
+          ...DEFAULT_MANIFEST_QUERY_RESULT.data.artifact,
+          ...packet,
+          inputs: [{ ...bundle, role: "artifact.policy_output_bundle_ref" }],
+        },
+      },
+    });
+    const requestCheck = vi.fn();
+    let audience: "expert" | "reader" = "expert";
+    server.use(
+      http.get("*/api/v1/artifacts/:artifactId/policy-view", ({ request }) => {
+        requestCheck(
+          new URL(request.url).searchParams.get("manifest_profile_sha256"),
+        );
+        if (audience === "expert") return HttpResponse.json(body);
+        return HttpResponse.json({
+          ...body,
+          audience,
+          assumptions: undefined,
+          selected_brief: undefined,
+        });
+      }),
+    );
+    const { queryClient } = mountArtifactPage(
+      `/artifacts/${packet.artifact_id}?manifest_profile_sha256=${encodeURIComponent(DEFAULT_PROFILE)}`,
+    );
+    const first = await screen.findByTestId(
+      "policy-bundle-view",
+      {},
+      { timeout: 7000 },
+    );
+    expect(first).toHaveAttribute("data-audience", "expert");
+    expect(within(first).getByText("active")).toBeVisible();
+    expect(within(first).getByText("stale")).toBeVisible();
+    expect(
+      within(first).getByText("Review the basis before use"),
+    ).toBeVisible();
+    expect(within(first).getByText(body.assumptions[0])).toBeVisible();
+
+    audience = "reader";
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: ["runtime", "artifact", packet.artifact_id, "policy-view"],
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("policy-bundle-view")).toHaveAttribute(
+        "data-audience",
+        "reader",
+      );
+    });
+    const reopened = screen.getByTestId("policy-bundle-view");
+    expect(within(reopened).queryByText(body.assumptions[0])).toBeNull();
+    expect(within(reopened).queryByRole("link")).toBeNull();
+    expect(requestCheck.mock.calls).toEqual([
+      [DEFAULT_PROFILE],
+      [DEFAULT_PROFILE],
+    ]);
+  }, 10000);
+
   it("withholds the quantity time label when the selected manifest profile differs from content", async () => {
     const selectedProfile = CAUSAL_EFFECT_PROFILE;
     const differentContentProfile = `sha256:${"f".repeat(64)}`;

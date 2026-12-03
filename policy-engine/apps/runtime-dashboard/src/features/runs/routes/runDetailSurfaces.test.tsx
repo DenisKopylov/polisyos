@@ -2300,6 +2300,9 @@ describe("run detail surfaces", () => {
     expect(screen.getByTestId("run-tab-debug")).toBeInTheDocument();
     const timelineTable = screen.getByRole("table");
     expect(
+      screen.getByRole("region", { name: "pages.runs.timelineEvents" }),
+    ).toHaveAttribute("tabindex", "0");
+    expect(
       within(timelineTable).getByText((_content, element) =>
         Boolean(
           element?.tagName === "P" &&

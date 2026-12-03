@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, cast
 from fastapi import APIRouter, Depends, Request
 
 from polisyos.core.artifacts import ArtifactRef
-from polisyos.core.security import UserIdentityClaims
 from polisyos.fabric import (
     PrivateSourceDescription,
     PrivateSourceService,
@@ -27,15 +26,10 @@ from polisyos.runtime.http.dependencies import (
 )
 from polisyos.runtime.http.errors import RuntimeHTTPError, not_found
 from polisyos.runtime.http.permissions import RuntimePermission
-from polisyos.runtime.http.services.organization_authority import (
-    OrganizationAuthorityDenied,
-    OrganizationAuthorityLedger,
-    OrganizationAuthorityUnavailable,
-    OrganizationMembership,
-)
 from polisyos.runtime.http.services.source_retirement import (
     SourceDeliveryRefusedError,
     SourceRetirementService,
+    hold_source_recipient,
 )
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
 from polisyos.runtime.http.temporary_artifact_egress import mark_source_use_delivery
@@ -128,37 +122,6 @@ def mark_source_grant_response(
         return require_current_time
 
     mark_source_use_delivery(request, admit=admit)
-
-
-def hold_source_recipient(
-    request: Request, stack: ExitStack, scope: AccessScope
-) -> Callable[[], None]:
-    """Hold the authenticated recipient's current membership through source delivery."""
-    claims = getattr(request.state, "user_claims", None)
-    if type(claims) is not UserIdentityClaims or not scope.user_sub:
-        raise SourceDeliveryRefusedError("private_source_recipient_expired")
-
-    def check_recipient() -> None:
-        if claims.is_expired:
-            raise SourceDeliveryRefusedError("private_source_recipient_expired")
-
-    check_recipient()
-    directory = getattr(request.app.state, "runtime_organization_authority", None)
-    if (
-        type(directory) is OrganizationAuthorityLedger
-        and scope.cell_id is not None
-        and directory.applies_to(scope.tenant_id, scope.cell_id)
-    ):
-        admitted_member = getattr(request.state, "organization_membership", None)
-        try:
-            current_member = stack.enter_context(
-                directory.hold_active_subject(scope.tenant_id, scope.cell_id, scope.user_sub)
-            )
-        except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable) as exc:
-            raise SourceDeliveryRefusedError("private_source_use_denied") from exc
-        if type(admitted_member) is not OrganizationMembership or admitted_member != current_member:
-            raise SourceDeliveryRefusedError("private_source_recipient_changed")
-    return check_recipient
 
 
 @router.post(

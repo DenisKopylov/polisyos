@@ -2013,6 +2013,29 @@ class BureaucraticRenderRequest(BaseModel):
     )
     temporal_scope: TemporalScope | None = None
     trust_view: bool = False
+    include_editable_docx: bool = Field(
+        default=False,
+        strict=True,
+        description="Include the editable draft for this exact selected artifact view.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_editable_draft_selection(self) -> BureaucraticRenderRequest:
+        if self.include_editable_docx and self.manifest_profile_sha256 is None:
+            raise ValueError("An editable draft requires an exact manifest profile")
+        return self
+
+
+class BureaucraticEditableDocx(BaseModel):
+    """Editable OOXML draft bound to the selected document beside it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str
+    content_type: Literal["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
+    content_base64: str = Field(min_length=4)
+    content_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    byte_size: int = Field(gt=0)
 
 
 class BureaucraticRenderResponse(BaseModel):
@@ -2022,6 +2045,9 @@ class BureaucraticRenderResponse(BaseModel):
 
     meta: ApiMeta
     document: BureaucraticDocument
+    editable_docx: BureaucraticEditableDocx | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class BureaucraticExportResponse(BaseModel):
@@ -11549,6 +11575,7 @@ __all__ = [
     "BureaucraticBlockKind",
     "BureaucraticDocument",
     "BureaucraticDocumentStatus",
+    "BureaucraticEditableDocx",
     "BureaucraticEpistemicKind",
     "BureaucraticEpistemicSummary",
     "BureaucraticExportFormat",

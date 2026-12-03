@@ -202,6 +202,18 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async getPolicyBundleView(params) {
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/policy-view`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async getPredictiveCoverageDiagnostic(params) {
     const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/predictive-coverage-diagnostic`;
     const query = this.buildQuery({
@@ -428,6 +440,26 @@ export class RuntimeApiClient {
       ["limit"]: this.readWireParam(params, "limit"),
     });
     return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async readPolicyRevision(params) {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}`;
+    const query = this.buildQuery({
+      ["revision"]: this.readWireParam(params, "revision"),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async confirmPolicyRevision(params) {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/confirm`;
+    const query = undefined;
+    return this.request("POST", path, query, params?.body, undefined);
+  }
+
+  async previewPolicyRevision(params) {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/preview`;
+    const query = undefined;
+    return this.request("POST", path, query, params?.body, undefined);
   }
 
   async admitRegisteredSqlMaterialization(params) {
@@ -978,6 +1010,12 @@ export class RuntimeApiClient {
         true,
       ),
     });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async getRunDesignWorkspace(params) {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/design-workspace`;
+    const query = undefined;
     return this.request("GET", path, query, undefined, undefined);
   }
 

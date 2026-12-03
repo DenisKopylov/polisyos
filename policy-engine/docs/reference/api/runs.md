@@ -81,6 +81,16 @@ journal. If a required profile or the journal is withdrawn, the response omits
 the diagnostic and continues to report the inventory with its applicable
 statuses. The diagnostic carries `diagnostic_candidate_only` authority purpose.
 
+## Selected design workspace
+
+An authenticated development Runtime with scoped artifacts can load a profile
+from `POLISYOS_RUNTIME_DESIGN_WORKSPACE_PROFILE`. The profile selects the scope,
+run and exact eligible case artifacts. A reviewer opens the selected case at
+`GET /api/v1/runs/{run_id}/design-workspace` through the case-inspection gate.
+The response distinguishes missing, mixed and complete inputs, carries the
+versioned composition rule, and identifies the source of the available action
+and its limits. The authority inventory retains its existing format.
+
 ## Selected attractor basin maps
 
 `GET /api/v1/analysis/{analysis_id}/basin/{basin_id}` reads the exact

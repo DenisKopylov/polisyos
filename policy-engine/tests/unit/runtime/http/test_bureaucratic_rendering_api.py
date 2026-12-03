@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from polisyos_tests_runtime_http_conftest import (
     _record_fixture_owner,
     _runtime_api_request,
@@ -38,7 +39,9 @@ def test_bureaucratic_render_returns_draft_ast_with_watermark_and_quantities(
     )
 
     assert response.status_code == 200
-    document = response.json()["document"]
+    envelope = response.json()
+    assert set(envelope) == {"meta", "document"}
+    document = envelope["document"]
     assert document["packet_id"] == packet_id
     assert packet_id == f"sha256:{document['packet_hash']}"
     assert document["metadata"]["source_artifact_kind"] == "scientist.decision_packet"
@@ -70,9 +73,34 @@ def test_bureaucratic_render_returns_draft_ast_with_watermark_and_quantities(
     assert policy_cost is not None
     assert policy_cost["title"] == "Policy Cost"
     assert policy_cost["quantity"]["point"] == 100.0
+    assert policy_cost["quantity"]["unit"]["system"] == "unverified"
+    assert "Одиниця не підтверджена" in policy_cost["items"][0]
     assert policy_cost["quantity"]["time"]["valid_at"] == valid_at
     assert policy_cost["quantity"]["time"]["tx_at"] == tx_at
     assert any(block["id"] == "annex_raw_refs" for block in document["annexes"])
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected_status"),
+    [(None, 422), ("sha256:" + "f" * 64, 404)],
+)
+def test_editable_draft_refuses_unresolved_selection(
+    runtime_api_env,
+    profile,
+    expected_status,
+) -> None:
+    client = runtime_api_env["client"]
+    packet_id = runtime_api_env["decision_packet_artifact_id"]
+    response = client.post(
+        f"/api/v1/artifacts/{packet_id}/render",
+        json={
+            "genre": "expert_vysnovok",
+            "manifest_profile_sha256": profile,
+            "include_editable_docx": True,
+        },
+    )
+    assert response.status_code == expected_status, response.text
+    assert "editable_docx" not in response.json()
 
 
 def test_bureaucratic_render_resolves_the_exact_selected_manifest_profile(

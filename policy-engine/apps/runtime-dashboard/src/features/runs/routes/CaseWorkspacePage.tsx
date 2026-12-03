@@ -15,6 +15,7 @@ import {
 } from "@/features/runs/api/useHumanDecisions";
 import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 import { AcquisitionApprovalFlow } from "@/features/runs/components/AcquisitionApprovalFlow";
+import { CaseRolloutWorkspace } from "@/features/runs/components/CaseRolloutWorkspace";
 import {
   epochSemanticsFromProjection,
   EpochStalenessView,
@@ -625,7 +626,10 @@ function AuthorizedCaseWorkspace({
 
   return (
     <EpochSemanticsProvider value={epochSemantics}>
-      <div className="space-y-4" data-testid="case-workspace-page">
+      <div
+        className="min-w-0 space-y-4 [overflow-wrap:anywhere]"
+        data-testid="case-workspace-page"
+      >
         <div data-testid="case-workspace-boundary-time-semantics">
           {caseEpoch ? (
             <EpochStalenessView
@@ -645,6 +649,10 @@ function AuthorizedCaseWorkspace({
         >
           {t("pages.runs.report.exportMachine")}
         </Button>
+        <CaseRolloutWorkspace
+          manifestRef={inspectedCase.packet.source.manifest_ref}
+          runId={runId}
+        />
         <CaseWorkspaceDocument packet={inspectedCase.packet} />
         {routesQuery.isLoading ? <PanelSkeleton rows={6} /> : null}
         {acquisitionRoute ? (

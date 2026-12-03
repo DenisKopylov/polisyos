@@ -18,16 +18,16 @@ export function DetailLayout({
   sidebar,
 }: DetailLayoutProps) {
   return (
-    <div className={cn("space-y-5", className)}>
+    <div className={cn("min-w-0 space-y-5", className)}>
       {header}
       <div
         className={cn(
-          "grid gap-5",
-          sidebar ? "xl:grid-cols-[280px,1fr]" : "grid-cols-1",
+          "grid min-w-0 grid-cols-1 gap-5",
+          sidebar && "xl:grid-cols-[280px_minmax(0,1fr)]",
         )}
       >
-        {sidebar ? <div>{sidebar}</div> : null}
-        <div>{content}</div>
+        {sidebar ? <div className="min-w-0">{sidebar}</div> : null}
+        <div className="min-w-0">{content}</div>
       </div>
       {footer}
     </div>

@@ -24,7 +24,11 @@ from polisyos.runtime.http.dependencies import (
     enforce_run_tenant_access,
     get_runtime_api_context,
 )
-from polisyos.runtime.http.errors import CANONICAL_PROFILE_REFUSAL_RESPONSES, conflict
+from polisyos.runtime.http.errors import (
+    CANONICAL_PROFILE_REFUSAL_RESPONSES,
+    conflict,
+    problem_response,
+)
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.services.public_decision_verification import (
     PublicDecisionVerificationError,
@@ -46,6 +50,8 @@ from polisyos.scientist.governance.continuous import (
 )
 
 router = APIRouter(tags=["public-decisions"])
+_DOCUMENT_MEDIA_TYPE = "application/vnd.polisyos.public-decision+json"
+_PUBLIC_READ_HEADERS = {"Cache-Control": "no-store", "Vary": "Accept"}
 _ISSUE_AUTHZ = require_action_permission(
     RuntimePermission.PLATFORM_ADMIN,
     ResourceBindingSpec(
@@ -102,6 +108,10 @@ def _service(request: Request) -> PublicDecisionVerificationService:
     operation_id="verify_public_decision_record",
     responses={
         200: {
+            "description": (
+                "Verification metadata by default. Set Accept explicitly to "
+                f"{_DOCUMENT_MEDIA_TYPE} for the exact verified attachment."
+            ),
             "content": {
                 "application/json": {
                     "example": PublicDecisionVerificationResponse(
@@ -112,19 +122,46 @@ def _service(request: Request) -> PublicDecisionVerificationService:
                             "promoted_public_record_not_established",
                         ),
                     ).model_dump(mode="json")
-                }
-            }
-        }
+                },
+                _DOCUMENT_MEDIA_TYPE: {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+        409: {"description": "The exact verified public document is unavailable."},
     },
 )
 def verify_public_decision_record(
     request: Request,
     response: Response,
     record_id: Annotated[str, Query(min_length=1, max_length=16384)],
-) -> PublicDecisionVerificationResponse | GovernedPublicRecordVerificationResponse:
+) -> PublicDecisionVerificationResponse | GovernedPublicRecordVerificationResponse | Response:
     """Verify an issued locator without admitting any browser-provided document."""
-    response.headers["Cache-Control"] = "no-store"
-    return _service(request).verify(record_id)
+    response.headers.update(_PUBLIC_READ_HEADERS)
+    service = _service(request)
+    if request.headers.get("Accept", "").strip().casefold() != _DOCUMENT_MEDIA_TYPE:
+        return service.verify(record_id)
+    body = service.verified_public_document(record_id)
+    if body is None:
+        problem = problem_response(
+            status_code=409,
+            code="verified_public_document_not_established",
+            detail="The exact verified public document is unavailable.",
+            request_id=getattr(request.state, "request_id", None),
+            instance=request.url.path,
+        )
+        problem.headers.update(_PUBLIC_READ_HEADERS)
+        return problem
+    return Response(
+        body,
+        media_type=_DOCUMENT_MEDIA_TYPE,
+        headers={
+            **_PUBLIC_READ_HEADERS,
+            "Content-Disposition": 'attachment; filename="public-decision.json"',
+            "Content-Encoding": "identity",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post(

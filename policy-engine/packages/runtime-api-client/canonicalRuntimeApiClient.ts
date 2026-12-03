@@ -296,6 +296,9 @@ export type BureaucraticBlock =
 export type BureaucraticDocument =
   RuntimeApiComponents["schemas"]["BureaucraticDocument"];
 
+export type BureaucraticEditableDocx =
+  RuntimeApiComponents["schemas"]["BureaucraticEditableDocx"];
+
 export type BureaucraticEpistemicSummary =
   RuntimeApiComponents["schemas"]["BureaucraticEpistemicSummary"];
 
@@ -840,6 +843,12 @@ export type DesignRecordV0 = RuntimeApiComponents["schemas"]["DesignRecordV0"];
 
 export type DesignStakeholder =
   RuntimeApiComponents["schemas"]["DesignStakeholder"];
+
+export type DesignWorkspaceAlternative =
+  RuntimeApiComponents["schemas"]["DesignWorkspaceAlternative"];
+
+export type DesignWorkspaceClaim =
+  RuntimeApiComponents["schemas"]["DesignWorkspaceClaim"];
 
 export type DirectMethodExecutionHTEResourceEvidence =
   RuntimeApiComponents["schemas"]["DirectMethodExecutionHTEResourceEvidence"];
@@ -1657,6 +1666,15 @@ export type OwnedAttemptPhysicalSourceBindingRef =
 export type OwnedHTERequestContextV1 =
   RuntimeApiComponents["schemas"]["OwnedHTERequestContextV1"];
 
+export type PolicyBundleAudience =
+  RuntimeApiComponents["schemas"]["PolicyBundleAudience"];
+
+export type PolicyBundleNextAction =
+  RuntimeApiComponents["schemas"]["PolicyBundleNextAction"];
+
+export type PolicyBundleView =
+  RuntimeApiComponents["schemas"]["PolicyBundleView"];
+
 export type PolicyDesignCaseAudience =
   RuntimeApiComponents["schemas"]["PolicyDesignCaseAudience"];
 
@@ -1693,7 +1711,30 @@ export type PolicyDesignCaseProjectionOmission =
 export type PolicyDesignCaseRecoursePointer =
   RuntimeApiComponents["schemas"]["PolicyDesignCaseRecoursePointer"];
 
+export type PolicyEditionValidity =
+  RuntimeApiComponents["schemas"]["PolicyEditionValidity"];
+
 export type PolicyFlags = RuntimeApiComponents["schemas"]["PolicyFlags"];
+
+export type PolicyRevisionDocument =
+  RuntimeApiComponents["schemas"]["PolicyRevisionDocument"];
+
+export type PolicyRevisionLocator =
+  RuntimeApiComponents["schemas"]["PolicyRevisionLocator"];
+
+export type PolicyRevisionOutcome =
+  RuntimeApiComponents["schemas"]["PolicyRevisionOutcome"];
+
+export type PolicyRevisionPreview =
+  RuntimeApiComponents["schemas"]["PolicyRevisionPreview"];
+
+export type PolicyRevisionRead =
+  RuntimeApiComponents["schemas"]["PolicyRevisionRead"];
+
+export type PolicyRevisionSubmission =
+  RuntimeApiComponents["schemas"]["PolicyRevisionSubmission"];
+
+export type PolicySlice = RuntimeApiComponents["schemas"]["PolicySlice"];
 
 export type PositiveCertificateRegister =
   RuntimeApiComponents["schemas"]["PositiveCertificateRegister"];
@@ -1991,6 +2032,9 @@ export type RunCompareView = RuntimeApiComponents["schemas"]["RunCompareView"];
 
 export type RunConditionalTransportCandidateProjection =
   RuntimeApiComponents["schemas"]["RunConditionalTransportCandidateProjection"];
+
+export type RunDesignWorkspaceProjection =
+  RuntimeApiComponents["schemas"]["RunDesignWorkspaceProjection"];
 
 export type RunDetails = RuntimeApiComponents["schemas"]["RunDetails"];
 
@@ -2776,6 +2820,27 @@ export class RuntimeApiClient {
     );
   }
 
+  async getPolicyBundleView(params: {
+    artifact_id: string;
+    manifest_profile_sha256: string;
+  }): Promise<PolicyBundleView> {
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/policy-view`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request<PolicyBundleView>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
   async getPredictiveCoverageDiagnostic(params: {
     artifact_id: string;
     manifest_profile_sha256?: string | null;
@@ -3237,6 +3302,53 @@ export class RuntimeApiClient {
       path,
       query,
       undefined,
+      undefined,
+    );
+  }
+
+  async readPolicyRevision(params: {
+    run_id: string;
+    revision?: number | null;
+  }): Promise<PolicyRevisionRead> {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}`;
+    const query = this.buildQuery({
+      ["revision"]: this.readWireParam(params, "revision"),
+    });
+    return this.request<PolicyRevisionRead>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async confirmPolicyRevision(params: {
+    run_id: string;
+    body: PolicyRevisionLocator;
+  }): Promise<PolicyRevisionRead> {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/confirm`;
+    const query = undefined;
+    return this.request<PolicyRevisionRead>(
+      "POST",
+      path,
+      query,
+      params.body,
+      undefined,
+    );
+  }
+
+  async previewPolicyRevision(params: {
+    run_id: string;
+    body: PolicyRevisionSubmission;
+  }): Promise<PolicyRevisionPreview> {
+    const path = `/api/v1/control/policy-revisions/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/preview`;
+    const query = undefined;
+    return this.request<PolicyRevisionPreview>(
+      "POST",
+      path,
+      query,
+      params.body,
       undefined,
     );
   }
@@ -4373,6 +4485,20 @@ export class RuntimeApiClient {
       ),
     });
     return this.request<CandidateDecisionPacketHTEProjection>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async getRunDesignWorkspace(params: {
+    run_id: string;
+  }): Promise<RunDesignWorkspaceProjection> {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/design-workspace`;
+    const query = undefined;
+    return this.request<RunDesignWorkspaceProjection>(
       "GET",
       path,
       query,

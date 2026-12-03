@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, Self
@@ -206,7 +207,23 @@ class RolloutEvaluationRead(_Projection):
     )
 
 
-def _identity(ref: ArtifactRef) -> tuple[str, str, str, str | None]:
+type _RefIdentity = tuple[str, str, str, str | None]
+
+
+@dataclass(frozen=True)
+class _VerifiedBasis:
+    trajectory: PolicyTrajectoryRead
+    history: TrajectoryHistory
+    incumbent_cost: Decimal | None
+
+
+@dataclass
+class _VerifiedReplay:
+    receipts: dict[_RefIdentity, _Receipt] = field(default_factory=dict)
+    bases: dict[_RefIdentity, _VerifiedBasis] = field(default_factory=dict)
+
+
+def _identity(ref: ArtifactRef) -> _RefIdentity:
     return artifact_ref_identity_key(ref)
 
 
@@ -436,9 +453,17 @@ def _project(
     request: RolloutEvaluationRequest,
     trust: RolloutEvaluationTrust,
     previous: _Receipt | None,
+    *,
+    verified_bases: dict[_RefIdentity, _VerifiedBasis] | None = None,
 ) -> _Projection:
-    trajectory = read_policy_trajectory(store, request.trajectory_ref, trust=trust.trajectory)
-    history = _history(store, trajectory)
+    key = _identity(request.trajectory_ref)
+    basis = verified_bases.get(key) if verified_bases is not None else None
+    if basis is None:
+        trajectory = read_policy_trajectory(store, request.trajectory_ref, trust=trust.trajectory)
+        history = _history(store, trajectory)
+    else:
+        trajectory = basis.trajectory
+        history = basis.history
     if (
         request.as_of < trajectory.request.as_of
         or request.profile.observation_on < history.start_on
@@ -451,12 +476,14 @@ def _project(
         or previous.request.as_of >= request.as_of
     ):
         raise ValueError("rollout_previous_edition_scope_or_time_changed")
-    incumbent_cost = None
-    if history.incumbent_ref is not None:
+    incumbent_cost = basis.incumbent_cost if basis is not None else None
+    if basis is None and history.incumbent_ref is not None:
         baseline = read_temporal_policy_baseline(
             store, history.incumbent_ref, trust=trust.trajectory.incumbent
         )
         incumbent_cost = Decimal(str(baseline.enacted_cost))
+    if basis is None and verified_bases is not None:
+        verified_bases[key] = _VerifiedBasis(trajectory, history, incumbent_cost)
     arms = (
         *(
             _arm(
@@ -547,6 +574,9 @@ def _replay(
     ref: ArtifactRef,
     trust: RolloutEvaluationTrust,
     checked: frozenset[str],
+    *,
+    verified: _VerifiedReplay | None = None,
+    expected_previous: ArtifactRef | None = None,
 ) -> _Receipt:
     identifier = str(ref.artifact_id)
     if identifier in checked or len(checked) >= 8:
@@ -558,14 +588,27 @@ def _replay(
     receipt = validate_core_model_json_artifact(_Receipt, store, ref)
     if list(manifest.inputs) != _inputs(receipt.request):
         raise ValueError("rollout_receipt_selected_lineage_mismatch")
+    selected_previous = receipt.request.previous_ref
+    if expected_previous is not None and (
+        selected_previous is None or _identity(selected_previous) != _identity(expected_previous)
+    ):
+        raise ValueError("rollout_selected_adjacent_edition_changed")
     previous = (
-        _replay(store, receipt.request.previous_ref, trust, checked | {identifier})
-        if receipt.request.previous_ref is not None
+        _replay(store, selected_previous, trust, checked | {identifier}, verified=verified)
+        if selected_previous is not None
         else None
     )
-    projection = _project(store, receipt.request, trust, previous)
+    projection = _project(
+        store,
+        receipt.request,
+        trust,
+        previous,
+        verified_bases=verified.bases if verified is not None else None,
+    )
     if projection.model_dump(mode="json") != receipt.projection.model_dump(mode="json"):
         raise ValueError("rollout_projection_semantic_replay_mismatch")
+    if verified is not None:
+        verified.receipts[_identity(ref)] = receipt
     return receipt
 
 
@@ -605,6 +648,36 @@ def read_rollout_evaluation(
 ) -> RolloutEvaluationRead:
     """Reopen and recompute every cost, sample, and status from selected inputs."""
     receipt = _replay(store, ref, RolloutEvaluationTrust.model_validate(trust), frozenset())
+    return _as_read(receipt, ref)
+
+
+def read_rollout_revision_pair(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    previous_ref: ArtifactRef,
+    trust: RolloutEvaluationTrust,
+) -> tuple[RolloutEvaluationRead, RolloutEvaluationRead]:
+    """Recompute an exact adjacent pair, returning the earlier result first.
+
+    Reuse a freshly verified basis only within this operation and for the same
+    exact trajectory view under its selected trust and cutoff. The rollout
+    editions' own times, scopes and projections are checked separately.
+    """
+    verified = _VerifiedReplay()
+    receipt = _replay(
+        store,
+        ref,
+        RolloutEvaluationTrust.model_validate(trust),
+        frozenset(),
+        verified=verified,
+        expected_previous=previous_ref,
+    )
+    earlier = verified.receipts[_identity(previous_ref)]
+    return _as_read(earlier, previous_ref), _as_read(receipt, ref)
+
+
+def _as_read(receipt: _Receipt, ref: ArtifactRef) -> RolloutEvaluationRead:
     return RolloutEvaluationRead(
         **receipt.projection.model_dump(mode="python"),
         result_ref=ref,

@@ -46,6 +46,10 @@ const COUNT_MESSAGE_ALLOWLIST = new Map<string, string>([
   ],
   ["pages.runs.pageCount", "Machine-readable `name=value` pagination metric."],
   [
+    "pages.evidence.sourceSearch.countObserved",
+    "Displays two observed numbers beside the fixed returned and limit labels.",
+  ],
+  [
     "pages.runs.pageCountWithTotal",
     "Machine-readable pagination metric paired with a total.",
   ],
@@ -113,6 +117,9 @@ const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
   ["unavailable", "Number of backlog rows without an established score."],
   ["year", "Validated nominal year for the displayed distribution."],
   ["members", "Validated modeled-agent-row membership cardinality."],
+  ["edition", "Immutable, ordinal policy revision number."],
+  ["limit", "Configured upper bound for returned source-search records."],
+  ["number", "Ordinal source-search query variant shown beside its label."],
 ] as const;
 const ADDITIVE_NUMERIC_VARIABLE_NAMES = new Set<string>(
   ADDITIVE_NUMERIC_VARIABLE_REASONS.map(([variable]) => variable),
@@ -788,8 +795,50 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "shell.header.reviewSampleUnknown",
   "shell.header.runsInReviewSample",
 ]);
+// PolicyOS v3.2 surfaces are additive to the last fully checked catalog.
+const V32_ACTIVE_LOCALE_ROOTS = [
+  "clerk.contextCandidate",
+  "pages.artifacts.bureaucratic.csvDownload",
+  "pages.artifacts.bureaucratic.docxDownload",
+  "pages.artifacts.bureaucratic.docxError",
+  "pages.artifacts.bureaucratic.docxPreparing",
+  "pages.artifacts.bureaucratic.exportError",
+  "pages.artifacts.bureaucratic.manifestProfile",
+  "pages.artifacts.temporaryDownload",
+  "pages.artifacts.temporaryDownloadRefused",
+  "pages.artifacts.temporaryGrant",
+  "pages.artifacts.temporaryPurpose",
+  "pages.artifacts.temporarySelectionRequired",
+  "pages.cycleBoard.acquisition.route.currentRouteChecking",
+  "pages.cycleBoard.acquisition.route.currentRouteUnavailable",
+  "pages.cycleBoard.acquisition.route.measurement",
+  "pages.evidence.sourceSearch",
+  "pages.runs.designWorkspace",
+  "pages.runs.openDecisionSuccessor",
+  "pages.runs.tabs.causal",
+  "phase35.viewer.governed.downloadDocument",
+  "phase35.viewer.governed.downloadUnavailable",
+  "phase35.viewer.governed.machineVerification",
+  "phase35.viewer.governed.signatureReview",
+  "policyRevision",
+] as const;
+const V32_ACTIVE_LOCALE_LEAF_COUNT = 221;
+const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
+  "40157050b2a7fe5baf3d9b891bce363d1ba0e35600d2246c5ab78672eb079a8a";
+const V32_RU_LOCALE_LEAF_COUNT = 13;
+const V32_RU_LEAF_VALUE_SHA256 =
+  "21b672be6b1febe9640609f00825e3e1b2f11c1687dcd1f44b0724c585d5a5fe";
+
+function isV32ActiveLocalePath(path: string): boolean {
+  return V32_ACTIVE_LOCALE_ROOTS.some(
+    (root) => path === root || path.startsWith(`${root}.`),
+  );
+}
+
 const ACTIVE_LOCALE_LEAF_COUNT =
-  BASE_ACTIVE_LOCALE_LEAF_COUNT + ADDITIVE_ACTIVE_LOCALE_KEYS.size;
+  BASE_ACTIVE_LOCALE_LEAF_COUNT +
+  ADDITIVE_ACTIVE_LOCALE_KEYS.size +
+  V32_ACTIVE_LOCALE_LEAF_COUNT;
 const BASE_NON_COUNT_MESSAGE_COUNT = 348;
 const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
   "pages.runs.candidateSimulation.modelInputContinuationBoundary",
@@ -892,8 +941,44 @@ const E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS = new Set(
     identity.slice(0, identity.lastIndexOf("#{")),
   ),
 );
+const V32_NUMERIC_USE_DECLARATIONS = [
+  [
+    "pages.evidence.sourceSearch.countObserved#{limit}",
+    "Displays the configured record limit beside a fixed label.",
+  ],
+  [
+    "pages.evidence.sourceSearch.variant#{number}",
+    "The number identifies the local query variant by its order.",
+  ],
+  [
+    "policyRevision.currentEdition#{edition}",
+    "The number identifies a single current policy edition.",
+  ],
+  [
+    "policyRevision.historicalEdition#{edition}",
+    "The number identifies a single historical policy edition.",
+  ],
+  [
+    "policyRevision.waitChange#{after}",
+    "Displays the new endpoint of the selected wait-limit metric in days.",
+  ],
+  [
+    "policyRevision.waitChange#{before}",
+    "Displays the old endpoint of the selected wait-limit metric in days.",
+  ],
+] as const;
+const V32_VARIABLE_USE_IDENTITIES = [
+  ...V32_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
+  "policyRevision.selection#{actor}",
+];
+const V32_VARIABLE_MESSAGE_PATHS = new Set(
+  V32_VARIABLE_USE_IDENTITIES.map((identity) =>
+    identity.slice(0, identity.lastIndexOf("#{")),
+  ),
+);
 const NON_COUNT_MESSAGE_COUNT =
   BASE_NON_COUNT_MESSAGE_COUNT +
+  V32_VARIABLE_MESSAGE_PATHS.size +
   MODEL_INPUT_CONTINUATION_MESSAGE_PATHS.length +
   E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size +
   new Set([
@@ -933,6 +1018,7 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   ...MODEL_INPUT_USE_VARIABLE_IDENTITIES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES,
   ...E02_CLOSEOUT_VARIABLE_USE_IDENTITIES,
+  ...V32_VARIABLE_USE_IDENTITIES,
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
@@ -1353,7 +1439,10 @@ const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
     "The scalar chart uses the displayed point estimate and its precision in the accessible interval.",
   ],
 ] as const;
-for (const [identity, reason] of E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS) {
+for (const [identity, reason] of [
+  ...E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS,
+  ...V32_NUMERIC_USE_DECLARATIONS,
+]) {
   NUMERIC_INVARIANT_USE_DECLARATIONS.set(identity, {
     classification: "invariant",
     reason,
@@ -1861,6 +1950,7 @@ const RU_E02_EXTENSION_VALUE_SHA256 =
 
 function isBaselineRuE02ExtensionPath(path: string): boolean {
   return (
+    !isV32ActiveLocalePath(path) &&
     !E02_CLOSEOUT_LOCALE_KEYS.has(path) &&
     RU_E02_EXTENSION_ROOTS.some(
       (root) => path === root || path.startsWith(`${root}.`),
@@ -2404,6 +2494,7 @@ describe("locale catalogs", () => {
     );
     const ruLegacyLeaves = ruLeaves.filter(
       ([path]) =>
+        !isV32ActiveLocalePath(path) &&
         !isBaselineRuE02ExtensionPath(path) &&
         !E02_CLOSEOUT_LOCALE_KEYS.has(path),
     );
@@ -2415,12 +2506,22 @@ describe("locale catalogs", () => {
     const ruCloseoutLeaves = ruLeaves.filter(([path]) =>
       E02_CLOSEOUT_LOCALE_KEYS.has(path),
     );
+    const ruV32Leaves = ruLeaves.filter(([path]) =>
+      isV32ActiveLocalePath(path),
+    );
 
     expect(PRIMARY_LOCALE).toBe("en");
     expect(new Set(RU_E02_EXTENSION_ROOTS).size).toBe(
       RU_E02_EXTENSION_ROOTS.length,
     );
     expect(ukKeys).toEqual(authoredKeys);
+    expect(ruV32Leaves).toHaveLength(V32_RU_LOCALE_LEAF_COUNT);
+    expect(
+      crypto
+        .createHash("sha256")
+        .update(JSON.stringify(ruV32Leaves))
+        .digest("hex"),
+    ).toBe(V32_RU_LEAF_VALUE_SHA256);
     expect(ruCloseoutLeaves.map(([path]) => path)).toEqual(
       [...E02_CLOSEOUT_LOCALE_KEYS].sort(comparePaths),
     );
@@ -3355,8 +3456,10 @@ describe("locale catalogs", () => {
     ];
     const activeLocaleKeys = collectPaths(en).sort(comparePaths);
     const baseActiveLocaleKeys = activeLocaleKeys.filter(
-      (path) => !ADDITIVE_ACTIVE_LOCALE_KEYS.has(path),
+      (path) =>
+        !ADDITIVE_ACTIVE_LOCALE_KEYS.has(path) && !isV32ActiveLocalePath(path),
     );
+    const v32ActiveLocaleKeys = activeLocaleKeys.filter(isV32ActiveLocalePath);
     const activeNumericUseKeys = [
       ...new Set(
         activeScans
@@ -3414,6 +3517,7 @@ describe("locale catalogs", () => {
     const additiveNumericUseIdentities = new Set([
       ...MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES,
       ...E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
+      ...V32_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
@@ -3484,7 +3588,7 @@ describe("locale catalogs", () => {
 
     expect(paths.size).toBe(29);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(48);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(100);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(103);
     expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(139);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
@@ -3496,10 +3600,17 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(239);
-    expect(new Set(declaredVariableNames).size).toBe(239);
+    expect(declaredVariableNames).toHaveLength(242);
+    expect(new Set(declaredVariableNames).size).toBe(242);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
+    expect(v32ActiveLocaleKeys).toHaveLength(V32_ACTIVE_LOCALE_LEAF_COUNT);
+    expect(
+      crypto
+        .createHash("sha256")
+        .update(v32ActiveLocaleKeys.join("\n"))
+        .digest("hex"),
+    ).toBe(V32_ACTIVE_LOCALE_KEY_SET_SHA256);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
     expect(
       activeLocaleKeys.filter((path) => ADDITIVE_ACTIVE_LOCALE_KEYS.has(path)),
@@ -3557,8 +3668,12 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(198);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(246);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(
+      198 + V32_NUMERIC_USE_DECLARATIONS.length,
+    );
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(
+      246 + V32_NUMERIC_USE_DECLARATIONS.length,
+    );
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3613,7 +3728,10 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 37 });
-    expect(allClassifications).toEqual({ pluralized: 11, invariant: 235 });
+    expect(allClassifications).toEqual({
+      pluralized: 11,
+      invariant: 235 + V32_NUMERIC_USE_DECLARATIONS.length,
+    });
     expect(labelGuidedPaths.size).toBe(22);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

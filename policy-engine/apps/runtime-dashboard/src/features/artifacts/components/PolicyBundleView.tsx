@@ -1,0 +1,181 @@
+import { useQuery } from "@tanstack/react-query";
+import { Badge, Card } from "@polisyos/atlas-ui";
+
+import { runtimeApiClient } from "@/api/client";
+import {
+  readInArtifactScope,
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "@/api/hooks/useArtifactReadScope";
+import { createRuntimeApiError } from "@/api/http";
+import { type components } from "@/api/types";
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { API_BASE_URL } from "@/shared/lib/constants";
+import {
+  artifactRefMatchesResolvedView,
+  ArtifactViewMismatchError,
+} from "@/shared/lib/domain/evidence";
+import { formatDate } from "@/shared/lib/utils";
+import { ApiErrorAlert } from "@/shared/ui";
+
+type PolicyBundle = components["schemas"]["PolicyBundleView"];
+type SelectedPacket = {
+  artifact_id: string;
+  kind: string;
+  media_type: string;
+  manifest_profile_sha256: string;
+};
+
+const messages = {
+  en: {
+    title: "Candidate policy edition",
+    error: "Policy edition unavailable",
+    statusAtIssue: "Validity at issue",
+    currentStatus: "Current validity",
+    readiness: "Candidate readiness",
+    nextAction: "Permitted next step",
+    uncertainty: "Uncertainty",
+    constraints: "Constraint findings",
+    assumptions: "Assumptions",
+    notEstablished: "Not established",
+    actions: {
+      read_candidate: "Read the candidate",
+      review_basis: "Review the basis before use",
+      check_current_validity: "Check current validity",
+    },
+  },
+  uk: {
+    title: "Редакція проєкту політики",
+    error: "Редакція політики недоступна",
+    statusAtIssue: "Чинність на момент випуску",
+    currentStatus: "Поточна чинність",
+    readiness: "Готовність проєкту",
+    nextAction: "Дозволений наступний крок",
+    uncertainty: "Невизначеність",
+    constraints: "Висновки щодо обмежень",
+    assumptions: "Припущення",
+    notEstablished: "Не встановлено",
+    actions: {
+      read_candidate: "Прочитати проєкт",
+      review_basis: "Перевірити підстави перед використанням",
+      check_current_validity: "Перевірити поточну чинність",
+    },
+  },
+} as const;
+
+async function readPolicyBundle(
+  packet: SelectedPacket,
+  signal: AbortSignal,
+): Promise<PolicyBundle> {
+  const { data, error, response } = await runtimeApiClient.GET(
+    "/api/v1/artifacts/{artifact_id}/policy-view",
+    {
+      baseUrl: API_BASE_URL || globalThis.location?.origin,
+      cache: "no-store",
+      params: {
+        path: { artifact_id: packet.artifact_id },
+        query: { manifest_profile_sha256: packet.manifest_profile_sha256 },
+      },
+      signal,
+    },
+  );
+  if (!data || error || !response.ok) {
+    throw createRuntimeApiError(response, error, "Policy edition unavailable");
+  }
+  if (!artifactRefMatchesResolvedView(packet, data.selected_packet)) {
+    throw new ArtifactViewMismatchError("content");
+  }
+  return data;
+}
+
+/** Display the exact protected reading produced for the authenticated recipient. */
+export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
+  const scope = useArtifactReadScope();
+  const { locale, t } = useI18n();
+  const copy = messages[locale];
+  const view = useQuery({
+    queryKey: scopedArtifactReadKey(
+      [
+        "runtime",
+        "artifact",
+        packet.artifact_id,
+        "policy-view",
+        packet.manifest_profile_sha256,
+      ],
+      scope,
+    ),
+    queryFn: ({ signal }) =>
+      readInArtifactScope(scope, () => readPolicyBundle(packet, signal)),
+    enabled: scope !== null,
+    gcTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    retry: false,
+  });
+  if (scope === null) return null;
+  if (view.isError) {
+    return <ApiErrorAlert title={copy.error} error={view.error} />;
+  }
+  if (view.isFetching || !view.data) {
+    return <p role="status">{t("common.loading")}</p>;
+  }
+  const { data } = view;
+  const findings = [
+    { label: copy.uncertainty, values: data.uncertainty },
+    { label: copy.constraints, values: data.constraint_notes },
+    { label: copy.assumptions, values: data.assumptions },
+  ];
+  return (
+    <Card data-testid="policy-bundle-view" data-audience={data.audience}>
+      <h2 className="mb-2 text-lg font-semibold">{copy.title}</h2>
+      <h3 className="font-semibold">{data.title}</h3>
+      <p className="mb-3 text-sm">{data.executive_summary}</p>
+      <dl className="grid gap-3 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="text-muted">{copy.statusAtIssue}</dt>
+          <dd>{data.validity.issue_status ?? copy.notEstablished}</dd>
+          {data.validity.issue_evaluated_at ? (
+            <time dateTime={data.validity.issue_evaluated_at}>
+              {formatDate(data.validity.issue_evaluated_at)}
+            </time>
+          ) : null}
+        </div>
+        <div>
+          <dt className="text-muted">{copy.currentStatus}</dt>
+          <dd>
+            <Badge
+              kind={data.validity.current_review_required ? "warn" : "neutral"}
+            >
+              {data.validity.current_status ?? copy.notEstablished}
+            </Badge>
+          </dd>
+          {data.validity.current_evaluated_at ? (
+            <time dateTime={data.validity.current_evaluated_at}>
+              {formatDate(data.validity.current_evaluated_at)}
+            </time>
+          ) : null}
+        </div>
+        <div>
+          <dt className="text-muted">{copy.readiness}</dt>
+          <dd>{data.candidate_readiness.replaceAll("_", " ")}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">{copy.nextAction}</dt>
+          <dd>{copy.actions[data.next_action]}</dd>
+        </div>
+      </dl>
+      {findings.map(({ label, values }) =>
+        values?.length ? (
+          <section className="mt-3 text-sm" key={label}>
+            <h3 className="font-semibold">{label}</h3>
+            <ul className="list-disc ps-5">
+              {values.map((value, index) => (
+                <li key={`${index}:${value}`}>{value}</li>
+              ))}
+            </ul>
+          </section>
+        ) : null,
+      )}
+    </Card>
+  );
+}

@@ -1,8 +1,18 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, FileCheck2, Printer } from "lucide-react";
 
-import { useBureaucraticRender } from "@/api/hooks/useBureaucraticRender";
+import {
+  readInArtifactScope,
+  useArtifactReadScope,
+} from "@/api/hooks/useArtifactReadScope";
+import {
+  fetchBureaucraticEditableDocx,
+  fetchBureaucraticRender,
+  useBureaucraticRender,
+  type BureaucraticRenderRequest,
+} from "@/api/hooks/useBureaucraticRender";
 import type { EvidenceArtifactRef } from "@/shared/lib/domain/evidence";
+import { fromApiTemporalScope } from "@/shared/lib/domain/temporal";
 import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
 import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
 import { exportCapturedResponseBytes } from "@/shared/ui/dataExport";
@@ -14,6 +24,8 @@ import {
 } from "./ast/bureaucratic-document-ast";
 import { validateBureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 import { BureaucraticGenrePicker } from "./BureaucraticGenrePicker";
+import { exportBureaucraticCsv } from "./export/export-csv";
+import { decodeBureaucraticDocx } from "./export/export-docx";
 import { exportBureaucraticHtml } from "./export/export-html";
 import { printBureaucraticHtml } from "./export/export-pdf";
 import { checkBureaucraticExportParity } from "./export/parity-check";
@@ -36,6 +48,7 @@ export function BureaucraticArtifactView({
   const [genre, setGenre] = useState<BureaucraticGenre>("postanova_kmu");
   const [trustView, setTrustView] = useState(false);
   const { t } = useOptionalI18n();
+  const readScope = useArtifactReadScope();
   const temporal = useMaybeTemporalCursor();
   const query = useBureaucraticRender(renderSource, {
     genre,
@@ -60,7 +73,23 @@ export function BureaucraticArtifactView({
     () => (document ? validateBureaucraticDocumentAST(document) : undefined),
     [document],
   );
-  const canExport = Boolean(validation?.valid && parity?.passed);
+  const canExport = Boolean(
+    !query.isError && validation?.valid && parity?.passed,
+  );
+  const selection =
+    artifactRef?.manifest_profile_sha256 && document && readScope
+      ? {
+          source: artifactRef,
+          request: {
+            genre,
+            jurisdiction: "ua",
+            templateVersion: document.template.id,
+            temporalScope: fromApiTemporalScope(document.temporal_scope),
+            trustView,
+          },
+          reader: readScope,
+        }
+      : null;
 
   return (
     <section className="border-line bg-panel space-y-4 rounded-xl border p-4">
@@ -98,35 +127,13 @@ export function BureaucraticArtifactView({
       {document ? (
         <>
           <div className="flex flex-wrap items-center gap-2 print:hidden">
-            <Button
-              size="sm"
-              type="button"
-              variant="ghost"
-              disabled={!canExport}
-              onClick={() => printBureaucraticHtml(htmlSource)}
-            >
-              <Printer className="size-4" aria-hidden="true" />
-              {t("pages.artifacts.bureaucratic.print")}
-            </Button>
-            <Button
-              size="sm"
-              type="button"
-              variant="ghost"
-              disabled={!canExport}
-              onClick={() =>
-                exportCapturedResponseBytes(
-                  `${document.genre}-${document.packet_hash.slice(0, 12)}.html`,
-                  new TextEncoder().encode(htmlSource),
-                  "text/html;charset=utf-8",
-                )
-              }
-            >
-              <Download className="size-4" aria-hidden="true" />
-              {t("pages.artifacts.bureaucratic.htmlDownload")}
-            </Button>
-            <Button size="sm" type="button" variant="ghost" disabled>
-              {t("pages.artifacts.bureaucratic.docxUnavailable")}
-            </Button>
+            <BureaucraticExportActions
+              key={JSON.stringify([selection, canExport])}
+              document={document}
+              html={htmlSource}
+              canExport={canExport}
+              selection={selection}
+            />
             <span className="text-muted inline-flex items-center gap-1 text-xs">
               <FileCheck2 className="size-4" aria-hidden="true" />
               {t("pages.artifacts.bureaucratic.htmlValidationStatus", {
@@ -149,6 +156,169 @@ export function BureaucraticArtifactView({
       ) : null}
     </section>
   );
+}
+
+type BureaucraticExportSelection = {
+  source: EvidenceArtifactRef;
+  request: BureaucraticRenderRequest;
+  reader: NonNullable<ReturnType<typeof useArtifactReadScope>>;
+};
+
+type LocalFormat = "html" | "print" | "csv";
+type DraftFormat = LocalFormat | "docx";
+
+function BureaucraticExportActions({
+  document,
+  html,
+  selection,
+  canExport,
+}: {
+  document: BureaucraticDocumentAST;
+  html: string;
+  selection: BureaucraticExportSelection | null;
+  canExport: boolean;
+}) {
+  const { t } = useOptionalI18n();
+  const pending = useRef<AbortController | null>(null);
+  const [working, setWorking] = useState<DraftFormat | null>(null);
+  const [failure, setFailure] = useState<DraftFormat | null>(null);
+  const roles = selection?.reader.roles ?? [];
+  const canEdit =
+    !roles.includes("service") &&
+    roles.some((role) => role === "analyst" || role === "admin");
+
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+
+  async function exportDraft(format: DraftFormat) {
+    if (pending.current || !canExport) return;
+    if (!selection) {
+      if (format === "print" || format === "html")
+        exportLocal(format, document, html);
+      return;
+    }
+    const { source, request, reader } = selection;
+    const controller = new AbortController();
+    pending.current = controller;
+    setWorking(format);
+    setFailure(null);
+    try {
+      if (format === "docx") {
+        const { file, bytes } = await readInArtifactScope(reader, async () => {
+          const file = await fetchBureaucraticEditableDocx(
+            source,
+            request,
+            controller.signal,
+          );
+          return { file, bytes: await decodeBureaucraticDocx(file) };
+        });
+        controller.signal.throwIfAborted();
+        exportCapturedResponseBytes(file.filename, bytes, file.content_type);
+      } else {
+        const rendered = await readInArtifactScope(reader, () =>
+          fetchBureaucraticRender(source, request, {
+            signal: controller.signal,
+          }),
+        );
+        controller.signal.throwIfAborted();
+        const fresh = rendered.document as BureaucraticDocumentAST;
+        const checkedHtml = exportBureaucraticHtml(fresh);
+        if (
+          !validateBureaucraticDocumentAST(fresh).valid ||
+          !checkBureaucraticExportParity(fresh, checkedHtml).passed
+        ) {
+          throw new Error("The fresh draft did not pass export validation");
+        }
+        exportLocal(format, fresh, checkedHtml);
+      }
+    } catch {
+      if (!controller.signal.aborted) setFailure(format);
+    } finally {
+      pending.current = null;
+      if (!controller.signal.aborted) setWorking(null);
+    }
+  }
+
+  return (
+    <>
+      <Button
+        size="sm"
+        type="button"
+        variant="ghost"
+        disabled={!canExport || working !== null}
+        onClick={() => void exportDraft("print")}
+      >
+        <Printer className="size-4" aria-hidden="true" />
+        {t("pages.artifacts.bureaucratic.print")}
+      </Button>
+      <Button
+        size="sm"
+        type="button"
+        variant="ghost"
+        disabled={!canExport || working !== null}
+        onClick={() => void exportDraft("html")}
+      >
+        <Download className="size-4" aria-hidden="true" />
+        {t("pages.artifacts.bureaucratic.htmlDownload")}
+      </Button>
+      {canEdit ? (
+        <Button
+          size="sm"
+          type="button"
+          variant="ghost"
+          disabled={!canExport || working !== null}
+          onClick={() => void exportDraft("csv")}
+        >
+          <Download className="size-4" aria-hidden="true" />
+          {t("pages.artifacts.bureaucratic.csvDownload")}
+        </Button>
+      ) : null}
+      <Button
+        size="sm"
+        type="button"
+        variant="ghost"
+        disabled={!canEdit || !canExport || working !== null}
+        onClick={() => void exportDraft("docx")}
+      >
+        {canEdit && canExport ? (
+          <Download className="size-4" aria-hidden="true" />
+        ) : null}
+        {t(
+          !canEdit || !canExport
+            ? "pages.artifacts.bureaucratic.docxUnavailable"
+            : working === "docx"
+              ? "pages.artifacts.bureaucratic.docxPreparing"
+              : "pages.artifacts.bureaucratic.docxDownload",
+        )}
+      </Button>
+      {failure ? (
+        <span role="alert" className="text-danger text-sm">
+          {t(
+            failure === "docx"
+              ? "pages.artifacts.bureaucratic.docxError"
+              : "pages.artifacts.bureaucratic.exportError",
+          )}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+function exportLocal(
+  format: LocalFormat,
+  document: BureaucraticDocumentAST,
+  html: string,
+) {
+  if (format === "print") {
+    printBureaucraticHtml(html);
+  } else if (format === "csv") {
+    exportBureaucraticCsv(document);
+  } else {
+    exportCapturedResponseBytes(
+      `${document.genre}-${document.packet_hash.slice(0, 12)}.html`,
+      new TextEncoder().encode(html),
+      "text/html;charset=utf-8",
+    );
+  }
 }
 
 function RendererForGenre({ document }: { document: BureaucraticDocumentAST }) {

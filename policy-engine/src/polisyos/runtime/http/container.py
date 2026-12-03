@@ -6,7 +6,7 @@ import asyncio
 import inspect
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from polisyos.common import (
     async_tools as common_async_tools,
@@ -64,6 +64,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.core import contracts as core_contracts
+    from polisyos.core.artifacts import FileSystemCAS
     from polisyos.core.contracts import CatalogRunProfile
     from polisyos.fabric import PrivateSourceService
     from polisyos.runtime.http.execution_policy import ResolvedExecutionPolicy
@@ -77,11 +78,13 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.control.observation_lifecycle import (
         ObservationLifecycleService,
     )
+    from polisyos.runtime.http.services.control.policy_revision import PolicyRevisionService
     from polisyos.runtime.http.services.human_decisions import HumanDecisionService
     from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityLedger
     from polisyos.runtime.http.services.public_decision_verification import (
         PublicDecisionVerificationService,
     )
+    from polisyos.runtime.http.services.run_design_workspace import RunDesignWorkspaceProfile
     from polisyos.runtime.http.services.source_retirement import SourceRetirementService
     from polisyos.runtime.quality.acquisition_movement import AcquisitionMovementService
     from polisyos.runtime.quality.approval import ProductionApprovalPacketResolver
@@ -236,6 +239,10 @@ class RuntimeContainerOverrides:
     observation_lifecycle_service: ObservationLifecycleService | None = field(
         default=None, kw_only=True
     )
+    policy_revision_service: PolicyRevisionService | None = field(default=None, kw_only=True)
+    run_design_workspace_profiles: tuple[RunDesignWorkspaceProfile, ...] = field(
+        default=(), kw_only=True
+    )
     public_signature_currentness_reader: (
         Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None] | None
     ) = field(default=None, kw_only=True)
@@ -256,6 +263,7 @@ class RuntimeContainerConfig:
     metrics_factory: Callable[[], Any] | None = None
     tracer_factory: Callable[[], Any] | None = None
     overrides: RuntimeContainerOverrides = field(default_factory=RuntimeContainerOverrides)
+    load_policy_revision_enrollment: bool = field(default=False, kw_only=True)
     normative_authority_trust: NormativeAuthorityTrust = field(
         default_factory=NormativeAuthorityTrust
     )
@@ -376,6 +384,7 @@ class RuntimeServiceContainer:
     epoch_claim_lifecycle_bridge: EpochClaimLifecycleBridgeService
     control_registry_providers: ControlRegistryProviders
     public_decision_verification_service: PublicDecisionVerificationService
+    policy_revision_service: PolicyRevisionService | None = field(default=None, kw_only=True)
     candidate_simulation_context_admission_owner: Any | None = None
     generic_cycle_simulation_admission_owner: GenericCycleSimulationAdmissionOwner | None = None
     generic_cycle_simulation_root_profile_id: str | None = None
@@ -494,6 +503,26 @@ class RuntimeServiceContainer:
             producer_settlement_store=producer_settlement_store,
         )
         runtime_api_context.debug.bind_producer_settlement_store(producer_settlement_store)
+        policy_revision_service = overrides.policy_revision_service
+        if policy_revision_service is None and config.load_policy_revision_enrollment:
+            from polisyos.runtime.http.resilience import _require_runtime_ambient_ownership
+            from polisyos.runtime.http.services.control.policy_revision import (
+                PolicyRevisionService,
+            )
+
+            try:
+                _require_runtime_ambient_ownership(runtime_api_context.store)
+            except ValueError as exc:
+                raise ValueError("policy_revision_enrollment_requires_scoped_runtime_cas") from exc
+            signature_verifier = runtime_api_context.signature_verifier
+            if (
+                signature_verifier is None
+                or signature_verifier.guarded_store is not runtime_api_context.store
+            ):
+                raise ValueError("policy_revision_enrollment_requires_runtime_signature_verifier")
+            policy_revision_service = PolicyRevisionService.from_environment(
+                store=cast("FileSystemCAS", runtime_api_context.store)
+            )
         candidate_context_owner = (
             ConfiguredCandidateSimulationContextAdmissionOwner(
                 profiles=config.candidate_simulation_profiles,
@@ -754,6 +783,7 @@ class RuntimeServiceContainer:
                 claim_owner=claim_ledger_owner,
                 custody_observation_reader=overrides.public_signature_currentness_reader,
             ),
+            policy_revision_service=policy_revision_service,
             candidate_simulation_context_admission_owner=candidate_context_owner,
             generic_cycle_simulation_admission_owner=(
                 generic_context_owner

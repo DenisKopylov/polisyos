@@ -32,6 +32,7 @@ import {
   renderArtifactViewer,
 } from "@/features/artifacts/components/ArtifactViewerRegistry";
 import DistributionalHistogramPreview from "@/features/artifacts/components/simulation/DistributionalHistogramPreview";
+import { PolicyBundleView } from "@/features/artifacts/components/PolicyBundleView";
 import { TemporaryArtifactDownload } from "@/features/artifacts/components/TemporaryArtifactDownload";
 import { BureaucraticArtifactView } from "@/features/artifacts/bureaucratic/BureaucraticArtifactView";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -554,6 +555,22 @@ export default function ArtifactInspector() {
           </dl>
         ) : null}
       </Card>
+
+      {manifest?.kind === "scientist.decision_packet" &&
+      manifest.inputs?.some(
+        (input) => input.role === "artifact.policy_output_bundle_ref",
+      ) &&
+      manifestProfileSha256 &&
+      manifest.manifest_profile_sha256 === manifestProfileSha256 ? (
+        <PolicyBundleView
+          packet={{
+            artifact_id: manifest.artifact_id,
+            kind: manifest.kind,
+            media_type: manifest.media_type,
+            manifest_profile_sha256: manifestProfileSha256,
+          }}
+        />
+      ) : null}
 
       <Card>
         <div className="mb-4 flex gap-2">

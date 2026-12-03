@@ -40,6 +40,7 @@ function DebugTimelineContent({ runId }: { runId: string }) {
     <>
       {timelineEvents.length < VIRTUALIZATION_THRESHOLD ? (
         <DataTable
+          label={t("pages.runs.timelineEvents")}
           rows={timelineEvents}
           rowKey={(event) => `${event.index}-${event.event}`}
           columns={[

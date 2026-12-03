@@ -1,0 +1,14 @@
+id = "2026-12-03-selected-policy-workspaces"
+title = "Read selected policy workspaces and export exact drafts"
+type = "added"
+component = "runtime-http"
+owner = "team-policyos-runtime"
+summary = "Expose selected design workspaces, role-scoped policy bundle reads, and controlled policy revision. Add an editable DOCX rendition to exact-profile bureaucratic rendering and a verified file to public decision verification."
+change_class = "schema-openapi-abi"
+surface_classification = "public_stable: additive Runtime API v1 operations and protected policy bundle and draft capabilities"
+compatibility = "The default public verification representation, ordinary bureaucratic render, and run authority inventory retain their existing payload shape. Protected raw policy briefs and bundles require current expert scope."
+migration = "Regenerate Runtime API clients. Enroll selected local policy profiles before opening their workspaces. Use the role-scoped bundle read for lower-privilege policy recipients."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["docs/reference/api/artifacts.md", "docs/reference/api/control.md", "docs/reference/api/runs.md"]
+evidence = ["tests/integration/runtime/http/test_run_design_workspace.py", "tests/integration/runtime/http/test_policy_revision.py", "tests/integration/runtime/http/test_policy_bundle_views.py", "tests/integration/runtime/http/test_bureaucratic_docx.py", "tests/unit/runtime/http/test_public_export.py"]

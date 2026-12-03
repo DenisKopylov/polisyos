@@ -1,5 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createHash, webcrypto } from "node:crypto";
+import {
+  clearAuthSession,
+  readAuthSessionGeneration,
+  setAuthAccessToken,
+} from "@/app/auth/authSession";
 import { epochNonreceipt } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { bureaucraticRenderSchema } from "@/api/validators";
@@ -7,12 +13,19 @@ import { buildArtifactHref } from "../domain/searchParams";
 
 import type { BureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 
-const { useBureaucraticRenderMock, useMaybeTemporalCursorMock } = vi.hoisted(
-  () => ({
-    useBureaucraticRenderMock: vi.fn(),
-    useMaybeTemporalCursorMock: vi.fn(),
-  }),
-);
+const {
+  fetchEditableDocxMock,
+  fetchBureaucraticRenderMock,
+  useArtifactReadScopeMock,
+  useBureaucraticRenderMock,
+  useMaybeTemporalCursorMock,
+} = vi.hoisted(() => ({
+  fetchEditableDocxMock: vi.fn(),
+  fetchBureaucraticRenderMock: vi.fn(),
+  useArtifactReadScopeMock: vi.fn(),
+  useBureaucraticRenderMock: vi.fn(),
+  useMaybeTemporalCursorMock: vi.fn(),
+}));
 
 const { exportCapturedResponseBytesMock, printBureaucraticHtmlMock } =
   vi.hoisted(() => ({
@@ -23,6 +36,17 @@ const { exportCapturedResponseBytesMock, printBureaucraticHtmlMock } =
 vi.mock("@/api/hooks/useBureaucraticRender", () => ({
   useBureaucraticRender: (...args: unknown[]) =>
     useBureaucraticRenderMock(...args),
+  fetchBureaucraticEditableDocx: (...args: unknown[]) =>
+    fetchEditableDocxMock(...args),
+  fetchBureaucraticRender: (...args: unknown[]) =>
+    fetchBureaucraticRenderMock(...args),
+}));
+
+vi.mock("@/api/hooks/useArtifactReadScope", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/api/hooks/useArtifactReadScope")
+  >()),
+  useArtifactReadScope: useArtifactReadScopeMock,
 }));
 
 vi.mock("@/shared/ui/temporal/TemporalRuntimeBridge", () => ({
@@ -54,6 +78,9 @@ describe("BureaucraticArtifactView", () => {
       },
     });
     useBureaucraticRenderMock.mockReset();
+    fetchEditableDocxMock.mockReset();
+    fetchBureaucraticRenderMock.mockReset();
+    useArtifactReadScopeMock.mockReset().mockReturnValue(null);
     exportCapturedResponseBytesMock.mockReset();
     printBureaucraticHtmlMock.mockReset();
     useBureaucraticRenderMock.mockReturnValue({
@@ -63,7 +90,11 @@ describe("BureaucraticArtifactView", () => {
     });
   });
 
-  afterEach(() => window.localStorage.removeItem(LOCALE_STORAGE_KEY));
+  afterEach(() => {
+    window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+    vi.unstubAllGlobals();
+    setAuthAccessToken(null);
+  });
 
   it("renders genre picker, watermark, quantity and AST/export validation", () => {
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
@@ -390,6 +421,133 @@ describe("BureaucraticArtifactView", () => {
     expect(html).toContain("<dt>Пакет</dt>");
     await userEvent.click(screen.getByRole("button", { name: "Print" }));
     expect(printBureaucraticHtmlMock).toHaveBeenCalledExactlyOnceWith(html);
+  });
+
+  it("downloads verified editable bytes and rejects a damaged receipt", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    useArtifactReadScopeMock.mockReturnValue({
+      generation: readAuthSessionGeneration(),
+      userId: "verified-reader",
+      roles: ["analyst"],
+    });
+    const ref = {
+      artifact_id: `sha256:${"d".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"e".repeat(64)}`,
+    };
+    const bytes = Uint8Array.of(0x50, 0x4b, 0x03, 0x04, 0x2a);
+    const file = {
+      filename: "postanova_kmu-dddddddddddd.docx",
+      content_type:
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      content_base64: Buffer.from(bytes).toString("base64"),
+      content_sha256: `sha256:${createHash("sha256").update(bytes).digest("hex")}`,
+      byte_size: bytes.length,
+    };
+    fetchEditableDocxMock.mockResolvedValueOnce(file).mockResolvedValueOnce({
+      ...file,
+      content_sha256: `sha256:${"0".repeat(64)}`,
+    });
+    const user = userEvent.setup();
+    useBureaucraticRenderMock.mockReturnValue({
+      data: {
+        document: {
+          ...fixtureDocument("postanova_kmu"),
+          packet_id: ref.artifact_id,
+          packet_hash: ref.artifact_id.slice("sha256:".length),
+          metadata: {
+            source_manifest_profile_sha256: ref.manifest_profile_sha256,
+          },
+        },
+      },
+      isError: false,
+      isLoading: false,
+    });
+    render(<BureaucraticArtifactView artifactRef={ref} />);
+
+    await user.click(
+      screen.getByRole("button", { name: "Download editable DOCX" }),
+    );
+
+    expect(fetchEditableDocxMock).toHaveBeenCalledWith(
+      ref,
+      {
+        genre: "postanova_kmu",
+        jurisdiction: "ua",
+        templateVersion: "ua.kmu.postanova.v1",
+        temporalScope: null,
+        trustView: false,
+      },
+      expect.any(AbortSignal),
+    );
+    await waitFor(() =>
+      expect(exportCapturedResponseBytesMock).toHaveBeenCalledExactlyOnceWith(
+        file.filename,
+        bytes,
+        file.content_type,
+      ),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Download editable DOCX" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The editable DOCX could not be downloaded.",
+    );
+    expect(exportCapturedResponseBytesMock).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Download HTML" })).toBeEnabled();
+  });
+
+  it("prints a fresh exact response and withholds an export after session expiry", async () => {
+    const ref = {
+      artifact_id: `sha256:${"d".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"e".repeat(64)}`,
+    };
+    const document = {
+      ...fixtureDocument("postanova_kmu"),
+      packet_id: ref.artifact_id,
+      packet_hash: ref.artifact_id.slice("sha256:".length),
+      metadata: { source_manifest_profile_sha256: ref.manifest_profile_sha256 },
+    };
+    const latestRender = "2026-12-03T20:55:00Z";
+    let finish: () => void = () => undefined;
+    const lateResponse = new Promise((resolve) => {
+      finish = () => resolve({ document });
+    });
+    useArtifactReadScopeMock.mockReturnValue({
+      generation: readAuthSessionGeneration(),
+      roles: ["analyst"],
+    });
+    useBureaucraticRenderMock.mockReturnValue({
+      data: { document },
+      isError: false,
+      isLoading: false,
+    });
+    fetchBureaucraticRenderMock
+      .mockResolvedValueOnce({
+        document: { ...document, render_timestamp: latestRender },
+      })
+      .mockReturnValueOnce(lateResponse);
+    const user = userEvent.setup();
+    render(<BureaucraticArtifactView artifactRef={ref} />);
+
+    await user.click(screen.getByRole("button", { name: "Print" }));
+    await waitFor(() =>
+      expect(printBureaucraticHtmlMock).toHaveBeenCalledOnce(),
+    );
+    expect(printBureaucraticHtmlMock.mock.calls[0]?.[0]).toContain(
+      latestRender,
+    );
+    expect(fetchBureaucraticRenderMock.mock.calls[0]?.[0]).toEqual(ref);
+
+    await user.click(screen.getByRole("button", { name: "Download HTML" }));
+    expect(fetchBureaucraticRenderMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      clearAuthSession("rehearsal_session_expired");
+      finish();
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "reopened for export",
+    );
+    expect(exportCapturedResponseBytesMock).not.toHaveBeenCalled();
   });
 
   it("exports the selected profile and temporal scope to HTML and print", async () => {

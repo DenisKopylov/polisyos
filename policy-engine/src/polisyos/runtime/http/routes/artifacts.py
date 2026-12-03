@@ -50,6 +50,7 @@ from polisyos.runtime.http.dependencies import (
     build_meta,
     enforce_artifact_tenant_access,
     enforce_run_tenant_access,
+    get_access_scope,
     get_runtime_api_context,
     parse_artifact_ids,
     record_data_access_audit,
@@ -60,6 +61,7 @@ from polisyos.runtime.http.errors import (
     RuntimeHTTPError,
     bad_request,
     conflict,
+    forbidden,
     not_acceptable,
     not_found,
 )
@@ -80,6 +82,10 @@ from polisyos.runtime.http.services.artifact_inspector import (
     SCHEMA_INSPECTION_POLICY_ID,
     ArtifactSurfaceAdmissionError,
 )
+from polisyos.runtime.http.services.bureaucratic_docx import (
+    BureaucraticDocxUnavailableError,
+    render_editable_bureaucratic_docx,
+)
 from polisyos.runtime.http.services.bureaucratic_rendering import (
     BureaucraticExportFormatUnavailableError,
 )
@@ -91,6 +97,11 @@ from polisyos.runtime.http.services.distributional_histogram import (
     load_distributional_histogram_run_owner,
 )
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
+from polisyos.runtime.http.services.policy_bundle_view import (
+    PolicyBundleAudience,
+    PolicyBundleViewRefusedError,
+    policy_bundle_audience,
+)
 from polisyos.runtime.http.services.source_retirement import (
     prepare_source_delivery,
     source_delivery_marked,
@@ -367,6 +378,24 @@ _RENDER_BUREAUCRATIC_ARTIFACT_AUTHZ = require_action_permission(
 )
 
 
+def _prepare_artifact_inspector_delivery(
+    request: Request, selected_ref: ArtifactRef, *, purpose: str | None = None
+) -> None:
+    """Keep direct links to the unprojected policy basis in the expert view."""
+    restricted = selected_ref.kind in {"scientist.policy_artifact_bundle", "scientist.policy_brief"}
+    if restricted:
+        try:
+            audience = policy_bundle_audience(require_access_scope(request))
+        except PolicyBundleViewRefusedError:
+            audience = None
+        if audience != PolicyBundleAudience.EXPERT:
+            raise forbidden(
+                "The current recipient can request a policy edition view",
+                code="policy_bundle_raw_basis_forbidden",
+            )
+    prepare_source_delivery(request, selected_ref, purpose=purpose, recheck_recipient=restricted)
+
+
 if router is not None:
 
     @router.post(
@@ -401,7 +430,7 @@ if router is not None:
                     read_budget=manifest_read_budget,
                 )
                 manifest = manifest_read.manifest
-                prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
+                _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
                 _require_json_artifact_profile(manifest, manifest_read.declaration)
                 _ensure_surface_admission_allowed(
                     manifest.model_dump(mode="json"),
@@ -478,7 +507,7 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}",
             )
             manifest = manifest_read.manifest
-            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
+            _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
             _require_json_artifact_profile(manifest, manifest_read.declaration)
             _ensure_surface_admission_allowed(
                 manifest.model_dump(mode="json"),
@@ -766,7 +795,7 @@ if router is not None:
             if not raw_representation:
                 _require_json_artifact_profile(manifest, declaration)
             selected_ref = _artifact_ref_for_manifest(manifest)
-            prepare_source_delivery(
+            _prepare_artifact_inspector_delivery(
                 request,
                 selected_ref,
                 purpose=temporary_read.grant.purpose if temporary_read is not None else None,
@@ -1125,7 +1154,7 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/lineage",
             )
             manifest = manifest_read.manifest
-            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
+            _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
             _require_json_artifact_profile(manifest, manifest_read.declaration)
             lineage = ctx.artifacts.get_lineage_view(
                 parsed_id,
@@ -1252,7 +1281,7 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/schema",
             )
             manifest = manifest_read.manifest
-            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
+            _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
             if evidence_ref is not None:
                 prepare_source_delivery(request, evidence_ref)
             declaration = manifest_read.declaration
@@ -1360,6 +1389,14 @@ if router is not None:
         responses={
             **_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
             200: {"headers": EXPORT_REPLAY_RESPONSE_HEADERS},
+            406: {
+                "description": "The exact editable draft could not be produced.",
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/RuntimeApiProblem"}
+                    },
+                },
+            },
         },
         dependencies=[Depends(_RENDER_BUREAUCRATIC_ARTIFACT_AUTHZ)],
     )
@@ -1389,7 +1426,17 @@ if router is not None:
             selected_manifest = manifest_read.manifest
             _require_json_artifact_profile(selected_manifest, manifest_read.declaration)
             selected_ref = _artifact_ref_for_manifest(selected_manifest)
-            prepare_source_delivery(request, selected_ref)
+            if body.include_editable_docx:
+                _prepare_editable_draft_delivery(request, selected_ref)
+            else:
+                _prepare_artifact_inspector_delivery(request, selected_ref)
+                scope = get_access_scope(request)
+                if (
+                    body.manifest_profile_sha256 is not None
+                    and scope is not None
+                    and scope.principal_type == "user"
+                ):
+                    prepare_source_delivery(request, selected_ref, recheck_recipient=True)
             payload = ctx.store.get_bytes(selected_ref)
             _ensure_surface_admission_allowed(
                 payload,
@@ -1420,6 +1467,16 @@ if router is not None:
             artifact_id=parsed_id,
             artifact_ref=selected_ref,
         )
+        editable_docx = None
+        if body.include_editable_docx:
+            try:
+                editable_docx = render_editable_bureaucratic_docx(document)
+            except BureaucraticDocxUnavailableError as exc:
+                raise not_acceptable(
+                    "The editable draft is unavailable. The authorized HTML draft can be printed.",
+                    code="bureaucratic_editable_draft_unavailable",
+                ) from exc
+            response.headers["Cache-Control"] = "no-store"
         record_data_access_audit(
             request,
             resource_id=str(parsed_id),
@@ -1429,18 +1486,28 @@ if router is not None:
                 "manifest_profile_sha256": body.manifest_profile_sha256,
                 "template_version": body.template_version,
                 "trust_view": body.trust_view,
+                **(
+                    {
+                        "rendition": "editable_docx",
+                        "content_sha256": editable_docx.content_sha256,
+                    }
+                    if editable_docx is not None
+                    else {}
+                ),
             },
         )
         render_response = BureaucraticRenderResponse(
             meta=build_meta(request),
             document=document,
+            editable_docx=editable_docx,
         )
+        semantic_projection = _bureaucratic_replay_projection(document.model_dump(mode="json"))
+        if editable_docx is not None:
+            semantic_projection = {"rendition": "editable_docx", "document": semantic_projection}
         bind_export_replay_or_conflict(
             request=request,
             response=response,
-            semantic_projection=_bureaucratic_replay_projection(
-                document.model_dump(mode="json"),
-            ),
+            semantic_projection=semantic_projection,
             as_of=_bureaucratic_replay_as_of(
                 temporal_scope=document.temporal_scope,
                 observed_at=document.render_timestamp,
@@ -1528,7 +1595,7 @@ if router is not None:
             selected_manifest = manifest_read.manifest
             _require_json_artifact_profile(selected_manifest, manifest_read.declaration)
             selected_ref = _artifact_ref_for_manifest(selected_manifest)
-            prepare_source_delivery(request, selected_ref)
+            _prepare_artifact_inspector_delivery(request, selected_ref)
             payload = ctx.store.get_bytes(selected_ref)
             _ensure_surface_admission_allowed(
                 payload,
@@ -1651,7 +1718,7 @@ if router is not None:
             )
             manifest = manifest_read.manifest
             selected_ref = _artifact_ref_for_manifest(manifest)
-            prepare_source_delivery(
+            _prepare_artifact_inspector_delivery(
                 request,
                 selected_ref,
                 purpose=temporary_read.grant.purpose if temporary_read is not None else None,
@@ -2094,6 +2161,24 @@ def _ensure_candidate_descriptive_projection_admission_allowed(
                 "authority_surface_decision": decision.model_dump(mode="json"),
             },
         )
+
+
+def _prepare_editable_draft_delivery(request: Request, selected_ref: ArtifactRef) -> None:
+    try:
+        audience = policy_bundle_audience(require_access_scope(request))
+    except PolicyBundleViewRefusedError:
+        audience = None
+    if audience not in {PolicyBundleAudience.REVIEWER, PolicyBundleAudience.EXPERT}:
+        raise forbidden(
+            "The current recipient has no editable policy draft",
+            code="bureaucratic_editable_draft_forbidden",
+        )
+    if selected_ref.kind not in {"scientist.decision_packet", "decision_packet"}:
+        raise not_acceptable(
+            "Select a decision packet to download the editable draft.",
+            code="bureaucratic_editable_draft_unavailable",
+        )
+    prepare_source_delivery(request, selected_ref, recheck_recipient=True)
 
 
 def _ensure_surface_admission_allowed(

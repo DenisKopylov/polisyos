@@ -167,11 +167,16 @@ action_contracts := {
 		"runtime.evidence.context_candidate.create": {"tenant_collection"},
 		"runtime.evidence.model_input.use": {"request_bound"},
 		"runtime.evidence.model_input.use.terminal_custody": {"request_bound"},
+		"runtime.policy_revision.edit": {"tenant_collection"},
 		"runtime.run_collection": {"tenant_collection"},
 		"runtime.run_collection.nl": {"tenant_collection"},
 	},
 	"runs.production_approval.create": {"runtime.run.production_approval": {"ownership_verified"}},
 	"runs.reissue": {"runtime.run.reissue": {"ownership_verified"}},
+	"runs.view": {
+		"runtime.artifact.policy_view": {"ownership_verified"},
+		"runtime.policy_revision.read": {"tenant_collection"},
+	},
 	"runs.review": {
 		"runtime.acquisition_route": {"tenant_collection"},
 		"runtime.case_inspection": {"tenant_collection"},
@@ -209,6 +214,10 @@ protected_resource_paths := {
 		"method": "POST",
 		"patterns": {"^/api/v1/runs/[^/]+/acquisition-routes/[^/]+/terminal-custody$"},
 	},
+	"runtime.artifact.policy_view": {
+		"method": "GET",
+		"patterns": {"^/api/v1/artifacts/sha256:[0-9a-f]{64}/policy-view$"},
+	},
 	"runtime.control_job.cancel": {
 		"method": "POST",
 		"patterns": {"^/api/v1/control/jobs/[^/]+/cancel$"},
@@ -216,6 +225,14 @@ protected_resource_paths := {
 	"runtime.control_job.support_status": {
 		"method": "GET",
 		"patterns": {"^/api/v1/control/jobs/[^/]+/support-status$"},
+	},
+	"runtime.policy_revision.read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$"},
+	},
+	"runtime.policy_revision.edit": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}/(preview|confirm)$"},
 	},
 	"runtime.evidence.acquisition.candidate_experiment": {
 		"method": "POST",

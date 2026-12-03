@@ -107,6 +107,8 @@ def _produce_baseline(
     incomes: tuple[float, ...],
     channel: Literal["counter", "online"],
     opening_balance: float = 8.0,
+    *,
+    store: FileSystemCAS | None = None,
 ) -> tuple[FileSystemCAS, ArtifactRef, CurrentPolicyTrust]:
     import pytest
 
@@ -133,7 +135,8 @@ def _produce_baseline(
         _SCOPE as _TEMPORAL_SCOPE,
     )
 
-    store = FileSystemCAS(root / "cas")
+    if store is None:
+        store = FileSystemCAS(root / "cas")
     fixture = persist_district_access_fixture(store)
     rules = fixture.rules
     reconstruction = compare_current_policy(store, fixture.request, trust=rules.trust)

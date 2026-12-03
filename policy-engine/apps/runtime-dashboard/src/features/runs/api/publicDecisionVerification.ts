@@ -2,6 +2,8 @@ import { z } from "zod";
 
 import { API_BASE_URL } from "@/shared/lib/constants";
 
+const publicDocumentMediaType = "application/vnd.polisyos.public-decision+json";
+
 const notEstablished = z.literal("not_established");
 const verificationReason = z.enum([
   "promoted_public_record_not_established",
@@ -59,15 +61,16 @@ const jsonObject = z.record(z.string(), z.json());
 const claimText = z.string().min(1);
 const claimReferences = z.array(z.string());
 const artifactReferences = z.array(jsonObject);
+// The owner preserves omitted optional fields and explicit nulls in signed documents.
 const publicClaim = z.strictObject({
   schema_version: z.literal("1.0"),
   claim_id: claimText,
   run_id: claimText,
   claim_type: claimText,
-  claim_family: claimText.nullable(),
-  claim_use: claimText.nullable(),
+  claim_family: claimText.nullable().optional(),
+  claim_use: claimText.nullable().optional(),
   text: claimText,
-  normalized_subject: z.string().nullable(),
+  normalized_subject: z.string().nullable().optional(),
   support_status: claimText,
   publishability: claimText,
   readiness_level: claimText,
@@ -79,11 +82,11 @@ const publicClaim = z.strictObject({
   alternative_refs: claimReferences,
   comparison_refs: claimReferences,
   method_need_preconditions: z.array(jsonObject),
-  decomposition_source_class: claimText.nullable(),
+  decomposition_source_class: claimText.nullable().optional(),
   evidence_refs: artifactReferences,
   counterevidence_refs: artifactReferences,
-  uncertainty_profile_ref: jsonObject.nullable(),
-  provenance_ref: jsonObject.nullable(),
+  uncertainty_profile_ref: jsonObject.nullable().optional(),
+  provenance_ref: jsonObject.nullable().optional(),
   source_attribution: claimReferences,
   reviewer_refs: artifactReferences,
   blocked_reasons: z.array(z.string()),
@@ -149,6 +152,23 @@ const publicRecordSchemaByDocument = {
   "polisyos.governed_public_document.v1": "polisyos.governed_public_record.v1",
   "polisyos.governed_public_document.v2": "polisyos.governed_public_record.v2",
 } as const;
+const signatureWindow = z.strictObject({
+  rule_version: z.literal("published-signature-window.v1"),
+  review_due_at: z.iso.datetime({ offset: true }),
+  status: z.enum(["within_signed_window", "review_due", "signing_key_revoked"]),
+  observation_coverage: z.enum([
+    "not_established",
+    "complete_for_selected_cut",
+    "gap",
+  ]),
+  observed_at: z.iso.datetime({ offset: true }).nullable(),
+  custody_disposition: z.enum([
+    "not_established",
+    "monitored",
+    "review_required",
+    "protected_review_recorded",
+  ]),
+});
 const governedVerificationResponse = z
   .discriminatedUnion("report_authentication", [
     z.strictObject({
@@ -165,6 +185,7 @@ const governedVerificationResponse = z
       public_document_digest: publicDigest,
       public_document: governedPublicDocument,
       promoted_record: governedPublicRecord,
+      signature_window: signatureWindow.nullable().optional(),
       dimensions: verificationDimensions.extend({
         issuer_issuance: z.literal("established"),
         projection_faithfulness: z.literal("established"),
@@ -238,17 +259,52 @@ export function isGovernedPublicRecordVerification(
   return "publication_class" in response;
 }
 
-/** Admit only the server's exact response for the requested immutable record. */
-export async function fetchPublicDecisionVerification(
-  recordId: string,
-  signal: AbortSignal,
-): Promise<PublicDecisionVerification> {
+/** Build the anonymous server route for the selected record. */
+export function publicDecisionVerificationUrl(recordId: string): string {
   const url = new URL(
     "/api/v1/public-decisions/verification",
     new URL(API_BASE_URL || "/", window.location.origin),
   );
   url.searchParams.set("record_id", recordId);
-  const response = await fetch(url.toString(), {
+  return url.toString();
+}
+
+/** Recheck the public attachment and match its bytes to the displayed digest. */
+export async function fetchVerifiedPublicDocument(
+  recordId: string,
+  expectedDigest: string,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const response = await fetch(publicDecisionVerificationUrl(recordId), {
+    signal,
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+    headers: { Accept: publicDocumentMediaType },
+  });
+  if (
+    !response.ok ||
+    response.headers.get("Content-Type") !== publicDocumentMediaType
+  ) {
+    throw new TypeError("verified_public_document_not_established");
+  }
+  const bytes = await response.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  if (`sha256:${hex}` !== expectedDigest) {
+    throw new TypeError("public_document_binding_invalid");
+  }
+  return new Uint8Array(bytes);
+}
+
+/** Admit only the server's exact response for the requested immutable record. */
+export async function fetchPublicDecisionVerification(
+  recordId: string,
+  signal: AbortSignal,
+): Promise<PublicDecisionVerification> {
+  const response = await fetch(publicDecisionVerificationUrl(recordId), {
     signal,
     cache: "no-store",
     credentials: "omit",

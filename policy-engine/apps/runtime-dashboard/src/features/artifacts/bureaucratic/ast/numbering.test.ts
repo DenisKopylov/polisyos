@@ -55,4 +55,17 @@ describe("bureaucratic numbering", () => {
       numberBureaucraticBlocks(blocks, "ru").map(({ number }) => number),
     ).toEqual(["Раздел I", "Статья 1", "4 bis.", "Приложение 1"]);
   });
+
+  it("displays an older generated annex number once", () => {
+    const [annex] = numberBureaucraticBlocks([
+      {
+        ...base,
+        id: "annex_provenance",
+        kind: "annex",
+        title: "Додаток 1. Епістемічна карта",
+      },
+    ]);
+    expect(annex?.number).toBe("Додаток 1");
+    expect(annex?.title).toBe("Епістемічна карта");
+  });
 });

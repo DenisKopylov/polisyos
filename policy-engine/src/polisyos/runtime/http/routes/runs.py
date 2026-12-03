@@ -116,6 +116,7 @@ from polisyos.runtime.http.authorization import (
     require_optional_action_permission,
 )
 from polisyos.runtime.http.container import (
+    get_runtime_container,
     resolve_acquisition_action_service,
     resolve_production_approval_resolver,
 )
@@ -207,6 +208,11 @@ from polisyos.runtime.http.services.predictive_calibration import (
 )
 from polisyos.runtime.http.services.retained_fabric_input_scope import (
     read_retained_fabric_input_scope,
+)
+from polisyos.runtime.http.services.run_design_workspace import (
+    RUN_DESIGN_WORKSPACE_MISSING_EXAMPLE,
+    RunDesignWorkspaceProjection,
+    read_run_design_workspace,
 )
 from polisyos.runtime.http.services.run_paper_contracts import (
     RunPaperPacket,
@@ -929,9 +935,8 @@ def _candidate_source_current_projection_from_v5_history(
     transitions = run.basis_transitions
     transition = transitions[-1]
     if (
-        (selected_transition is not None and transition != selected_transition)
-        or transition.to_cycle_index != run.cycles[-1].cycle_index
-    ):
+        selected_transition is not None and transition != selected_transition
+    ) or transition.to_cycle_index != run.cycles[-1].cycle_index:
         return unavailable("candidate_source_current_v5_basis_transition_mismatch")
     history_issues = validate_generation_cycle_run_history(run.model_dump(mode="json"))
     if history_issues:
@@ -1079,12 +1084,16 @@ def _candidate_experiment_blocked_history_projection(
         )
     else:
         observed = verified.reentry_evaluation
-        if reentry.new_cycle.simulation.status != "joint_simulated" or observed is None or any(
-            getattr(reentry, field) is None
-            or getattr(observed.selected, field) is None
-            or artifact_ref_identity_key(getattr(reentry, field))
-            != artifact_ref_identity_key(getattr(observed.selected, field))
-            for field in ("n4_source_ref", "n5_input_ref", "n5_execution_ref", "n5_result_ref")
+        if (
+            reentry.new_cycle.simulation.status != "joint_simulated"
+            or observed is None
+            or any(
+                getattr(reentry, field) is None
+                or getattr(observed.selected, field) is None
+                or artifact_ref_identity_key(getattr(reentry, field))
+                != artifact_ref_identity_key(getattr(observed.selected, field))
+                for field in ("n4_source_ref", "n5_input_ref", "n5_execution_ref", "n5_result_ref")
+            )
         ):
             return None
     key = AcquisitionEvaluationFrontierKey(
@@ -1875,10 +1884,7 @@ def _candidate_acquisition_history_projection(
         """Keep prior verified rows while refusing only the selected V5 head."""
         nonlocal terminal_projection_unavailable
         key = _v5_head_key(head)
-        if (
-            head.route_id not in v5_route_ids
-            or latest_head_key_by_route.get(head.route_id) != key
-        ):
+        if head.route_id not in v5_route_ids or latest_head_key_by_route.get(head.route_id) != key:
             return False
         terminal_projection_unavailable = True
         v5_refusal_by_head[key] = issue
@@ -2303,9 +2309,10 @@ def _candidate_acquisition_history_projection(
                         frontier_key = frontier.key
                         frontier_selection = entry.frontier_selection
                 except CanonicalProfileRefusalError as exc:
-                    if (
-                        type(verified_source) is CandidateExperimentTerminalHistory
-                        and _retain_latest_v5_profile_refusal(_head, exc)
+                    if type(
+                        verified_source
+                    ) is CandidateExperimentTerminalHistory and _retain_latest_v5_profile_refusal(
+                        _head, exc
                     ):
                         continue
                     raise
@@ -2319,22 +2326,20 @@ def _candidate_acquisition_history_projection(
                             continue
                     raise
                 except FileNotFoundError:
-                    if (
-                        type(verified_source) is CandidateExperimentTerminalHistory
-                        and _retain_latest_v5_unavailability(
-                            _head,
-                            "candidate_source_current_v5_latest_terminal_not_established",
-                        )
+                    if type(
+                        verified_source
+                    ) is CandidateExperimentTerminalHistory and _retain_latest_v5_unavailability(
+                        _head,
+                        "candidate_source_current_v5_latest_terminal_not_established",
                     ):
                         continue
                     raise
                 except ArtifactIntegrityError:
-                    if (
-                        type(verified_source) is CandidateExperimentTerminalHistory
-                        and _retain_latest_v5_unavailability(
-                            _head,
-                            "candidate_source_current_v5_latest_terminal_integrity_not_established",
-                        )
+                    if type(
+                        verified_source
+                    ) is CandidateExperimentTerminalHistory and _retain_latest_v5_unavailability(
+                        _head,
+                        "candidate_source_current_v5_latest_terminal_integrity_not_established",
                     ):
                         continue
                     raise
@@ -3064,9 +3069,7 @@ def _candidate_acquisition_history_projection(
                 raise ValueError("candidate_history_frontier_changed_during_read")
         if v5_route_ids:
             if len(v5_route_ids) != 1:
-                current_projection = _v5_unavailable(
-                    "candidate_source_current_v5_route_ambiguous"
-                )
+                current_projection = _v5_unavailable("candidate_source_current_v5_route_ambiguous")
             else:
                 (route_id,) = tuple(v5_route_ids)
                 route_heads = tuple(head for head in heads if head.route_id == route_id)
@@ -5654,9 +5657,7 @@ def _candidate_evaluation_attempt_projection(
                 value_authority_blockers=value.authority_blockers,
                 selected_method_fqn=value.selected_method_fqn,
                 candidate_value_method_ref=value.candidate_value_method_ref,
-                candidate_value_method_local_refusal=(
-                    value.candidate_value_method_local_refusal
-                ),
+                candidate_value_method_local_refusal=(value.candidate_value_method_local_refusal),
             )
         )
     return tuple(rows), None
@@ -9171,6 +9172,63 @@ if router is not None:
         )
         add_run_link_relations(response, run_id=run_id)
         return packet
+
+    @router.get(
+        "/{run_id}/design-workspace",
+        response_model=RunDesignWorkspaceProjection,
+        dependencies=[Depends(_GET_CASE_INSPECTION_AUTHZ)],
+        operation_id="get_run_design_workspace",
+        summary="Read the selected local design workspace for a verified case",
+        responses={
+            200: {
+                "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+                "content": {
+                    "application/json": {
+                        "example": RUN_DESIGN_WORKSPACE_MISSING_EXAMPLE.model_dump(mode="json"),
+                    },
+                },
+            },
+        },
+    )
+    def get_run_design_workspace(
+        run_id: str,
+        request: Request,
+        response: Response,
+        ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+    ) -> RunDesignWorkspaceProjection:
+        try:
+            run = ctx.run_index.get_run(run_id)
+        except KeyError as exc:
+            raise not_found(
+                "The selected design workspace was not found", code="design_workspace_not_found"
+            ) from exc
+        enforce_run_tenant_access(request, ctx=ctx, run=run)
+        container = get_runtime_container(request)
+        projection = (
+            read_run_design_workspace(
+                run,
+                store=ctx.store,
+                core_runs_root=ctx.core_runs_root,
+                profiles=container.config.overrides.run_design_workspace_profiles,
+            )
+            if container is not None and container.deployment_policy.default_profile == "dev"
+            else None
+        )
+        if projection is None:
+            raise not_found(
+                "The selected design workspace was not found", code="design_workspace_not_found"
+            )
+        set_authz_resource(request, tenant_id=run.details.tenant_id, kind="runtime.case_inspection")
+        record_data_access_audit(
+            request,
+            resource_id=run_id,
+            tenant_id=run.details.tenant_id,
+            outcome="design_workspace_projected",
+            metadata={"bundle_status": projection.status, "rule_version": projection.rule_version},
+        )
+        response.headers["Cache-Control"] = "no-store"
+        add_run_link_relations(response, run_id=run_id)
+        return projection
 
     @router.get(
         "/{run_id}/decision-packets/{packet_id}/candidate-hte",

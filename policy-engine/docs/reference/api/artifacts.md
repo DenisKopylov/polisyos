@@ -82,6 +82,7 @@ is required.
 | `POST` | `/api/v1/artifacts/{packet_id}/render`                           | `BureaucraticRenderResponse`          | Rendered bureaucratic document                                                   |
 | `GET`  | `/api/v1/artifacts/{packet_id}/export`                           | `BureaucraticExportResponse`          | Rendered export representation                                                   |
 | `GET`  | `/api/v1/artifacts/{artifact_id}/download`                       | raw bytes                             | OpenAPI-described raw download                                                   |
+| `GET`  | `/api/v1/artifacts/{artifact_id}/policy-view`                    | `PolicyBundleView`                    | Role-scoped view of the run's exact decision packet                               |
 
 Committed OpenAPI status codes: `200`, `400`, `401`, `403`, `404`, `406`, `409`,
 `422`, `500`. The route-scoped `409` declaration uses the same
@@ -96,6 +97,31 @@ Validation anchors:
 - `tests/unit/runtime/http/test_runtime_api_contract_hardening.py`
 - `tests/unit/runtime/http/test_public_decision_verification.py`
 - `tests/unit/runtime/http/test_public_decision_verification_routes.py`
+
+## Selected policy bundle
+
+Pass the decision packet's exact `manifest_profile_sha256` to
+`GET /api/v1/artifacts/{artifact_id}/policy-view`. Runtime checks ownership,
+the tenant and cell, the current recipient role, and the packet selected by
+the run. The response identifies the edition and carries its current and
+historical validity, limits, and allowed next action. Source bytes and references
+are subject to the current recipient's rights. The response uses
+`Cache-Control: no-store`.
+
+Lower-privilege recipients use the role-scoped view. Raw reads of the
+protected policy brief and bundle require the expert scope, including when
+reopening saved links. Anonymous recipients use the separate public
+verification route and its public issuance rules.
+
+## Editable bureaucratic draft
+
+Use `POST /api/v1/artifacts/{packet_id}/render` with the exact
+`manifest_profile_sha256` and `include_editable_docx: true` to request an
+editable draft. Runtime rechecks recipient rights before rendering.
+`editable_docx` carries the Office Open XML bytes as base64 with their content
+SHA-256 digest. An exact rendition failure returns
+`406 bureaucratic_editable_draft_unavailable`. The ordinary render response
+omits `editable_docx` by default.
 
 ## Public Decision Verification Routes
 
@@ -151,11 +177,22 @@ still reports `public_history_establishment`, `durable_verifiability`,
 verification evidence for its declared class, not an admission or publication
 gate for later policy use.
 
-An owner-composed governed projection can include a `signature_window` when
-its exact selected record has a currentness observation. The window exposes the
-review deadline, rule version, observed time, coverage, and custody disposition.
-It leaves the existing public authority dimensions to the governed verifier.
-Historical installations without the observation reader omit this field.
+An owner-composed governed projection can include a `signature_window` for
+the exact selected record. The window exposes the review deadline, rule version,
+observed time, coverage, and custody disposition. Without a qualifying observation,
+coverage is `not_established` and the observation time is null. Installations
+predating this field may omit it. The governed verifier owns the existing public
+authority dimensions.
+
+Send `Accept: application/vnd.polisyos.public-decision+json` to download the
+exact governed public JSON. The server replays the selected public-read closure
+and requires a trusted signing key for each download. The file's SHA-256 must
+equal `public_document_digest` from the verification response. An unavailable
+document returns a `409` problem with code
+`verified_public_document_not_established`. The GET sets `Cache-Control: no-store`
+and varies on `Accept`. Use the generated verification method for the default
+JSON, including reason codes and historical status. Read the attachment as raw
+response bytes.
 
 Source and test references above were inspected at the pinned source revision;
 the listed tests and HTTP contract check were not run for this documentation

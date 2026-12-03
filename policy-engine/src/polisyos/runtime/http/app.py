@@ -6,6 +6,7 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -70,6 +71,8 @@ from polisyos.runtime.http.routes.observation_lifecycle import (
     router as observation_lifecycle_router,
 )
 from polisyos.runtime.http.routes.organization_onboarding import organization_onboarding_router
+from polisyos.runtime.http.routes.policy_bundle_views import router as policy_bundle_views_router
+from polisyos.runtime.http.routes.policy_revision import router as policy_revision_router
 from polisyos.runtime.http.routes.private_sources import router as private_sources_router
 from polisyos.runtime.http.routes.public_decisions import router as public_decisions_router
 from polisyos.runtime.http.routes.registered_sql import router as registered_sql_router
@@ -82,6 +85,7 @@ from polisyos.runtime.http.routes.source_search import SourceSearchProfile
 from polisyos.runtime.http.routes.source_search import router as source_search_router
 from polisyos.runtime.http.routes.temporal import router as temporal_router
 from polisyos.runtime.http.security import RuntimeSecurityConfig, is_fixture_identity_enabled
+from polisyos.runtime.http.services.run_design_workspace import RUN_DESIGN_WORKSPACE_PROFILE_ENV
 from polisyos.runtime.http.services.source_retirement import SourceRetirementService
 from polisyos.runtime.http.services.temporary_artifact_grants import LocalArtifactGrantStore
 from polisyos.runtime.http.step_up import (
@@ -389,6 +393,45 @@ def create_runtime_api_app(
             raise RuntimeBootstrapError(str(exc)) from exc
     if fastlane_resolution_policy is None:
         fastlane_resolution_policy = FastLaneResolutionPolicy()
+    overrides = container_overrides or RuntimeContainerOverrides()
+    design_workspace_path = os.environ.get(RUN_DESIGN_WORKSPACE_PROFILE_ENV)
+    load_policy_revision_enrollment = any(
+        name in os.environ
+        for name in (
+            "POLISYOS_POLICY_REVISION_PROFILE_FILE",
+            "POLISYOS_POLICY_REVISION_SQLITE_PATH",
+        )
+    )
+    if (design_workspace_path is not None or load_policy_revision_enrollment) and (
+        policy_resolver.default_profile != "dev"
+        or not security_middlewares_enabled
+        or not security_chain_available
+        or not authz_enforce
+        or authz_shadow_mode
+        or fixture_identity_enabled
+        or allow_unscoped_artifacts
+    ):
+        raise RuntimeBootstrapError(
+            "Selected policy design profiles require enforced local security and scoped artifacts."
+        )
+    if load_policy_revision_enrollment and overrides.policy_revision_service is not None:
+        raise RuntimeBootstrapError("Select one source for the policy revision enrollment.")
+    if design_workspace_path is not None:
+        from polisyos.runtime.http.services.run_design_workspace import (
+            load_run_design_workspace_profile,
+        )
+
+        if overrides.run_design_workspace_profiles or not design_workspace_path:
+            raise RuntimeBootstrapError("Select one path for the design workspace profile.")
+        try:
+            design_workspace_profile = load_run_design_workspace_profile(
+                Path(design_workspace_path)
+            )
+        except (OSError, ValueError) as exc:
+            raise RuntimeBootstrapError(
+                "The design workspace profile could not be loaded."
+            ) from exc
+        overrides = replace(overrides, run_design_workspace_profiles=(design_workspace_profile,))
     runtime_container = RuntimeServiceContainer.build(
         config=RuntimeContainerConfig(
             cas_root=normalized_cas_root,
@@ -406,7 +449,8 @@ def create_runtime_api_app(
             artifact_redaction_hooks=artifact_redaction_hooks,
             metrics_factory=metrics_factory,
             tracer_factory=tracer_factory,
-            overrides=container_overrides or RuntimeContainerOverrides(),
+            overrides=overrides,
+            load_policy_revision_enrollment=load_policy_revision_enrollment,
             normative_authority_trust=(normative_authority_trust or NormativeAuthorityTrust()),
             candidate_simulation_profiles=candidate_simulation_profiles,
             candidate_simulation_model_declarations=(candidate_simulation_model_declarations),
@@ -610,6 +654,7 @@ def create_runtime_api_app(
         app.include_router(debug_router)
     if artifacts_router is not None:
         app.include_router(artifacts_router)
+        app.include_router(policy_bundle_views_router)
     if analysis_router is not None:
         app.include_router(analysis_router)
     if lineage_router is not None:
@@ -619,6 +664,7 @@ def create_runtime_api_app(
     if control_router is not None:
         app.include_router(control_router)
         app.include_router(observation_lifecycle_router)
+        app.include_router(policy_revision_router)
     if registered_sql_router is not None:
         app.include_router(registered_sql_router)
     if review_router is not None:
@@ -626,7 +672,7 @@ def create_runtime_api_app(
     if governed_projections_router is not None:
         app.include_router(governed_projections_router)
 
-    if any(
+    if security_middlewares_enabled or any(
         owner is not None
         for owner in (
             local_grants,

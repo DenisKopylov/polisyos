@@ -211,6 +211,7 @@ def test_owned_run_packet_is_redacted_issued_and_publicly_verified(
 ):
     """Actual HTTP issuance resolves the private run and authenticates its projection."""
     from polisyos.core.security.identity import PolicyOSRole
+    from tests._helpers.runtime_http import _record_fixture_owner
     from tests.unit.runtime.http.test_runtime_api_authz import (
         _AllowOPA,
         _build_secure_client,
@@ -232,12 +233,16 @@ def test_owned_run_packet_is_redacted_issued_and_publicly_verified(
     )
     from polisyos.core.artifacts import ArtifactID, FileSystemCAS
 
-    FileSystemCAS(runtime_api_env["cas_root"]).record_artifact_owner(
-        ArtifactID.model_validate(runtime_api_env["decision_packet_artifact_id"]),
-        tenant_id=runtime_api_env["tenant_a"],
-        cell_id=cell.cell_id,
-    )
     with client:
+        ctx = client.app.state.runtime_container.runtime_api_context
+        packet = ctx.run_index.get_run(runtime_api_env["core_run_id"]).decision_packet_ref
+        assert packet is not None
+        _record_fixture_owner(
+            ctx.store,
+            packet,
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+        )
         issued = client.post(
             f"/api/v1/runs/{runtime_api_env['core_run_id']}/public-verification-record",
             headers={"Authorization": "Bearer report-admin"},
@@ -261,6 +266,14 @@ def test_owned_run_packet_is_redacted_issued_and_publicly_verified(
         assert result["promoted_record"] is None
         assert set(result["dimensions"].values()) == {"not_established"}
         assert response.headers["cache-control"] == "no-store"
+        refused_file = client.get(
+            "/api/v1/public-decisions/verification",
+            params={"record_id": locator["record_id"]},
+            headers={"Accept": "application/vnd.polisyos.public-decision+json"},
+        )
+        assert refused_file.status_code == 409, refused_file.text
+        assert "content-disposition" not in refused_file.headers
+        assert refused_file.json()["code"] == "verified_public_document_not_established"
         import json
 
         root = runtime_api_env["cas_root"] / "runtime" / "public-verification"

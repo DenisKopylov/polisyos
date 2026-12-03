@@ -95,8 +95,12 @@ def _profile() -> RolloutEvaluationProfile:
     )
 
 
-def _basis(tmp_path: Path) -> tuple[FileSystemCAS, ArtifactRef, RolloutEvaluationTrust]:
-    store, initial_ref, incumbent_trust = _produce_baseline(tmp_path, (8.0, 16.0), "counter")
+def _basis(
+    tmp_path: Path, *, store: FileSystemCAS | None = None
+) -> tuple[FileSystemCAS, ArtifactRef, RolloutEvaluationTrust]:
+    store, initial_ref, incumbent_trust = _produce_baseline(
+        tmp_path, (8.0, 16.0), "counter", store=store
+    )
     initial = read_temporal_policy_baseline(store, initial_ref, trust=incumbent_trust)
     baseline_ref = execute_temporal_policy_baseline(
         store,

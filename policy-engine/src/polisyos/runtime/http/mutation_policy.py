@@ -116,13 +116,20 @@ def _is_run_predictive_calibration_path(path: str) -> bool:
     )
 
 
-def _is_observation_lifecycle_mutation(path: str) -> bool:
+_CONTROL_OWNER_ACTIONS = {
+    "observation-lifecycle": frozenset({"revisions", "rechecks", "advance"}),
+    "policy-revisions": frozenset({"preview", "confirm"}),
+}
+
+
+def _is_control_owner_mutation(path: str) -> bool:
     parts = path.rstrip("/").split("/")
     return (
         len(parts) == 7
-        and parts[:5] == ["", "api", "v1", "control", "observation-lifecycle"]
+        and parts[:4] == ["", "api", "v1", "control"]
         and bool(parts[5])
-        and parts[6] in {"revisions", "rechecks", "advance"}
+        and parts[4] in _CONTROL_OWNER_ACTIONS
+        and parts[6] in _CONTROL_OWNER_ACTIONS[parts[4]]
     )
 
 
@@ -139,7 +146,7 @@ def _uses_route_owned_idempotency(
     return method.upper() == "POST" and (
         path.rstrip("/") == "/api/v1/control/runs/nl"
         or _is_run_predictive_calibration_path(path)
-        or _is_observation_lifecycle_mutation(path)
+        or _is_control_owner_mutation(path)
         or (has_workflow_intent and path.rstrip("/") == "/api/v1/control/runs")
     )
 

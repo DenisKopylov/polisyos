@@ -15,9 +15,16 @@ from polisyos.core.artifacts import (
     artifact_manifest_profile_sha256,
     resolve_dependency_graph,
 )
+from polisyos.core.security import UserIdentityClaims
 
 from ..dependencies import require_access_scope
 from ..errors import forbidden
+from .organization_authority import (
+    OrganizationAuthorityDenied,
+    OrganizationAuthorityLedger,
+    OrganizationAuthorityUnavailable,
+    OrganizationMembership,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -291,51 +298,119 @@ class SourceRetirementService:
 class SourceDeliveryMarker:
     """Carry a verified request scope and exact artifact to the last-byte fence."""
 
-    service: SourceRetirementService
+    service: SourceRetirementService | None
     scope: AccessScope
     selected_refs: tuple[ArtifactRef, ...]
     purpose: str | None
+    recipient_request: Request | None = None
 
     def admit_egress(self, stack: ExitStack) -> Callable[[], None]:
         """Acquire source rights and return their last-moment deadline check."""
-        fence = stack.enter_context(
-            self.service.hold_current_deliveries(
-                self.selected_refs, scope=self.scope, purpose=self.purpose
-            )
+        check_recipient = (
+            hold_source_recipient(self.recipient_request, stack, self.scope)
+            if self.recipient_request is not None
+            else None
         )
-        return fence.require_current_time
+        fence = (
+            stack.enter_context(
+                self.service.hold_current_deliveries(
+                    self.selected_refs, scope=self.scope, purpose=self.purpose
+                )
+            )
+            if self.service is not None
+            else None
+        )
+
+        def check_delivery() -> None:
+            if check_recipient is not None:
+                check_recipient()
+            if fence is not None:
+                fence.require_current_time()
+
+        return check_delivery
+
+
+def hold_source_recipient(
+    request: Request, stack: ExitStack, scope: AccessScope
+) -> Callable[[], None]:
+    """Hold the authenticated recipient's current membership through source delivery."""
+    claims = getattr(request.state, "user_claims", None)
+    if type(claims) is not UserIdentityClaims or not scope.user_sub:
+        raise SourceDeliveryRefusedError("private_source_recipient_expired")
+
+    def check_recipient() -> None:
+        if claims.is_expired:
+            raise SourceDeliveryRefusedError("private_source_recipient_expired")
+
+    check_recipient()
+    directory = getattr(request.app.state, "runtime_organization_authority", None)
+    if (
+        type(directory) is OrganizationAuthorityLedger
+        and scope.cell_id is not None
+        and directory.applies_to(scope.tenant_id, scope.cell_id)
+    ):
+        admitted_member = getattr(request.state, "organization_membership", None)
+        try:
+            current_member = stack.enter_context(
+                directory.hold_active_subject(scope.tenant_id, scope.cell_id, scope.user_sub)
+            )
+        except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable) as exc:
+            raise SourceDeliveryRefusedError("private_source_use_denied") from exc
+        if type(admitted_member) is not OrganizationMembership or admitted_member != current_member:
+            raise SourceDeliveryRefusedError("private_source_recipient_changed")
+    return check_recipient
 
 
 def prepare_source_delivery(
-    request: Request, selected_ref: ArtifactRef, *, purpose: str | None = None
+    request: Request,
+    selected_ref: ArtifactRef,
+    *,
+    purpose: str | None = None,
+    recheck_recipient: bool = False,
 ) -> SourceDeliveryMarker | None:
     """Admit selected lineage before loading content and enroll the final fence."""
     service = getattr(request.app.state, "source_retirement", None)
-    if service is None:
+    if service is None and not recheck_recipient:
         return None
     scope = require_access_scope(request)
-    if type(service) is not SourceRetirementService:
+    if service is not None and type(service) is not SourceRetirementService:
         raise forbidden(
             "Artifact source policy is unavailable", code="artifact_source_delivery_refused"
         )
-    if not service.covers(scope):
+    if service is not None and not service.covers(scope):
+        service = None
+    if service is None and not recheck_recipient:
         return None
     try:
-        with service.hold_current_delivery(selected_ref, scope=scope, purpose=purpose):
-            pass
+        with ExitStack() as stack:
+            if recheck_recipient:
+                hold_source_recipient(request, stack, scope)
+            if service is not None:
+                stack.enter_context(
+                    service.hold_current_delivery(selected_ref, scope=scope, purpose=purpose)
+                )
     except SourceDeliveryRefusedError as exc:
         raise forbidden(
             "The artifact's source no longer permits this read",
             code="artifact_source_delivery_refused",
         ) from exc
     previous = getattr(request.state, _SOURCE_EGRESS_STATE, None)
-    refs = previous.selected_refs if type(previous) is SourceDeliveryMarker else ()
-    if type(previous) is SourceDeliveryMarker and previous.purpose != purpose:
-        raise forbidden(
-            "Artifact source purpose cannot be combined", code="artifact_source_delivery_refused"
-        )
+    refs: tuple[ArtifactRef, ...] = ()
+    recipient_request = request if recheck_recipient else None
+    if type(previous) is SourceDeliveryMarker:
+        if previous.purpose != purpose:
+            raise forbidden(
+                "Artifact source purpose cannot be combined",
+                code="artifact_source_delivery_refused",
+            )
+        refs = previous.selected_refs
+        recipient_request = recipient_request or previous.recipient_request
     marker = SourceDeliveryMarker(
-        service, scope, refs if selected_ref in refs else (*refs, selected_ref), purpose
+        service,
+        scope,
+        refs if selected_ref in refs else (*refs, selected_ref),
+        purpose,
+        recipient_request,
     )
     setattr(request.state, _SOURCE_EGRESS_STATE, marker)
     return marker

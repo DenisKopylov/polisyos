@@ -190,6 +190,7 @@ _OWNED_PATH_RESOLVERS = {
         "run_id",
     ): _ResolverKind.RUN,
     ("runtime.artifact.bureaucratic_render", "packet_id"): _ResolverKind.ARTIFACT,
+    ("runtime.artifact.policy_view", "artifact_id"): _ResolverKind.ARTIFACT,
 }
 _OWNED_BATCH_RESOLVERS = {
     ("runtime.artifact.batch", "artifact_ids"): _ResolverKind.ARTIFACT,

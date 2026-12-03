@@ -301,6 +301,24 @@ class PublicDecisionVerificationService:
             return self._nonreceipt(record_id, "issuance_index_invalid", authentication="invalid")
         return self._verify_entry(entry)
 
+    def verified_public_document(self, record_id: str) -> bytes | None:
+        """Serialize a freshly admitted governed document under its signed digest."""
+        result = self.verify(record_id)
+        if (
+            isinstance(result, PublicDecisionVerificationResponse)
+            or result.report_authentication != "verified"
+            or result.report_key_status != "trusted"
+            or result.public_document is None
+        ):
+            return None
+        try:
+            body = _public_canonical_bytes(result.public_document)
+        except (TypeError, ValueError):
+            return None
+        if _digest(body) != result.public_document_digest:
+            return None
+        return body
+
     @staticmethod
     def _nonreceipt(
         record_id: str,

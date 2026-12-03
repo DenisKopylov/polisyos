@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import FileSystemCAS, load_core_json_artifact
 from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
@@ -52,6 +54,7 @@ from polisyos.scientist.evidence.claims.models import (
 )
 from polisyos.scientist.evidence.claims.source_semantics import (
     CausalEstimate,
+    ExpressedPreference,
     FactualMeasure,
     LegalApplicability,
     ParticipationOccurrence,
@@ -168,7 +171,7 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         SourceHolder(
             issuer_id=f"origin-{role}", tenant_id="publisher", cell_id="source"
         ): Ed25519PrivateKey.generate()
-        for role in ("factual", "causal", "legal", "participation")
+        for role in ("factual", "causal", "legal", "participation", "preference")
     }
     rights = SourceRightsJournal(
         tmp_path / "rights.sqlite3",
@@ -313,6 +316,56 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         ),
     )
     unreviewed = produce("law-unreviewed", _LAW_TEXT, "statute", _LAW, _LAW, verdict=None)
+    signed_unknown = produce("law-unclear", _LAW_TEXT, "statute", _LAW, None, verdict="unknown")
+    anonymous = _PARTICIPATION.model_copy(update={"participant_id": None})
+    anonymous_text = (
+        "Консультація 27: анонімна учасниця повідомила, що потребує доступного монтажу."
+    )
+    anonymous_hearing = produce(
+        "anonymous-hearing", anonymous_text, "participation_record", anonymous, anonymous
+    )
+    preference = ExpressedPreference(
+        occurrence_id="anonymous-preference",
+        occurred_on=date(2025, 5, 4),
+        respondent_id=None,
+        preferred_option="accessible retrofit",
+        alternative_option="unchanged access",
+    )
+    preference_text = "Anonymous response: prefer accessible retrofit to unchanged access."
+    anonymous_preference = produce(
+        "anonymous-preference", preference_text, "preference_record", preference, preference
+    )
+    open_ordinance = _LAW.model_copy(update={"excluded_group": None})
+    open_ordinance_text = (
+        "Постанова 7 міста, 2025 рік: усі міські домогосподарства мають право на компенсацію."  # noqa: RUF001
+    )
+    open_law = produce(
+        "open-ordinance", open_ordinance_text, "statute", open_ordinance, open_ordinance
+    )
+
+    # Reproduce the original writer's exact profile without changing the persisted refs.
+    put_json = store.put_json
+
+    def legacy_claim_put_json(obj, opts, canon_spec=None, *, return_selected_profile=False):
+        if opts.kind in ("scientist.source_claim_candidate", "scientist.source_claim_review"):
+            canon_spec = None
+        return put_json(
+            obj, opts, canon_spec=canon_spec, return_selected_profile=return_selected_profile
+        )
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(store, "put_json", legacy_claim_put_json)
+        old_hearing = produce(
+            "old-hearing", anonymous_text, "participation_record", anonymous, anonymous
+        )
+        old_preference = produce(
+            "old-preference", preference_text, "preference_record", preference, preference
+        )
+        old_unknown = produce("old-unknown", _LAW_TEXT, "statute", _LAW, None, verdict="unknown")
+        old_open_ordinance = produce(
+            "old-open-ordinance", open_ordinance_text, "statute", open_ordinance, None, verdict=None
+        )
+
     opts = {"rights": rights, "scope": scope, "verifier": verifier, "appointments": appointments}
     reopened = FileSystemCAS(cas_root)
 
@@ -332,6 +385,29 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
     )
     assert read(participation).claim_use is ClaimUse.PARTICIPATION_CONTEXT
     assert read(unreviewed).support_status is ClaimSupportStatus.NOT_EVALUABLE
+    for current, old, field_name in (
+        (anonymous_hearing, old_hearing, "participant_id"),
+        (anonymous_preference, old_preference, "respondent_id"),
+    ):
+        assert load_core_json_artifact(reopened, current[0])["assertion"][field_name] is None
+        assert load_core_json_artifact(reopened, current[1])["observed"][field_name] is None
+        assert field_name not in load_core_json_artifact(reopened, old[0])["assertion"]
+        assert field_name not in load_core_json_artifact(reopened, old[1])["observed"]
+        for pair in (current, old):
+            observed_record = read(pair)
+            assert observed_record.claim_use is ClaimUse.PARTICIPATION_CONTEXT
+            assert observed_record.support_status is ClaimSupportStatus.SUPPORTED
+            assert observed_record.metadata["applied_source_semantics"][field_name] is None
+    assert load_core_json_artifact(reopened, signed_unknown[1])["observed"] is None
+    assert "observed" not in load_core_json_artifact(reopened, old_unknown[1])
+    for pair in (signed_unknown, old_unknown):
+        observed_record = read(pair)
+        assert observed_record.support_status is ClaimSupportStatus.NOT_EVALUABLE
+        assert "source_claim_observed_semantics_unknown" in observed_record.blocked_reasons
+    assert load_core_json_artifact(reopened, open_law[0])["assertion"]["excluded_group"] is None
+    assert load_core_json_artifact(reopened, open_law[1])["observed"]["excluded_group"] is None
+    with pytest.raises(ValidationError, match="excluded_group"):
+        read(old_open_ordinance)
     assert read(adjacent).support_status is ClaimSupportStatus.REFUTED
     assert read((adjacent[0], causal[1])).support_status is ClaimSupportStatus.NOT_EVALUABLE
     assert read((factual[0], law[1])).support_status is ClaimSupportStatus.NOT_EVALUABLE
@@ -372,7 +448,20 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
     assert result(law, ordinance.model_copy(update={"group": "садові будинки"})) is None
     assert result(law, ordinance.model_copy(update={"is_member_of_excluded_group": True})) is None
     assert result(law, ordinance.model_copy(update={"is_member_of_excluded_group": None})) is None
+    assert (
+        result(open_law, ordinance.model_copy(update={"is_member_of_excluded_group": None}))
+        == open_ordinance
+    )
     assert result(participation, trial) is None
+    anonymous_ledger = persist_source_claim_projection(
+        reopened, anonymous_hearing[0], review_ref=anonymous_hearing[1], **opts
+    )
+    assert (
+        _load_claim_ledger(reopened, anonymous_ledger)
+        .claims[0]
+        .metadata["applied_source_semantics"]["participant_id"]
+        is None
+    )
 
     historical_ref = persist_source_claim_projection(
         reopened, causal[0], review_ref=causal[1], **opts

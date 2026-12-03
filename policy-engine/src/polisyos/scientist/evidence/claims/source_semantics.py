@@ -11,12 +11,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, m
 from polisyos.core.artifacts import (
     ArtifactRef,
     ArtifactWriteOptions,
+    CanonInfo,
     SchemaInfo,
     SignatureVerificationStatus,
     artifact_ref_for_manifest,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
+from polisyos.core.canon import CanonSpec
 from polisyos.fabric import (
     SourceAccessRefusal,
     SourceDateWindow,
@@ -68,6 +70,8 @@ _CLAIM_TYPE: dict[ClaimEvidenceRole, ClaimType] = {
 }
 _CANDIDATE = "scientist.source_claim_candidate"
 _REVIEW = "scientist.source_claim_review"
+_SOURCE_CLAIM_CANON = CanonSpec(exclude_none=False)
+_LEGACY_SOURCE_CLAIM_CANON = CanonInfo.from_spec(CanonSpec())
 _Name = Annotated[str, Field(min_length=1)]
 _Direction = Literal["increase", "decrease", "none", "level"]
 
@@ -271,6 +275,7 @@ def persist_source_claim_candidate(
         ref = store.put_json(
             candidate,
             _record_options(_CANDIDATE, candidate.representation_ref, role="source_representation"),
+            canon_spec=_SOURCE_CLAIM_CANON,
             return_selected_profile=True,
         )
     rights.bind_artifacts(scope, candidate.source_request, (ref,))
@@ -291,6 +296,7 @@ def persist_source_claim_review(
         ref = store.put_json(
             review,
             _record_options(_REVIEW, review.candidate_ref, role="reviewed_candidate"),
+            canon_spec=_SOURCE_CLAIM_CANON,
             return_selected_profile=True,
         )
         signature = signer.sign(
@@ -318,7 +324,23 @@ def _load_selected[T: BaseModel](
         or schema.version != "1"
     ):
         raise ValueError("source_claim_selected_artifact_mismatch")
-    return model.model_validate(load_core_json_artifact(store, ref))
+    payload = load_core_json_artifact(store, ref)
+    if manifest.canon == _LEGACY_SOURCE_CLAIM_CANON and isinstance(payload, dict):
+        _recover_legacy_contextual_nulls(kind, payload)
+    return model.model_validate(payload)
+
+
+def _recover_legacy_contextual_nulls(kind: str, payload: dict[str, object]) -> None:
+    """Recover non-authorizing nulls omitted by the original persisted profile."""
+    if kind == _REVIEW and payload.get("verdict") == "unknown":
+        payload.setdefault("observed", None)
+    assertion = payload.get("assertion" if kind == _CANDIDATE else "observed")
+    if isinstance(assertion, dict):
+        if assertion.get("role") == "participation":
+            assertion.setdefault("participant_id", None)
+        elif assertion.get("role") == "preference":
+            assertion.setdefault("respondent_id", None)
+    # Legal exclusions require an explicit stored value.
 
 
 def _read_candidate_source(

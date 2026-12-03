@@ -550,6 +550,9 @@ export type ControlJobResumeRequest =
 export type ControlJobRunningPauseProjection =
   RuntimeApiComponents["schemas"]["ControlJobRunningPauseProjection"];
 
+export type ControlJobSupportStatusResponse =
+  RuntimeApiComponents["schemas"]["ControlJobSupportStatusResponse"];
+
 export type ControlOutboxEventInfo =
   RuntimeApiComponents["schemas"]["ControlOutboxEventInfo"];
 
@@ -2804,6 +2807,20 @@ export class RuntimeApiClient {
       path,
       query,
       params.body,
+      undefined,
+    );
+  }
+
+  async getControlJobSupportStatus(params: {
+    job_id: string;
+  }): Promise<ControlJobSupportStatusResponse> {
+    const path = `/api/v1/control/jobs/${encodeURIComponent(String(this.readWireParam(params, "job_id", true)))}/support-status`;
+    const query = undefined;
+    return this.request<ControlJobSupportStatusResponse>(
+      "GET",
+      path,
+      query,
+      undefined,
       undefined,
     );
   }

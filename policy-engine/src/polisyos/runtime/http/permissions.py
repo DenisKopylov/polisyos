@@ -19,6 +19,7 @@ class RuntimePermission(StrEnum):
     ANALYSIS_EXECUTE = "analysis.execute"
     ARTIFACTS_BATCH_READ = "artifacts.batch.read"
     ARTIFACTS_RENDER = "artifacts.render"
+    CONTROL_SUPPORT_STATUS_VIEW = "control.support_status.view"
     DASHBOARD_VIEW = "dashboard.view"
     DECISIONS_VALIDITY_PUBLISH = "decisions.validity.publish"
     EVIDENCE_ACQUIRE = "evidence.acquire"

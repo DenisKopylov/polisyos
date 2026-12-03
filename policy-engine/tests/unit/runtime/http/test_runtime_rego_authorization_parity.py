@@ -202,6 +202,7 @@ def test_rego_deployment_only_permissions_have_no_canonical_role_grant() -> None
     )
 
     assert deployment_only == {
+        RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW.value,
         RuntimePermission.JOBS_CANCEL.value,
         RuntimePermission.REGISTERED_SQL_ADMIT.value,
         RuntimePermission.REGISTERED_SQL_REGISTER.value,
@@ -500,6 +501,36 @@ def test_rego_allows_exact_guarded_human_decision_read() -> None:
         ("/api/v1/control/jobs/job-1", (RuntimePermission.RUNS_VIEW,), True),
         ("/api/v1/runs/run-1", (RuntimePermission.RUNS_VIEW,), True),
         (
+            "/api/v1/control/jobs/job-1/support-status",
+            (RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,),
+            False,
+        ),
+        (
+            "/api/v1/control/jobs/job-1/support-status",
+            (RuntimePermission.RUNS_VIEW,),
+            False,
+        ),
+        (
+            "/api/v1/control/jobs/job-1",
+            (RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,),
+            False,
+        ),
+        (
+            "/api/v1/runs/run-1",
+            (RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,),
+            False,
+        ),
+        (
+            "/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/content",
+            (RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,),
+            False,
+        ),
+        (
+            "/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/download",
+            (RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,),
+            False,
+        ),
+        (
             "/api/v1/runs/run-1/timeline",
             (RuntimePermission.RUNS_LAUNCH, RuntimePermission.RUNS_VIEW),
             True,
@@ -541,13 +572,47 @@ def test_server_service_read_expectation_matches_rego(
         "data.polisyos.authz.decision.allow",
         input_value=projected.to_opa_input(),
     )
-    server_expected = RuntimePermission.RUNS_VIEW in grants and path in {
-        "/api/v1/control/jobs/job-1",
-        "/api/v1/runs/run-1",
-        "/api/v1/runs/run-1/timeline",
+    allowed_service_reads = {
+        RuntimePermission.RUNS_VIEW: {
+            "/api/v1/control/jobs/job-1",
+            "/api/v1/runs/run-1",
+            "/api/v1/runs/run-1/timeline",
+        },
     }
+    server_expected = any(path in allowed_service_reads.get(grant, set()) for grant in grants)
     assert server_expected is expected
     assert rego_allowed is server_expected
+
+
+def test_support_status_requires_typed_action_guard() -> None:
+    scope = AccessScope(
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        principal_type="user",
+        user_sub="shared-external-subject",
+        roles=frozenset(),
+        max_pii_tier=PIIAccessLevel.NONE,
+        mfa_verified=False,
+        spiffe_id="",
+    )
+    base_input = AuthzInput.for_http_request(
+        request_method="GET",
+        request_path="/api/v1/control/jobs/job-1/support-status",
+        request_headers={},
+        scope=scope,
+        resource_tenant_id="tenant-a",
+        resource_kind="http_resource",
+    )
+    projected = RuntimePrincipalAuthzInput.from_verified_principal(
+        base_input=base_input,
+        principal_permissions=(RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,),
+        authorization_source=DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
+    )
+
+    assert not _opa_eval(
+        "data.polisyos.authz.decision.allow",
+        input_value=projected.to_opa_input(),
+    )
 
 
 class _DecisionInputMutation(StrEnum):

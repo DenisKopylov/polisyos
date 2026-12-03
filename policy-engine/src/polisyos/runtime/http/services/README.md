@@ -19,6 +19,14 @@ Use this package for route-adjacent runtime API behavior that needs shared
 business logic, CAS/artifact access, run lifecycle orchestration, or read-side
 projections. Route handlers should stay thin and delegate behavior here.
 
+`GET /api/v1/control/jobs/{job_id}/support-status` uses the deployment-owned
+`control.support_status.view` permission and the persisted job-creation tenant/cell
+owner check. Its response contains only the job ID, retry attempt count, lifecycle
+state, and lifecycle timestamps. The permission has no default role grant and does
+not authorize ordinary job status, run, or artifact reads. The configured grant is static. No
+time-bound, revocable content-grant owner is currently wired, so temporary artifact
+access remains unavailable.
+
 Ordinary NL compilation binds every factory client to the live job's logical run,
 actual attempt, producer ledger and cache dependencies. `control/producer_basis.py`
 reopens each actual returned pending ledger begin before dispatch and persists its typed

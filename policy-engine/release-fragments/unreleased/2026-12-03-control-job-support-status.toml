@@ -1,0 +1,39 @@
+id = "2026-12-03-control-job-support-status"
+title = "Read minimal control job status with a support grant"
+type = "added"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "A deployment-authorized support principal can read the lifecycle state of a job in its own tenant and cell."
+evidence = [
+  "src/polisyos/runtime/http/services/README.md",
+  "tests/unit/runtime/http/test_control_job_support_status.py",
+  "tests/unit/runtime/http/test_runtime_rego_authorization_parity.py",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "The new endpoint and permission are additive."
+migration = "Grant control.support_status.view to the exact support principal in the deployment configuration."
+api = "GET /api/v1/control/jobs/{job_id}/support-status returns the job ID, lifecycle state, attempt count and timestamps."
+limitations = "The grant covers status only. Ordinary job details and artifact content require their own permissions."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "control-job-support-status-openapi"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "public_stable: Runtime API v1 control job support status"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "The control API adds a minimal, deployment-authorized support status endpoint."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "control-job-support-status-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "public_stable: Runtime client and Dashboard API types"
+owner = "team-frontend"
+version_owner = "team-frontend"
+deprecation_window = "not_applicable"
+release_note = "The generated client and API types expose the new support status endpoint."
+generated_client_compatibility = "requires_regeneration"

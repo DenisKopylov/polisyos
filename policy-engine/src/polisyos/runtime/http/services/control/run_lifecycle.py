@@ -2082,6 +2082,9 @@ if TYPE_CHECKING:
         RootedArtifactStore,
     )
     from polisyos.core.contracts import ProtectedPromotionPurpose
+    from polisyos.runtime.http.services.control_job_support_status import (
+        ControlJobSupportStatusResponse,
+    )
     from polisyos.core.contracts.foundry import (
         CompileRequest,
         CompileResult,
@@ -15003,16 +15006,14 @@ class ControlPlaneService(
         )
         return selection, admission, wait_diagnostic
 
-    def get_job_status(
+    def _control_job_record_for_reader(
         self,
         job_id: str,
         *,
-        request_id: str | None = None,
-        include_stress_scenarios: bool = False,
-        reader_scope: AccessScope | None = None,
-        allow_legacy_fixture_scope: bool = False,
-    ) -> ControlJobResponse:
-        """Return durable status, checking creation ownership for a scoped reader."""
+        reader_scope: AccessScope | None,
+        allow_legacy_fixture_scope: bool,
+    ) -> ControlJobRecord:
+        """Return one durable job row after checking its creation-time owner scope."""
         record = self._control_store.get_job(job_id)
         if record is None or record.job_id != job_id:
             raise KeyError(job_id)
@@ -15029,6 +15030,52 @@ class ControlPlaneService(
                     raise KeyError(job_id)
             elif not allow_legacy_fixture_scope:
                 raise KeyError(job_id)
+        return record
+
+    def get_support_job_status(
+        self,
+        job_id: str,
+        *,
+        request_id: str | None = None,
+        reader_scope: AccessScope,
+    ) -> ControlJobSupportStatusResponse:
+        """Return a minimal status projection after the durable owner check."""
+        from polisyos.runtime.http.services.control_job_support_status import (
+            project_control_job_support_status,
+        )
+
+        if (
+            not isinstance(reader_scope, AccessScope)
+            or not isinstance(reader_scope.tenant_id, str)
+            or not reader_scope.tenant_id.strip()
+            or not isinstance(reader_scope.cell_id, str)
+            or not reader_scope.cell_id.strip()
+        ):
+            raise KeyError(job_id)
+        record = self._control_job_record_for_reader(
+            job_id,
+            reader_scope=reader_scope,
+            allow_legacy_fixture_scope=False,
+        )
+        if record.state == "cancelled":
+            record = self._control_store.get_cancelled_job_verified_record(job_id)
+        return project_control_job_support_status(record, request_id=request_id)
+
+    def get_job_status(
+        self,
+        job_id: str,
+        *,
+        request_id: str | None = None,
+        include_stress_scenarios: bool = False,
+        reader_scope: AccessScope | None = None,
+        allow_legacy_fixture_scope: bool = False,
+    ) -> ControlJobResponse:
+        """Return durable status, checking creation ownership for a scoped reader."""
+        record = self._control_job_record_for_reader(
+            job_id,
+            reader_scope=reader_scope,
+            allow_legacy_fixture_scope=allow_legacy_fixture_scope,
+        )
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
         candidate_continuation = self._current_candidate_continuation(record)

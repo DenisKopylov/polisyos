@@ -18,6 +18,7 @@ permission_vocabulary := {
 	"analysis.execute",
 	"artifacts.batch.read",
 	"artifacts.render",
+	"control.support_status.view",
 	"dashboard.view",
 	"decisions.validity.publish",
 	"evidence.acquire",
@@ -69,6 +70,7 @@ authorization_source_vocabulary := {
 }
 
 deployment_only_permissions := {
+	"control.support_status.view",
 	"jobs.cancel",
 	"sources.registered_sql.admit",
 	"sources.registered_sql.register",
@@ -91,6 +93,9 @@ action_contracts := {
 	},
 	"artifacts.batch.read": {"runtime.artifact.batch": {"ownership_verified"}},
 	"artifacts.render": {"runtime.artifact.bureaucratic_render": {"ownership_verified"}},
+	"control.support_status.view": {
+		"runtime.control_job.support_status": {"tenant_collection"},
+	},
 	"decisions.validity.publish": {
 		"runtime.decision_validity.epoch_batch": {"request_bound"},
 		"runtime.decision_validity.event": {"request_bound"},
@@ -179,6 +184,10 @@ protected_resource_paths := {
 		"method": "POST",
 		"patterns": {"^/api/v1/control/jobs/[^/]+/cancel$"},
 	},
+	"runtime.control_job.support_status": {
+		"method": "GET",
+		"patterns": {"^/api/v1/control/jobs/[^/]+/support-status$"},
+	},
 	"runtime.evidence.acquisition.candidate_experiment": {
 		"method": "POST",
 		"patterns": {
@@ -229,10 +238,11 @@ protected_resource_paths := {
 # Deployment-managed service principals never inherit a role-shaped read
 # surface. These are the exact GET paths required by the runtime canary after
 # launch; the grant still comes from the canonical permission vocabulary.
+
 service_read_contracts := {"runs.view": {
-	"^/api/v1/control/jobs/[^/]+$",
-	"^/api/v1/runs/[^/]+$",
-	"^/api/v1/runs/[^/]+/(agents|lineage|timeline)$",
+		"^/api/v1/control/jobs/[^/]+$",
+		"^/api/v1/runs/[^/]+$",
+		"^/api/v1/runs/[^/]+/(agents|lineage|timeline)$",
 }}
 
 resource_class_vocabulary contains resource_class if {

@@ -16,6 +16,7 @@ _EXPECTED_RUNTIME_PERMISSION_VALUES = (
     "analysis.execute",
     "artifacts.batch.read",
     "artifacts.render",
+    "control.support_status.view",
     "dashboard.view",
     "decisions.validity.publish",
     "evidence.acquire",
@@ -56,6 +57,7 @@ _EXPECTED_RUNTIME_PERMISSION_VALUES = (
 _ALL_RUNTIME_PERMISSION_VALUES: frozenset[str] = frozenset(_EXPECTED_RUNTIME_PERMISSION_VALUES)
 _DEPLOYMENT_ONLY_PERMISSION_VALUES = frozenset(
     {
+        "control.support_status.view",
         "jobs.cancel",
         "sources.registered_sql.admit",
         "sources.registered_sql.register",
@@ -122,13 +124,14 @@ def test_role_grants_only_contain_runtime_permission_members() -> None:
     )
 
 
-def test_registered_sql_admission_is_only_a_deployment_service_grant() -> None:
+def test_deployment_only_permissions_have_no_role_grant() -> None:
     assert all(
         permission not in ROLE_PERMISSION_GRANTS[role]
         for permission in (
             RuntimePermission.REGISTERED_SQL_ADMIT,
             RuntimePermission.REGISTERED_SQL_REGISTER,
             RuntimePermission.REGISTERED_SQL_WITHDRAW,
+            RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,
         )
         for role in PolicyOSRole
     )

@@ -71,6 +71,7 @@ from polisyos.runtime.http.dependencies import (
     enforce_run_tenant_access,
     ensure_request_id,
     get_runtime_api_context,
+    record_data_access_audit,
     require_access_scope,
     set_authz_resource,
 )
@@ -92,6 +93,9 @@ from polisyos.runtime.http.services.control.generation_cycle import (
 )
 from polisyos.runtime.http.services.control.lex_search_profile import LexSearchProfileResponse
 from polisyos.runtime.http.services.control.lex_search_projection import LexSearchResponse
+from polisyos.runtime.http.services.control_job_support_status import (
+    ControlJobSupportStatusResponse,
+)
 from polisyos.runtime.http.services.control_plane_store import (
     ControlJobCancellationConflictError,
     ControlJobExecutionAdmissionError,
@@ -162,6 +166,14 @@ _CANCEL_JOB_AUTHZ = require_action_permission(
         resource_kind="runtime.control_job.cancel",
         path_parameter="job_id",
         allow_empty_body=False,
+    ),
+)
+_SUPPORT_JOB_STATUS_AUTHZ = require_action_permission(
+    RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.control_job.support_status",
+        allow_empty_body=True,
     ),
 )
 _PAUSE_JOB_AUTHZ = require_action_permission(
@@ -688,6 +700,39 @@ def submit_run_normative_evidence(
 
 
 if router is not None:
+
+    @router.get(
+        "/jobs/{job_id}/support-status",
+        response_model=ControlJobSupportStatusResponse,
+        operation_id="get_control_job_support_status",
+        summary="Get minimal status for a deployment-authorized support principal",
+        dependencies=[Depends(_SUPPORT_JOB_STATUS_AUTHZ)],
+    )
+    def get_control_job_support_status(
+        job_id: str,
+        request: Request,
+    ) -> ControlJobSupportStatusResponse:
+        scope = require_access_scope(request)
+        set_authz_resource(
+            request,
+            tenant_id=scope.tenant_id,
+            kind="control.job_support_status",
+        )
+        try:
+            result = _get_control_service(request).get_support_job_status(
+                job_id,
+                request_id=ensure_request_id(request),
+                reader_scope=scope,
+            )
+        except KeyError as exc:
+            raise not_found("Control job not found", code="control_job_not_found") from exc
+        record_data_access_audit(
+            request,
+            resource_id=job_id,
+            resource_kind="control.job_support_status",
+            tenant_id=scope.tenant_id,
+        )
+        return result
 
     @router.get(
         "/jobs/{job_id}",

@@ -323,6 +323,12 @@ export class RuntimeApiClient {
     return this.request("POST", path, query, params?.body, undefined);
   }
 
+  async getControlJobSupportStatus(params) {
+    const path = `/api/v1/control/jobs/${encodeURIComponent(String(this.readWireParam(params, "job_id", true)))}/support-status`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async getLexGraphStats(params) {
     const path = `/api/v1/control/lex/graph/stats`;
     const query = this.buildQuery({

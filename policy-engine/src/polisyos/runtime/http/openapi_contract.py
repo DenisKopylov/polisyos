@@ -2545,6 +2545,9 @@ def _success_example_response_models() -> dict[str, Any]:
     from polisyos.runtime.http.services.control.lex_search_profile import (
         LexSearchProfileResponse,
     )
+    from polisyos.runtime.http.services.control_job_support_status import (
+        ControlJobSupportStatusResponse,
+    )
     from polisyos.runtime.http.services.predictive_calibration import (
         PredictiveCalibrationResponse,
     )
@@ -2567,6 +2570,7 @@ def _success_example_response_models() -> dict[str, Any]:
         "request_control_nl_job_pause": ControlJobResponse,
         "request_control_nl_job_resume": ControlJobResponse,
         "get_control_job_status": ControlJobResponse,
+        "get_control_job_support_status": ControlJobSupportStatusResponse,
         "register_sql_source": RegisteredSQLRegistrationResponse,
         "admit_registered_sql_materialization": RegisteredSQLMaterializationResponse,
         "withdraw_registered_sql_materialization": RegisteredSQLWithdrawalResponse,
@@ -5423,6 +5427,15 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
         "finished_at": None,
         "error_message": None,
         "progress": {},
+    },
+    "get_control_job_support_status": {
+        "meta": _META_NO_SOURCE,
+        "job_id": "job_support_001",
+        "state": "running",
+        "attempt": 1,
+        "submitted_at": _TS_SAMPLE,
+        "started_at": _TS_SAMPLE,
+        "finished_at": None,
     },
     "get_control_capabilities": {
         "meta": _META_NO_SOURCE,

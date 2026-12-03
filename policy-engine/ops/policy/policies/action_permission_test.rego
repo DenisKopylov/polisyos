@@ -586,3 +586,118 @@ test_service_read_denies_unknown_authorization_source if {
 		"client_self_assertion",
 	)
 }
+
+test_support_status_read_requires_typed_action_guard if {
+	not action_permission.service_read_allow with input as runtime_service_read_input(
+		"/api/v1/control/jobs/job-1/support-status",
+		"tenant-a",
+		["control.support_status.view"],
+		"deployment_service_principal",
+	)
+}
+
+test_support_status_read_denies_full_job_status if {
+	not action_permission.service_read_allow with input as runtime_service_read_input(
+		"/api/v1/control/jobs/job-1",
+		"tenant-a",
+		["control.support_status.view"],
+		"deployment_service_principal",
+	)
+}
+
+test_support_status_read_denies_run_and_artifact_reads if {
+	not action_permission.service_read_allow with input as runtime_service_read_input(
+		"/api/v1/runs/run-1",
+		"tenant-a",
+		["control.support_status.view"],
+		"deployment_service_principal",
+	)
+	not action_permission.service_read_allow with input as runtime_service_read_input(
+		"/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/content",
+		"tenant-a",
+		["control.support_status.view"],
+		"deployment_service_principal",
+	)
+	not action_permission.service_read_allow with input as runtime_service_read_input(
+		"/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/download",
+		"tenant-a",
+		["control.support_status.view"],
+		"deployment_service_principal",
+	)
+}
+
+test_support_status_read_denies_existing_broad_permission if {
+	not action_permission.service_read_allow with input as runtime_service_read_input(
+		"/api/v1/control/jobs/job-1/support-status",
+		"tenant-a",
+		["runs.view"],
+		"deployment_service_principal",
+	)
+}
+
+test_support_status_action_allows_exact_deployment_get if {
+	candidate := runtime_action_input(
+		"control.support_status.view",
+		"runtime.control_job.support_status",
+		"tenant_collection",
+		"tenant-a",
+		["control.support_status.view"],
+	)
+	action_permission.allow with input as runtime_action_input_at(
+		candidate,
+		"GET",
+		"/api/v1/control/jobs/job-1/support-status",
+		"deployment_service_principal",
+	)
+}
+
+test_support_status_action_denies_canonical_role_and_wrong_path if {
+	candidate := runtime_action_input(
+		"control.support_status.view",
+		"runtime.control_job.support_status",
+		"tenant_collection",
+		"tenant-a",
+		["control.support_status.view"],
+	)
+	not action_permission.allow with input as runtime_action_input_at(
+		candidate,
+		"GET",
+		"/api/v1/control/jobs/job-1/support-status",
+		"canonical_role_permissions",
+	)
+	not action_permission.allow with input as runtime_action_input_at(
+		candidate,
+		"GET",
+		"/api/v1/control/jobs/job-1",
+		"deployment_service_principal",
+	)
+}
+
+test_support_status_action_denies_foreign_tenant_and_wrong_method if {
+	foreign := runtime_action_input(
+		"control.support_status.view",
+		"runtime.control_job.support_status",
+		"tenant_collection",
+		"tenant-b",
+		["control.support_status.view"],
+	)
+	not action_permission.allow with input as runtime_action_input_at(
+		foreign,
+		"GET",
+		"/api/v1/control/jobs/job-1/support-status",
+		"deployment_service_principal",
+	)
+	candidate := runtime_action_input(
+		"control.support_status.view",
+		"runtime.control_job.support_status",
+		"tenant_collection",
+		"tenant-a",
+		["control.support_status.view"],
+	)
+	not action_permission.allow with input as runtime_action_input_at(
+		candidate,
+		"POST",
+		"/api/v1/control/jobs/job-1/support-status",
+		"deployment_service_principal",
+	)
+}

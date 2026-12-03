@@ -15656,6 +15656,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `notes` | `list[str]` | `no` | `—` | — |
 | `proposal_utility` | `float` | `no` | `0.0` | — |
 | `stakeholder_id` | `str` | `yes` | `—` | — |
+| `weighted_welfare_delta` | `float \| NoneType` | `no` | `—` | — |
 | `welfare_weight` | `float` | `no` | `1.0` | — |
 
 ### `polisyos.ir.analytics.normative_arbitration.TradeoffCertificate` { #polisyos-ir-analytics-normative-arbitration-tradeoffcertificate }
@@ -24041,6 +24042,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
 | `enabled` | `bool` | `no` | `True` | — |
+| `execution_prerequisites` | `list[str]` | `no` | `—` | — |
 | `identification_mode` | `polisyos.ir.observation.contracts.IdentificationMode \| NoneType` | `no` | `—` | `polisyos.ir.observation.contracts.IdentificationMode` |
 | `intervention_id` | `str` | `yes` | `—` | — |
 | `kind` | `str` | `yes` | `—` | — |
@@ -24554,7 +24556,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.governance.selector_expr.SelectorAggregationFunction`, `polisyos.ir.model_layer.types.SelectorOperator`
+- References: `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAggregationFunction`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate`, `polisyos.ir.model_layer.types.SelectorOperator`
 - Summary: Aggregate selector predicate over a collection.
 
 | Field | Type | Required | Default | IR refs |
@@ -24565,7 +24567,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `operator` | `polisyos.ir.model_layer.types.SelectorOperator` | `yes` | `—` | `polisyos.ir.model_layer.types.SelectorOperator` |
 | `value` | `str \| int \| bool \| Decimal` | `yes` | `—` | — |
 | `value_field` | `str \| NoneType` | `no` | `—` | — |
-| `where` | `SelectorExpr \| None` | `no` | `—` | — |
+| `where` | `polisyos.ir.governance.selector_expr.SelectorPredicate \| polisyos.ir.governance.selector_expr.SelectorAll \| polisyos.ir.governance.selector_expr.SelectorAny \| polisyos.ir.governance.selector_expr.SelectorNot \| polisyos.ir.governance.selector_expr.SelectorQuantifier \| polisyos.ir.governance.selector_expr.SelectorAggregate \| polisyos.ir.governance.selector_expr.SelectorTemporalPredicate \| NoneType` | `no` | `—` | `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` |
 
 ### `polisyos.ir.governance.selector_expr.SelectorAggregationFunction` { #polisyos-ir-governance-selector-expr-selectoraggregationfunction }
 
@@ -24594,12 +24596,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: —
+- References: `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate`
 - Summary: Selector all public type.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
-| `clauses` | `list[SelectorExpr]` | `yes` | `—` | — |
+| `clauses` | `list[polisyos.ir.governance.selector_expr.SelectorPredicate \| polisyos.ir.governance.selector_expr.SelectorAll \| polisyos.ir.governance.selector_expr.SelectorAny \| polisyos.ir.governance.selector_expr.SelectorNot \| polisyos.ir.governance.selector_expr.SelectorQuantifier \| polisyos.ir.governance.selector_expr.SelectorAggregate \| polisyos.ir.governance.selector_expr.SelectorTemporalPredicate]` | `yes` | `—` | `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` |
 | `kind` | `Literal[all_of]` | `no` | `'all_of'` | — |
 
 ### `polisyos.ir.governance.selector_expr.SelectorAny` { #polisyos-ir-governance-selector-expr-selectorany }
@@ -24610,12 +24612,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: —
+- References: `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate`
 - Summary: Selector any public type.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
-| `clauses` | `list[SelectorExpr]` | `yes` | `—` | — |
+| `clauses` | `list[polisyos.ir.governance.selector_expr.SelectorPredicate \| polisyos.ir.governance.selector_expr.SelectorAll \| polisyos.ir.governance.selector_expr.SelectorAny \| polisyos.ir.governance.selector_expr.SelectorNot \| polisyos.ir.governance.selector_expr.SelectorQuantifier \| polisyos.ir.governance.selector_expr.SelectorAggregate \| polisyos.ir.governance.selector_expr.SelectorTemporalPredicate]` | `yes` | `—` | `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` |
 | `kind` | `Literal[any_of]` | `no` | `'any_of'` | — |
 
 ### `polisyos.ir.governance.selector_expr.SelectorNot` { #polisyos-ir-governance-selector-expr-selectornot }
@@ -24626,12 +24628,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: —
+- References: `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate`
 - Summary: Selector not public type.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
-| `clause` | `SelectorExpr` | `yes` | `—` | — |
+| `clause` | `polisyos.ir.governance.selector_expr.SelectorPredicate \| polisyos.ir.governance.selector_expr.SelectorAll \| polisyos.ir.governance.selector_expr.SelectorAny \| polisyos.ir.governance.selector_expr.SelectorNot \| polisyos.ir.governance.selector_expr.SelectorQuantifier \| polisyos.ir.governance.selector_expr.SelectorAggregate \| polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` | `yes` | `—` | `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` |
 | `kind` | `Literal[not]` | `no` | `'not'` | — |
 
 ### `polisyos.ir.governance.selector_expr.SelectorPredicate` { #polisyos-ir-governance-selector-expr-selectorpredicate }
@@ -24660,12 +24662,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.governance.selector_expr.SelectorQuantifierKind`
+- References: `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorQuantifierKind`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate`
 - Summary: Quantified selector over a repeated/collection field.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
-| `clause` | `SelectorExpr` | `yes` | `—` | — |
+| `clause` | `polisyos.ir.governance.selector_expr.SelectorPredicate \| polisyos.ir.governance.selector_expr.SelectorAll \| polisyos.ir.governance.selector_expr.SelectorAny \| polisyos.ir.governance.selector_expr.SelectorNot \| polisyos.ir.governance.selector_expr.SelectorQuantifier \| polisyos.ir.governance.selector_expr.SelectorAggregate \| polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` | `yes` | `—` | `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` |
 | `collection_field` | `str` | `yes` | `—` | — |
 | `kind` | `Literal[quantifier]` | `no` | `'quantifier'` | — |
 | `quantifier` | `polisyos.ir.governance.selector_expr.SelectorQuantifierKind` | `yes` | `—` | `polisyos.ir.governance.selector_expr.SelectorQuantifierKind` |
@@ -24716,12 +24718,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.governance.selector_expr.SelectorTemporalOperator`
+- References: `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalOperator`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate`
 - Summary: Temporal wrapper around a selector clause.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
-| `clause` | `SelectorExpr` | `yes` | `—` | — |
+| `clause` | `polisyos.ir.governance.selector_expr.SelectorPredicate \| polisyos.ir.governance.selector_expr.SelectorAll \| polisyos.ir.governance.selector_expr.SelectorAny \| polisyos.ir.governance.selector_expr.SelectorNot \| polisyos.ir.governance.selector_expr.SelectorQuantifier \| polisyos.ir.governance.selector_expr.SelectorAggregate \| polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` | `yes` | `—` | `polisyos.ir.governance.selector_expr.SelectorAggregate`, `polisyos.ir.governance.selector_expr.SelectorAll`, `polisyos.ir.governance.selector_expr.SelectorAny`, `polisyos.ir.governance.selector_expr.SelectorNot`, `polisyos.ir.governance.selector_expr.SelectorPredicate`, `polisyos.ir.governance.selector_expr.SelectorQuantifier`, `polisyos.ir.governance.selector_expr.SelectorTemporalPredicate` |
 | `clock_field` | `str \| NoneType` | `no` | `—` | — |
 | `kind` | `Literal[temporal]` | `no` | `'temporal'` | — |
 | `lower_bound` | `int` | `no` | `0` | — |

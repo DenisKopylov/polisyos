@@ -23,6 +23,7 @@ from polisyos.scientist.compute import JobSpec
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from decimal import Decimal
     from pathlib import Path
 
     from polisyos.core.contracts import DataSourceBinding
@@ -79,6 +80,7 @@ class LocalPaidMethodJobProfile:
         owner: BudgetMiddleware,
         cas_root: Path,
         verify_admission: Callable[[], None],
+        request_limit_usd: Decimal | None = None,
     ) -> PaidMethodJobOutcome | None:
         """Apply the configured tariff through the ordinary live NL worker scope."""
         selected_snapshot = data_source.data_snapshot_ref if data_source is not None else None
@@ -132,6 +134,7 @@ class LocalPaidMethodJobProfile:
             tariff_ref=work.tariff_ref,
             provider=self.provider,
             verify_live_control_admission=verify_admission,
+            request_limit_usd=request_limit_usd,
         )
         return executor.run_once(
             spec=work.spec,

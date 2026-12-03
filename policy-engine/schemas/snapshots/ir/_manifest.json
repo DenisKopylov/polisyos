@@ -6,8 +6,8 @@
     "release_fragment_change_class": "persisted-artifact-format",
     "version_owner": "team-ir"
   },
-  "content_hash": "77dca2fface5d6755b3cf319d82686a7c15c88a64a840aec29dcc9f6f1036bff",
-  "generated_at": "2026-11-30T19:14:46+00:00",
+  "content_hash": "ece4ee09e7517c144348a4d73b1273a4386bd57bd2c5a47de60b9d2206798ce9",
+  "generated_at": "2026-12-03T15:07:09+00:00",
   "generator_version": "1.1.0",
   "models": {
     "abm_alignment_report": {
@@ -978,8 +978,8 @@
       "priority": "p0",
       "schema_file": "policy_portfolio.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "b9d42516c61e06beb781a0547e7ab1b402fd1d966bd7936ee42a1a3d3c3bef84",
-      "sha256_semantic": "0ba863d945dd32ff8d302dd9141a3f614d3a2f5bc1afe2396a4790ec57aef0ce",
+      "sha256_full": "7b16ce4a45021cfd492f74ef864c5cd1361587a4c1039cc28cd422130b9f042c",
+      "sha256_semantic": "d129eb1abbb9863489b370c454a8cbbe4fe9b714e3c481a8bcd79e0e9414bf0a",
       "version_field": "schema_version"
     },
     "policy_recommendation": {
@@ -1002,8 +1002,8 @@
       "priority": "p0",
       "schema_file": "policy_spec.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "4bea2b5318e726936cf5f6bfb0cdc8c893cc4acfe61455a97c33122216c81ddc",
-      "sha256_semantic": "abfe94c5c7d4c8a9eb74f141876beac27694c59045be0df2d0a0f8eb5b34d38b",
+      "sha256_full": "5d9fd796a46f488ef971aeb2434f2bf97817d71b600b01bf944898126806a7a7",
+      "sha256_semantic": "6e2d6cdd97271752f0bd6a977ed497b45d543be2d73b620f2290315351b4417d",
       "version_field": "schema_version"
     },
     "posterior_summary_ref": {
@@ -1266,8 +1266,8 @@
       "priority": "p0",
       "schema_file": "trinity_bundle.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "59094782c69320016c734f93ea85884ea2e38702b1f94284c93f0aa4129d72e9",
-      "sha256_semantic": "0f625790f3fca5058b26e056e32a09c71984a7edd92cfe207572eb5692940cf5",
+      "sha256_full": "7ff6eac93b17de2990b857f609028c3587281644b6fcf7d4a82df8ba858fca50",
+      "sha256_semantic": "1ee96937ae8679aabe74bc184883499d440d1ead807e183f3829d9e65c11c623",
       "version_field": "schema_version"
     },
     "trust_assessment": {

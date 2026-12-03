@@ -82,6 +82,32 @@ Runtime candidate admission reconciles the same binding against the model's
 declared fidelity before it builds the simulation plan. Calibration uses the
 saved fidelity unless an explicit calibration mode is applied.
 
+## Ordered policy experiments
+
+`PolicySpec` 1.1 activates the `priority_and_preconditions.v1` lowering rule.
+An intervention with a lower numeric priority runs before interventions with
+higher priorities. Equal or unset priorities leave ordering to the graph's
+other dependencies. List `execution_prerequisites` to require specific
+interventions to complete in the same step. A cycle fails compilation.
+
+The compiler binds the selected Trinity, lowered rules, graph edges and
+execution order through their CAS manifest profiles. Each ordering edge lets
+the downstream selector and mechanism read the preceding writes. The native
+schedule and actuation selection decide whether a prerequisite actually ran.
+When a selected action requires an unavailable predecessor, execution reports
+`ordered_composition_required_predecessor_unavailable` and withholds the
+simulation result. An independently selected action can still run under the
+same compiled plan and bound inputs.
+
+`execute()` and ordinary `admit_execution_source()` check the ordered graph and
+execution plan against the selected rule and manifest. Ordered plans use the
+existing execution capture to retain each invoked, skipped or failed
+occurrence. With zero selected metrics the compiler binds an empty metric
+set for capture. The independent
+[numerical integration check](../../../tests/integration/foundry/test_program_graph_ordered_composition.py)
+compares both orders, the joint and independent arms, and the removed-edge
+case. It uses candidate simulation state and fiscal outcomes.
+
 ## Typed constraint thresholds
 
 `compile()` retains the full `MoneyValue`, `RateValue`, `CountValue`, or

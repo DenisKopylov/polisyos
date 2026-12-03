@@ -12,7 +12,9 @@ import hashlib
 import json
 import os
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
+from time import monotonic_ns
 from types import SimpleNamespace
 from typing import Any
 
@@ -130,9 +132,12 @@ class _LocalOwner:
 class _PhysicalProvider:
     """A gated real file effect, with an explicit known synthetic price."""
 
-    def __init__(self, path: Path, *, terminal: str = "success") -> None:
+    def __init__(
+        self, path: Path, *, terminal: str = "success", candidate: str | None = None
+    ) -> None:
         self.path = path
         self.terminal = terminal
+        self.candidate = candidate
         self.calls = 0
         self.first_entered = asyncio.Event()
         self.second_entered = asyncio.Event()
@@ -144,8 +149,12 @@ class _PhysicalProvider:
     async def generate(self, **kwargs: Any) -> GatewayLLMResponse:
         self.calls += 1
         operation = self.calls
+        price = "0.02"
         with self.path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"operation": operation, "user": kwargs.get("user")}) + "\n")
+            stream.write(
+                json.dumps({"operation": operation, "user": kwargs.get("user"), "usd": price})
+                + "\n"
+            )
             stream.flush()
             os.fsync(stream.fileno())
         self.first_entered.set()
@@ -155,15 +164,97 @@ class _PhysicalProvider:
         if self.terminal == "error" and operation == 1:
             raise RuntimeError("actual fixture provider error")
         return GatewayLLMResponse(
-            content=f"physical-{operation}",
+            content=self.candidate if self.candidate is not None else f"physical-{operation}",
             model="fixture",
             provider="local-filesystem-fixture",
             request_id=f"physical-{operation}",
-            usage=GatewayUsage(cost_usd=0.02),
+            usage=GatewayUsage(cost_usd=float(price)),
         )
 
     def effects(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.path.read_text().splitlines()]
+
+
+@pytest.mark.asyncio
+async def test_four_equal_cas_admitted_requests_batch_one_physical_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare concurrent identical work with independent versus shared native flights."""
+    owner = _LocalOwner(tmp_path / "cas")
+    policy_result = {"candidate": "working capital guarantee", "authority": "candidate_only"}
+    user = "Analyze a small-business liquidity support policy."
+    actual_join = CacheSettlementSession.join
+    joined = asyncio.Event()
+    follower_count = 0
+
+    def observe_join(session: CacheSettlementSession, *args: Any, **kwargs: Any) -> None:
+        nonlocal follower_count
+        actual_join(session, *args, **kwargs)
+        follower_count += 1
+        if follower_count == 3:
+            joined.set()
+
+    monkeypatch.setattr(CacheSettlementSession, "join", observe_join)
+    measured = {}
+    with _principal():
+        metadata = owner.snapshot("tenant-a", "v1")
+        for mode, expected_effects in (("isolated", 4), ("batch", 1)):
+            provider = _PhysicalProvider(
+                tmp_path / f"{mode}-provider.jsonl", candidate=json.dumps(policy_result)
+            )
+            caches = [InMemoryPromptCache() for _ in range(expected_effects)]
+            clients = [
+                CachingLLMClient(provider, cache=cache, model="fixture", reuse_authorizer=owner)
+                for cache in caches
+            ]
+            initial_decisions = len(owner.decisions)
+            started = monotonic_ns()
+            tasks = [
+                asyncio.create_task(
+                    clients[index % expected_effects].generate(
+                        user=user, metadata=metadata, temperature=0.0
+                    )
+                )
+                for index in range(4)
+            ]
+            try:
+                async with asyncio.timeout(5.0):
+                    while provider.calls < expected_effects:
+                        await asyncio.sleep(0.001)
+                    if mode == "batch":
+                        await joined.wait()
+                assert provider.calls == expected_effects
+                before_release = monotonic_ns()
+            finally:
+                provider.release.set()
+                responses = await asyncio.gather(*tasks)
+            assert [json.loads(response.content) for response in responses] == [policy_result] * 4
+            effects = provider.effects()
+            assert len(effects) == expected_effects
+            decisions = owner.decisions[initial_decisions:]
+            assert len(decisions) >= 4
+            assert all(decision == decisions[0] for decision in decisions)
+            measured[mode] = {
+                "physical_dispatches": len(effects),
+                "logical_requests": len(tasks),
+                "pending_followers": follower_count,
+                "time_until_release_ns": before_release - started,
+                "physical_io_bytes": provider.path.stat().st_size,
+                "fixture_cost_usd": str(
+                    sum((Decimal(effect["usd"]) for effect in effects), Decimal(0))
+                ),
+                "verified_actor": decisions[0].actor_id,
+                "verified_scope": decisions[0].scope,
+                "evidence_ref": decisions[0].evidence[0].ref,
+                "evidence_version": decisions[0].evidence[0].version,
+                "settled_candidate_result": policy_result,
+            }
+    assert measured["isolated"]["pending_followers"] == 0
+    assert measured["batch"]["pending_followers"] == 3
+    assert measured["batch"]["physical_io_bytes"] < measured["isolated"]["physical_io_bytes"]
+    (tmp_path / "l07-cache-batching.json").write_text(
+        json.dumps(measured, indent=2, sort_keys=True), encoding="utf-8"
+    )
 
 
 @pytest.mark.asyncio

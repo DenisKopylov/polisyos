@@ -1209,6 +1209,16 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "execution_prerequisites": {
+          "description": "Interventions that must complete in the same execution step.",
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "type": "string"
+          },
+          "maxItems": 99,
+          "title": "Execution Prerequisites",
+          "type": "array"
+        },
         "identification_mode": {
           "anyOf": [
             {

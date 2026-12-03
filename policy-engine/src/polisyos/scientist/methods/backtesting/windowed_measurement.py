@@ -268,17 +268,12 @@ def _subject_outcome(
     return "not_completed"
 
 
-def _recompute_rate(
-    store: ArtifactStore, selection: WindowedRateSelection
-) -> WindowedRateObservation:
-    representation = load_variable_representation(store, selection.representation_ref)
-    rule = representation.windowed_rate
-    population_ref = representation.population_ref
-    numerator_ref = representation.numerator_ref
-    denominator_ref = representation.denominator_ref
-    if rule is None or population_ref is None or numerator_ref is None or denominator_ref is None:
-        raise ValueError("windowed_measurement_definition_required")
-    panel = _read_event_panel(store, selection.event_panel_ref)
+def _cohort_subjects(
+    panel: WindowedMeasurementEvents,
+    selection: WindowedRateSelection,
+    rule: WindowedRateDefinition,
+    population_ref: str,
+) -> dict[str, dict[str, list[datetime]]]:
     zone = ZoneInfo(rule.time_zone)
     cohort_start = datetime.combine(selection.cohort_start, time.min, tzinfo=zone)
     cohort_end = datetime.combine(selection.cohort_end, time.min, tzinfo=zone)
@@ -298,13 +293,31 @@ def _recompute_rate(
             subjects.setdefault(row.subject_id, {}).setdefault(row.event, []).append(
                 row.occurred_at
             )
-    outcomes: Counter[str] = Counter()
-    for events in subjects.values():
+    cohort = {}
+    for subject, events in subjects.items():
         memberships = events.get(rule.cohort_event)
         if memberships:
             entry_date = min(memberships).astimezone(zone).date()
             if selection.cohort_start <= entry_date < selection.cohort_end:
-                outcomes[_subject_outcome(events, rule, panel.observed_through)] += 1
+                cohort[subject] = events
+    return cohort
+
+
+def _recompute_rate(
+    store: ArtifactStore, selection: WindowedRateSelection
+) -> WindowedRateObservation:
+    representation = load_variable_representation(store, selection.representation_ref)
+    rule = representation.windowed_rate
+    population_ref = representation.population_ref
+    numerator_ref = representation.numerator_ref
+    denominator_ref = representation.denominator_ref
+    if rule is None or population_ref is None or numerator_ref is None or denominator_ref is None:
+        raise ValueError("windowed_measurement_definition_required")
+    panel = _read_event_panel(store, selection.event_panel_ref)
+    cohort = _cohort_subjects(panel, selection, rule, population_ref)
+    outcomes = Counter(
+        _subject_outcome(events, rule, panel.observed_through) for events in cohort.values()
+    )
     denominator = outcomes.total()
     completed = outcomes["completed"]
     mature = completed + outcomes["not_completed"]
@@ -368,6 +381,25 @@ def read_windowed_rate(
     ):
         raise ValueError("windowed_measurement_observation_replay_mismatch")
     return observation
+
+
+def read_windowed_cohort_members(
+    store: ArtifactStore, ref: WindowedRateObservationRef
+) -> tuple[str, ...]:
+    """Reopen the exact measured denominator and return its canonical subject keys."""
+    observation = read_windowed_rate(store, ref)
+    if observation.status != "complete":
+        raise ValueError("windowed_measurement_cohort_not_complete")
+    selected = observation.selection
+    representation = load_variable_representation(store, selected.representation_ref)
+    rule = representation.windowed_rate
+    if rule is None:
+        raise ValueError("windowed_measurement_definition_required")
+    panel = _read_event_panel(store, selected.event_panel_ref)
+    cohort = _cohort_subjects(panel, selected, rule, observation.population_ref)
+    if len(cohort) != observation.denominator:
+        raise ValueError("windowed_measurement_cohort_replay_mismatch")
+    return tuple(sorted(cohort))
 
 
 def _measurement_axes(representation: VariableRepresentation) -> dict[str, object]:

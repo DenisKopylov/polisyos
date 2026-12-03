@@ -7656,9 +7656,10 @@
         {
           "module": "polisyos.ir.governance",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 106,
-          "known_export_count": 106,
+          "export_count": 107,
+          "known_export_count": 107,
           "exports": [
+            "ORDERED_POLICY_SPEC_SCHEMA_VERSION",
             "BayesianTypeSpec",
             "CompiledLexIntervention",
             "ConstraintSpec",
@@ -7790,8 +7791,8 @@
                 "path": "src/polisyos/ir/governance/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15654,
-                "sha256": "a5e51fcca6e8f9833291f6cdd092c3dc8ce8c8441dab0d9fee87ac0826d6a0a8"
+                "bytes": 15839,
+                "sha256": "84653c17b3c74d6cc35ea9362667383bf2702adee8fbbf012dee28a4bd0597ea"
               },
               {
                 "path": "src/polisyos/ir/governance",
@@ -12109,8 +12110,8 @@
         "polisyos.foundry.validation"
       ],
       "major_subsystem": true,
-      "export_count": 34,
-      "known_export_count": 34,
+      "export_count": 35,
+      "known_export_count": 35,
       "exports": [
         "DependencyProfileResolutionFailure",
         "EmbedderProtocol",
@@ -12143,6 +12144,7 @@
         "produce_legal_subject_spine",
         "recognize_legal_correspondence",
         "select_method_candidates_for_requirements",
+        "validate_mechanism_params",
         "validate_source_bound_causal_estimator_interval",
         "validate_source_bound_causal_worker_response",
         "validate_source_bound_gcm_spec"
@@ -12156,8 +12158,8 @@
         {
           "module": "polisyos.foundry",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 34,
-          "known_export_count": 34,
+          "export_count": 35,
+          "known_export_count": 35,
           "exports": [
             "DependencyProfileResolutionFailure",
             "EmbedderProtocol",
@@ -12190,6 +12192,7 @@
             "produce_legal_subject_spine",
             "recognize_legal_correspondence",
             "select_method_candidates_for_requirements",
+            "validate_mechanism_params",
             "validate_source_bound_causal_estimator_interval",
             "validate_source_bound_causal_worker_response",
             "validate_source_bound_gcm_spec"
@@ -12218,8 +12221,8 @@
                 "path": "src/polisyos/foundry/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10838,
-                "sha256": "215b344e5ad364fb4a23fa03ec30c774c151ee97ba60d6ab89e49390bc630865"
+                "bytes": 11069,
+                "sha256": "d5d653621fcbf33372b790961380713429dc079efc7fba8271faf5ecf6a994e3"
               },
               {
                 "path": "src/polisyos/foundry",
@@ -16094,8 +16097,8 @@
         {
           "module": "polisyos.scientist.methods.backtesting",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 35,
-          "known_export_count": 35,
+          "export_count": 38,
+          "known_export_count": 38,
           "exports": [
             "ABSTRACTION_LEAKAGE_SUITE_ID",
             "MULTIPLICITY_DISCLOSURE_SUITE_ID",
@@ -16125,11 +16128,14 @@
             "TemporalEvaluationResult",
             "TemporalThresholds",
             "TrustScorer",
+            "WindowedRateObservationRef",
             "build_temporal_backtest_report",
             "evaluate_temporal_safe_rejection",
             "evaluate_temporal_trajectory",
             "load_backtest_report_for_consumption",
             "replay_fragment_composition_case",
+            "read_windowed_rate",
+            "read_windowed_cohort_members",
             "run_phase_d4_challenge_suites",
             "summarize_temporal_evaluations"
           ],
@@ -16157,8 +16163,8 @@
                 "path": "src/polisyos/scientist/methods/backtesting/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3724,
-                "sha256": "4d3f496505ce7a2995f85ad4ebade198ea8fafe8a66d16c7e89ecb8ed265afd7"
+                "bytes": 4169,
+                "sha256": "6368aaf76b22933826491e00bc288bf892908b432e98dc0d27e8cc8182a68872"
               },
               {
                 "path": "src/polisyos/scientist/methods/backtesting",
@@ -17737,8 +17743,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 138,
-          "known_export_count": 138,
+          "export_count": 150,
+          "known_export_count": 150,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -17771,6 +17777,12 @@
             "CurrentPolicyTrust",
             "DeterministicPolicyTranslator",
             "FallbackVariant",
+            "FiniteProgramAxis",
+            "FiniteProgramBudget",
+            "FiniteProgramCandidate",
+            "FiniteProgramOutcome",
+            "FiniteProgramRun",
+            "FiniteProgramTrial",
             "FormulatorCandidate",
             "GovernanceGatePacket",
             "HarmEnvelope",
@@ -17784,10 +17796,12 @@
             "LLMFormulatorInput",
             "LLMFormulatorOutput",
             "MeasuredBoundReading",
+            "MeasuredDecisionFramingSource",
             "MeasuredDecisionFramingVerifier",
             "MeasuredDecisionReadback",
             "MeasuredDecisionResult",
             "MeasuredDecisionResultRef",
+            "MeasuredDecisionRule",
             "MeasuredDecisionSelection",
             "MeasurementScope",
             "MethodMetricObservation",
@@ -17857,6 +17871,8 @@
             "critique_to_lesson_cards",
             "derive_phase2_parameter_bounds",
             "evaluate_runtime_stress_refutation",
+            "finite_program_schedule",
+            "frontier_for_trials",
             "load_adversarial_scenario_bundle",
             "load_current_policy_catalog",
             "load_current_policy_rule",
@@ -17867,6 +17883,7 @@
             "materialize_measured_decision",
             "materialize_translator_inputs",
             "persist_adversarial_scenario_bundle",
+            "persist_measured_decision_rule",
             "persist_policy_artifact_bundle",
             "persist_policy_brief",
             "persist_policy_candidate_schema",
@@ -17874,6 +17891,7 @@
             "read_current_policy_comparison",
             "read_measured_decision",
             "resolve_measurement_source_ancestry",
+            "run_finite_program_search",
             "select_current_policy_rule",
             "trace_to_mutation_hints",
             "validate_selected_workflow_stress_intent",
@@ -17903,8 +17921,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 11817,
-                "sha256": "bd339915b1599ba982e0669ffd12869a138f107b81d3cda2fa7fe02a354a551b"
+                "bytes": 12813,
+                "sha256": "bf0d3dc1d6762802561b1871d1fbbec94bb2a7d4f91249562106a38ddd243407"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",
@@ -20554,6 +20572,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/candidate_mechanism_registry.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/candidate_simulation.py",
                 "operation": "is_file",
                 "status": "present",
@@ -20752,6 +20776,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/correlated_policy_stress.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/cost_degradation.py",
                 "operation": "is_file",
                 "status": "present",
@@ -20824,6 +20854,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/design_feedback.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/design_generation.py",
                 "operation": "is_file",
                 "status": "present",
@@ -20831,6 +20867,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/design_problem.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/design_search_portfolio.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21364,6 +21406,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/policy_target_reachability.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/problem_framing.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21515,6 +21563,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/scorecard.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/search_scale.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

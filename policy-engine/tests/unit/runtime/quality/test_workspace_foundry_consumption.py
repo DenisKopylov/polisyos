@@ -2254,12 +2254,14 @@ def test_staged_intake_owner_readback_refuses_decisive_mutation(
     import json
     from pathlib import Path
 
-    from polisyos.core.artifacts import InputRef
+    from polisyos.core.artifacts import ArtifactRef, InputRef, artifact_manifest_profile_sha256
 
     store, bound, state, root, paths, snapshot_ref = _staged_method_case(
         recorded_panel_owner, tmp_path
     )
     consumer = _staged_consumer(store, root, paths, snapshot_ref)
+    lineage_mutation_observed = False
+    owner_refusal = None
     if mutation == "source_output":
         manifest = json.loads(paths["d1"].read_bytes())
         output = Path(manifest["outputs"][0]["path"])
@@ -2301,20 +2303,30 @@ def test_staged_intake_owner_readback_refuses_decisive_mutation(
             inputs=[InputRef(artifact_id=changed_result.artifact_id, role="method_result")],
         )
     else:
-        # Change only persisted ancestry; source bytes and all artifact markers
-        # stay intact. Fresh replay must not reuse this poisoned stored manifest.
+        # Change the ancestry returned for the exact selected receipt. The owner
+        # independently derives the expected ancestry in its fresh replay store.
         original_get = store.get_manifest
-        intake_id = state.artifacts_index["ukraine_foundry_intake_receipt_ref"].artifact_id
+        intake_ref = ArtifactRef.model_validate(
+            state.artifacts_index["ukraine_foundry_intake_receipt_ref"]
+        )
+        intake_profile = artifact_manifest_profile_sha256(original_get(intake_ref))
+        owner_refusal = r"foundry_staged_intake_(complete_lineage|owner_content)_mismatch"
 
-        def get_manifest(artifact_id):
-            manifest = original_get(artifact_id)
-            if str(artifact_id) == str(intake_id):
+        def get_manifest(selector):
+            nonlocal lineage_mutation_observed
+            manifest = original_get(selector)
+            if selector == intake_ref:
+                assert artifact_manifest_profile_sha256(manifest) == intake_profile
+                assert manifest.inputs
+                lineage_mutation_observed = True
                 return manifest.model_copy(update={"inputs": []})
             return manifest
 
         monkeypatch.setattr(store, "get_manifest", get_manifest)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=owner_refusal):
         _consume_case(store, bound, state, consumer=consumer)
+    if mutation == "intake_lineage":
+        assert lineage_mutation_observed
 
 
 def _assert_workspace_context_reaches_actual_causal_safety_refusal(

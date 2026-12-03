@@ -1,0 +1,877 @@
+"""Run and reconcile finite search workloads against selected Foundry model traces."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from graphlib import TopologicalSorter
+from math import isfinite
+from time import monotonic_ns, process_time_ns
+from typing import TYPE_CHECKING, Annotated, Literal, Self
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+)
+from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
+from polisyos.foundry.methods.causal import NCMEngineMethod
+from polisyos.ir import NCMSpec, NCMSpecRef, load_ncm_spec_default_view
+from polisyos.scientist.policy_design import (
+    FiniteProgramAxis,
+    FiniteProgramBudget,
+    FiniteProgramCandidate,
+    FiniteProgramOutcome,
+    FiniteProgramRun,
+    finite_program_schedule,
+    frontier_for_trials,
+    run_finite_program_search,
+)
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore, InputRef
+
+_CANON = CanonSpec(forbid_floats=False)
+_VERSION = "1.0"
+_PRODUCER = ProducerInfo(component=__name__, version=_VERSION)
+_MODEL_ID = "selected_model"
+_STRATEGY = "coverage_reserved"
+_Text = Annotated[str, Field(min_length=1, max_length=200)]
+_Count = Annotated[int, Field(strict=True, ge=0)]
+_Positive = Annotated[int, Field(strict=True, gt=0)]
+_Selector = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
+
+
+class _ScaleModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ScaleOutcomePoint(_ScaleModel):
+    """Map a declared period to selected numerical outcomes in the model."""
+
+    period: _Positive
+    overall: _Text
+    protected: _Text
+
+
+class ScaleProfile(_ScaleModel):
+    """Freeze the model, factual conditioning, budget and reported outcome window."""
+
+    world_scope: _Text
+    model_ref: ArtifactRef
+    known_at: AwareDatetime
+    evidence: dict[_Text, FiniteFloat]
+    outcome_path: tuple[ScaleOutcomePoint, ...] = Field(min_length=1, max_length=12)
+    protected_minimum: FiniteFloat
+    seed: Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)]
+    budget: FiniteProgramBudget
+    attempts_per_program: Literal[1, 2] = 1
+    tariff_microcredits_per_attempt: _Positive
+
+    @model_validator(mode="after")
+    def _check_periods(self) -> Self:
+        periods = tuple(point.period for point in self.outcome_path)
+        if periods != tuple(sorted(set(periods))):
+            raise ValueError("scale_outcome_periods_unordered")
+        if self.budget.wall_seconds is None:
+            raise ValueError("scale_wall_clock_limit_required")
+        return self
+
+
+class ScaleProposal(_ScaleModel):
+    """One submitted intervention, with a label free to vary under deduplication."""
+
+    label: _Text
+    do: dict[_Text, FiniteFloat] = Field(min_length=1, max_length=24)
+    resource_units: _Count
+
+
+class SearchScaleRequest(_ScaleModel):
+    """Run a selected candidate-only finite profile and optionally reuse exact witnesses."""
+
+    profile: ScaleProfile
+    proposals: tuple[ScaleProposal, ...] = Field(min_length=2, max_length=8_192)
+    reuse_from: ArtifactRef | None = None
+
+
+class ScaleGeneratorRow(_ScaleModel):
+    """Trace one input occurrence to its semantic program and causal dependency slice."""
+
+    input_index: _Count
+    candidate_id: _Selector
+    mechanism_id: _Selector
+    graph_shape: Literal["connected", "modular", "single"]
+    dependency_edges: tuple[tuple[_Text, _Text], ...]
+    admitted: bool
+    reason: _Text | None = None
+
+
+class ScaleTrajectory(_ScaleModel):
+    """Retain one exact world realization emitted by the Foundry engine."""
+
+    request_key: _Selector
+    candidate_id: _Selector
+    do: dict[_Text, FiniteFloat]
+    values: tuple[tuple[FiniteFloat, FiniteFloat], ...]
+    engine: _Text
+    actual_worlds: Literal[1]
+    actual_draws: Literal[1]
+
+
+class ScaleAttempt(_ScaleModel):
+    """Record an actual numerical dispatch and its terminal state."""
+
+    sequence: _Positive
+    candidate_id: _Selector
+    attempt: _Positive
+    terminal: Literal["completed", "interrupted"]
+    wall_ns: _Count
+    cpu_ns: _Count
+    result_ref: ArtifactRef | None = None
+
+
+class _ScaleCalculations(_ScaleModel):
+    attempts: tuple[ScaleAttempt, ...]
+    cache_reads: dict[_Selector, ArtifactRef]
+
+
+class _ScalePlan(_ScaleModel):
+    cheap_order: tuple[_Selector, ...]
+    scheduled: tuple[_Selector, ...]
+
+
+class _ScaleOutput(_ScaleModel):
+    run: FiniteProgramRun
+    frontier: tuple[_Selector, ...]
+
+
+class _ScaleSelection(_ScaleModel):
+    request: ArtifactRef
+    generated: ArtifactRef
+    planned: ArtifactRef
+    calculated: ArtifactRef
+    received: ArtifactRef
+
+    def sources(self) -> dict[str, ArtifactRef]:
+        return {name: getattr(self, name) for name in type(self).model_fields}
+
+
+class SearchScaleCounts(_ScaleModel):
+    """Count logical programs, observed physical work and reconciled reader output."""
+
+    proposals: _Count
+    unique_programs: _Count
+    admitted_programs: _Count
+    excluded_programs: _Count
+    scheduled_programs: _Count
+    completed_new_trajectories: _Count
+    repeated_attempts: _Count
+    interrupted_attempts: _Count
+    cache_reads: _Count
+    deferred_programs: _Count
+    confirmed_infeasible: _Count
+    confirmed_feasible: _Count
+    frontier_programs: _Count
+    first_feasible_ns: _Count | None = None
+    reader_programs: _Count
+    physical_attempts: _Count
+    physical_cost_microcredits: _Count
+    wall_ns: _Count
+    calculator_cpu_ns: _Count
+
+
+class SearchScaleRead(_ScaleModel):
+    """Expose rederived counts and the exact primary evidence selected by the reader."""
+
+    result_ref: ArtifactRef
+    status: Literal["complete", "limited", "unreconciled"]
+    authority: Literal["candidate_only"] = "candidate_only"
+    profile: ScaleProfile | None = None
+    source_refs: dict[str, ArtifactRef]
+    counts: SearchScaleCounts | None = None
+    topology: dict[str, int] = Field(default_factory=dict)
+    terminal_results: dict[_Selector, ArtifactRef] = Field(default_factory=dict)
+    frontier: tuple[_Selector, ...] = ()
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Basis:
+    model: NCMSpec
+    rows: tuple[ScaleGeneratorRow, ...]
+    programs: dict[str, ScaleProposal]
+    candidates: tuple[FiniteProgramCandidate, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Verified:
+    request: SearchScaleRequest
+    basis: _Basis
+    output: _ScaleOutput
+    measured: _ScaleCalculations
+    terminals: dict[str, ArtifactRef]
+
+
+class _ScaleRefusalError(ValueError):
+    """Name a reconciliation failure without turning it into a supported count."""
+
+
+def _refuse(condition: bool, reason: str) -> None:
+    if not condition:
+        raise _ScaleRefusalError(reason)
+
+
+def _digest(payload: object) -> str:
+    return content_hash(to_canonical_bytes(payload, _CANON), prefix=True)
+
+
+def _kind(role: str) -> str:
+    return f"runtime.quality.search_scale.{role}"
+
+
+def _edges(refs: dict[str, ArtifactRef]) -> list[InputRef]:
+    return [input_ref_from_artifact_ref(ref, role=role) for role, ref in refs.items()]
+
+
+def _put(
+    store: ArtifactStore,
+    role: str,
+    value: object,
+    refs: dict[str, ArtifactRef],
+) -> ArtifactRef:
+    kind = _kind(role)
+    return store.put_json(
+        value,
+        PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=SchemaInfo(name=kind, version=_VERSION),
+            producer=_PRODUCER,
+            inputs=_edges(refs),
+        ),
+        canon_spec=_CANON,
+        return_selected_profile=True,
+    )
+
+
+def _read[ValueT: BaseModel](
+    store: ArtifactStore,
+    role: str,
+    ref: ArtifactRef,
+    model: type[ValueT],
+    refs: dict[str, ArtifactRef] | None = None,
+) -> ValueT:
+    kind = _kind(role)
+    _refuse(
+        ref.kind == kind
+        and ref.media_type == "application/json"
+        and ref.manifest_profile_sha256 is not None,
+        f"scale_{role}_not_selected",
+    )
+    manifest = store.get_manifest(ref)
+    _refuse(
+        manifest.artifact_schema == SchemaInfo(name=kind, version=_VERSION)
+        and manifest.producer == _PRODUCER
+        and (refs is None or (manifest.inputs or []) == _edges(refs)),
+        f"scale_{role}_source_mismatch",
+    )
+    return model.model_validate(load_core_json_artifact(store, ref))
+
+
+class _Generated(_ScaleModel):
+    rows: tuple[ScaleGeneratorRow, ...]
+
+
+def _graph(
+    store: ArtifactStore, profile: ScaleProfile
+) -> tuple[NCMSpec, dict[str, set[str]], set[str]]:
+    ref = profile.model_ref
+    _refuse(
+        ref.kind == "ir.ncm_spec" and ref.manifest_profile_sha256 is not None,
+        "scale_model_not_selected",
+    )
+    selected = NCMSpecRef.model_validate(ref.model_dump(mode="python"))
+    model = load_ncm_spec_default_view(ensure_ir_artifact_store(store), selected)
+    equations = {row.variable: row for row in model.structural_equations}
+    variables = set(model.endogenous_vars)
+    _refuse(
+        model.is_acyclic
+        and model.scm_spec is None
+        and len(equations) == len(model.structural_equations) == len(model.endogenous_vars)
+        and variables == equations.keys() == profile.evidence.keys()
+        and all(row.equation_type == "linear" and row.is_recursive for row in equations.values()),
+        "scale_explicit_finite_linear_profile_required",
+    )
+    order = {node: tuple(equation.parents) for node, equation in equations.items()}
+    _refuse(
+        all(
+            len(set(parents)) == len(parents) and set(parents) <= variables
+            for parents in order.values()
+        ),
+        "scale_model_dependencies_invalid",
+    )
+    sorter = TopologicalSorter(order)
+    sorter.prepare()
+    for equation in equations.values():
+        operands = equation.equation_params.get("coefficients", {})
+        intercept = equation.equation_params.get("intercept", 0)
+        _refuse(
+            isinstance(operands, dict)
+            and set(operands) <= set(equation.parents)
+            and all(
+                type(value) in (int, float) and isfinite(value)
+                for value in (intercept, *operands.values())
+            ),
+            "scale_model_numeric_profile_invalid",
+        )
+    outcomes = {name for point in profile.outcome_path for name in (point.overall, point.protected)}
+    _refuse(outcomes <= variables, "scale_outcome_unavailable")
+    target_slice: set[str] = set(outcomes)
+    pending = list(target_slice)
+    while pending:
+        vertex = pending.pop()
+        for parent in equations[vertex].parents:
+            _refuse(parent in variables, "scale_parent_unavailable")
+            if parent not in target_slice:
+                target_slice.add(parent)
+                pending.append(parent)
+    children = {vertex: set() for vertex in target_slice}
+    for vertex in target_slice:
+        for parent in equations[vertex].parents:
+            if float(equations[vertex].equation_params.get("coefficients", {}).get(parent, 0)) != 0:
+                children[parent].add(vertex)
+    return model, children, outcomes
+
+
+def _reach(children: dict[str, set[str]], vertex: str) -> set[str]:
+    shared: set[str] = set()
+    waiting = list(children.get(vertex, ()))
+    while waiting:
+        child = waiting.pop()
+        if child not in shared:
+            shared.add(child)
+            waiting.extend(children[child])
+    return shared
+
+
+def _basis(store: ArtifactStore, request: SearchScaleRequest) -> _Basis:
+    model, children, outcomes = _graph(store, request.profile)
+    reach = {vertex: _reach(children, vertex) for vertex in children}
+    programs: dict[str, ScaleProposal] = {}
+    candidates = []
+    rows = []
+    for index, proposal in enumerate(request.proposals):
+        target = set(proposal.do)
+        # Labels and bookkeeping prices do not define a mechanism.
+        key = _digest({slot: value + 0.0 for slot, value in proposal.do.items()})
+        shape_key = _digest(sorted(target))
+        induced = target | set().union(*(reach.get(slot, set()) for slot in target))
+        edges = tuple(
+            sorted((parent, child) for parent in induced for child in children.get(parent, ()))
+        )
+        shared_nodes = Counter(
+            node for slot in target for node in reach.get(slot, set()) - outcomes
+        )
+        shape: Literal["connected", "modular", "single"] = (
+            "single"
+            if len(target) == 1
+            else "connected"
+            if any(value > 1 for value in shared_nodes.values())
+            else "modular"
+        )
+        reasons = (
+            ()
+            if all(slot not in outcomes and reach.get(slot, set()) & outcomes for slot in target)
+            else ("intervention_has_no_selected_outcome_path",)
+        )
+        previous = programs.get(key)
+        if previous is None:
+            programs[key] = proposal
+            candidates.append(
+                FiniteProgramCandidate(
+                    candidate_id=key,
+                    mechanism_id=shape_key,
+                    cheap_score=sum(proposal.do.values()),
+                    effort_limit=request.profile.attempts_per_program,
+                    protected_exposures=(shape,) if shape != "single" else (),
+                    exclusion_reasons=reasons,
+                )
+            )
+        else:
+            _refuse(
+                previous.resource_units == proposal.resource_units,
+                "scale_duplicate_cost_disagreement",
+            )
+        rows.append(
+            ScaleGeneratorRow(
+                input_index=index,
+                candidate_id=key,
+                mechanism_id=shape_key,
+                graph_shape=shape,
+                dependency_edges=edges,
+                admitted=not reasons,
+                reason=reasons[0] if reasons else None,
+            )
+        )
+    return _Basis(model, tuple(rows), programs, tuple(candidates))
+
+
+def _key(profile: ScaleProfile, candidate_id: str) -> str:
+    basis = profile.model_dump(
+        mode="json", exclude={"budget", "attempts_per_program", "tariff_microcredits_per_attempt"}
+    )
+    return _digest(
+        {"profile": basis, "candidate": candidate_id, "engine": NCMEngineMethod.signature.fqn}
+    )
+
+
+def _trajectory(
+    profile: ScaleProfile, model: NCMSpec, proposal: ScaleProposal, key: str
+) -> ScaleTrajectory:
+    variables = sorted(
+        {name for point in profile.outcome_path for name in (point.overall, point.protected)}
+    )
+    native = NCMEngineMethod.pure_step(
+        {
+            "ncm_query_data": {
+                "ncm_spec": model,
+                "evidence": profile.evidence,
+                "interventions": [proposal.do],
+                "query_vars": variables,
+                "n_samples": 1,
+            }
+        },
+        {"__seed__": profile.seed},
+    )["counterfactual_result"]
+    _refuse(native["n_worlds"] == native["n_samples"] == 1, "scale_native_run_not_singleton")
+    (row,) = native["world_summaries"]
+    _refuse(
+        row["intervention"] == proposal.do
+        and all(row[name]["n_samples"] == 1 for name in variables)
+        and not native["warnings"],
+        "scale_native_trajectory_mismatch",
+    )
+    return ScaleTrajectory(
+        request_key=_key(profile, key),
+        candidate_id=key,
+        do=proposal.do,
+        values=tuple(
+            (row[point.overall]["mean"], row[point.protected]["mean"])
+            for point in profile.outcome_path
+        ),
+        engine=NCMEngineMethod.signature.fqn,
+        actual_worlds=1,
+        actual_draws=1,
+    )
+
+
+def _outcome(
+    trajectory: ScaleTrajectory,
+    ref: ArtifactRef,
+    profile: ScaleProfile,
+    proposal: ScaleProposal,
+    *,
+    attempts: int,
+    cached: bool,
+) -> FiniteProgramOutcome:
+    overall, small = trajectory.values[-1]
+    feasible = small >= profile.protected_minimum
+    return FiniteProgramOutcome(
+        status="feasible" if feasible else "infeasible",
+        joint_result_ref=ref,
+        model_values={
+            _MODEL_ID: {
+                "overall": overall,
+                "protected": small,
+                "resource": float(proposal.resource_units),
+            }
+        },
+        work_units=attempts,
+        cache_hit=cached,
+        reasons=() if feasible else ("protected_minimum_violated",),
+    )
+
+
+def _frontier(result: FiniteProgramRun) -> tuple[str, ...]:
+    axes = tuple(
+        FiniteProgramAxis(metric_id=metric, unit=unit, direction=direction)
+        for metric, unit, direction in (
+            ("overall", "model_outcome", "maximize"),
+            ("protected", "model_outcome", "maximize"),
+            ("resource", "resource_unit", "minimize"),
+        )
+    )
+    return frontier_for_trials(axes, (_MODEL_ID,), result.trials)[0]
+
+
+def _bundle(store: ArtifactStore, ref: ArtifactRef) -> _ScaleSelection:
+    selection = _read(store, "selection", ref, _ScaleSelection)
+    _refuse(
+        store.get_manifest(ref).inputs == _edges(selection.sources()),
+        "scale_selection_lineage_changed",
+    )
+    return selection
+
+
+def _opening(request: SearchScaleRequest) -> dict[str, ArtifactRef]:
+    base = {"model": request.profile.model_ref}
+    if request.reuse_from is not None:
+        base["cache_predecessor"] = request.reuse_from
+    return base
+
+
+def _select_plan(basis: _Basis, profile: ScaleProfile) -> _ScalePlan:
+    cheap, scheduled = finite_program_schedule(basis.candidates, profile.budget, _STRATEGY)
+    return _ScalePlan(cheap_order=cheap, scheduled=scheduled)
+
+
+def _read_trajectory(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    profile: ScaleProfile,
+    candidate: str,
+    proposal: ScaleProposal,
+) -> ScaleTrajectory:
+    result = _read(store, "trajectory", ref, ScaleTrajectory, {"model": profile.model_ref})
+    _refuse(
+        result.request_key == _key(profile, candidate)
+        and result.candidate_id == candidate
+        and result.do == proposal.do
+        and result.engine == NCMEngineMethod.signature.fqn
+        and len(result.values) == len(profile.outcome_path),
+        "scale_trajectory_subject_changed",
+    )
+    return result
+
+
+def _attempt_outcome(
+    store: ArtifactStore,
+    basis: _Basis,
+    profile: ScaleProfile,
+    candidate: str,
+    ledger: list[ScaleAttempt],
+    *,
+    deadline: int,
+) -> FiniteProgramOutcome:
+    proposal = basis.programs[candidate]
+    actual_attempts = 0
+    for number in range(1, profile.attempts_per_program + 1):
+        if monotonic_ns() >= deadline:
+            break
+        actual_attempts = number
+        start_wall, start_cpu = monotonic_ns(), process_time_ns()
+        try:
+            trajectory = _trajectory(profile, basis.model, proposal, candidate)
+        except TimeoutError:
+            ledger.append(
+                ScaleAttempt(
+                    sequence=len(ledger) + 1,
+                    candidate_id=candidate,
+                    attempt=number,
+                    terminal="interrupted",
+                    wall_ns=monotonic_ns() - start_wall,
+                    cpu_ns=process_time_ns() - start_cpu,
+                    result_ref=None,
+                )
+            )
+            continue
+        ref = _put(store, "trajectory", trajectory, {"model": profile.model_ref})
+        ledger.append(
+            ScaleAttempt(
+                sequence=len(ledger) + 1,
+                candidate_id=candidate,
+                attempt=number,
+                terminal="completed",
+                wall_ns=monotonic_ns() - start_wall,
+                cpu_ns=process_time_ns() - start_cpu,
+                result_ref=ref,
+            )
+        )
+        return _outcome(trajectory, ref, profile, proposal, attempts=number, cached=False)
+    return FiniteProgramOutcome(
+        status="limited",
+        joint_result_ref=None,
+        work_units=actual_attempts,
+        reasons=("physical_attempts_unfinished",),
+    )
+
+
+def _valid_predecessor(
+    store: ArtifactStore,
+    request: SearchScaleRequest,
+    *,
+    trace: frozenset[str],
+) -> dict[str, ArtifactRef]:
+    if request.reuse_from is None:
+        return {}
+    bundle = _bundle(store, request.reuse_from)
+    prior_request = _read(store, "request", bundle.request, SearchScaleRequest)
+    # A selected physical result is reusable only for its exact case, model,
+    # purpose, scope, horizon and factual cut. Tariff/availability are run-local.
+    if _key(prior_request.profile, "basis") != _key(request.profile, "basis"):
+        return {}
+    return _verify(store, bundle, trace=trace).terminals
+
+
+def execute_search_scale(store: ArtifactStore, request: SearchScaleRequest) -> ArtifactRef:
+    """Materialize one bounded run through the native planner and Foundry engine."""
+    request = SearchScaleRequest.model_validate(request.model_dump())
+    basis = _basis(store, request)
+    cache = _valid_predecessor(store, request, trace=frozenset())
+    input_ref = _put(store, "request", request, _opening(request))
+    generated = _put(store, "generated", _Generated(rows=basis.rows), {"request": input_ref})
+    planned = _put(store, "planned", _select_plan(basis, request.profile), {"generated": generated})
+    attempts: list[ScaleAttempt] = []
+    cache_reads: dict[str, ArtifactRef] = {}
+    wall = request.profile.budget.wall_seconds
+    if wall is None:
+        raise ValueError("scale_wall_clock_limit_required")
+    deadline = monotonic_ns() + int(wall * 1_000_000_000)
+
+    def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+        key = candidate.candidate_id
+        if key in cache:
+            witness = cache[key]
+            proposal = basis.programs[key]
+            trajectory = _read_trajectory(store, witness, request.profile, key, proposal)
+            cache_reads[key] = witness
+            return _outcome(trajectory, witness, request.profile, proposal, attempts=0, cached=True)
+        return _attempt_outcome(
+            store,
+            basis,
+            request.profile,
+            key,
+            attempts,
+            deadline=deadline,
+        )
+
+    result = run_finite_program_search(
+        basis.candidates, request.profile.budget, _STRATEGY, evaluate
+    )
+    calculated = _put(
+        store,
+        "calculated",
+        _ScaleCalculations(attempts=tuple(attempts), cache_reads=cache_reads),
+        {"planned": planned},
+    )
+    received = _put(
+        store,
+        "received",
+        _ScaleOutput(run=result, frontier=_frontier(result)),
+        {"planned": planned, "calculated": calculated},
+    )
+    selection = _ScaleSelection(
+        request=input_ref,
+        generated=generated,
+        planned=planned,
+        calculated=calculated,
+        received=received,
+    )
+    return _put(store, "selection", selection, selection.sources())
+
+
+def _observed(
+    store: ArtifactStore,
+    basis: _Basis,
+    profile: ScaleProfile,
+    output: _ScaleOutput,
+    calculations: _ScaleCalculations,
+    cache: dict[str, ArtifactRef],
+) -> dict[str, ArtifactRef]:
+    grouped = defaultdict(list)
+    for sequence, row in enumerate(calculations.attempts, start=1):
+        _refuse(row.sequence == sequence, "scale_attempt_sequence_missing")
+        grouped[row.candidate_id].append(row)
+    observed_keys = set(grouped) | calculations.cache_reads.keys()
+    dispatches = sorted(
+        (trial.completed_ns, trial.candidate_id)
+        for trial in output.run.trials
+        if trial.completed_ns is not None
+    )
+    dispatch_ids = tuple(candidate for _, candidate in dispatches)
+    all_terminals: dict[str, ArtifactRef] = {}
+    _refuse(
+        not set(grouped) & calculations.cache_reads.keys()
+        and observed_keys <= set(dispatch_ids)
+        and dispatch_ids == output.run.scheduled[: len(dispatch_ids)]
+        and output.run.native_stage_a == output.run.native_stage_b == len(dispatch_ids)
+        and len(calculations.attempts) <= profile.budget.work_units
+        and tuple(grouped)
+        == tuple(candidate for candidate in dispatch_ids if candidate in grouped),
+        "scale_physical_schedule_disagrees",
+    )
+    for rows in grouped.values():
+        for number, row in enumerate(rows, start=1):
+            _refuse(
+                row.attempt == number <= profile.attempts_per_program
+                and (row.terminal == "completed") == (row.result_ref is not None)
+                and (row.terminal != "completed" or number == len(rows)),
+                "scale_repeated_or_unbound_terminal",
+            )
+    for trial in output.run.trials:
+        key = trial.candidate_id
+        rows = grouped.get(key, [])
+        result = rows[-1].result_ref if rows else calculations.cache_reads.get(key)
+        cached = key in calculations.cache_reads
+        if cached:
+            _refuse(cache.get(key) == result, "scale_cache_has_no_exact_predecessor")
+        if result is not None:
+            proposal = basis.programs[key]
+            value = _read_trajectory(store, result, profile, key, proposal)
+            expected = _outcome(value, result, profile, proposal, attempts=len(rows), cached=cached)
+            _refuse(
+                trial.status == expected.status
+                and trial.model_values == expected.model_values
+                and trial.reasons == expected.reasons,
+                "scale_reader_value_changed",
+            )
+            all_terminals[key] = result
+        else:
+            _refuse(
+                trial.status in {"open", "limited"}
+                or (trial.status == "infeasible" and key not in output.run.scheduled),
+                "scale_missing_terminal",
+            )
+        _refuse(
+            trial.joint_result_ref == result
+            and trial.cache_hit == cached
+            and trial.work_units == len(rows)
+            and (
+                trial.duration_ns == 0
+                if trial.completed_ns is None
+                else trial.duration_ns <= trial.completed_ns <= output.run.elapsed_ns
+            ),
+            "scale_reader_and_physical_ledgers_disagree",
+        )
+    # Carry only a calibrated cache lineage: each reused binding came from
+    # either this run's terminal or a previously revalidated physical terminal.
+    return all_terminals
+
+
+def _verify(
+    store: ArtifactStore,
+    selected: _ScaleSelection,
+    *,
+    trace: frozenset[str],
+) -> _Verified:
+    request = _read(store, "request", selected.request, SearchScaleRequest)
+    _refuse(
+        store.get_manifest(selected.request).inputs == _edges(_opening(request)),
+        "scale_request_lineage_changed",
+    )
+    key = str(selected.request.artifact_id)
+    _refuse(key not in trace and len(trace) < 12, "scale_cache_lineage_unresolved")
+    basis = _basis(store, request)
+    generated = _read(
+        store, "generated", selected.generated, _Generated, {"request": selected.request}
+    )
+    _refuse(generated.rows == basis.rows, "scale_compiled_semantics_disagree")
+    planned = _read(
+        store, "planned", selected.planned, _ScalePlan, {"generated": selected.generated}
+    )
+    _refuse(planned == _select_plan(basis, request.profile), "scale_planned_denominator_changed")
+    calc = _read(
+        store, "calculated", selected.calculated, _ScaleCalculations, {"planned": selected.planned}
+    )
+    output = _read(
+        store,
+        "received",
+        selected.received,
+        _ScaleOutput,
+        {"planned": selected.planned, "calculated": selected.calculated},
+    )
+    run = output.run
+    _refuse(
+        run.cheap_order == planned.cheap_order
+        and run.scheduled == planned.scheduled
+        and run.budget == request.profile.budget
+        and run.strategy == _STRATEGY
+        and tuple(
+            (t.candidate_id, t.mechanism_id, t.cheap_score, t.protected_exposures)
+            for t in run.trials
+        )
+        == tuple(
+            (c.candidate_id, c.mechanism_id, c.cheap_score, c.protected_exposures)
+            for c in basis.candidates
+        ),
+        "scale_reader_denominator_changed",
+    )
+    cache = _valid_predecessor(store, request, trace=trace | {key}) if calc.cache_reads else {}
+    terminals = _observed(store, basis, request.profile, output, calc, cache)
+    _refuse(output.frontier == _frontier(run), "scale_reader_frontier_changed")
+    return _Verified(request, basis, output, calc, terminals)
+
+
+def _counts(verified: _Verified) -> SearchScaleCounts:
+    run = verified.output.run
+    attempts = verified.measured.attempts
+    feasible_times = [
+        row.completed_ns
+        for row in run.trials
+        if row.status == "feasible" and row.completed_ns is not None
+    ]
+    return SearchScaleCounts(
+        proposals=len(verified.basis.rows),
+        unique_programs=len(verified.basis.programs),
+        admitted_programs=sum(not row.exclusion_reasons for row in verified.basis.candidates),
+        excluded_programs=sum(bool(row.exclusion_reasons) for row in verified.basis.candidates),
+        scheduled_programs=len(run.scheduled),
+        completed_new_trajectories=sum(row.terminal == "completed" for row in attempts),
+        repeated_attempts=sum(row.attempt > 1 for row in attempts),
+        interrupted_attempts=sum(row.terminal == "interrupted" for row in attempts),
+        cache_reads=len(verified.measured.cache_reads),
+        deferred_programs=sum(row.status in {"limited", "open"} for row in run.trials),
+        confirmed_infeasible=sum(
+            row.status == "infeasible" and row.candidate_id in verified.terminals
+            for row in run.trials
+        ),
+        confirmed_feasible=len(feasible_times),
+        frontier_programs=len(verified.output.frontier),
+        first_feasible_ns=min(feasible_times, default=None),
+        reader_programs=len(verified.terminals),
+        physical_attempts=len(attempts),
+        physical_cost_microcredits=len(attempts)
+        * verified.request.profile.tariff_microcredits_per_attempt,
+        wall_ns=run.elapsed_ns,
+        calculator_cpu_ns=sum(row.cpu_ns for row in attempts),
+    )
+
+
+def read_search_scale(store: ArtifactStore, ref: ArtifactRef) -> SearchScaleRead:
+    """Reconcile full source ledgers and withhold counts when a deciding source is lost."""
+    selection = _bundle(store, ref)
+    refs = selection.sources()
+    try:
+        verified = _verify(store, selection, trace=frozenset())
+    except (KeyError, OSError, ValueError) as error:
+        reason = (
+            str(error)
+            if isinstance(error, _ScaleRefusalError)
+            else "scale_selected_source_unreadable"
+        )
+        return SearchScaleRead(
+            result_ref=ref,
+            status="unreconciled",
+            source_refs=refs,
+            reason=reason,
+        )
+    counts = _counts(verified)
+    shape = {row.candidate_id: row.graph_shape for row in verified.basis.rows if row.admitted}
+    status = "limited" if counts.deferred_programs else "complete"
+    return SearchScaleRead(
+        result_ref=ref,
+        status=status,
+        source_refs=refs,
+        profile=verified.request.profile,
+        counts=counts,
+        topology=dict(Counter(shape.values())),
+        terminal_results=verified.terminals,
+        frontier=verified.output.frontier,
+        reason=verified.output.run.stopping_reason,
+    )

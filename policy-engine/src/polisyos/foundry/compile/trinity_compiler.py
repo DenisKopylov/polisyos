@@ -66,6 +66,7 @@ from polisyos.foundry.methods.base import SlotType
 from polisyos.foundry.methods.selection.cost_model import CostBudget, CostModel
 from polisyos.foundry.validation.conflict_checker import CompileTimeConflictChecker
 from polisyos.ir import build_slot_layout
+from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION
 from polisyos.ir.governance.problem_frame import ObjectiveSpec
 from polisyos.ir.kernel.method_metrics import (
     METHOD_METRIC_DIRECT_OUTPUT_LAW_ID,
@@ -167,6 +168,12 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
                 semantic_closure_notes=[],
             )
     bundle = validate_core_model_json_artifact(TrinityBundle, store, policy_ref)
+    ordered_composition = bundle.policy_spec.schema_version == ORDERED_POLICY_SPEC_SCHEMA_VERSION
+    if ordered_composition:
+        policy_ref = _selected_profile_ref(store, policy_ref)
+        request = request.model_copy(
+            update={"policy_ref": policy_ref, "return_selected_profile": True}
+        )
 
     registry_bundle_ref = _resolve_registry_bundle_ref(
         request.registry_bundle_ref, bundle.model_spec.registry_bundle_ref
@@ -182,6 +189,8 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
             lowered_ir_ref=None,
             semantic_closure_notes=[],
         )
+    if ordered_composition:
+        registry_bundle_ref = _selected_profile_ref(store, registry_bundle_ref)
 
     registry_content = load_registry_bundle_content(store, registry_bundle_ref)
 
@@ -262,8 +271,27 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
             mechanisms=lowered_ir.mechanisms,
             constraint_ids=[item.constraint_id for item in lowered_ir.constraints],
             method_plan=method_plan,
+            ordered_composition=ordered_composition,
         )
+        order = build_exec_order(program_graph) if ordered_composition else None
     except (TypeError, ValueError) as exc:
+        if ordered_composition:
+            reason = str(exc)
+            return _compile_error(
+                store,
+                ok=False,
+                policy_ref=policy_ref,
+                registry_bundle_ref=registry_bundle_ref,
+                link_report_ref=link_report_ref,
+                notes=compile_notes
+                + [
+                    reason
+                    if reason.startswith("ordered_composition_")
+                    else f"ordered_composition_graph_invalid:{reason}"
+                ],
+                lowered_ir_ref=lowered_ir_ref,
+                semantic_closure_notes=semantic_notes,
+            )
         if method_plan is None:
             raise
         return _compile_error(
@@ -346,12 +374,11 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
     program_graph_ref = ProgramGraphRef.model_validate(program_ref.model_dump(mode="python"))
 
     method_metric_binding_set_ref: MethodMetricBindingSetRef | None = None
-    capture_only_method_graph = (
+    requires_execution_capture = ordered_composition or (
         request.method_execution_plan_ref is not None
-        and not request.method_metric_bindings
         and any(node.node_kind == "method" for node in program_graph.nodes)
     )
-    if request.method_metric_bindings or capture_only_method_graph:
+    if request.method_metric_bindings or requires_execution_capture:
         try:
             method_metric_binding_set_ref = _compile_method_metric_binding_set(
                 store,
@@ -397,10 +424,9 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
         return_selected_profile=request.return_selected_profile,
     )
 
-    order = build_exec_order(program_graph)
     exec_plan = ExecPlan(
         program_ref=program_graph_ref,
-        order=order,
+        order=order if order is not None else build_exec_order(program_graph),
         determinism_tier=request.compile_config.determinism_tier,
         random_seed=request.compile_config.random_seed,
         nan_guard_enabled=request.compile_config.nan_guard_enabled,

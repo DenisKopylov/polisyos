@@ -34,6 +34,27 @@ configuration. Authorized value preferences require separate `--trust-config`
 and an exact `--authorization-ref`. These local outputs carry their own
 candidate, authorization and evidence limits.
 
+## Local design search
+
+These `polisyos scientist` commands accept one `--request` or `--read` JSON file.
+Use `--cas-root` to select the artifact store. Save the exact result reference
+for subsequent reads and dependent commands.
+
+| Command | Result |
+|---|---|
+| `generate-policy-candidates` with `--trust` | Candidate mechanisms for the selected framing, with source and duplicate dispositions. |
+| `search-policy-designs` with `--trust` | Observed frontier, required model completions, unresolved branches and measured trial costs. |
+| `replay-design-feedback` with `--trust` | Scoped changes and remaining questions from a selected objection, alongside the previous design. |
+| `reach-policy-target` | Best observed result, supported reachability bound and the scope of any candidate adjustment. |
+| `compare-policy-stress` | Group outcomes under coupled shocks, conditional choices and switching costs. |
+| `search-scale` | Reconciliation of generated identities, scheduled work, native trials and the served frontier. |
+
+Prepare the exact objection for detached signing with
+`python -m polisyos.runtime.quality.design_feedback --cas-root CAS --objection OBJECTION.json`.
+The appointed reviewer signs the selected reference through CAS. Use that
+reference as `objection_ref` in `replay-design-feedback` and supply the trust
+configuration for the case.
+
 ## Persisted Frontier Artifacts
 
 `PolicyFrontierReport` and `RejectedAlternativesSummary` support schema v1 and

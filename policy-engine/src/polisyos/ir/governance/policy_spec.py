@@ -49,6 +49,7 @@ MAX_TEMPORAL_CONSTRAINTS = 64
 MAX_SELECTOR_DEPTH = 10
 MAX_SELECTOR_NODES = 50
 MAX_PARAM_PATH_DEPTH = 16
+ORDERED_POLICY_SPEC_SCHEMA_VERSION = "1.1"
 
 
 class MechanismBinding(KernelModel):
@@ -88,6 +89,12 @@ class InterventionSpec(KernelModel):
     params: dict[str, ParamValue] = Field(default_factory=dict, description="Mechanism parameters")
     priority: Annotated[int, Field(ge=0)] | None = Field(
         default=None, description="Execution priority (lower = earlier)"
+    )
+    execution_prerequisites: list[Annotated[str, Field(pattern=ID_PATTERN)]] = Field(
+        default_factory=list,
+        max_length=MAX_INTERVENTIONS - 1,
+        exclude_if=lambda value: not value,
+        description="Interventions that must complete in the same execution step.",
     )
     enabled: bool = Field(default=True, description="Whether intervention is active")
     lex_provision_ref: str | None = Field(
@@ -307,6 +314,11 @@ class PolicySpec(KernelModel):
         )
 
         intervention_ids = {intervention.intervention_id for intervention in self.interventions}
+        enabled_ids = {
+            intervention.intervention_id
+            for intervention in self.interventions
+            if intervention.enabled
+        }
         mechanism_ids = {binding.mechanism_id for binding in self.mechanism_bindings}
         for intervention in self.interventions:
             validate_selector_expr(
@@ -315,6 +327,15 @@ class PolicySpec(KernelModel):
                 max_depth=MAX_SELECTOR_DEPTH,
                 max_nodes=MAX_SELECTOR_NODES,
             )
+            needs = intervention.execution_prerequisites
+            if needs and self.schema_version != ORDERED_POLICY_SPEC_SCHEMA_VERSION:
+                raise ValueError("execution_prerequisites_require_ordered_policy_schema")
+            if len(needs) != len(set(needs)) or intervention.intervention_id in needs:
+                raise ValueError("execution_prerequisites_are_not_distinct_predecessors")
+            if not set(needs) <= intervention_ids or (
+                intervention.enabled and not set(needs) <= enabled_ids
+            ):
+                raise ValueError("execution_prerequisite_intervention_unavailable")
         for binding in self.mechanism_bindings:
             for intervention_id in binding.intervention_ids:
                 if intervention_id not in intervention_ids:

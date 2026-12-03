@@ -509,9 +509,17 @@ def _valid_signal_law(basis: MeasurementDecisionBasis, experiment: MeasurementEx
 
 
 def resolve_measurement_source_ancestry(
-    store: ArtifactReader, refs: Iterable[ArtifactRef]
+    store: ArtifactReader,
+    refs: Iterable[ArtifactRef],
+    *,
+    non_evidentiary_inputs: Iterable[InputRef] = (),
 ) -> set[str] | None:
-    """Resolve and verify a complete acyclic selection of measurement source bytes."""
+    """Resolve and verify a complete acyclic selection of measurement source bytes.
+
+    Callers may exclude exact context edges they have already verified through
+    their owner. Such edges scope observations without sourcing their data.
+    """
+    context_edges = tuple(non_evidentiary_inputs)
     completed: set[tuple[str, str | None]] = set()
     active: set[str] = set()
     stack: list[tuple[ArtifactID | ArtifactRef, str | None, bool]] = [
@@ -540,7 +548,9 @@ def resolve_measurement_source_ancestry(
             active.add(artifact_id)
             stack.append((ref, profile, True))
             stack.extend(
-                (edge.artifact_id, edge.manifest_profile_sha256, False) for edge in manifest.inputs
+                (edge.artifact_id, edge.manifest_profile_sha256, False)
+                for edge in manifest.inputs
+                if edge not in context_edges
             )
     return {artifact_id for artifact_id, _ in completed}
 

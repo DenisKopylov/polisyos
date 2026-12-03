@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import uuid
+from collections import Counter
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
+from time import monotonic_ns
 from typing import Any
 
 import pytest
@@ -14,11 +20,14 @@ import pytest
 from polisyos.core.artifacts import (
     ArtifactID,
     ArtifactRef,
+    ArtifactWriteOptions,
     FileSystemCAS,
+    SchemaInfo,
     artifact_manifest_profile_sha256,
+    input_ref_from_artifact_ref,
     read_core_manifest_profile,
 )
-from polisyos.core.contracts.fabric import DataSnapshotRef
+from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef
 from polisyos.runtime.http.container import RuntimeContainerOverrides
 from polisyos.scientist.orchestration.engine.budget import BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
@@ -35,6 +44,98 @@ from polisyos.scientist.orchestration.llm.simulated_gateway import (
     SimulatedGatewayLLMClient,
 )
 from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+
+_REQUEST = "Analyze a small-business liquidity support policy."
+
+
+def _selected_world_snapshot(cas_root: Path, *, world_revision: int) -> dict[str, Any]:
+    """Persist a distinct exact snapshot with its canonical owned data edge."""
+    store = FileSystemCAS(
+        cas_root,
+        tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        cell_id="cell-a",
+        ownership_enforced=True,
+    )
+    data = store.put_json(
+        {"liquidity_cases": [1, 2, 3], "world_revision": world_revision},
+        ArtifactWriteOptions(kind="tests.local_liquidity_data", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    snapshot = store.put_json(
+        DataSnapshot(data_ref=data),
+        ArtifactWriteOptions(
+            kind=DataSnapshot.ARTIFACT_KIND,
+            media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=DataSnapshot.ARTIFACT_SCHEMA_NAME, version=DataSnapshot.ARTIFACT_SCHEMA_VERSION
+            ),
+            inputs=[input_ref_from_artifact_ref(data, role="data_ref")],
+        ),
+        return_selected_profile=True,
+    )
+    return DataSnapshotRef.model_validate(snapshot.model_dump()).model_dump(mode="json")
+
+
+def _nl_payload(snapshot_id: str | dict[str, Any]) -> dict[str, Any]:
+    return {
+        "request": _REQUEST,
+        "llm_model": "simulated-qwen",
+        "max_iterations": 1,
+        "data_source": {"data_snapshot_ref": snapshot_id},
+    }
+
+
+def _proposal_decision(proposal: Any) -> dict[str, Any]:
+    return {
+        "authority_purpose": proposal.authority_purpose,
+        "status": proposal.status,
+        "limitation_code": proposal.limitation_code,
+        "interventions": proposal.draft.interventions,
+        "alternatives": proposal.draft.alternatives_considered,
+        "critique_verdict": proposal.critique.verdict,
+        "critique_quality": proposal.critique.overall_quality,
+        "alignment": proposal.critique.alignment_score,
+        "completeness": proposal.critique.completeness_score,
+    }
+
+
+def _measure_cache_run(
+    run: dict[str, Any],
+    source: Any,
+    producer_rows: tuple[Any, ...],
+    physical_calls: int,
+    stage_times: dict[tuple[str, str], int],
+    case: str,
+) -> dict[str, Any]:
+    job = run["job"]
+    assert job.created_at <= job.started_at <= job.finished_at
+    stages = {
+        "framing": Counter(event.cost_origin for event in source.nl_preflight_cost_events),
+        "candidate_generation": Counter(
+            event.cost_origin for event in source.n4_generation_cost_events
+        ),
+    }
+    return {
+        "job_id": job.job_id,
+        "control_attempt": job.attempt,
+        "queue_ms": (job.started_at - job.created_at).total_seconds() * 1_000,
+        "worker_ms": (job.finished_at - job.started_at).total_seconds() * 1_000,
+        "observed_admission_ns": stage_times[case, "worker"] - stage_times[case, "admission"],
+        "observed_dispatch_ns": stage_times[case, "reader"] - stage_times[case, "worker"],
+        "provider_events_by_stage": stages,
+        "provider_dispatches": physical_calls,
+        "reused_rows": sum(row.cost_origin == "reuse" for row in producer_rows),
+        "provider_spend_usd": str(
+            sum((row.amount or Decimal(0) for row in producer_rows), Decimal(0))
+        ),
+    }
+
+
+def _provider_input_digests(calls: list[dict[str, Any]]) -> list[str]:
+    return [
+        hashlib.sha256(json.dumps(call["kwargs"], sort_keys=True, default=str).encode()).hexdigest()
+        for call in calls
+    ]
 
 
 class _CurrentLocalSnapshotOwner:
@@ -153,7 +254,12 @@ def _event_rows(value: object) -> list[dict[str, Any]]:
 
 
 def _ordinary_post_and_dispatch(
-    env: dict[str, object], *, snapshot_id: str | dict[str, Any], require_completed: bool = True
+    env: dict[str, object],
+    *,
+    snapshot_id: str | dict[str, Any],
+    require_completed: bool = True,
+    request_key: str | None = None,
+    mark_stage: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run the normal POST and its already-admitted control worker to completion."""
     from polisyos.runtime.http.services.adapters.core_run import derive_control_job_core_run_id
@@ -165,29 +271,30 @@ def _ordinary_post_and_dispatch(
     worker = getattr(control_service, "_worker", None)
     if worker is not None:
         worker.stop()
+    if mark_stage is not None:
+        mark_stage("admission")
     response = client.post(
         "/api/v1/control/runs/nl",
-        headers={"Idempotency-Key": uuid.uuid4().hex},
-        json={
-            "request": "Analyze a small-business liquidity support policy.",
-            "llm_model": "simulated-qwen",
-            "max_iterations": 1,
-            "data_source": {"data_snapshot_ref": snapshot_id},
-        },
+        headers={"Idempotency-Key": request_key or uuid.uuid4().hex},
+        json=_nl_payload(snapshot_id),
     )
     assert response.status_code == 200, response.text
     launch = response.json()
     job_id = str(launch["job_id"])
     control_store = control_service._control_store
     job = control_store.get_job(job_id)
-    assert job is not None and job.run_id
+    assert job is not None and job.run_id and job.state == "pending"
     creation_payload = control_store.get_job_created_event_payload(job_id)
     assert creation_payload["execution_scope"]["status"] == "established"
+    if mark_stage is not None:
+        mark_stage("worker")
     dispatch_one_control_job(
         store=control_store,
         handler=control_service._process_control_job,
         expected_job_id=job_id,
     )
+    if mark_stage is not None:
+        mark_stage("reader")
     completed = control_store.get_job(job_id)
     assert completed is not None
     if not require_completed:
@@ -240,7 +347,7 @@ def _ordinary_post_and_dispatch(
         "core_run_id": core_run_id,
         "binding": binding,
         "creation_payload": creation_payload,
-        "raw_request": "Analyze a small-business liquidity support policy.",
+        "raw_request": _REQUEST,
     }
 
 
@@ -252,26 +359,32 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
     include_span_judge: bool,
     exact_profile: bool,
 ) -> None:
-    """The ordinary NL route reuses a pinned CAS snapshot only while its owner permits it."""
+    """Keep ordinary candidate requests distinct when their admitted job bindings differ."""
     from polisyos.runtime.http.services.control import nl_pipeline
+    from polisyos.runtime.http.services.control_plane_store import (
+        ControlJobExecutionAdmissionError,
+        ControlJobLeaseLostError,
+    )
     from polisyos.scientist.orchestration.llm import factory as llm_factory
 
-    # The existing built-in profile establishes its default determinism in source.
-    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
-    local_config = GatewayLLMConfig(
-        base_url="http://127.0.0.1:1/v1",
-        api_key="sk-r3-local-fixture-key",
-        timeout_s=2.0,
-        max_retries=0,
-        cache_ttl_s=60.0,
-        cache_maxsize=32,
-        enable_prompt_sanitizer=False,
-    )
-    monkeypatch.setattr(
-        llm_factory.GatewayLLMConfig,
-        "from_env",
-        classmethod(lambda _cls: local_config),
-    )
+    # The native profile establishes deterministic physical work while
+    # the real app lifespan installs the scoped cache and ledger owners.
+    for key, value in {
+        "POLISYOS_LLM_SIMULATION_MODE": "1",
+        "POLISYOS_LLM_GATEWAY_BASE_URL": "http://127.0.0.1:1/v1",
+        "POLISYOS_LLM_GATEWAY_API_KEY": "sk-r3-local-fixture-key",
+        "POLISYOS_LLM_GATEWAY_TIMEOUT_S": "2",
+        "POLISYOS_LLM_GATEWAY_MAX_RETRIES": "0",
+        "POLISYOS_LLM_CACHE_TTL_S": "60",
+        "POLISYOS_LLM_CACHE_MAXSIZE": "32",
+        "POLISYOS_LLM_FALLBACK_URLS": "",
+        "POLISYOS_LLM_PROMPT_SANITIZER": "false",
+    }.items():
+        monkeypatch.setenv(key, value)
+    local_config = GatewayLLMConfig.from_env()
+    assert local_config is not None and local_config.cache_maxsize == 32
+    assert local_config.cache_ttl_s == 60 and not local_config.fallback_urls
+    measuring = exact_profile and not include_span_judge
     providers: list[SimulatedGatewayLLMClient] = []
     physical_calls: list[dict[str, Any]] = []
     original_generate = SimulatedGatewayLLMClient.generate
@@ -279,27 +392,44 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
 
     async def observe_physical(client: SimulatedGatewayLLMClient, **kwargs: Any) -> Any:
         assert owner_ref and owner_ref[0]._control_store is not None
-        admission = owner_ref[0]._control_store.current_execution_job_admission()
+        try:
+            admission = owner_ref[0]._control_store.current_execution_job_admission()
+        except (ControlJobExecutionAdmissionError, ControlJobLeaseLostError):
+            admission = None
         physical_calls.append(
             {
-                "job_id": admission.job.job_id,
-                "run_id": admission.job.run_id,
-                "attempt": admission.attempt,
+                "job_id": admission.job.job_id if admission is not None else None,
+                "run_id": admission.job.run_id if admission is not None else None,
+                "attempt": admission.attempt if admission is not None else None,
                 "kwargs": dict(kwargs),
             }
         )
         if client not in providers:
             providers.append(client)
-        return await original_generate(client, **kwargs)
+        response = await original_generate(client, **kwargs)
+        if measuring:
+            # The stand fixes a price per physical generation at admission.
+            response.usage = replace(response.usage, cost_usd=0.0025)
+        return response
 
     monkeypatch.setattr(SimulatedGatewayLLMClient, "generate", observe_physical)
     real_factory = llm_factory.create_traced_gateway_client
-    pipeline_clients: list[Any] = []
+    pipeline_clients: list[tuple[str, Any, bool]] = []
 
     def observe_pipeline_factory(**kwargs: Any) -> Any:
+        frame = inspect.currentframe()
+        assert frame is not None and frame.f_back is not None
+        caller = frame.f_back.f_code.co_name
+        admission = llm_factory._GATEWAY_CACHE_REUSE_SCOPE.get()
+        scoped_reuse = (
+            admission is not None
+            and admission.cache is not None
+            and admission.authorizer is not None
+            and admission.context is not None
+        )
         client = real_factory(**kwargs)
         if client is not None:
-            pipeline_clients.append(client)
+            pipeline_clients.append((caller, client, scoped_reuse))
         return client
 
     monkeypatch.setattr(nl_pipeline, "create_traced_gateway_client", observe_pipeline_factory)
@@ -361,42 +491,88 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
             "container_overrides": _cache_owner_override(owner),
         },
     )
+    lifecycle = ExitStack()
     try:
+        lifecycle.enter_context(env["client"])
         app = env["app"]
         control_service = app.state._control_service
+        assert control_service._llm_cache_reuse_authorizer is owner
+        assert control_service._llm_prompt_cache is app.state.runtime_container.llm_prompt_cache
         owner._control_store = control_service._control_store
         snapshot_id = str(env["data_snapshot_artifact_id"])
         snapshot_ref = DataSnapshotRef(artifact_id=ArtifactID.model_validate(snapshot_id))
         assert snapshot_ref.kind == "fabric.data_snapshot"
         selected_snapshot: str | dict[str, Any] = str(snapshot_ref.artifact_id)
         if exact_profile:
-            from polisyos.core.security.tenant_context import tenant_scope
+            selected_snapshot = _selected_world_snapshot(cas_root, world_revision=1)
 
-            with tenant_scope(
-                None, tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", cell_id="cell-a"
-            ):
-                manifest = app.state.runtime_container.runtime_api_context.store.get_manifest(
-                    snapshot_ref.artifact_id
-                )
-            selected_snapshot = snapshot_ref.model_copy(
-                update={"manifest_profile_sha256": artifact_manifest_profile_sha256(manifest)}
-            ).model_dump(mode="json")
+        io_counts: Counter[tuple[str, str]] = Counter()
+        stage_times: dict[tuple[str, str], int] = {}
+        case, stage = "", ""
+        if measuring:
+            original_get = FileSystemCAS.get_bytes
+            original_manifest = FileSystemCAS.get_manifest
+            assert isinstance(selected_snapshot, dict)
+            world_ref = selected_snapshot["artifact_id"]
 
-        before_first_calls = len(physical_calls)
-        first = _ordinary_post_and_dispatch(env, snapshot_id=selected_snapshot)
-        first_clients = [
-            client for client in pipeline_clients if client._run_id == first["control_run_id"]
-        ]
-        assert first_clients
+            def observe_bytes(store: FileSystemCAS, artifact_id: Any) -> bytes:
+                content = original_get(store, artifact_id)
+                io_counts[stage, "cas_payload_reads"] += 1
+                io_counts[stage, "cas_payload_bytes"] += len(content)
+                if str(getattr(artifact_id, "artifact_id", artifact_id)) == world_ref:
+                    io_counts[stage, "selected_source_reads"] += 1
+                return content
+
+            def observe_manifest(store: FileSystemCAS, artifact_id: Any) -> Any:
+                manifest = original_manifest(store, artifact_id)
+                io_counts[stage, "cas_manifest_reads"] += 1
+                return manifest
+
+            monkeypatch.setattr(FileSystemCAS, "get_bytes", observe_bytes)
+            monkeypatch.setattr(FileSystemCAS, "get_manifest", observe_manifest)
+
+        def mark_stage(value: str) -> None:
+            nonlocal stage
+            stage = f"{case}/{value}"
+            stage_times[case, value] = monotonic_ns()
+
+        same_request_key = uuid.uuid4().hex
+        case = "cold"
+
+        def run_clients(run_id: str) -> list[Any]:
+            selected = [row for row in pipeline_clients if row[1]._run_id == run_id]
+            observed = [
+                (caller, type(client._client).__name__, scoped)
+                for caller, client, scoped in selected
+            ]
+            assert any(
+                caller == "_run_design_generation_under_a"
+                and isinstance(client._client, CachingLLMClient)
+                for caller, client, _ in selected
+            ), observed
+            for caller, client, scoped in selected:
+                if isinstance(client._client, CachingLLMClient):
+                    assert scoped, observed
+                    assert client._client._require_reuse_authorization is True
+                    assert client._client._cache is prompt_cache
+                else:
+                    assert isinstance(client._client, SimulatedGatewayLLMClient), observed
+                    assert caller == "build_design_problem_from_nl_request" or not scoped, observed
+            return [client for _, client, _ in selected]
+
         prompt_cache = app.state.runtime_container.llm_prompt_cache
         assert prompt_cache is not None
-        assert all(
-            isinstance(client._client, CachingLLMClient)
-            and client._client._require_reuse_authorization is True
-            and client._client._cache is prompt_cache
-            for client in first_clients
+        before_first_calls = len(physical_calls)
+        first = _ordinary_post_and_dispatch(
+            env, snapshot_id=selected_snapshot, request_key=same_request_key, mark_stage=mark_stage
         )
+        first_clients = run_clients(first["control_run_id"])
+        if measuring:
+            cold_read = env["client"].get(f"/api/v1/control/jobs/{first['job_id']}")
+            assert cold_read.status_code == 200, cold_read.text
+            assert cold_read.json()["progress"]["producer_cost_projection_status"] == "reconciled"
         first_physical_calls = len(physical_calls) - before_first_calls
+        first_provider_inputs = _provider_input_digests(physical_calls[before_first_calls:])
         assert first_physical_calls > 0
         first_scope = first["creation_payload"]["execution_scope"]
         assert first_scope["actor_subject"] == first["job"].submitted_by
@@ -414,24 +590,12 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
             and "tenant" not in call["kwargs"].get("metadata", {})
             for call in physical_calls
         )
-        first_event_ids = {
-            record.event_id
-            for record in first_records
-            if record.cost_origin in {"reported", "estimated"}
-        }
-
+        case = "warm"
         before_second_calls = len(physical_calls)
-        second = _ordinary_post_and_dispatch(env, snapshot_id=selected_snapshot)
-        second_clients = [
-            client for client in pipeline_clients if client._run_id == second["control_run_id"]
-        ]
-        assert second_clients
-        assert all(
-            isinstance(client._client, CachingLLMClient)
-            and client._client._require_reuse_authorization is True
-            and client._client._cache is prompt_cache
-            for client in second_clients
+        second = _ordinary_post_and_dispatch(
+            env, snapshot_id=selected_snapshot, mark_stage=mark_stage
         )
+        second_clients = run_clients(second["control_run_id"])
         assert not any(client in first_clients for client in second_clients)
         assert owner.allowed_requests
         second_scope = second["creation_payload"]["execution_scope"]
@@ -446,15 +610,12 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
         settlement_store = app.state.runtime_container.llm_producer_settlement_store
         second_records = reopened.list_producer_events_for_run_safe(second["binding"])
         reuse_rows = [record for record in second_records if record.cost_origin == "reuse"]
-        assert reuse_rows
+        assert second_records and not reuse_rows
         second_physical_calls = len(physical_calls) - before_second_calls
-        assert second_physical_calls < first_physical_calls
-        assert all(
-            record.origin_event_id in first_event_ids
-            and record.amount == 0
-            and record.status == "committed"
-            and record.run_binding == second["binding"]
-            for record in reuse_rows
+        second_provider_inputs = _provider_input_digests(physical_calls[before_second_calls:])
+        assert second_physical_calls == first_physical_calls
+        assert {record.request_digest for record in first_records}.isdisjoint(
+            record.request_digest for record in second_records
         )
         api_job = env["client"].get(f"/api/v1/control/jobs/{second['job_id']}")
         assert api_job.status_code == 200, api_job.text
@@ -463,10 +624,7 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
         api_reuse_rows = [
             row for row in _event_rows(api_job.json()) if row.get("cost_origin") == "reuse"
         ]
-        assert api_reuse_rows
-        assert {row["event_id"] for row in api_reuse_rows} <= {
-            record.event_id for record in reuse_rows
-        }
+        assert not api_reuse_rows
         records_by_id = {record.event_id: record for record in second_records}
         for row in _event_rows(api_job.json()):
             record = records_by_id[row["event_id"]]
@@ -478,8 +636,92 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
             assert row["payload_digest"] == record.payload_digest
             assert row["control_job_attempt"] == record.control_job_attempt == second["job"].attempt
             assert row["pre_admission_attempt_id"] == record.pre_admission_attempt_id
-        assert all(row["origin_event_id"] in first_event_ids for row in api_reuse_rows)
         assert settlement_store.list_producer_events_for_run_safe(second["binding"])
+
+        if measuring:
+            assert isinstance(selected_snapshot, dict)
+            stage = "changed_world"
+            before_changed = len(physical_calls)
+            changed_snapshot = _selected_world_snapshot(cas_root, world_revision=2)
+            assert changed_snapshot["artifact_id"] != selected_snapshot["artifact_id"]
+            changed = env["client"].post(
+                "/api/v1/control/runs/nl",
+                headers={"Idempotency-Key": same_request_key},
+                json=_nl_payload(changed_snapshot),
+            )
+            assert changed.status_code == 409, changed.text
+            assert changed.json()["code"] == "control_pre_admission_idempotency_conflict"
+            assert len(physical_calls) == before_changed
+            alternate = _ordinary_post_and_dispatch(env, snapshot_id=changed_snapshot)
+            alternate_rows = reopened.list_producer_events_for_run_safe(alternate["binding"])
+            assert alternate_rows and all(row.cost_origin != "reuse" for row in alternate_rows)
+            assert len(physical_calls) > before_changed
+
+            # The same reader reopens each proposal in its own verified job scope.
+            # Compare decision content independently of per-run IDs and producer times.
+            _, _, first_source = _read_current_producer_source(env, first)
+            _, _, second_source = _read_current_producer_source(env, second)
+            decision = _proposal_decision(first_source.proposal)
+            assert decision == _proposal_decision(second_source.proposal)
+            assert decision["interventions"]
+            assert first_source.request_hash == second_source.request_hash
+            for field in ("tenant_id", "cell_id", "actor_subject", "actor_authenticated"):
+                assert first_scope[field] == second_scope[field]
+            first_context = first_source.problem.nl_provenance.source_context
+            second_context = second_source.problem.nl_provenance.source_context
+            assert (first_context["job_id"], first_context["run_id"]) == (
+                first["job_id"],
+                first["control_run_id"],
+            )
+            assert (second_context["job_id"], second_context["run_id"]) == (
+                second["job_id"],
+                second["control_run_id"],
+            )
+            assert first_context != second_context
+
+            receipt = {
+                "same_request_sha256": first_source.request_hash,
+                "selected_world": selected_snapshot,
+                "actor_and_scope": first_scope,
+                "candidate_decision": decision,
+                "cache_outcome": "no_hit_for_distinct_owner_bound_n4_inputs",
+                "cold_provider_input_digests": first_provider_inputs,
+                "warm_provider_input_digests": second_provider_inputs,
+                "same_key_changed_world_http_status": changed.status_code,
+                "same_key_changed_world_dispatches": 0,
+                "configured_model_tariff_usd_per_physical_call": "0.0025",
+                "changed_world_admitted_with_fresh_key": {
+                    "selected_world": changed_snapshot,
+                    "provider_calls": len(physical_calls) - before_changed,
+                    "reused_rows": 0,
+                },
+                "cold": _measure_cache_run(
+                    first, first_source, first_records, first_physical_calls, stage_times, "cold"
+                ),
+                "warm": _measure_cache_run(
+                    second,
+                    second_source,
+                    second_records,
+                    second_physical_calls,
+                    stage_times,
+                    "warm",
+                ),
+            }
+            for label in ("cold", "warm"):
+                # Attribute actual reads before reaching the next run's admission.
+                receipt[label]["cas_reads"] = {
+                    phase: {
+                        counter: count
+                        for (recorded_phase, counter), count in io_counts.items()
+                        if recorded_phase == f"{label}/{phase}"
+                    }
+                    for phase in ("admission", "worker", "reader")
+                }
+                assert receipt[label]["cas_reads"]["worker"]["selected_source_reads"] > 0
+            assert receipt["warm"]["provider_spend_usd"] == receipt["cold"]["provider_spend_usd"]
+            (tmp_path / "l07-cache-equal-input.json").write_text(
+                json.dumps(receipt, indent=2, sort_keys=True, default=str), encoding="utf-8"
+            )
 
         owner.active = False
         owner.epoch = "local-permission-revoked"
@@ -488,7 +730,10 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
         assert not any(record.cost_origin == "reuse" for record in third_records)
         assert third_records
     finally:
-        close_runtime_api_env(env)
+        try:
+            lifecycle.close()
+        finally:
+            close_runtime_api_env(env)
 
 
 @pytest.mark.parametrize("configured", [False, True])

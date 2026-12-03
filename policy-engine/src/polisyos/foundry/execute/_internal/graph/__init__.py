@@ -205,6 +205,7 @@ __all__ = [
 
 _SELECTOR_ADAPTER = TypeAdapter(SelectorExpr)
 _MAX_FAILURE_CARDS = 256
+_ORDERED_PREDECESSOR_UNAVAILABLE = "ordered_composition_required_predecessor_unavailable"
 _CLASSIFIED_EXECUTOR_FAILURES = (
     BackendAdaptationError,
     BackendCircuitOpenError,
@@ -353,6 +354,139 @@ def _edge_matches_ref(edge: Any, ref: ArtifactRef) -> bool:
         edge.artifact_id == ref.artifact_id
         and edge.manifest_profile_sha256 == ref.manifest_profile_sha256
     )
+
+
+def _ordered_predecessors(
+    store: ArtifactStore,
+    *,
+    program_ref: ArtifactRef | ArtifactID | str,
+    exec_plan_ref: ArtifactRef | ArtifactID | str,
+    graph: ProgramGraph,
+    plan: ExecPlan,
+    lowered: LoweredIR | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Reconcile the compiled order with the selected Trinity and lowering."""
+    from polisyos.core.artifacts import (
+        load_core_json_artifact,
+        validate_core_model_json_artifact,
+    )
+    from polisyos.foundry.compile._graph import (
+        COMPOSITION_RELATIONS,
+        build_exec_order,
+        composition_edges,
+    )
+    from polisyos.foundry.compile.actuation import validate_policy_actuation_payload
+    from polisyos.foundry.execute.model_input_requirements import _legacy_trinity_anchor_is_absent
+    from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION
+    from polisyos.ir.trinity import TrinityBundle
+
+    declared_edges = [edge for edge in graph.edges if edge.relation in COMPOSITION_RELATIONS]
+    declares_order = bool(declared_edges) or (
+        lowered is not None
+        and (
+            lowered.composition_rule is not None
+            or any(row.execution_prerequisites for row in lowered.mechanisms)
+        )
+    )
+    policy = None
+    if graph.ir_ref.kind == TrinityBundle.ARTIFACT_KIND:
+        try:
+            contents = load_core_json_artifact(store, graph.ir_ref)
+        except FileNotFoundError:
+            if (
+                declares_order
+                or graph.ir_ref.manifest_profile_sha256 is not None
+                or not matches_artifact_store_protocol(store, CoreJSONArtifactStore)
+                or not _legacy_trinity_anchor_is_absent(store, graph.ir_ref)
+            ):
+                raise
+        else:
+            raw_policy = contents.get("policy_spec") if isinstance(contents, dict) else None
+            if (
+                isinstance(raw_policy, dict)
+                and raw_policy.get("schema_version") == ORDERED_POLICY_SPEC_SCHEMA_VERSION
+            ):
+                policy = validate_core_model_json_artifact(
+                    TrinityBundle, store, graph.ir_ref
+                ).policy_spec
+    if policy is None:
+        if declares_order:
+            raise ValueError("ordered_composition_selected_policy_required")
+        return {}
+
+    lower_ref = graph.lowered_ir_ref
+    if (
+        not graph.ir_ref.manifest_profile_sha256
+        or lower_ref is None
+        or not lower_ref.manifest_profile_sha256
+    ):
+        raise ValueError("ordered_composition_selected_manifest_mismatch")
+    if lowered is None:
+        lowered = validate_core_model_json_artifact(LoweredIR, store, lower_ref)
+    selected_graph = _selected_typed_ref(store, program_ref, ProgramGraphRef)
+    selected_plan = _selected_typed_ref(store, exec_plan_ref, ExecPlanRef)
+    graph_manifest = store.get_manifest(selected_graph)
+    plan_manifest = store.get_manifest(selected_plan)
+    if (
+        lowered.composition_rule != "priority_and_preconditions.v1"
+        or not _edge_matches_ref(_one_manifest_input(graph_manifest, "ir"), graph.ir_ref)
+        or not _edge_matches_ref(_one_manifest_input(graph_manifest, "lowered_ir"), lower_ref)
+        or not _edge_matches_ref(
+            _one_manifest_input(store.get_manifest(lower_ref), "ir"), graph.ir_ref
+        )
+        or not _edge_matches_ref(
+            _one_manifest_input(plan_manifest, "program_graph"), selected_graph
+        )
+        or artifact_ref_identity_key(plan.program_ref) != artifact_ref_identity_key(selected_graph)
+        or artifact_ref_identity_key(lowered.ir_ref) != artifact_ref_identity_key(graph.ir_ref)
+    ):
+        raise ValueError("ordered_composition_selected_manifest_mismatch")
+
+    expected_actions = {
+        item.intervention_id: (
+            item.kind,
+            item.priority,
+            item.execution_prerequisites,
+            (policy.global_schedule or item.schedule).model_dump(mode="json"),
+            item.target.model_dump(mode="json"),
+        )
+        for item in policy.interventions
+        if item.enabled
+    }
+    observed_actions = {
+        row.intervention_ids[0]: (
+            row.mechanism_id,
+            row.priority,
+            row.execution_prerequisites,
+            row.effective_schedule,
+            row.target_selector,
+        )
+        for row in lowered.mechanisms
+        if len(row.intervention_ids) == 1
+    }
+    if observed_actions != expected_actions or len(lowered.mechanisms) != len(expected_actions):
+        raise ValueError("ordered_composition_lowered_requirements_mismatch")
+    expected_edges = composition_edges(graph.nodes, lowered.mechanisms)
+    if declared_edges != expected_edges:
+        raise ValueError("ordered_composition_dependency_edges_mismatch")
+    if plan.order != build_exec_order(graph):
+        raise ValueError("ordered_composition_plan_order_mismatch")
+    for row in lowered.mechanisms:
+        params = row.effective_params_ref
+        if (
+            params is None
+            or not params.manifest_profile_sha256
+            or not _edge_matches_ref(
+                _one_manifest_input(store.get_manifest(params), "ir"), graph.ir_ref
+            )
+        ):
+            raise ValueError("ordered_composition_selected_mechanism_manifest_mismatch")
+        validate_policy_actuation_payload(row, load_core_json_artifact(store, params))
+    required: dict[str, list[str]] = {}
+    for edge in expected_edges:
+        if edge.relation == "execution_precondition":
+            required.setdefault(edge.dst, []).append(edge.src)
+    return {node: tuple(predecessors) for node, predecessors in required.items()}
 
 
 def _binding_ref_from_exec_plan_manifest(
@@ -3721,6 +3855,17 @@ def execute_program_graph(
     program_graph = load_model(store, program_ref, ProgramGraph)
     _validate_program_graph_method_input_profile(program_graph)
     exec_plan = load_model(store, exec_plan_ref, ExecPlan)
+    if program_graph.lowered_ir_ref is None:
+        raise ValueError("program_graph_missing_lowered_ir_ref")
+    lowered_ir = load_model(store, program_graph.lowered_ir_ref, LoweredIR)
+    required_predecessors = _ordered_predecessors(
+        store,
+        program_ref=program_ref,
+        exec_plan_ref=exec_plan_ref,
+        graph=program_graph,
+        plan=exec_plan,
+        lowered=lowered_ir,
+    )
     actuation = None
     if actuation_selection_ref is not None:
         from polisyos.foundry.execute.actuation import resolve_program_graph_actuation
@@ -4023,9 +4168,6 @@ def execute_program_graph(
                     capture.limitations.append(limitation)
         _log_environment_captured(env_manifest)
 
-    if program_graph.lowered_ir_ref is None:
-        raise ValueError("program_graph_missing_lowered_ir_ref")
-    lowered_ir = load_model(store, program_graph.lowered_ir_ref, LoweredIR)
     observed_ranges = None
     if persist_welfare_bound_reports and welfare_bound_mode != "off":
         observed_ranges = (
@@ -4241,6 +4383,11 @@ def execute_program_graph(
                 executed_mutating_nodes=executed_mutating_nodes,
             ):
                 _flush_pending_records()
+            missing_predecessors = tuple(
+                predecessor
+                for predecessor in required_predecessors.get(node_id, ())
+                if predecessor not in executed_mutating_nodes
+            )
             if node.node_kind == "op":
                 op_nodes += 1
                 if node.op is None:
@@ -4281,6 +4428,7 @@ def execute_program_graph(
                         plan_index=plan_index,
                         observer=observer,
                         model_state_context=model_state_context,
+                        missing_predecessors=missing_predecessors,
                     )
                     if patch_map is None:
                         skipped_nodes += 1
@@ -4775,6 +4923,10 @@ def execute_program_graph(
                 exc.code
                 if isinstance(
                     exc, (RuntimeMechanismSelectionError, UnsupportedRuntimeFidelityError)
+                )
+                or (
+                    isinstance(exc, ProgramNodeValidationError)
+                    and exc.code == _ORDERED_PREDECESSOR_UNAVAILABLE
                 )
                 else None
             )
@@ -5900,6 +6052,7 @@ def _execute_mechanism_like_node(
     plan_index: int,
     observer: ProgramGraphExecutionObserver | None,
     model_state_context: ModelStatePatchContext | None = None,
+    missing_predecessors: tuple[str, ...] = (),
 ) -> tuple[jax.Array, dict[str, Any] | None, dict[str, Any], Any | None]:
     if node.params_ref is None:
         raise ProgramNodeValidationError(
@@ -5918,6 +6071,15 @@ def _execute_mechanism_like_node(
     start, end = schedule_range(schedule)
     if step < start or step > end:
         return key, None, payload, None
+    if missing_predecessors:
+        raise ProgramNodeValidationError(
+            f"Node '{node.node_id}' requires completed step inputs from {', '.join(missing_predecessors)}",
+            node_id=node.node_id,
+            mechanism_type=node.mechanism_type,
+            op_kind=getattr(node.op, "op_kind", None),
+            code=_ORDERED_PREDECESSOR_UNAVAILABLE,
+            details={"required_predecessor_node_ids": missing_predecessors},
+        )
 
     mechanism_type = node.mechanism_type or payload.get("mechanism_id")
     if not isinstance(mechanism_type, str) or not mechanism_type.strip():

@@ -15600,9 +15600,13 @@ class ControlPlaneService(
 
     def _current_producer_cost_job_record(self, record: ControlJobRecord) -> ControlJobRecord:
         """Read current proposal costs through the canonical durable event join."""
-        if record.kind != "natural_language_run" or not record.progress.get(
-            "candidate_proposal_ref"
-        ):
+        if record.kind != "natural_language_run":
+            return record
+        if not record.progress.get("candidate_proposal_ref"):
+            if self._local_paid_methodjob_profile is not None and record.progress.get(
+                "compiled_recursive_generation_cycle_artifact_ref"
+            ):
+                return self._current_recursive_methodjob_cost_job_record(record)
             return record
         from polisyos.runtime.http.services.debug import (
             _producer_record_cost_event,
@@ -15753,6 +15757,91 @@ class ControlPlaneService(
                 )
             )
         return replace(record, progress=progress)
+
+    def _current_recursive_methodjob_cost_job_record(
+        self, record: ControlJobRecord
+    ) -> ControlJobRecord:
+        """Read a paid receipt alongside the exact recursive candidate output."""
+        from polisyos.core.contracts import DataSnapshotRef, DataSourceBinding
+        from polisyos.runtime.http.services.control.generation_cycle import (
+            CompiledRecursiveGenerationCycleRun,
+        )
+        from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBinding
+
+        progress = {
+            key: value
+            for key, value in record.progress.items()
+            if not key.startswith("methodjob_compute_cost_")
+        }
+        profile = self._local_paid_methodjob_profile
+        try:
+            if profile is None or not record.run_id:
+                raise ValueError("recursive_compute_owner_not_established")
+            scope = self._control_store.historical_completed_job_execution_scope(
+                job_id=record.job_id, expected_run_id=record.run_id
+            )
+            if (scope.tenant_id, scope.cell_id) != (profile.tenant_id, profile.cell_id):
+                raise ValueError("recursive_compute_scope_mismatch")
+            terminal = self.resolve_completed_control_job_core_run_source(
+                record,
+                expected_control_run_id=record.run_id,
+                tenant_id=profile.tenant_id,
+                cell_id=profile.cell_id,
+            )
+            compiled_ref = ArtifactRef.model_validate(
+                progress["compiled_recursive_generation_cycle_artifact_ref"], strict=True
+            )
+            selected_outputs = tuple(
+                ref
+                for ref in terminal.manifest.outputs
+                if ref.kind == "runtime.compiled_recursive_generation_cycle"
+            )
+            if (
+                terminal.manifest.execution_profile != record.effective_execution_profile
+                or compiled_ref.manifest_profile_sha256 is None
+                or len(selected_outputs) != 1
+                or artifact_ref_identity_key(compiled_ref)
+                != artifact_ref_identity_key(selected_outputs[0])
+                or progress.get("compiled_recursive_generation_cycle_ref")
+                != str(compiled_ref.artifact_id)
+            ):
+                raise ValueError("recursive_compute_terminal_not_selected")
+            with self._install_execution_scope(scope):
+                payload = self._load_control_nl_job_payload(record)
+                snapshot = DataSourceBinding.model_validate(
+                    payload.get("data_source")
+                ).data_snapshot_ref
+                compiled = CompiledRecursiveGenerationCycleRun.model_validate(
+                    read_core_json_artifact(self._artifact_store, compiled_ref).value
+                )
+            if (
+                type(snapshot) is not DataSnapshotRef
+                or artifact_ref_identity_key(snapshot)
+                != artifact_ref_identity_key(profile.data_snapshot_ref)
+                or (
+                    compiled.n4_recursive_source_job_id,
+                    compiled.n4_recursive_source_run_id,
+                    compiled.n4_recursive_source_tenant_id,
+                    compiled.n4_recursive_source_cell_id,
+                )
+                != (record.job_id, record.run_id, profile.tenant_id, profile.cell_id)
+            ):
+                raise ValueError("recursive_compute_origin_not_established")
+            binding = BudgetLedgerProducerRunBinding(
+                run_id=record.run_id,
+                tenant_id=profile.tenant_id,
+                cell_id=profile.cell_id,
+                profile_id=record.effective_execution_profile,
+                control_job_id=record.job_id,
+            )
+            projection = self._current_methodjob_compute_cost_projection(
+                record=record, run_binding=binding
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            projection = self._unestablished_methodjob_compute_cost_projection(
+                "recursive_compute_source_not_established"
+            )
+        return replace(record, progress={**progress, **projection})
 
     def _unestablished_methodjob_compute_cost_projection(self, limitation: str) -> dict[str, Any]:
         """Return an explicit incomplete candidate compute-cost projection."""

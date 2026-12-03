@@ -94,7 +94,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 68 | `team-polisyos` | `src/polisyos/fabric/README.md` |
-| `polisyos.foundry` | `public_stable` | `lazy_facade` | 34 | `team-polisyos` | `src/polisyos/foundry/README.md` |
+| `polisyos.foundry` | `public_stable` | `lazy_facade` | 35 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 64 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
@@ -2562,7 +2562,7 @@ security
 | `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 342 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
-| `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 106 |
+| `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 107 |
 | `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 171 |
 | `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 52 |
 | `polisyos.ir.kernel` | `src/polisyos/ir/kernel/__init__.py` | `lazy_facade` | 81 |
@@ -3538,9 +3538,10 @@ resolve_lazy_export
 - Facade: `lazy_facade`
 - Summary: Expose the governance-side IR contracts for Trinity policy authoring.
 
-<details><summary>Entrypoint exports (106)</summary>
+<details><summary>Entrypoint exports (107)</summary>
 
 ```text
+ORDERED_POLICY_SPEC_SCHEMA_VERSION
 BayesianTypeSpec
 CompiledLexIntervention
 ConstraintSpec
@@ -5927,7 +5928,7 @@ world
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.foundry` | `src/polisyos/foundry/__init__.py` | `lazy_facade` | 34 |
+| `polisyos.foundry` | `src/polisyos/foundry/__init__.py` | `lazy_facade` | 35 |
 | `polisyos.foundry.api` | `src/polisyos/foundry/api.py` | `eager_exports` | 3 |
 | `polisyos.foundry.compile` | `src/polisyos/foundry/compile/__init__.py` | `lazy_facade` | 7 |
 | `polisyos.foundry.coupling` | `src/polisyos/foundry/coupling/__init__.py` | `lazy_facade` | 20 |
@@ -5949,7 +5950,7 @@ world
 - Facade: `lazy_facade`
 - Summary: Expose the stable Foundry compile/execute entrypoints behind lazy imports.
 
-<details><summary>Entrypoint exports (34)</summary>
+<details><summary>Entrypoint exports (35)</summary>
 
 ```text
 DependencyProfileResolutionFailure
@@ -5983,6 +5984,7 @@ persist_legal_subject_membership_source
 produce_legal_subject_spine
 recognize_legal_correspondence
 select_method_candidates_for_requirements
+validate_mechanism_params
 validate_source_bound_causal_estimator_interval
 validate_source_bound_causal_worker_response
 validate_source_bound_gcm_spec
@@ -7032,7 +7034,7 @@ recognize_legal_correspondence
 
 </details>
 
-<details><summary>Supported exports (34)</summary>
+<details><summary>Supported exports (35)</summary>
 
 ```text
 DependencyProfileResolutionFailure
@@ -7066,6 +7068,7 @@ persist_legal_subject_membership_source
 produce_legal_subject_spine
 recognize_legal_correspondence
 select_method_candidates_for_requirements
+validate_mechanism_params
 validate_source_bound_causal_estimator_interval
 validate_source_bound_causal_worker_response
 validate_source_bound_gcm_spec
@@ -7093,14 +7096,14 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 91 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
-| `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 35 |
+| `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
 | `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 138 |
 | `polisyos.scientist.replay` | `src/polisyos/scientist/replay/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 138 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 150 |
 
 #### `polisyos.scientist`
 
@@ -7438,7 +7441,7 @@ persist_published_signature_custody_scan
 - Facade: `lazy_facade`
 - Summary: Stable backtesting facade for replay, masking, challenge suites, and trust scoring.
 
-<details><summary>Entrypoint exports (35)</summary>
+<details><summary>Entrypoint exports (38)</summary>
 
 ```text
 ABSTRACTION_LEAKAGE_SUITE_ID
@@ -7469,11 +7472,14 @@ PredictionSource
 TemporalEvaluationResult
 TemporalThresholds
 TrustScorer
+WindowedRateObservationRef
 build_temporal_backtest_report
 evaluate_temporal_safe_rejection
 evaluate_temporal_trajectory
 load_backtest_report_for_consumption
 replay_fragment_composition_case
+read_windowed_rate
+read_windowed_cohort_members
 run_phase_d4_challenge_suites
 summarize_temporal_evaluations
 ```
@@ -7923,7 +7929,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (138)</summary>
+<details><summary>Entrypoint exports (150)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -7957,6 +7963,12 @@ CurrentPolicyComparisonRequest
 CurrentPolicyTrust
 DeterministicPolicyTranslator
 FallbackVariant
+FiniteProgramAxis
+FiniteProgramBudget
+FiniteProgramCandidate
+FiniteProgramOutcome
+FiniteProgramRun
+FiniteProgramTrial
 FormulatorCandidate
 GovernanceGatePacket
 HarmEnvelope
@@ -7970,10 +7982,12 @@ LLMFormulator
 LLMFormulatorInput
 LLMFormulatorOutput
 MeasuredBoundReading
+MeasuredDecisionFramingSource
 MeasuredDecisionFramingVerifier
 MeasuredDecisionReadback
 MeasuredDecisionResult
 MeasuredDecisionResultRef
+MeasuredDecisionRule
 MeasuredDecisionSelection
 MeasurementScope
 MethodMetricObservation
@@ -8043,6 +8057,8 @@ critique_to_failure_cards
 critique_to_lesson_cards
 derive_phase2_parameter_bounds
 evaluate_runtime_stress_refutation
+finite_program_schedule
+frontier_for_trials
 load_adversarial_scenario_bundle
 load_current_policy_catalog
 load_current_policy_rule
@@ -8053,6 +8069,7 @@ load_policy_input
 materialize_measured_decision
 materialize_translator_inputs
 persist_adversarial_scenario_bundle
+persist_measured_decision_rule
 persist_policy_artifact_bundle
 persist_policy_brief
 persist_policy_candidate_schema
@@ -8060,6 +8077,7 @@ project_critic_consensus
 read_current_policy_comparison
 read_measured_decision
 resolve_measurement_source_ancestry
+run_finite_program_search
 select_current_policy_rule
 trace_to_mutation_hints
 validate_selected_workflow_stress_intent

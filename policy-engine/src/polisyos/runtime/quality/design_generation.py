@@ -267,6 +267,11 @@ class N4CandidateProposalSource(_StrictModel):
     n9_status: Literal["not_run"] = "not_run"
     s8_status: Literal["not_run"] = "not_run"
     design_problem_ref: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+    generation_context_hash: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     model_id: str = Field(..., min_length=1)
     preflight: ModelProfilePreflight
     drafter_path: Literal["model_generated"]
@@ -1007,6 +1012,11 @@ class GenerationUnderAResult(_StrictModel):
     artifact_kind: str = DESIGN_GENERATION_ARTIFACT_KIND
     status: GenerationStatus
     design_problem_ref: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+    generation_context_hash: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     model_id: str = Field(..., min_length=1)
     preflight: ModelProfilePreflight
     candidates: tuple[ShadowGeneratedCandidate, ...] = ()
@@ -2529,6 +2539,13 @@ async def _run_design_generation_under_a(
             first_draft_advisory=first_draft_advisory,
         )
         if isinstance(organ_run, DesignGenerationOrganRun):
+            if candidate_proposal_only and data_context:
+                organ_run = replace(
+                    organ_run,
+                    result=organ_run.result.model_copy(
+                        update={"generation_context_hash": gy_content_hash(data_context)}
+                    ),
+                )
             return replace(
                 organ_run,
                 cycle_substrate_context=(
@@ -3034,6 +3051,7 @@ async def _generate_design_candidate_bundle_under_a(
     if candidate_proposal_only:
         return N4CandidateProposalSource(
             design_problem_ref=design_problem_ref,
+            generation_context_hash=gy_content_hash(data_context) if data_context else None,
             model_id=model_id,
             preflight=preflight,
             drafter_path=draft_path,

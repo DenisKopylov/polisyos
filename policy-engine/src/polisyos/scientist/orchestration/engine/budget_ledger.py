@@ -451,6 +451,9 @@ class BudgetLedgerComputeReservation(BaseModel):
     request_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     key: str = Field(min_length=1)
     reserved_amount: Decimal
+    request_limit_usd: Decimal | None = Field(
+        default=None, ge=0, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
     status: Literal["reserved", "unknown", "settled"]
     actual_amount: Decimal | None = None
     settlement_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -1206,6 +1209,7 @@ class BudgetLedger(Protocol):
         amount: Decimal,
         *,
         provider_dispatch: BudgetLedgerComputeProviderDispatch | None = None,
+        request_limit_usd: Decimal | None = None,
     ) -> tuple[BudgetLedgerComputeReservation, bool]: ...
 
     def settle_compute(
@@ -1717,22 +1721,32 @@ class FileBudgetLedger:
         amount: Decimal,
         *,
         provider_dispatch: BudgetLedgerComputeProviderDispatch | None = None,
+        request_limit_usd: Decimal | None = None,
     ) -> tuple[BudgetLedgerComputeReservation, bool]:
         """Return the exact reservation and whether this call durably created it.
 
         Only the creator may dispatch physical work. Reopening an existing
         reservation, including one with an uncertain outcome, yields no grant.
+        A request limit can further constrain new work within the owner limit
+        using the live total of spend and reservations under the writer lock.
         """
         if provider_dispatch is not None and type(provider_dispatch) is not (
             BudgetLedgerComputeProviderDispatch
         ):
             raise TypeError("compute_reservation_requires_typed_provider_dispatch")
+        if request_limit_usd is not None and (
+            type(request_limit_usd) is not Decimal
+            or not request_limit_usd.is_finite()
+            or request_limit_usd < 0
+        ):
+            raise ValueError("compute_request_budget_invalid")
         event_id = _normalize_public_event_id(event_id)
         candidate = BudgetLedgerComputeReservation(
             event_id=event_id,
             request_digest=request_digest,
             key=key,
             reserved_amount=amount,
+            request_limit_usd=request_limit_usd,
             status="reserved",
             provider_dispatch=provider_dispatch,
             revision=0,
@@ -1751,6 +1765,7 @@ class FileBudgetLedger:
                     or existing.key != key
                     or existing.reserved_amount != amount
                     or existing.provider_dispatch != provider_dispatch
+                    or existing.request_limit_usd != request_limit_usd
                 ):
                     raise ValueError("compute_reservation_event_conflict")
                 self._confirm_snapshot_durability(event_id, snapshot)
@@ -1765,6 +1780,19 @@ class FileBudgetLedger:
             state = _branch_budget_state(snapshot.state)
             if state.remaining(key) is None:
                 raise ValueError("compute_budget_limit_not_configured")
+            if request_limit_usd is not None:
+                try:
+                    with localcontext() as context:
+                        context.traps[Inexact] = True
+                        total = (
+                            state.spent.get(key, Decimal(0))
+                            + state.reserved.get(key, Decimal(0))
+                            + amount
+                        )
+                except ArithmeticError as exc:
+                    raise ValueError("compute_request_budget_arithmetic_not_established") from exc
+                if total > request_limit_usd:
+                    raise ValueError("compute_request_budget_exhausted")
             if not state.reserve(key, amount):
                 raise ValueError("compute_budget_exhausted")
             record = candidate.model_copy(update={"revision": snapshot.revision + 1})

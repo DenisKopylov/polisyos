@@ -72,6 +72,37 @@ def test_same_work_reservation_grants_dispatch_only_to_its_creator(tmp_path: Pat
     assert owner.snapshot().state.reserved["run"] == Decimal("0")
 
 
+def test_request_ceiling_counts_live_spend_and_reserve_before_dispatch(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    owner.record_spend("run", Decimal("0.6"))
+    assert owner.reserve("run", Decimal("0.2")).reserved is True
+    worker = FileBudgetLedger(path)
+    original = worker.snapshot()
+
+    with pytest.raises(ValueError, match="compute_request_budget_exhausted"):
+        worker.reserve_compute_once(
+            "evaluation", REQUEST, "run", Decimal("0.1"), request_limit_usd=Decimal("0.89")
+        )
+    assert owner.snapshot() == original
+
+    exact, created = worker.reserve_compute_once(
+        "evaluation", REQUEST, "run", Decimal("0.1"), request_limit_usd=Decimal("0.90")
+    )
+    assert created is True
+    assert exact.request_limit_usd == Decimal("0.90")
+    assert owner.snapshot().state.reserved["run"] == Decimal("0.3")
+    fresh = FileBudgetLedger(path)
+    assert fresh.reserve_compute_once(
+        "evaluation", REQUEST, "run", Decimal("0.1"), request_limit_usd=Decimal("0.90")
+    ) == (exact, False)
+    with pytest.raises(ValueError, match="compute_reservation_event_conflict"):
+        fresh.reserve_compute_once(
+            "evaluation", REQUEST, "run", Decimal("0.1"), request_limit_usd=Decimal("0.99")
+        )
+    assert fresh.resolve_compute("evaluation") == exact
+
+
 def test_settlement_is_atomic_and_exact_retries_charge_once(tmp_path: Path) -> None:
     owner = _owner(tmp_path / "budget.json")
     owner.reserve_compute("event", REQUEST, "run", Decimal("0.75"))

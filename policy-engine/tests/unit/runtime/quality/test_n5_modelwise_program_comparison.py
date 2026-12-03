@@ -107,6 +107,20 @@ def _exact_risk(model: int, observed_z: int, income: Fraction) -> Fraction:
 @pytest.fixture
 def selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Selection:
     """Persist one native shared graph, its scoped input, and three exact models."""
+    original, _ = build_modelwise_selection(tmp_path, monkeypatch)
+    return original
+
+
+def build_modelwise_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    structures: tuple[NCMSpec, ...] | None = None,
+    evidence_rows: tuple[dict[str, float], ...] | None = None,
+    other_population: str | None = None,
+    outcome: str = _OUTCOME,
+) -> tuple[_Selection, ModelwiseProgramRequest | None]:
+    """Compile the same native arms against candidate SCM and population variants."""
     store = FileSystemCAS(tmp_path / "cas")
     world_fixture._write_fabric_world_snapshot(tmp_path)
     monkeypatch.setattr(
@@ -211,7 +225,7 @@ def selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Selection:
     assert report.program_graph_ref is not None
     models = tuple(
         ArtifactRef.model_validate(persist_ncm_spec(ir, structure).model_dump(mode="python"))
-        for structure in _structures()
+        for structure in (_structures() if structures is None else structures)
     )
     substrate = world_fixture._substrate_registry()
     substrate_ref = persist_substrate_registry(store, substrate)
@@ -219,7 +233,9 @@ def selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Selection:
     skg = world_fixture._skg_ref(tmp_path)
     graph_ref = report.program_graph_ref
 
-    def world_ref(model_refs: tuple[ArtifactRef, ...]) -> ArtifactRef:
+    def world_ref(
+        model_refs: tuple[ArtifactRef, ...], population_scope: str = _POPULATION
+    ) -> ArtifactRef:
         return build_world_model_record(
             store,
             fabric_world_ref=world_fixture._fabric_ref(tmp_path),
@@ -231,7 +247,7 @@ def selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Selection:
             substrate_registry_artifact_ref=substrate_ref,
             registry_bundle_artifact_ref=registry.bundle_ref,
             region_or_jurisdiction="UA-30",
-            population_scope=_POPULATION,
+            population_scope=population_scope,
             policy_domain="fiscal_credit",
             valid_time_scope="2026-05-24/2026-12-31",
             tx_time_scope="2026-05-24T12:00:00+00:00",
@@ -270,14 +286,24 @@ def selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Selection:
         enacted_ids=("enacted",),
         alternative_ids=("alternative",),
         population_scope=_POPULATION,
-        outcome=_OUTCOME,
+        outcome=outcome,
         outcome_unit="probability",
         variable_map=_VARIABLES,
-        evidence_rows=evidence,
+        evidence_rows=evidence if evidence_rows is None else evidence_rows,
         seed=23,
     )
     held = request.model_copy(update={"world_ref": world_ref(models), "model_refs": models})
-    return tmp_path, store, request, held
+    sibling = (
+        request.model_copy(
+            update={
+                "world_ref": world_ref(models[:2], other_population),
+                "population_scope": other_population,
+            }
+        )
+        if other_population is not None
+        else None
+    )
+    return (tmp_path, store, request, held), sibling
 
 
 def _read_in_new_process(path: Path, ref_path: Path) -> ModelwiseComparisonRead:

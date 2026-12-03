@@ -282,6 +282,7 @@ class PaidMethodJobExecutor:
         provider: LocalMethodJobProvider | None = None,
         provider_profile: LocalMethodJobProviderProfile | None = None,
         verify_live_control_admission: Callable[[], None] | None = None,
+        request_limit_usd: Decimal | None = None,
     ) -> None:
         if type(ledger) is not FileBudgetLedger:
             raise TypeError("methodjob_compute_requires_file_budget_ledger")
@@ -312,6 +313,7 @@ class PaidMethodJobExecutor:
         self._provider = provider
         self._provider_profile = provider.profile if provider is not None else provider_profile
         self._verify_live_control_admission = verify_live_control_admission
+        self._request_limit_usd = request_limit_usd
 
     @property
     def budget_key(self) -> str:
@@ -363,7 +365,6 @@ class PaidMethodJobExecutor:
             cas_root=cas_root,
         )
         event_id = _event_id(self._run_binding, JobKey.from_spec(spec))
-        request_digest = fingerprint(identity, canon_spec=_SAFE_CANON_SPEC)
         self._require_owner_resource()
         state, _remaining = self._ledger.load_for_admission(self.budget_key)
         limit = state.limits.get(self.budget_key)
@@ -377,6 +378,7 @@ class PaidMethodJobExecutor:
             raise PaidMethodJobUnresolvedError("methodjob_compute_live_budget_cap_unavailable")
 
         existing = self._ledger.resolve_compute(event_id)
+        request_digest = self._bound_request_digest(identity, existing)
         if self._provider is not None:
             return self._run_provider_once(
                 provider=self._provider,
@@ -417,6 +419,7 @@ class PaidMethodJobExecutor:
                 request_digest,
                 self.budget_key,
                 tariff.fixed_charge_usd,
+                request_limit_usd=self._request_limit_usd,
             )
         except BudgetLedgerSettlementOutcomeUnknownError as exc:
             raise PaidMethodJobUnresolvedError(
@@ -585,6 +588,7 @@ class PaidMethodJobExecutor:
                     profile_sha256=provider.profile.sha256,
                     control_job_attempt=attempt,
                 ),
+                request_limit_usd=self._request_limit_usd,
             )
         dispatch = reservation.provider_dispatch
         if (
@@ -713,11 +717,11 @@ class PaidMethodJobExecutor:
             cas_root=cas_root,
         )
         event_id = _event_id(self._run_binding, JobKey.from_spec(spec))
-        request_digest = fingerprint(identity, canon_spec=_SAFE_CANON_SPEC)
         self._require_owner_resource()
         record = self._ledger.resolve_compute(event_id)
         if record is None:
             raise PaidMethodJobUnresolvedError("methodjob_compute_settlement_missing")
+        request_digest = self._bound_request_digest(identity, record)
         if (
             record.request_digest != request_digest
             or record.key != self.budget_key
@@ -733,6 +737,18 @@ class PaidMethodJobExecutor:
             spec=spec,
             request_digest=request_digest,
         )
+
+    def _bound_request_digest(
+        self, identity: Mapping[str, Any], record: BudgetLedgerComputeReservation | None
+    ) -> str:
+        if record is None:
+            return _compute_request_digest(identity, self._request_limit_usd)
+        # An older record may recover its original effect under its original digest.
+        # Only a fresh reservation can gain a new dispatch grant.
+        limit = record.request_limit_usd
+        if limit is not None and limit != self._request_limit_usd:
+            raise PaidMethodJobUnresolvedError("methodjob_compute_request_budget_mismatch")
+        return _compute_request_digest(identity, limit)
 
     def _prepare_request(
         self,
@@ -1152,7 +1168,7 @@ class PaidMethodJobExecutor:
             or record.key != self.budget_key
             or record.event_id != _event_id(self._run_binding, job_key)
             or record.request_digest != receipt.request_digest
-            or receipt.request_digest != fingerprint(identity, canon_spec=_SAFE_CANON_SPEC)
+            or receipt.request_digest != _compute_request_digest(identity, record.request_limit_usd)
             or record.reserved_amount != tariff.fixed_charge_usd
             or receipt.request_digest == ""
             or (
@@ -1401,6 +1417,12 @@ def _event_id(binding: BudgetLedgerProducerRunBinding, job_key: JobKey) -> str:
         canon_spec=_SAFE_CANON_SPEC,
     )
     return f"autotune-methodjob:{digest}"
+
+
+def _compute_request_digest(identity: Mapping[str, Any], limit_usd: Decimal | None) -> str:
+    if limit_usd is not None:
+        identity = {**identity, "request_limit_usd": str(limit_usd)}
+    return fingerprint(identity, canon_spec=_SAFE_CANON_SPEC)
 
 
 def _receipt_digest(receipt: _MethodJobComputeReceipt) -> str:

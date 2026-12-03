@@ -22,6 +22,8 @@ from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
     read_mechanism_executable_binding,
 )
 
+from ._graph import COMPOSITION_RELATIONS, composition_edges
+
 __all__ = (
     "PolicyActuationBindingGroup",
     "resolve_program_graph_policy_binding_groups",
@@ -109,6 +111,14 @@ def resolve_program_graph_policy_binding_groups(
     if lowered_ir.schema_version != _LOWERED_IR_SCHEMA_VERSION:
         raise ValueError("foundry_policy_actuation_lowered_ir_profile_unsupported")
 
+    ordered_composition = lowered_ir.composition_rule is not None
+    declared_edges = [edge for edge in graph.edges if edge.relation in COMPOSITION_RELATIONS]
+    expected_edges = (
+        composition_edges(graph.nodes, lowered_ir.mechanisms) if ordered_composition else []
+    )
+    if declared_edges != expected_edges:
+        raise ValueError("foundry_policy_actuation_ordered_edges_mismatch")
+
     node_ids = [node.node_id for node in graph.nodes]
     if len(node_ids) != len(set(node_ids)):
         raise ValueError("foundry_policy_actuation_graph_node_ids_not_unique")
@@ -158,6 +168,7 @@ def resolve_program_graph_policy_binding_groups(
             apply_node=apply_node,
             nodes_by_id=nodes_by_id,
             graph=graph,
+            ordered_composition=ordered_composition,
         )
         for apply_node in apply_nodes
     )
@@ -211,6 +222,8 @@ def validate_policy_actuation_payload(row: LoweredMechanism, payload: object) ->
     expected_keys = _LOWERED_PAYLOAD_KEYS
     if read_mechanism_executable_binding(payload) is not None:
         expected_keys |= {"executable_binding"}
+    if row.execution_prerequisites:
+        expected_keys |= {"execution_prerequisites"}
     if set(payload) != expected_keys:
         raise ValueError("foundry_policy_actuation_payload_profile_mismatch")
     if type(payload["params"]) is not dict:
@@ -228,6 +241,8 @@ def validate_policy_actuation_payload(row: LoweredMechanism, payload: object) ->
         "legacy_kind_alias_used": row.legacy_kind_alias_used,
         "notes": row.notes,
     }
+    if row.execution_prerequisites:
+        expected_fields["execution_prerequisites"] = row.execution_prerequisites
     for field_name, expected in expected_fields.items():
         try:
             actual_bytes = to_canonical_bytes(payload[field_name], spec=_SELECTOR_CANON_SPEC)
@@ -308,6 +323,7 @@ def _resolve_apply_pair(
     apply_node: ProgramNode,
     nodes_by_id: dict[str, ProgramNode],
     graph: ProgramGraph,
+    ordered_composition: bool,
 ) -> _ActuationPair:
     """Resolve an apply node through its actual mask reference and edge."""
     if apply_node.op is None or set(apply_node.op.params) != _OP_APPLY_PARAMS:
@@ -361,7 +377,12 @@ def _resolve_apply_pair(
     incident_mask_edges = [
         edge
         for edge in graph.edges
-        if edge.src == mask_node.node_id or edge.dst == mask_node.node_id
+        if (edge.src == mask_node.node_id or edge.dst == mask_node.node_id)
+        and not (
+            ordered_composition
+            and edge.relation == "ordered_before"
+            and edge.dst == mask_node.node_id
+        )
     ]
     direct_edges = [
         edge

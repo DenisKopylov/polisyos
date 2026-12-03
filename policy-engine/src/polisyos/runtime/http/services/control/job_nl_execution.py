@@ -398,6 +398,11 @@ class ControlNLJobExecutionMixin:
                 owner=owner,
                 cas_root=self._cas_root,
                 verify_admission=verify_admission,
+                request_limit_usd=(
+                    context.budget_usd
+                    if context.payload.get("run_budget_usd") is not None
+                    else None
+                ),
             )
 
     def _nl_source_context(

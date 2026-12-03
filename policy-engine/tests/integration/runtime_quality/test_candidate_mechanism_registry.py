@@ -1,0 +1,436 @@
+"""Exercise real N4 calls and replay their distinct outputs with a fresh N6 reader."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from polisyos.core import artifacts, canon
+from polisyos.ir.governance import ParameterSpec, SelectorAll, SelectorNot
+from polisyos.ir.trinity import TrinityBundle
+from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality.candidate_mechanism_registry import (
+    CandidateMechanismRegistryRead,
+    execute_candidate_mechanism_registry,
+    read_candidate_mechanism_registry,
+)
+from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+from polisyos.runtime.quality.temporal_policy_baseline import (
+    TemporalPolicyBaselineRead,
+    read_temporal_policy_baseline,
+)
+from tests._helpers.candidate_mechanism_registry import (
+    CandidateMechanismCase,
+    build_candidate_mechanism_case,
+    district_funding_action,
+    district_funding_policy,
+)
+from tests._helpers.controlled_candidate_profile import (
+    ControlledCandidateGateway,
+    SyntheticCandidateProviderProfile,
+    _controlled_procurement_recording,
+    synthetic_controlled_candidate_provider_profile,
+)
+from tests._helpers.generic_n4_served_replay import (
+    _ORIGINAL_SECOND_CAPTURE_RECORDING_ID,
+    REPO_ROOT,
+    _replace_recording_response_payload,
+)
+from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.candidate_mechanism_registry import (
+        CandidateMechanismRegistryRequest,
+    )
+
+
+def _persist_model_fixture(
+    case: CandidateMechanismCase, path: Path
+) -> tuple[dict[str, Any], SyntheticCandidateProviderProfile]:
+    parent = next(
+        item
+        for item in n4_contract._load_recordings(REPO_ROOT)
+        if item.get("recording_id") == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    )
+    controlled = _controlled_procurement_recording(parent, outcome_variable="agents.income")
+    invalid = district_funding_action("fantasy_metric", rate=".81").model_copy(
+        update={"measurement_expectations": {"metric_id": "instant_happiness_index"}}
+    )
+    fresh = district_funding_action("causally_distinct", operator="income_tax", rate=".20")
+    policy = district_funding_policy("controlled_proposals", invalid, fresh)
+    formalization = TrinityBundle(
+        problem_frame=case.frame,
+        policy_spec=policy,
+        model_spec=case.model,
+    ).model_dump(mode="json")
+    draft = {
+        "draft_id": "district_access_fiscal_paths",
+        "problem_frame_ref": case.problem.design_problem_id,
+        "narrative": "Compare an income-tax path with the existing funding lever.",
+        "interventions": [
+            {
+                "name": "Candidate income-tax adjustment",
+                "mechanism_type": "income_tax",
+                "description": "Change one resident's income and the public balance.",
+                "target_population": "resident",
+                "parameters": {"rate": "0.20"},
+                "rationale": "Test its distinct reported-income pathway in the selected world.",
+            },
+            {
+                "name": "Candidate subsidy adjustment",
+                "mechanism_type": "tax_subsidy",
+                "description": "Claim a change in an instant happiness index.",
+                "target_population": "resident",
+                "parameters": {"rate": "0.81", "metric_id": "instant_happiness_index"},
+                "rationale": "Candidate measurement claim for verification.",
+            },
+        ],
+        "rationale": "Check the policy's causal pathway and measurement before evaluating outcomes.",
+        "alternatives_considered": ["Retain the selected current baseline"],
+        "confidence": 0.8,
+    }
+    critique = {
+        "report_id": "district_access_fiscal_review",
+        "verdict": "NEEDS_REVISION",
+        "issues": [],
+        "alignment_score": 0.7,
+        "completeness_score": 0.7,
+        "overall_quality": 0.7,
+        "reflexion_hint": "Resolve each proposal's measurement against the selected framing.",
+    }
+    for index, payload in (
+        (0, draft),
+        (1, {"findings": [], "confidence_adjustment": 0}),
+        (8, formalization),
+        (9, critique),
+    ):
+        _replace_recording_response_payload(controlled, response_index=index, payload=payload)
+    controlled.pop("recording_content_hash")
+    control_id = (
+        "synthetic_l07_registry_"
+        + gy_content_hash([row["raw_response_hash"] for row in controlled["responses"]])[7:27]
+    )
+    controlled.update(recording_id=control_id, fixture_id=control_id)
+    controlled["recording_content_hash"] = gy_content_hash(controlled)
+    return controlled, synthetic_controlled_candidate_provider_profile(
+        parent,
+        controlled,
+        problem=case.problem,
+        evidence_root=path / "model-wire",
+    )
+
+
+def _cli(
+    case: CandidateMechanismCase,
+    output: Path,
+    *,
+    ref: artifacts.ArtifactRef | None = None,
+    request: CandidateMechanismRegistryRequest | None = None,
+) -> CandidateMechanismRegistryRead:
+    source = ref or request
+    assert source is not None and (ref is None or request is None)
+    source_path = output.with_suffix(".ref.json" if ref else ".request.json")
+    trust_path = output.with_suffix(".trust.json")
+    source_path.write_text(source.model_dump_json(), encoding="utf-8")
+    trust_path.write_text(case.trust.model_dump_json(), encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "tools.ops_runners.runtime_cli",
+            "scientist",
+            "generate-policy-candidates",
+            "--cas-root",
+            str(case.store.root),
+            "--trust",
+            str(trust_path),
+            "--read" if ref else "--request",
+            str(source_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    output.write_text(result.stdout, encoding="utf-8")
+    return CandidateMechanismRegistryRead.model_validate_json(result.stdout)
+
+
+@pytest.mark.integration
+def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw_baseline = os.environ.get("POLISYOS_L07_RETAINED_BASELINE")
+    case = build_candidate_mechanism_case(
+        tmp_path,
+        retained_baseline=Path(raw_baseline) if raw_baseline else None,
+    )
+    aliases = tuple(
+        case.persist_grammar(
+            district_funding_policy(
+                f"rewrite_{i}", district_funding_action(f"renamed_{i}")
+            ).model_copy(update={"description": f"Equivalent wording number {i}."})
+        )
+        for i in range(10)
+    )
+    other_target = case.persist_grammar(
+        district_funding_policy(
+            "fund_priority_recipient",
+            district_funding_action("priority_recipient", target=1),
+        )
+    )
+    funding = district_funding_action("provide", priority=1)
+    tax = district_funding_action(
+        "recover", operator="income_tax", slot="government.balance", priority=2
+    )
+    ordered_ab = case.persist_grammar(
+        district_funding_policy("forward_order", funding, tax).model_copy(
+            update={"schema_version": "1.1"}
+        )
+    )
+    ordered_ba = case.persist_grammar(
+        district_funding_policy(
+            "reverse_order",
+            tax.model_copy(update={"priority": 1}),
+            funding.model_copy(update={"priority": 2}),
+        ).model_copy(update={"schema_version": "1.1"})
+    )
+    ordered_ab_alias = case.persist_grammar(
+        district_funding_policy("same_order_rearranged", tax, funding).model_copy(
+            update={"schema_version": "1.1"}
+        )
+    )
+    request = case.request.model_copy(
+        update={
+            "grammar_refs": (
+                *case.request.grammar_refs,
+                *aliases,
+                other_target,
+                ordered_ab,
+                ordered_ba,
+                ordered_ab_alias,
+            )
+        }
+    )
+    # Independent expected set: funding the default selector, funding a different
+    # selector, and both explicit two-step orderings. No model count is asserted
+    # until its real call goes through the selected adapter.
+    expected = {
+        (("tax_subsidy", "agents.income", "0"),),
+        (("tax_subsidy", "agents.income", "1"),),
+        (
+            ("tax_subsidy", "agents.income", "0"),
+            ("income_tax", "government.balance", "0"),
+        ),
+        (
+            ("income_tax", "government.balance", "0"),
+            ("tax_subsidy", "agents.income", "0"),
+        ),
+    }
+    (tmp_path / "expected-mechanism-matrix.json").write_text(
+        json.dumps(sorted(expected), indent=2) + "\n", encoding="utf-8"
+    )
+
+    def generate(selected: CandidateMechanismRegistryRequest) -> artifacts.ArtifactRef:
+        return asyncio.run(
+            execute_candidate_mechanism_registry(case.store, selected, trust=case.trust)
+        )
+
+    def mechanisms(view: CandidateMechanismRegistryRead) -> set[tuple[tuple[str, str, str], ...]]:
+        return {
+            tuple(
+                (action.operator, action.target_slot, str(action.target["value"]))
+                for action in row.actions
+            )
+            for row in view.candidates
+        }
+
+    unmodeled = generate(request)
+    offline = read_candidate_mechanism_registry(case.store, unmodeled, trust=case.trust)
+    assert offline.provider.state == "disabled"
+    assert offline.coverage == "selected_grammar_and_observed_proposals_only"
+    assert mechanisms(offline) == expected
+    same_subsidy = tuple(row for row in offline.excluded if row.policy_id.startswith("rewrite_"))
+    assert len(same_subsidy) == 10
+    first_id = offline.candidates[0].candidate_id
+    assert {(row.reason_code, row.equivalent_candidate_id) for row in same_subsidy} == {
+        ("candidate_same_mechanism", first_id)
+    }
+    forward = next(row for row in offline.candidates if row.policy.policy_id == "forward_order")
+    reordered = next(row for row in offline.excluded if row.policy_id == "same_order_rearranged")
+    assert reordered.equivalent_candidate_id == forward.candidate_id
+
+    controlled, profile = _persist_model_fixture(case, tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-local-l07-synthetic")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
+    monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
+    with ControlledCandidateGateway() as gateway:
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
+        gateway.set_fixture(controlled, problem=case.problem, provider_profile=profile)
+        gateway.admit_compiled_problem(case.problem)
+        selected_model = request.model_copy(update={"model_id": profile.model_id})
+        with_model = generate(selected_model)
+    with_failure = generate(selected_model)
+    fresh = _cli(case, tmp_path / "fresh-n6.json", ref=with_model)
+    failed = read_candidate_mechanism_registry(case.store, with_failure, trust=case.trust)
+    assert fresh.provider.state == "produced"
+    assert fresh.provider.successful_calls >= 3
+    assert fresh.provider.source_ref is not None
+    gateway_trace = tuple((tmp_path / "model-wire").glob("*/request.json.gz"))
+    assert len(gateway_trace) >= 3
+    captured = [json.loads(gzip.decompress(path.read_bytes())) for path in gateway_trace]
+    assert any(
+        str(request.baseline_ref.artifact_id) in json.dumps(call["messages"]) for call in captured
+    )
+    proposal = GenerationSourceRepository(case.store).load_candidate_proposal_for_served_job(
+        fresh.provider.source_ref,
+        job_id=request.job_id,
+        run_id=request.run_id,
+        tenant_id=request.tenant_id,
+        cell_id=request.cell_id,
+        raw_request=case.problem.nl_provenance.raw_request,
+    )
+    assert proposal.proposal.llm_calls
+    assert mechanisms(fresh) == expected | {(("income_tax", "agents.income", "0"),)}
+    assert len(fresh.candidates) == len(expected) + 1
+    assert [(row.origin, row.reason_code) for row in fresh.excluded if row.origin == "model"] == [
+        ("model", "candidate_outcome_metric_unresolved")
+    ]
+    assert failed.provider.state == "limited" and failed.provider.source_ref is not None
+    assert failed.provider.successful_calls == 0 and mechanisms(failed) == expected
+    (tmp_path / "failed-provider-n6.json").write_text(failed.model_dump_json(), encoding="utf-8")
+    (tmp_path / "offline-n6.json").write_text(offline.model_dump_json(), encoding="utf-8")
+    (tmp_path / "case-request.json").write_text(request.model_dump_json(), encoding="utf-8")
+    # Rewrite one semantic row while preserving the producer and exact source
+    # edges. The fresh registry reader must derive the missing row again.
+    manifest = case.store.get_manifest(with_model)
+    forged_raw = fresh.model_dump(mode="json", exclude={"registry_ref"})
+    forged_raw["candidates"].pop()
+    forged = case.store.put_json(
+        forged_raw,
+        artifacts.PutOptions(
+            kind=fresh.ARTIFACT_KIND,
+            media_type=fresh.ARTIFACT_MEDIA_TYPE,
+            schema=manifest.artifact_schema,
+            producer=manifest.producer,
+            inputs=manifest.inputs,
+        ),
+        canon_spec=canon.CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="candidate_registry_semantic_replay_mismatch"):
+        read_candidate_mechanism_registry(case.store, forged, trust=case.trust)
+    if raw_baseline:
+        old = TemporalPolicyBaselineRead.model_validate_json(
+            (Path(raw_baseline) / "historical.json").read_bytes()
+        )
+        wrong_basis = fresh.model_dump(mode="json", exclude={"registry_ref"})
+        wrong_basis["request"]["baseline_ref"] = old.comparison_ref.model_dump(mode="json")
+        wrong_inputs = [
+            artifacts.input_ref_from_artifact_ref(old.comparison_ref, role="temporal_baseline")
+            if item.role == "temporal_baseline"
+            else item
+            for item in manifest.inputs
+        ]
+        borrowed = case.store.put_json(
+            wrong_basis,
+            artifacts.PutOptions(
+                kind=fresh.ARTIFACT_KIND,
+                media_type=fresh.ARTIFACT_MEDIA_TYPE,
+                schema=manifest.artifact_schema,
+                producer=manifest.producer,
+                inputs=wrong_inputs,
+            ),
+            canon_spec=canon.CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        with pytest.raises(ValueError, match="candidate_registry_model_scope_mismatch"):
+            read_candidate_mechanism_registry(case.store, borrowed, trust=case.trust)
+
+    knob = ParameterSpec(
+        param_id="funding_share",
+        intervention_id="calibrated",
+        param_path="rate",
+        default_value="0.25",
+        min_value="0.125",
+        max_value="0.5",
+    )
+    calibrated = district_funding_action("calibrated")
+    guarded = calibrated.model_copy(
+        update={
+            "target": SelectorAll(
+                clauses=[
+                    calibrated.target,
+                    SelectorNot(clause=district_funding_action("other", target=1).target),
+                ]
+            )
+        }
+    )
+    bounded_source = case.persist_grammar(
+        district_funding_policy("bounded_funding", guarded).model_copy(
+            update={"parameters": [knob]}
+        )
+    )
+    bounded = _cli(
+        case,
+        tmp_path / "bounded-grammar-n6.json",
+        request=request.model_copy(update={"grammar_refs": (bounded_source,)}),
+    )
+    assert bounded.provider.state == "disabled"
+    assert bounded.baseline_scope == fresh.baseline_scope
+    assert all(row.actions[0].target["kind"] == "all_of" for row in bounded.candidates)
+    assert {
+        (row.derivation, row.actions[0].direct_change["parameters"]["rate"])
+        for row in bounded.candidates
+    } == {
+        ("authored", "0.25"),
+        ("bounded_parameter", "0.125"),
+        ("bounded_parameter", "0.5"),
+    }
+    assert {artifacts.artifact_ref_identity_key(row.source_ref) for row in bounded.candidates} == {
+        artifacts.artifact_ref_identity_key(bounded_source)
+    }
+
+
+@pytest.mark.integration
+def test_native_registry_reads_a_different_channel_and_registered_operator(tmp_path: Path) -> None:
+    case = build_candidate_mechanism_case(
+        tmp_path,
+        channel="online",
+        operator_kinds=("tax_subsidy", "labor_market"),
+    )
+    baseline = read_temporal_policy_baseline(
+        case.store, case.request.baseline_ref, trust=case.trust
+    )
+    point = baseline.conditional_current_estimate
+    assert (point.registered, point.possible_completed) == (128, (104, 104))
+    employment = district_funding_action("open_pathway", operator="labor_market").model_copy(
+        update={"params": {"employment_threshold": "0.4"}}
+    )
+    new_program = case.persist_grammar(district_funding_policy("employment_pathway", employment))
+    view = _cli(
+        case,
+        tmp_path / "online-grammar-n6.json",
+        request=case.request.model_copy(
+            update={"grammar_refs": (*case.request.grammar_refs, new_program)}
+        ),
+    )
+    assert view.baseline_scope.channel == "online"
+    assert view.provider.state == "disabled"
+    assert not view.excluded
+    assert [(row.actions[0].operator, row.actions[0].target_slot) for row in view.candidates] == [
+        ("tax_subsidy", "agents.income"),
+        ("labor_market", "agents.income"),
+    ]
+    assert "agents.is_employed" in view.candidates[1].actions[0].writes_slots

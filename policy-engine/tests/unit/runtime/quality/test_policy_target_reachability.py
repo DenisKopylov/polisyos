@@ -1,0 +1,571 @@
+"""Replay native Foundry target search against an independently enumerated small case."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from decimal import Decimal
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    FileSystemCAS,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+)
+from polisyos.core.compiler import CompileReport
+from polisyos.core.contracts import (
+    CompileRequest,
+    ExecPlanRef,
+    ExecuteRequest,
+    FoundryExecConfig,
+    FoundryInputBindingsRef,
+    ProgramGraphRef,
+)
+from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+from polisyos.core.registry import build_default_registry_bundle
+from polisyos.foundry.compile import compile as compile_foundry
+from polisyos.foundry.execute.actuation import create_program_graph_actuation_selection
+from polisyos.foundry.methods.catalog import ensure_causal_methods_registered
+from polisyos.foundry.methods.catalog.causal.diagnostics import PolicyOverlapDiagnostic
+from polisyos.ir.governance import (
+    ConstraintSpec,
+    InterventionSpec,
+    MechanismBinding,
+    PolicySpec,
+    ScheduleSpec,
+    SelectorPredicate,
+)
+from polisyos.ir.kernel import DEFAULT_METRIC_REGISTRY, MetricRegistry, MetricSpec, RateValue
+from polisyos.ir.model_layer.types import SelectorOperator
+from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
+from polisyos.pdc import WorldModelLimitations
+from polisyos.runtime.quality import policy_target_reachability as owner
+from polisyos.runtime.quality.substrate_registry import persist_substrate_registry
+from polisyos.runtime.quality.world_model_record import (
+    build_world_model_record,
+    load_world_model_record,
+    world_model_artifact_views,
+)
+from polisyos.scientist.methods.search.measured_decision import (
+    MeasuredDecisionResultRef,
+    MeasuredDecisionRule,
+    materialize_measured_decision,
+    persist_measured_decision_rule,
+)
+from polisyos.scientist.orchestration.llm.cycle import persist_candidate_execution_plan
+from polisyos.scientist.policy_design import PolicyCandidateSchema, TargetPopulationSpec
+from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+from tests._helpers import world_model_record as wm
+from tests.unit.scientist.methods.search.test_measured_decision import (
+    _frame_ref,
+    build_measured_case,
+)
+from tools.ops_runners.runtime_cli import main as runtime_cli
+
+if TYPE_CHECKING:
+    from polisyos.ir.governance import ProblemFrame
+
+_CASE = "employment_target_local"
+_POPULATION = "local:operations:overall"
+_METRICS = {"overall": "agents.is_employed", "small": "agents.is_employed"}
+_MASKS = {
+    "office": (0, 1, *range(4, 32)),
+    "capacity": (0, 1, 2, *range(4, 33)),
+    "later": (0, 2, 3, *range(5, 34)),
+    "channel": (1, 2, 3, *range(6, 35)),
+    "illegal": (*range(36),),
+    "underprotected": tuple(range(4, 36)),
+    "budget_limited": (0, 1, *range(7, 37)),
+    "reserve": (0, 1, 3, *range(4, 29)),
+}
+_SCHEDULES = {
+    "office": (30, 2, Decimal(20), "office"),
+    "capacity": (31, 2, Decimal(26), "office"),
+    "later": (30, 3, Decimal(23), "office"),
+    "channel": (30, 2, Decimal(22), "partner"),
+    "illegal": (30, 2, Decimal(1), "office"),
+    "underprotected": (30, 2, Decimal(2), "office"),
+    "budget_limited": (30, 2, Decimal(61), "office"),
+    "reserve": (27, 2, Decimal(17), "office"),
+}
+
+
+def _world(
+    root: Path,
+    store: FileSystemCAS,
+    frame: ProblemFrame,
+    decision: MeasuredDecisionResultRef,
+    *,
+    label: str,
+    initially_employed: tuple[int, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[ArtifactRef, dict[str, ExecuteRequest]]:
+    root.mkdir()
+    agents = {name: (values * 20) for name, values in wm.FABRIC_PAYLOAD["agents"].items()}
+    agents["is_employed"] = [index in initially_employed for index in range(40)]
+    agents["employer_id"] = [0 if index in initially_employed else -1 for index in range(40)]
+    payload = {**wm.FABRIC_PAYLOAD, "agents": agents}
+    with monkeypatch.context() as scoped:
+        scoped.setattr(wm, "FABRIC_PAYLOAD", payload)
+        scoped.setattr(wm, "SNAPSHOT_ID", label)
+        snapshot = wm._data_snapshot_ref(store, snapshot_id=label)
+        substrate = wm._substrate_registry()
+    substrate_ref = persist_substrate_registry(store, substrate)
+    wm._write_fabric_world_snapshot(root, snapshot_id=label)
+    registry = build_default_registry_bundle(
+        store,
+        return_selected_profile=True,
+        metric_registry=MetricRegistry(
+            schema_version=DEFAULT_METRIC_REGISTRY.schema_version,
+            metrics={
+                **DEFAULT_METRIC_REGISTRY.metrics,
+                "overall": MetricSpec(
+                    metric_id="overall",
+                    unit_id="ratio",
+                    description="Modeled terminal placement rate in the selected eligible cohort.",
+                ),
+            },
+        ),
+    )
+    model = wm._model_spec(snapshot, registry.bundle_ref).model_copy(
+        update={"calibrated": False, "calibration_ref": None}
+    )
+    interventions = [
+        InterventionSpec(
+            intervention_id=identifier,
+            kind="labor_market",
+            target=SelectorPredicate(field="id", operator=SelectorOperator.IN, value=list(members)),
+            schedule=ScheduleSpec(start_step=0, duration_steps=1),
+            params={"employment_threshold": Decimal(0 if identifier == "prepare" else 1)},
+            priority=priority,
+            execution_prerequisites=["prepare"] if identifier == "capacity" else [],
+        )
+        for priority, (identifier, members) in enumerate(
+            {"prepare": (0, 39), **_MASKS}.items(), start=1
+        )
+    ]
+    trinity = TrinityBundle(
+        problem_frame=frame.model_copy(update={"hard_constraints": []}),
+        policy_spec=PolicySpec(
+            schema_version="1.1",
+            policy_id="employment_target",
+            interventions=interventions,
+            mechanism_bindings=[
+                MechanismBinding(
+                    binding_id=f"{item.intervention_id}_job_match",
+                    mechanism_id=item.kind,
+                    intervention_ids=[item.intervention_id],
+                )
+                for item in interventions
+            ],
+        ),
+        model_spec=model,
+    )
+    candidate = persist_policy_candidate_schema(
+        store,
+        PolicyCandidateSchema(
+            candidate_id=f"employment_target_{label}",
+            trinity_bundle=trinity,
+            target_population=TargetPopulationSpec(
+                population_id="employment_target_cohort",
+                description="A matched local cohort with forty indexed agents.",
+            ),
+        ),
+        inputs=[
+            input_ref_from_artifact_ref(snapshot, role="world_model_data_snapshot"),
+            input_ref_from_artifact_ref(registry.bundle_ref, role="world_model_registry"),
+        ],
+        return_selected_profile=True,
+    )
+    trinity_ref = persist_trinity_bundle_artifact(
+        ensure_ir_artifact_store(store),
+        trinity,
+        inputs=[
+            input_ref_from_artifact_ref(candidate, role="policy_candidate"),
+            input_ref_from_artifact_ref(decision, role="policy_target_measured_decision"),
+        ],
+    )
+    ensure_causal_methods_registered()
+    signature = PolicyOverlapDiagnostic.signature
+    method, exact_trinity = persist_candidate_execution_plan(
+        store,
+        ExecutionPlan(
+            plan_id=f"employment-target-{label}",
+            method_dag=[
+                MethodDagNode(
+                    node_id="policy_overlap",
+                    method_fqn=signature.fqn,
+                    method_version=signature.version,
+                    backend=signature.execution_backend.value,
+                    reads_slots=sorted(slot.name for slot in signature.input_slots),
+                    writes_slots=sorted(slot.name for slot in signature.output_slots),
+                )
+            ],
+        ),
+        ArtifactRef.model_validate(trinity_ref.model_dump()),
+    )
+    compiled = compile_foundry(
+        store,
+        CompileRequest(
+            schema_version="1.2",
+            input_kind="trinity",
+            policy_ref=exact_trinity,
+            registry_bundle_ref=registry.bundle_ref,
+            method_execution_plan_ref=method,
+            return_selected_profile=True,
+        ),
+    )
+    assert compiled.ok and compiled.exec_plan_ref is not None, compiled
+    report = CompileReport.model_validate(
+        load_core_json_artifact(store, compiled.compile_report_ref)
+    )
+    assert report.program_graph_ref is not None
+    program_ref = ProgramGraphRef.model_validate(report.program_graph_ref.model_dump())
+    exec_plan = ExecPlanRef.model_validate(compiled.exec_plan_ref.model_dump())
+    world = build_world_model_record(
+        store,
+        fabric_world_ref=wm._fabric_ref(root, snapshot_id=label),
+        data_forge_snapshot_binding_path=wm._write_data_forge_binding(root, snapshot_id=label),
+        data_snapshot_ref=snapshot,
+        model_spec=model,
+        skg_causal_prior_ref=wm._skg_ref(root, snapshot_id=label),
+        substrate_registry=substrate,
+        substrate_registry_artifact_ref=substrate_ref,
+        registry_bundle_artifact_ref=registry.bundle_ref,
+        region_or_jurisdiction="local-district",
+        population_scope=_POPULATION,
+        policy_domain=_CASE,
+        valid_time_scope="2026-05-24/2026-06-01",
+        tx_time_scope="2026-05-24T12:00:00+00:00",
+        resolution="daily",
+        branch_mode=wm.BranchMode.OBSERVED,
+        policy_slot_ids=("agents.is_employed",),
+        producer_ref="test.employment_target_local",
+        required_substrate_families=("firm_fundamentals",),
+        program_graph_refs=(str(program_ref.artifact_id),),
+        program_graph_view_refs=(program_ref,),
+        candidate_only=True,
+        limitations=WorldModelLimitations(admissibility_blockers=("controlled_local_fixture",)),
+        return_selected_profile=True,
+        select_foundry_input_profiles=True,
+    )
+    views = world_model_artifact_views(load_world_model_record(store, world.record_ref))
+    runs = {
+        identifier: ExecuteRequest(
+            schema_version="1.1",
+            exec_plan_ref=exec_plan,
+            registry_bundle_ref=views.registry_bundle_ref,
+            input_bindings_ref=FoundryInputBindingsRef.model_validate(
+                views.input_bindings_ref.model_dump()
+            ),
+            actuation_selection_ref=create_program_graph_actuation_selection(
+                store,
+                program_ref=program_ref,
+                exec_plan_ref=exec_plan,
+                selected_intervention_ids=("capacity", "prepare")
+                if identifier == "capacity"
+                else (identifier,),
+            ),
+            exec_config=FoundryExecConfig(seed=11),
+            return_selected_profile=True,
+        )
+        for identifier in _MASKS
+    }
+    return world.record_ref, runs
+
+
+@pytest.fixture
+def target_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[FileSystemCAS, owner.PolicyTargetRequest]:
+    store = FileSystemCAS(tmp_path / "cas")
+    frame, measured = build_measured_case(store, case_id=_CASE, rule_owner="local-stand")
+    cap = ConstraintSpec(
+        constraint_id="local_placement_cap",
+        slot_id="overall",
+        operator="<=",
+        value=RateValue(value=Decimal(".85")),
+    )
+    frame = frame.model_copy(update={"hard_constraints": [*frame.hard_constraints, cap]})
+    frame_ref = _frame_ref(store, frame)
+    rule_ref = persist_measured_decision_rule(
+        store,
+        MeasuredDecisionRule(
+            case_id=_CASE,
+            revision="local-placement-v1",
+            rule_owner="local-stand",
+            source_ref=frame_ref,
+            constraints=tuple(frame.hard_constraints),
+            measurement_definitions=measured.measurement_definitions,
+            protected_groups={"small_floor": "small_group"},
+        ),
+    )
+    decision = materialize_measured_decision(
+        store, measured.model_copy(update={"frame_ref": frame_ref, "rule_ref": rule_ref})
+    )
+    sources = {
+        "base": _world(
+            tmp_path / "base",
+            store,
+            frame,
+            decision,
+            label="baseline",
+            initially_employed=(),
+            monkeypatch=monkeypatch,
+        ),
+        "held": _world(
+            tmp_path / "held",
+            store,
+            frame,
+            decision,
+            label="stabilized",
+            initially_employed=(39,),
+            monkeypatch=monkeypatch,
+        ),
+    }
+    space = owner.PolicyTargetSpace(
+        decision_ref=decision,
+        cohort_alternative_id="balanced",
+        target_metric="overall",
+        outcome_slots=_METRICS,
+        resource_id="placement_desks",
+        resource_unit="desk",
+        currency="USD",
+        base_world="base",
+        world_refs={key: ref for key, (ref, _) in sources.items()},
+        programs=tuple(
+            owner.PolicyTargetProgram(
+                program_id=identifier,
+                channel=channel,
+                capacity_required=capacity,
+                delivery_days=days,
+                spend=cost,
+                runs={key: requests[identifier] for key, (_, requests) in sources.items()},
+            )
+            for identifier, (capacity, days, cost, channel) in _SCHEDULES.items()
+        ),
+    )
+    return store, owner.PolicyTargetRequest(
+        space=space,
+        target=Decimal(".8"),
+        limits=owner.PolicyTargetLimits(
+            capacity=30,
+            deadline_days=2,
+            budget=Decimal(60),
+            channels=("office",),
+            extra_capacity_limit=2,
+            capacity_unit_price=Decimal(7),
+            extension_days_limit=1,
+            day_price=Decimal(30),
+            channel_prices={"partner": Decimal(12)},
+        ),
+    )
+
+
+def _write(path: Path, value: object) -> None:
+    assert isinstance(value, (owner.PolicyTargetRequest, ArtifactRef, owner.PolicyTargetRead))
+    path.write_text(value.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+
+def test_native_target_bound_and_false_closure(
+    target_case: tuple[FileSystemCAS, owner.PolicyTargetRequest],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store, request = target_case
+    request_path = tmp_path / "target-request.json"
+    _write(request_path, request)
+    command = ["scientist", "reach-policy-target", "--cas-root", str(tmp_path / "cas")]
+    status = runtime_cli([*command, "--request", str(request_path)])
+    output = capsys.readouterr()
+    assert status == 0, output.err
+    full = owner.PolicyTargetRead.model_validate_json(output.out)
+    ref_path = tmp_path / "target-ref.json"
+    _write(ref_path, full.result_ref)
+    fresh = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "tools.ops_runners.runtime_cli",
+            *command,
+            "--read",
+            str(ref_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert fresh.returncode == 0, fresh.stderr
+    assert owner.PolicyTargetRead.model_validate_json(fresh.stdout) == full
+    _write(tmp_path / "fresh-reader.json", full)
+
+    # The independent finite ledger derives each rate from the declared eligible
+    # target IDs. The held world already employed 39 unless preparation clears it.
+    actual = {
+        row.program_id: {
+            world.world_id: (
+                world.outcomes["overall"].successes,
+                world.outcomes["small"].successes,
+            )
+            for world in row.world_results
+        }
+        for row in full.readings
+    }
+    oracle = {
+        program_id: {
+            "base": (len(set(members)), len(set(members) & set(range(4)))),
+            "held": (
+                len(set(members) | ({39} if program_id != "capacity" else set())),
+                len(set(members) & set(range(4))),
+            ),
+        }
+        for program_id, members in _MASKS.items()
+    }
+    # Independently enumerate all programs under the legal, group, and operational conditions.
+    independently_feasible = {
+        name: min(overall for overall, _ in oracle[name].values())
+        for name, (capacity, days, spend, channel) in _SCHEDULES.items()
+        if capacity <= 30
+        and days <= 2
+        and spend <= 60
+        and channel == "office"
+        and all(26 <= overall <= 34 and small >= 2 for overall, small in oracle[name].values())
+    }
+    independently_best = max(independently_feasible, key=independently_feasible.__getitem__)
+    independent_prices = {
+        "capacity": (_SCHEDULES["capacity"][0] - 30) * 7,
+        "channel": 12,
+        "deadline": (_SCHEDULES["later"][1] - 2) * 30,
+    }
+    assert actual == oracle
+    assert full.frontier_status == "proved_on_frozen_space"
+    assert full.target_status == "unreachable_on_frozen_space"
+    assert full.best_program_id == independently_best == "office"
+    assert full.confirmed_ceiling is not None and full.confirmed_ceiling.successes == 30
+    assert full.confirmed_ceiling.successes == independently_feasible[independently_best]
+    assert full.remaining_gap == Decimal(".05")
+    assert not full.reaches_target
+    assert full.hard_legal_ceiling[0].limit == Decimal(".85")
+    assert not next(row for row in full.readings if row.program_id == "illegal").hard_limits_pass
+    assert not next(
+        row for row in full.readings if row.program_id == "underprotected"
+    ).hard_limits_pass
+    over_budget = next(row for row in full.readings if row.program_id == "budget_limited")
+    assert over_budget.hard_limits_pass and over_budget.conservative_level.ratio == request.target
+    assert over_budget.operational_limits == ("budget",)
+    assert full.binding_resources == ("capacity", "deadline", "channel", "budget")
+    assert [repair.coordinate for repair in full.repairs] == ["capacity", "channel", "deadline"]
+    assert {repair.coordinate: repair.price for repair in full.repairs} == independent_prices
+    assert full.minimum_repair is not None and full.minimum_repair.price == Decimal(7)
+    assert full.minimum_repair.program_id == "capacity"
+    assert full.minimum_repair_scope == "minimum_over_frozen_menu"
+
+    selected = owner._read(store, full.result_ref, owner._RESULT, owner._RunReceipt)
+    c = owner.PolicyTargetLimits.model_validate({**request.limits.model_dump(), "capacity": 31})
+    upgraded = request.model_copy(update={"limits": c})
+    raised = owner.read_policy_target(store, owner.execute_policy_target(store, upgraded))
+    assert raised.reaches_target and raised.best_program_id == "capacity"
+    assert raised.minimum_repair is None and not raised.binding_resources
+    assert (
+        raised.confirmed_ceiling is not None and raised.confirmed_ceiling.exact() >= request.target
+    )
+    assert raised.hard_legal_ceiling == full.hard_legal_ceiling
+    _write(tmp_path / "resource-raised-reader.json", raised)
+
+    # Use staffing hours instead of desks. Resource and price transform
+    # together, whilst the native outcome and hard cap stay independently fixed.
+    staffing = request.space.model_copy(
+        update={
+            "resource_id": "staffed_service_time",
+            "resource_unit": "staff_hour",
+            "programs": tuple(
+                program.model_copy(update={"capacity_required": 10 * program.capacity_required})
+                for program in request.space.programs
+            ),
+        }
+    )
+    staffing_limits = request.limits.model_copy(
+        update={
+            "capacity": 300,
+            "extra_capacity_limit": 20,
+            "capacity_unit_price": Decimal(".7"),
+            "channel_prices": {"partner": Decimal(3)},
+        }
+    )
+    same_goal = request.model_copy(update={"space": staffing, "limits": staffing_limits})
+    converted = owner.read_policy_target(store, owner.execute_policy_target(store, same_goal))
+    assert converted.resource_unit == "staff_hour"
+    assert converted.confirmed_ceiling == full.confirmed_ceiling
+    assert converted.minimum_repair is not None and converted.minimum_repair.coordinate == "channel"
+    assert converted.minimum_repair.price == Decimal(3)
+    staffing_repair = next(item for item in converted.repairs if item.coordinate == "capacity")
+    assert staffing_repair.capacity == 310 and staffing_repair.price == Decimal(7)
+    assert converted.hard_legal_ceiling == full.hard_legal_ceiling
+    assert not next(
+        row for row in converted.readings if row.program_id == "illegal"
+    ).hard_limits_pass
+    _write(tmp_path / "alternate-resource-reader.json", converted)
+
+    # Stop real work after the first completed family, while controlling only
+    # the timer to make the wall cutoff deterministic in the test.
+    ticks = iter((0.0, 0.0, 0.0, 2.0, 2.0))
+    with monkeypatch.context() as scoped:
+        scoped.setattr(owner, "monotonic", lambda: next(ticks))
+        timed_request = request.model_copy(update={"wall_seconds": 1.0})
+        timed_ref = owner.execute_policy_target(store, timed_request)
+    timed = owner.read_policy_target(store, timed_ref)
+    assert timed.stop_reason == "wall_time" and timed.best_level == full.best_level
+    assert timed.frontier_status == "open" and timed.confirmed_ceiling is None
+    assert timed.target_status == "unresolved"
+    assert len(timed.remaining_program_ids) == len(oracle) - 1
+    _write(tmp_path / "timed-reader.json", timed)
+
+    assert "reserve" in independently_feasible
+    first, *other, reserve = selected.trials
+    assert reserve.program_id == "reserve"
+    for name, mutation, limitation in (
+        ("no-closure", {"closure_ref": None}, "closure_missing"),
+        (
+            "missing-branch",
+            {"trials": selected.trials[:-1]},
+            "program_denominator_incomplete",
+        ),
+    ):
+        altered = selected.model_copy(update=mutation)
+        forged = owner._persist(store, altered, owner._RESULT, owner._receipt_inputs(altered))
+        result = owner.read_policy_target(store, forged)
+        assert result.stop_reason == "enumerated"
+        assert result.best_level == full.best_level and result.confirmed_ceiling is None
+        assert result.frontier_status == "open"
+        assert result.target_status == "unresolved"
+        assert limitation in result.proof_limitations
+        assert result.minimum_repair_scope == "best_found_over_observed_programs"
+        _write(tmp_path / f"{name}-reader.json", result)
+
+    substituted = reserve.model_copy(update={"results": first.results})
+    altered = selected.model_copy(update={"trials": (first, *other, substituted)})
+    forged = owner._persist(store, altered, owner._RESULT, owner._receipt_inputs(altered))
+    with pytest.raises(ValueError, match="policy_target_reopened_execution_basis_mismatch"):
+        owner.read_policy_target(store, forged)
+    _write(tmp_path / "substituted-branch-ref.json", forged)
+    (tmp_path / "independent-enumeration.json").write_text(
+        json.dumps(
+            {
+                "programs": oracle,
+                "feasible": independently_feasible,
+                "best": independently_best,
+                "ceiling": [independently_feasible[independently_best], 40],
+                "single_change_prices_usd": independent_prices,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )

@@ -38,6 +38,7 @@ from polisyos.runtime.http.services.control.local_paid_methodjob import (
 )
 from polisyos.scientist.methods.autotune.methodjob_provider import (
     LocalMethodJobProviderProfile,
+    MethodJobProviderCall,
     SignedMethodJobProviderCharge,
 )
 from polisyos.scientist.methods.autotune.paid_methodjob import persist_local_methodjob_tariff
@@ -85,18 +86,43 @@ def _open_runtime(
         provider = replace(provider, receipt_view="changed")
     if credential is not None:
         provider = replace(provider, credential=credential)
+    port = provider.port()
+    if receipt_view == "invalid_signature":
+
+        def invalid_signature(
+            call: MethodJobProviderCall,
+        ) -> SignedMethodJobProviderCharge | None:
+            receipt = provider.receipt_for(call)
+            if receipt is None:
+                return None
+            first = "0" if receipt.signature[0] != "0" else "1"
+            return receipt.model_copy(update={"signature": first + receipt.signature[1:]})
+
+        port = replace(port, receipt_for=invalid_signature)
     budget_keys = [f"nl-run:{run_id}" for run_id in config.get("run_ids", [config["run_id"]])]
+    owner_limit = Decimal(config.get("owner_limit_usd", "1.00"))
     owner = BudgetMiddleware(
-        BudgetState(
-            limits={key: BudgetLimit(key=key, max_usd=Decimal("1.00")) for key in budget_keys}
-        ),
+        BudgetState(limits={key: BudgetLimit(key=key, max_usd=owner_limit) for key in budget_keys}),
         ledger=FileBudgetLedger(root / "runtime-ledger.json"),
     )
     MethodRegistry.get_instance().register(_S05LocalScoreMethod, override=True)
+    profile_options: dict[str, Any] = {}
+    if (profile_rows := config.get("generic_profiles")) is not None:
+        from polisyos.runtime.quality.generic_simulation_admission import (
+            GenericCycleSimulationProfileV1,
+        )
+
+        profile_options = {
+            "generic_cycle_simulation_profiles": tuple(
+                GenericCycleSimulationProfileV1.model_validate_json(json.dumps(row))
+                for row in profile_rows
+            ),
+            "generic_cycle_simulation_root_profile_id": config["generic_root_profile_id"],
+        }
     return create_runtime_api_app(
         cas_root=Path(config["cas_root"]),
-        core_runs_root=root / "core-runs",
-        repo_root=_REPO,
+        core_runs_root=Path(config.get("core_runs_root", root / "core-runs")),
+        repo_root=Path(config.get("repo_root", _REPO)),
         allow_fixture_identity=True,
         container_overrides=RuntimeContainerOverrides(
             llm_producer_settlement_store=owner,
@@ -105,9 +131,10 @@ def _open_runtime(
                 cell_id=config["cell_id"],
                 data_snapshot_ref=SelectedArtifactRef.model_validate(config["snapshot"]),
                 work_ref=SelectedArtifactRef.model_validate(config["work"]),
-                provider=provider.port(),
+                provider=port,
             ),
         ),
+        **profile_options,
     )
 
 
@@ -135,7 +162,12 @@ def _child(root: Path, phase: str) -> None:
     if phase == "provider":
         MethodRegistry.get_instance().register(_S05LocalScoreMethod, override=True)
         cents_tariff = config.get("provider_tariff_cents")
-        account_options: dict[str, Any] = {"account_limit": _CHARGE, "hold_first_ack": True}
+        charge = Decimal(config.get("fixture_charge_usd", str(_CHARGE)))
+        account_options: dict[str, Any] = {
+            "account_limit": charge,
+            "expected_charge": charge,
+            "hold_first_ack": True,
+        }
         if cents_tariff is not None:
             account_options = {
                 "account_limit": Decimal(cents_tariff["account_limit"]) / Decimal(100),
@@ -181,8 +213,23 @@ def _dispatch_worker(root: Path, config: dict[str, Any], phase: str) -> None:
 
 
 def _prepare_fixture(
-    root: Path, *, run_id: str, charge_usd: Decimal = _CHARGE
+    root: Path,
+    *,
+    run_id: str,
+    charge_usd: Decimal = _CHARGE,
+    run_budget_usd: Decimal | None = None,
+    selected_source: tuple[Path, str, str, SelectedArtifactRef] | None = None,
 ) -> tuple[dict[str, Any], Path]:
+    if selected_source is None:
+        selected_source = _make_fixture_snapshot(root)
+    cas_root, tenant_id, cell_id, snapshot = selected_source
+    store = FileSystemCAS(cas_root, tenant_id=tenant_id, cell_id=cell_id, ownership_enforced=True)
+    return _prepare_paid_source_fixture(
+        root, store, tenant_id, cell_id, snapshot, run_id, charge_usd, run_budget_usd
+    )
+
+
+def _make_fixture_snapshot(root: Path) -> tuple[Path, str, str, SelectedArtifactRef]:
     cas_root = root / "cas"
     tenant_id, cell_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "cell-a"
     store = FileSystemCAS(cas_root, tenant_id=tenant_id, cell_id=cell_id, ownership_enforced=True)
@@ -206,6 +253,19 @@ def _prepare_fixture(
             return_selected_profile=True,
         )
     )
+    return cas_root, tenant_id, cell_id, snapshot
+
+
+def _prepare_paid_source_fixture(
+    root: Path,
+    store: FileSystemCAS,
+    tenant_id: str,
+    cell_id: str,
+    snapshot: SelectedArtifactRef,
+    run_id: str,
+    charge_usd: Decimal,
+    run_budget_usd: Decimal | None,
+) -> tuple[dict[str, Any], Path]:
     method_inputs, tariff_ref = _method_inputs(store, tenant_id=tenant_id, cell_id=cell_id)
     spec = method_inputs["spec"]
     if charge_usd != _CHARGE:
@@ -246,14 +306,17 @@ def _prepare_fixture(
         verification_key=signer.public_key().public_bytes_raw().hex(),
     )
     config = {
-        "cas_root": str(cas_root),
+        "cas_root": str(store.root),
         "tenant_id": tenant_id,
         "cell_id": cell_id,
         "snapshot": snapshot.model_dump(mode="json"),
         "work": work_ref.model_dump(mode="json"),
         "provider": profile.model_dump(mode="json"),
         "run_id": run_id,
+        "fixture_charge_usd": str(charge_usd),
     }
+    if run_budget_usd is not None:
+        config["run_budget_usd"] = str(run_budget_usd)
     (root / "fixture.json").write_text(json.dumps(config), encoding="utf-8")
     return config, provider_dir
 
@@ -293,21 +356,24 @@ def _configure_runtime(root: Path, monkeypatch: pytest.MonkeyPatch, api_key: str
 
 
 def _launch(client: TestClient, config: dict[str, Any]) -> str:
+    payload = {
+        "request": "Analyze a small-business liquidity support policy.",
+        "llm_model": "simulated-qwen",
+        "max_iterations": 1,
+        "data_source": {"data_snapshot_ref": config["snapshot"]},
+    }
+    if "run_budget_usd" in config:
+        payload["run_budget_usd"] = config["run_budget_usd"]
     launched = client.post(
         "/api/v1/control/runs/nl",
         headers={"Idempotency-Key": uuid.uuid4().hex},
-        json={
-            "request": "Analyze a small-business liquidity support policy.",
-            "llm_model": "simulated-qwen",
-            "max_iterations": 1,
-            "data_source": {"data_snapshot_ref": config["snapshot"]},
-        },
+        json=payload,
     )
     assert launched.status_code == 200, launched.text
     return launched.json()["job_id"]
 
 
-@pytest.mark.parametrize("case", ["exact", "missing", "changed"])
+@pytest.mark.parametrize("case", ["exact", "missing", "changed", "invalid_signature"])
 def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -315,7 +381,7 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
 
     run_id = str(uuid.uuid4())
     _configure_runtime(tmp_path, monkeypatch, "local-simulated-only")
-    config, provider_dir = _prepare_fixture(tmp_path, run_id=run_id)
+    config, provider_dir = _prepare_fixture(tmp_path, run_id=run_id, run_budget_usd=Decimal("0.15"))
     with TestClient(_open_runtime(tmp_path, config)) as client, monkeypatch.context() as patch:
         patch.setattr(run_context, "new_run_id", lambda: run_id)
         job_id = _launch(client, config)
@@ -342,6 +408,7 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
         event_id = json.loads(cut.read_text())["event_id"]
         reserved = ledger.resolve_compute(event_id)
         assert reserved is not None and reserved.status == "reserved"
+        assert reserved.request_limit_usd == Decimal(config["run_budget_usd"])
         assert reserved.provider_dispatch is not None
         assert reserved.provider_dispatch.control_job_attempt == 1
         budget_key = f"nl-run:{run_id}"
@@ -388,12 +455,14 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
         visible = report.json()
     reconciled = ledger.resolve_compute(event_id)
     assert reconciled is not None and reconciled.provider_dispatch == reserved.provider_dispatch
+    assert reconciled.request_limit_usd == reserved.request_limit_usd
     ledger_state = ledger.snapshot()
     progress = visible["progress"]
     assert _job_row(tmp_path, job_id) == (2, None), visible
     reserve_balance = ledger_state.state.reserved.get(budget_key, Decimal(0))
     if case == "exact":
         assert visible["state"] == "completed", visible
+        assert progress["candidate_proposal_ref"] and progress["status"] == "candidate_limited"
         assert reconciled.status == "settled" and reconciled.actual_amount == _CHARGE
         assert reconciled.reconciled_control_job_attempt == 2
         assert ledger_state.spend_receipts[event_id].amount == _CHARGE and reserve_balance == 0
@@ -404,10 +473,12 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
         assert Decimal(progress["methodjob_compute_cost_total_usd"]) == _CHARGE
     else:
         assert visible["state"] == "failed", visible
+        assert visible["error_message"] == "methodjob_provider_outcome_unresolved"
         assert reconciled.status == "unknown" and reconciled.actual_amount is None
         assert reconciled.reconciled_control_job_attempt is None and reserve_balance == _CHARGE
         assert event_id not in ledger_state.spend_receipts
         assert not progress.get("methodjob_compute_cost_events")
+        assert not progress.get("candidate_proposal_ref")
     (tmp_path / "witness.json").write_text(
         json.dumps(
             {
@@ -426,14 +497,77 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
                 "reservation_after": reconciled.model_dump(mode="json"),
                 "reserved_usd_before": str(reserved_before),
                 "reserved_usd_after": str(reserve_balance),
+                "declared_run_limit_usd": config["run_budget_usd"],
+                "api_error_message": visible["error_message"],
                 "runtime_spend_rows_for_event": int(event_id in ledger_state.spend_receipts),
                 "api_state": visible["state"],
+                "api_candidate_status": progress.get("status"),
+                "api_candidate_proposal_ref": progress.get("candidate_proposal_ref"),
                 "control_store_attempt": _job_row(tmp_path, job_id)[0],
                 "api_cost_progress": {
                     key: value
                     for key, value in progress.items()
                     if key.startswith("methodjob_compute_cost")
                 },
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_ordinary_nl_refuses_provider_before_dispatch_beyond_request_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The signed calculator's tariff must fit even when owner headroom is larger."""
+    from polisyos.core.run import context as run_context
+
+    run_id = str(uuid.uuid4())
+    _configure_runtime(tmp_path, monkeypatch, "local-simulated-only")
+    config, provider_dir = _prepare_fixture(
+        tmp_path, run_id=run_id, run_budget_usd=Decimal("0.124")
+    )
+    with TestClient(_open_runtime(tmp_path, config)) as client, monkeypatch.context() as patch:
+        patch.setattr(run_context, "new_run_id", lambda: run_id)
+        job_id = _launch(client, config)
+
+    with _process(tmp_path, "provider") as provider:
+        wait_for_local_provider(
+            lambda: (provider_dir / "ready").exists() or provider.poll() is not None,
+            what="provider readiness",
+        )
+        assert provider.poll() is None, (tmp_path / "provider.log").read_text()
+        with _process(tmp_path, "worker-capped") as worker:
+            assert worker.wait(timeout=130) == 0, (tmp_path / "worker-capped.log").read_text()
+        assert _provider_counts(provider_dir) == {"executions": [], "charges": [], "deliveries": []}
+        assert not tuple((provider_dir / "requests").glob("*.json"))
+        (provider_dir / "stop").touch()
+        assert provider.wait(timeout=10) == 0
+    with TestClient(_open_runtime(tmp_path, config)) as reader:
+        report = reader.get(f"/api/v1/control/jobs/{job_id}")
+    assert report.status_code == 200, report.text
+    visible = report.json()
+    assert (
+        visible["state"] == "failed"
+        and visible["error_message"] == "compute_request_budget_exhausted"
+    )
+    ledger = FileBudgetLedger(tmp_path / "runtime-ledger.json").snapshot()
+    budget_key = f"nl-run:{run_id}"
+    assert not ledger.compute_reservations
+    assert ledger.state.limits[budget_key].max_usd == Decimal("1")
+    assert ledger.state.reserved.get(budget_key, Decimal(0)) == 0
+    assert ledger.state.spent.get(budget_key, Decimal(0)) == 0
+    (tmp_path / "capped-witness.json").write_text(
+        json.dumps(
+            {
+                "api_state": visible["state"],
+                "api_error_message": visible["error_message"],
+                "declared_run_limit_usd": config["run_budget_usd"],
+                "configured_owner_limit_usd": str(ledger.state.limits[budget_key].max_usd),
+                "provider_tariff_usd": str(_CHARGE),
+                "provider_counts": _provider_counts(provider_dir),
+                "runtime_reservations": len(ledger.compute_reservations),
             },
             indent=2,
             sort_keys=True,

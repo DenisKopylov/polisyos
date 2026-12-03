@@ -173,6 +173,7 @@ from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
 )
 from polisyos.foundry.methods.exceptions import MethodExecutionAbortError
 from polisyos.ir import TrinityBundle
+from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION
 from polisyos.ir.trinity import load_trinity_bundle_artifact
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
@@ -1073,6 +1074,25 @@ def _admit_execution_source(
         expected_kind=basis.trinity_bundle_ref.kind,
         read_session=read_session,
     )
+    if read_session is None:
+        from polisyos.foundry.execute._internal.graph import _ordered_predecessors
+
+        _ordered_predecessors(
+            store,
+            program_ref=basis.program_graph_ref,
+            exec_plan_ref=basis.exec_plan_ref,
+            graph=graph,
+            plan=exec_plan,
+        )
+    elif (
+        _read_typed_model(
+            TrinityBundle, store, basis.trinity_bundle_ref, read_session=read_session
+        ).policy_spec.schema_version
+        == ORDERED_POLICY_SPEC_SCHEMA_VERSION
+    ):
+        raise ExecutionSourceAdmissionRefusal(
+            "execution_source_ordered_composition_bounded_replay_not_established"
+        )
     _require_execution_edge_ref(
         store,
         basis.program_graph_ref,

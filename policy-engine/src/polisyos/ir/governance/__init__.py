@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from polisyos.ir.governance.policy_spec import PolicySearchLevel as PolicySearchLevel
 
 __all__ = [
+    "ORDERED_POLICY_SPEC_SCHEMA_VERSION",
     "BayesianTypeSpec",
     "CompiledLexIntervention",
     "ConstraintSpec",
@@ -353,6 +354,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "TemporalInterventionSequence",
     ),
     "ParameterSpec": ("polisyos.ir.governance.policy_spec", "ParameterSpec"),
+    "ORDERED_POLICY_SPEC_SCHEMA_VERSION": (
+        "polisyos.ir.governance.policy_spec",
+        "ORDERED_POLICY_SPEC_SCHEMA_VERSION",
+    ),
     "PolicySpec": ("polisyos.ir.governance.policy_spec", "PolicySpec"),
     "PolicySearchLevel": ("polisyos.ir.governance.policy_spec", "PolicySearchLevel"),
     "ScheduleSpec": ("polisyos.ir.governance.schedule", "ScheduleSpec"),

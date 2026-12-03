@@ -1,0 +1,914 @@
+"""Replay an N4 program denominator, native joint trials, and the resulting frontier."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from functools import partial
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
+    artifact_ref_identity_key,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.canon import CanonSpec
+from polisyos.core.compiler import CompileReport
+from polisyos.core.contracts import (
+    DataTrust,
+    ExecPlan,
+    ExecPlanRef,
+    ExecuteRequest,
+    FoundryExecConfig,
+    FoundryInputBindingsRef,
+    ProgramGraph,
+    SimulationResultRef,
+    ValueOuterSet,
+    VariableRepresentationRef,
+)
+from polisyos.foundry.execute import (
+    admit_execution_source,
+    get_state_path,
+    load_state_snapshot,
+)
+from polisyos.ir.trinity import ModelSpec, load_trinity_bundle_artifact
+from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality.candidate_mechanism_registry import (
+    CandidateMechanism,
+    CandidateMechanismExclusion,
+    read_candidate_mechanism_registry,
+)
+from polisyos.runtime.quality.design_axes.executed_composition import (
+    execute_composed_program,
+    read_executed_composition,
+)
+from polisyos.runtime.quality.measured_decision_framing import verify_measured_decision_framing
+from polisyos.runtime.quality.problem_framing import ProblemFramingRepository
+from polisyos.runtime.quality.temporal_policy_baseline import read_temporal_policy_baseline
+from polisyos.runtime.quality.world_model_record import (
+    load_world_model_record,
+    world_model_artifact_views,
+)
+from polisyos.scientist.policy_design import (
+    FiniteProgramAxis,
+    FiniteProgramBudget,
+    FiniteProgramCandidate,
+    FiniteProgramOutcome,
+    FiniteProgramRun,
+    FiniteProgramTrial,
+    MeasuredBoundReading,
+    MeasuredDecisionResultRef,
+    check_measured_hard_bound,
+    finite_program_schedule,
+    frontier_for_trials,
+    read_measured_decision,
+    run_finite_program_search,
+)
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts import FileSystemCAS, InputRef
+    from polisyos.core.contracts import StateSnapshotRef
+    from polisyos.ir.governance import ConstraintSpec
+    from polisyos.pdc import WorldModelRecord
+    from polisyos.scientist.policy_design import CurrentPolicyTrust, MeasuredDecisionResult
+
+_VERSION = "policyos.runtime.design_search_portfolio.v1"
+_KIND = "runtime.quality.design_search_portfolio"
+_TRIAL_KIND = "runtime.quality.design_search_joint_trial"
+_PRODUCER = ProducerInfo(component=__name__, version="1.0")
+_CANON = CanonSpec(forbid_floats=False, exclude_none=False)
+_ID = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_:-]{1,120}$")]
+_Text = Annotated[str, Field(min_length=1)]
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class DesignSearchMetric(_Record):
+    """Bind a typed policy measure to a simulated slot and finite cohort selector."""
+
+    metric_id: _ID
+    definition_ref: VariableRepresentationRef
+    slot_id: _Text
+    slot_unit: _Text
+    population_ref: _Text
+    population_positions: tuple[Annotated[int, Field(ge=0, strict=True)], ...] = ()
+    threshold: FiniteFloat | None = None
+
+    @model_validator(mode="after")
+    def _unique_positions(self) -> Self:
+        if len(set(self.population_positions)) != len(self.population_positions):
+            raise ValueError("design_search_population_position_duplicate")
+        return self
+
+
+class DesignSearchProgram(_Record):
+    """Select compiled views and retain the provisional approximation explicitly."""
+
+    candidate_id: _ID
+    compile_reports: dict[_ID, ArtifactRef]
+    approximation: FiniteFloat | None = None
+
+
+class DesignSearchRequest(_Record):
+    """Select a finite N4 registry, measured decision, worlds, and a trial budget."""
+
+    registry_ref: ArtifactRef
+    world_ref: ArtifactRef
+    decision_ref: MeasuredDecisionResultRef
+    model_worlds: dict[_ID, ArtifactRef] = Field(min_length=1, max_length=8)
+    axes: tuple[FiniteProgramAxis, ...] = Field(min_length=1, max_length=16)
+    metrics: tuple[DesignSearchMetric, ...] = Field(min_length=1, max_length=32)
+    programs: tuple[DesignSearchProgram, ...] = Field(min_length=1, max_length=512)
+    budget: FiniteProgramBudget
+    strategy: Literal["approximation_first", "coverage_reserved"] = "coverage_reserved"
+    seed: Annotated[int, Field(ge=0, le=2**31 - 1, strict=True)] = 0
+    local_tariff_per_work_unit: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] | None = None
+
+    @model_validator(mode="after")
+    def _check_inputs(self) -> Self:
+        if len({row.candidate_id for row in self.programs}) != len(self.programs):
+            raise ValueError("design_search_program_repeated")
+        if len({row.metric_id for row in self.metrics}) != len(self.metrics):
+            raise ValueError("design_search_metric_repeated")
+        if len({row.metric_id for row in self.axes}) != len(self.axes):
+            raise ValueError("design_search_axis_repeated")
+        if any(not row.compile_reports.keys() <= self.model_worlds.keys() for row in self.programs):
+            raise ValueError("design_search_model_not_in_selected_denominator")
+        refs = [
+            self.registry_ref,
+            self.world_ref,
+            self.decision_ref,
+            *self.model_worlds.values(),
+            *(ref for row in self.programs for ref in row.compile_reports.values()),
+        ]
+        if any(ref.manifest_profile_sha256 is None for ref in refs):
+            raise ValueError("design_search_requires_selected_artifacts")
+        identities = {artifact_ref_identity_key(ref) for ref in self.model_worlds.values()}
+        if (
+            len(identities) != len(self.model_worlds)
+            or artifact_ref_identity_key(self.world_ref) not in identities
+        ):
+            raise ValueError("design_search_world_denominator_mismatch")
+        return self
+
+
+class _ModelAttempt(_Record):
+    model_id: _ID
+    result_ref: SimulationResultRef | None = None
+    composition_ref: ArtifactRef | None = None
+    failure: Literal["compile_missing", "native_execution_refused"] | None = None
+
+    @model_validator(mode="after")
+    def _exclusive_result(self) -> Self:
+        if (self.result_ref is None) == (self.failure is None) or (
+            self.composition_ref is not None and self.result_ref is None
+        ):
+            raise ValueError("design_search_model_attempt_terminal_ambiguous")
+        return self
+
+
+class _JointTrial(_Record):
+    ARTIFACT_KIND: ClassVar[str] = _TRIAL_KIND
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.DesignSearchJointTrial"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+
+    registry_ref: ArtifactRef
+    decision_ref: MeasuredDecisionResultRef
+    candidate_id: _ID
+    worlds: dict[str, ArtifactRef]
+    compile_reports: dict[str, ArtifactRef]
+    attempts: tuple[_ModelAttempt, ...]
+
+
+class _PortfolioRecord(_Record):
+    ARTIFACT_KIND: ClassVar[str] = _KIND
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.DesignSearchPortfolio"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+
+    rule_version: Literal["policyos.runtime.design_search_portfolio.v1"] = _VERSION
+    request: DesignSearchRequest
+    run: FiniteProgramRun
+
+
+class DesignSearchRead(_Record):
+    """Fresh candidate comparison on exact selected worlds and ordinary native results."""
+
+    search_ref: ArtifactRef
+    request: DesignSearchRequest
+    axes: tuple[FiniteProgramAxis, ...]
+    model_ids: tuple[str, ...]
+    trials: tuple[FiniteProgramTrial, ...]
+    candidate_exclusions: tuple[CandidateMechanismExclusion, ...]
+    frontier_ids: tuple[str, ...]
+    dominated_by: dict[str, tuple[str, ...]]
+    value_sets: dict[str, ValueOuterSet]
+    coverage: Literal["complete_selected_finite_space", "open_selected_finite_space"]
+    actual_work_units: int
+    local_compute_charge: Decimal | None
+    attempts: int
+    completed_model_trials: int
+    distinct_mechanisms_available: int
+    distinct_mechanisms_executed: int
+    first_useful_candidate_id: str | None
+    first_useful_ns: int | None
+    native_result_refs: dict[str, dict[str, SimulationResultRef]]
+    composition_refs: dict[str, dict[str, ArtifactRef]]
+    checked_constraints: dict[str, dict[str, tuple[MeasuredBoundReading, ...]]]
+    run: FiniteProgramRun
+    authority_purpose: Literal["candidate_portfolio_comparison"] = "candidate_portfolio_comparison"
+    may_not_use_for: tuple[str, ...] = (
+        "population_effect_authority",
+        "legal_compliance",
+        "authorized_social_ranking",
+        "publication_authority",
+        "unbounded_optimality",
+    )
+
+    @field_validator("value_sets", mode="before")
+    @classmethod
+    def _replay_value_sets(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        return {
+            key: ValueOuterSet.from_persisted_payload(
+                payload, expected_numerical_profile="policyos.value_outer_set.numeric.v2"
+            )
+            if isinstance(payload, Mapping) and "width" in payload
+            else payload
+            for key, payload in value.items()
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedPortfolio:
+    worlds: dict[str, WorldModelRecord]
+    programs: tuple[FiniteProgramCandidate, ...]
+    decision: MeasuredDecisionResult
+    registry_exclusions: tuple[CandidateMechanismExclusion, ...]
+    required_bounds: dict[str, ConstraintSpec]
+    attached_bounds: dict[str, ConstraintSpec]
+    planned: dict[str, dict[str, ExecuteRequest]]
+
+
+def _put(
+    store: FileSystemCAS, value: _JointTrial | _PortfolioRecord, inputs: list[InputRef]
+) -> ArtifactRef:
+    return store.put_json(
+        value.model_dump(mode="json"),
+        PutOptions(
+            kind=value.ARTIFACT_KIND,
+            media_type=value.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=value.ARTIFACT_SCHEMA_NAME, version=value.ARTIFACT_SCHEMA_VERSION
+            ),
+            producer=_PRODUCER,
+            inputs=inputs,
+        ),
+        canon_spec=_CANON,
+        return_selected_profile=True,
+    )
+
+
+def _verify_inputs(store: FileSystemCAS, ref: ArtifactRef, inputs: list[InputRef]) -> None:
+    manifest = store.get_manifest(ref)
+    if manifest.producer != _PRODUCER or sorted(
+        manifest.inputs, key=lambda edge: edge.role
+    ) != sorted(inputs, key=lambda edge: edge.role):
+        raise ValueError("design_search_selected_producer_or_lineage_mismatch")
+
+
+def _portfolio_inputs(record: _PortfolioRecord) -> list[InputRef]:
+    request = record.request
+    return [
+        input_ref_from_artifact_ref(request.registry_ref, role="candidate_registry"),
+        input_ref_from_artifact_ref(request.decision_ref, role="measured_decision"),
+        *(
+            input_ref_from_artifact_ref(ref, role=f"model_{index}")
+            for index, model in enumerate(sorted(request.model_worlds))
+            for ref in (request.model_worlds[model],)
+        ),
+        *(
+            input_ref_from_artifact_ref(ref, role=f"compiled_{i}_{model}")
+            for i, program in enumerate(request.programs)
+            for model, ref in sorted(program.compile_reports.items())
+        ),
+        *(
+            input_ref_from_artifact_ref(row.joint_result_ref, role=f"joint_trial_{i}")
+            for i, row in enumerate(record.run.trials)
+            if row.joint_result_ref is not None
+        ),
+    ]
+
+
+def _trial_inputs(trial: _JointTrial) -> list[InputRef]:
+    return [
+        input_ref_from_artifact_ref(trial.registry_ref, role="candidate_registry"),
+        input_ref_from_artifact_ref(trial.decision_ref, role="measured_decision"),
+        *(
+            input_ref_from_artifact_ref(ref, role=f"model_{i}")
+            for i, model in enumerate(sorted(trial.worlds))
+            for ref in (trial.worlds[model],)
+        ),
+        *(
+            input_ref_from_artifact_ref(ref, role=f"compiled_{model}")
+            for model, ref in sorted(trial.compile_reports.items())
+        ),
+        *(
+            input_ref_from_artifact_ref(row.result_ref, role=f"executed_{i}")
+            for i, row in enumerate(trial.attempts)
+            if row.result_ref is not None
+        ),
+        *(
+            input_ref_from_artifact_ref(row.composition_ref, role=f"composition_{i}")
+            for i, row in enumerate(trial.attempts)
+            if row.composition_ref is not None
+        ),
+    ]
+
+
+def _scope_keys(world: WorldModelRecord) -> tuple[str, str, str, str]:
+    return (
+        world.region_or_jurisdiction,
+        world.population_scope,
+        world.valid_time_scope,
+        world.tx_time_scope,
+    )
+
+
+def _compile_input(
+    store: FileSystemCAS,
+    *,
+    candidate: CandidateMechanism,
+    case_id: str,
+    report_ref: ArtifactRef,
+    world: WorldModelRecord,
+    seed: int,
+) -> ExecuteRequest | None:
+    if report_ref.kind != "compiler.compile_report":
+        raise ValueError("design_search_wrong_compile_artifact_kind")
+    manifest = store.get_manifest(report_ref)
+    payload = load_core_json_artifact(store, report_ref)
+    report = CompileReport.model_validate(payload)
+    if not store.verify(report_ref).ok or manifest.artifact_schema != SchemaInfo(
+        name="polisyos.core.CompileReport", version=report.schema_version
+    ):
+        raise ValueError("design_search_unverified_compile_report")
+    if not report.ok:
+        return None
+    policy_ref, registry_ref, graph_ref, plan_ref, lowered_ref = (
+        report.policy_ref,
+        report.registry_bundle_ref,
+        report.program_graph_ref,
+        report.exec_plan_ref,
+        report.lowered_ir_ref,
+    )
+    if (
+        policy_ref is None
+        or registry_ref is None
+        or graph_ref is None
+        or plan_ref is None
+        or lowered_ref is None
+    ):
+        raise ValueError("design_search_compiler_output_incomplete")
+    views = world_model_artifact_views(world)
+    for name, ref in (
+        ("ir", policy_ref),
+        ("registry_bundle", registry_ref),
+        ("program_graph", graph_ref),
+        ("exec_plan", plan_ref),
+        ("lowered_ir", lowered_ref),
+    ):
+        if ref.manifest_profile_sha256 is None or [
+            edge for edge in manifest.inputs if edge.role == name
+        ] != [input_ref_from_artifact_ref(ref, role=name)]:
+            raise ValueError("design_search_compile_selected_inputs_mismatch")
+    if artifact_ref_identity_key(registry_ref) != artifact_ref_identity_key(
+        views.registry_bundle_ref
+    ):
+        raise ValueError("design_search_compile_world_registry_mismatch")
+    bundle = load_trinity_bundle_artifact(ensure_ir_artifact_store(store), policy_ref)
+    plan = validate_core_model_json_artifact(ExecPlan, store, plan_ref)
+    program = validate_core_model_json_artifact(ProgramGraph, store, graph_ref)
+    model = ModelSpec.model_validate(load_core_json_artifact(store, views.model_spec_ref))
+    if (
+        bundle.problem_frame.problem_id != case_id
+        or bundle.model_spec != model
+        or bundle.policy_spec.model_dump(mode="json") != candidate.policy.model_dump(mode="json")
+        or artifact_ref_identity_key(plan.program_ref) != artifact_ref_identity_key(graph_ref)
+        or artifact_ref_identity_key(program.ir_ref) != artifact_ref_identity_key(policy_ref)
+        or program.lowered_ir_ref is None
+        or artifact_ref_identity_key(program.lowered_ir_ref)
+        != artifact_ref_identity_key(lowered_ref)
+    ):
+        raise ValueError("design_search_compilation_does_not_execute_selected_candidate")
+    return ExecuteRequest(
+        exec_plan_ref=ExecPlanRef.model_validate(plan_ref.model_dump()),
+        registry_bundle_ref=views.registry_bundle_ref,
+        input_bindings_ref=FoundryInputBindingsRef.model_validate(
+            views.input_bindings_ref.model_dump()
+        ),
+        exec_config=FoundryExecConfig(seed=seed, max_steps=1),
+        return_selected_profile=True,
+    )
+
+
+def _strategy_family(candidate: CandidateMechanism) -> str:
+    actions = []
+    for action in candidate.actions:
+        structure = action.model_dump(mode="json", exclude={"direct_change"})
+        structure["mechanism_bindings"] = action.direct_change.get("mechanism_bindings", [])
+        actions.append(structure)
+    return gy_content_hash({"actions": actions, "composition": candidate.policy.composition})
+
+
+def _prepare(
+    store: FileSystemCAS, request: DesignSearchRequest, trust: CurrentPolicyTrust
+) -> _PreparedPortfolio:
+    registry = read_candidate_mechanism_registry(store, request.registry_ref, trust=trust)
+    decision = read_measured_decision(
+        store, request.decision_ref, verify_framing=partial(verify_measured_decision_framing, store)
+    )
+    frame = decision.selection.selected_framing
+    registry_scope = registry.request
+    observed = read_temporal_policy_baseline(store, registry_scope.baseline_ref, trust=trust)
+    if (
+        frame is None
+        or artifact_ref_identity_key(frame.selection_ref)
+        != artifact_ref_identity_key(registry_scope.selection_ref)
+        or (frame.tenant_id, frame.cell_id, frame.job_id, frame.run_id)
+        != (
+            registry_scope.tenant_id,
+            registry_scope.cell_id,
+            registry_scope.job_id,
+            registry_scope.run_id,
+        )
+        or artifact_ref_identity_key(observed.request.world_ref)
+        != artifact_ref_identity_key(request.world_ref)
+    ):
+        raise ValueError("design_search_closed_predecessor_scope_mismatch")
+    problem = ProblemFramingRepository(store).read_selected_problem(
+        registry_scope.selection_ref,
+        tenant_id=frame.tenant_id,
+        cell_id=frame.cell_id,
+        job_id=frame.job_id,
+        run_id=frame.run_id,
+    )
+    if decision.case_id != problem.design_problem_id:
+        raise ValueError("design_search_frame_case_mismatch")
+    canonical = {
+        obj.metric_id: (decision.measurement_definitions[obj.metric_id].unit, obj.direction.value)
+        for obj in decision.objectives
+    }
+    if {axis.metric_id: (axis.unit, axis.direction) for axis in request.axes} != canonical:
+        raise ValueError("design_search_objective_unit_or_direction_mismatch")
+    specification = load_trinity_bundle_artifact(
+        ensure_ir_artifact_store(store), decision.frame_ref
+    ).problem_frame
+    attached = {rule.constraint_id: rule for rule in specification.hard_constraints}
+    rules = decision.controlling_rule
+    required = dict(attached)
+    if rules is not None:
+        required.update((item.constraint_id, item) for item in rules.constraints)
+    required_metrics = set(canonical) | {item.slot_id for item in required.values()}
+    if {source.metric_id for source in request.metrics} != required_metrics:
+        raise ValueError("design_search_metric_denominator_mismatch")
+
+    worlds = {
+        name: load_world_model_record(store, ref)
+        for name, ref in sorted(request.model_worlds.items())
+    }
+    if len({_scope_keys(item) for item in worlds.values()}) != 1:
+        raise ValueError("design_search_world_scope_mismatch")
+    for source in request.metrics:
+        profile = decision.measurement_definitions[source.metric_id]
+        if (
+            profile.representation_ref != source.definition_ref
+            or profile.population_ref != source.population_ref
+        ):
+            raise ValueError("design_search_metric_population_basis_mismatch")
+        if source.threshold is None and source.slot_unit != profile.unit:
+            raise ValueError("design_search_metric_slot_unit_mismatch")
+        if source.threshold is not None and profile.unit != "ratio":
+            raise ValueError("design_search_threshold_requires_ratio_measure")
+        for world in worlds.values():
+            slot = world.slot_binding(source.slot_id)
+            if slot is None or slot.unit != source.slot_unit:
+                raise ValueError("design_search_world_metric_slot_unit_mismatch")
+
+    native = {item.candidate_id: item for item in registry.candidates}
+    if request.programs and {row.candidate_id for row in request.programs} != native.keys():
+        raise ValueError("design_search_registry_candidate_denominator_mismatch")
+    protected = set(rules.protected_groups.values()) if rules is not None else set()
+    programs = []
+    planned = {}
+    for program in request.programs:
+        candidate = native[program.candidate_id]
+        plans = {}
+        for model_id, report_ref in program.compile_reports.items():
+            planned_request = _compile_input(
+                store,
+                candidate=candidate,
+                case_id=decision.case_id,
+                report_ref=report_ref,
+                world=worlds[model_id],
+                seed=request.seed,
+            )
+            if planned_request is not None:
+                plans[model_id] = planned_request
+        planned[program.candidate_id] = plans
+        affected = {
+            action.target_population_type
+            for action in candidate.actions
+            if len(candidate.actions) > 1 and action.target_population_type in protected
+        }
+        programs.append(
+            FiniteProgramCandidate(
+                candidate_id=program.candidate_id,
+                mechanism_id=_strategy_family(candidate),
+                cheap_score=program.approximation,
+                effort_limit=max(1, len(plans)),
+                protected_exposures=tuple(sorted(affected)),
+            )
+        )
+    return _PreparedPortfolio(
+        worlds=worlds,
+        programs=tuple(programs),
+        decision=decision,
+        registry_exclusions=registry.excluded,
+        required_bounds=required,
+        attached_bounds=attached,
+        planned=planned,
+    )
+
+
+def _measure(
+    store: FileSystemCAS,
+    world: WorldModelRecord,
+    snapshot_ref: StateSnapshotRef,
+    metric: DesignSearchMetric,
+) -> float:
+    slot = world.slot_binding(metric.slot_id)
+    if slot is None:
+        raise ValueError("design_search_state_slot_missing")
+    state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
+    value = np.asarray(get_state_path(state, slot.state_path))
+    if value.ndim > 1 or value.dtype.kind not in {"f", "i", "u"} or not np.isfinite(value).all():
+        raise ValueError("design_search_population_axis_has_no_finite_native_values")
+    vector = value.reshape(-1)
+    if not len(vector) or any(position >= len(vector) for position in metric.population_positions):
+        raise ValueError("design_search_population_axis_has_no_selected_members")
+    chosen = vector[list(metric.population_positions)] if metric.population_positions else vector
+    if metric.threshold is not None:
+        return float(np.mean(chosen >= metric.threshold))
+    return float(np.mean(chosen))
+
+
+def _checks(
+    prepared: _PreparedPortfolio, metrics: dict[str, float]
+) -> tuple[MeasuredBoundReading, ...]:
+    rule = prepared.decision.controlling_rule
+    values = {key: Decimal(str(value)) for key, value in metrics.items()}
+    checks = []
+    for identity, required in sorted(prepared.required_bounds.items()):
+        group = rule.protected_groups.get(identity) if rule is not None else None
+        metric = required.slot_id or ""
+        definition = prepared.decision.measurement_definitions[metric]
+        checks.append(
+            check_measured_hard_bound(
+                required,
+                prepared.attached_bounds.get(identity),
+                values,
+                group_matches=(group is None or group == definition.stakeholder_id)
+                and (
+                    rule is None
+                    or metric not in rule.measurement_definitions
+                    or definition.representation_ref == rule.measurement_definitions[metric]
+                ),
+            )
+        )
+    return tuple(checks)
+
+
+def _read_trial(
+    store: FileSystemCAS,
+    request: DesignSearchRequest,
+    prepared: _PreparedPortfolio,
+    program: DesignSearchProgram,
+    ref: ArtifactRef,
+) -> FiniteProgramOutcome:
+    trial = validate_core_model_json_artifact(_JointTrial, store, ref)
+    _verify_inputs(store, ref, _trial_inputs(trial))
+    if (
+        trial.registry_ref != request.registry_ref
+        or trial.decision_ref != request.decision_ref
+        or trial.worlds != request.model_worlds
+        or trial.candidate_id != program.candidate_id
+        or trial.compile_reports != program.compile_reports
+        or tuple(row.model_id for row in trial.attempts) != tuple(prepared.worlds)
+    ):
+        raise ValueError("design_search_joint_trial_scope_mismatch")
+    values = {}
+    reasons: list[str] = []
+    performed = 0
+    violated = False
+    rule = prepared.decision.controlling_rule
+    model_plans = prepared.planned[program.candidate_id]
+    for attempt in trial.attempts:
+        model = attempt.model_id
+        expected = model_plans.get(model)
+        if attempt.failure == "compile_missing" and expected is None:
+            reasons.append(f"{model}:compile_missing_or_refused")
+            continue
+        if attempt.failure == "native_execution_refused" and expected is not None:
+            reasons.append(f"{model}:native_execution_refused")
+            performed += 1
+            continue
+        if attempt.result_ref is None or expected is None:
+            raise ValueError("design_search_joint_trial_does_not_match_model_plan")
+        performed += 1
+        admitted = admit_execution_source(store, attempt.result_ref)
+        basis = admitted.basis
+        snapshot = admitted.simulation_result.state_snapshot_ref
+        world = prepared.worlds[model]
+        views = world_model_artifact_views(world)
+        if (
+            basis is None
+            or basis.request != expected
+            or basis.effective_step != 0
+            or snapshot is None
+            or artifact_ref_identity_key(basis.bound_state_snapshot_ref)
+            != artifact_ref_identity_key(views.bound_state_snapshot_ref)
+            or artifact_ref_identity_key(basis.data_snapshot_ref)
+            != artifact_ref_identity_key(views.data_snapshot_ref)
+        ):
+            raise ValueError("design_search_native_joint_trial_input_mismatch")
+        if attempt.composition_ref is None:
+            reasons.append(f"{model}:selected_native_composition_not_established")
+            continue
+        composition = read_executed_composition(store, attempt.composition_ref)
+        if (
+            artifact_ref_identity_key(composition.result_ref)
+            != artifact_ref_identity_key(attempt.result_ref)
+            or composition.candidate_ref != program.candidate_id
+        ):
+            raise ValueError("design_search_native_composition_scope_mismatch")
+        certificate = composition.certificate
+        if certificate is not None and certificate.coupling_gate.verdict != "valid":
+            reasons.append(f"{model}:composition_gate:{certificate.coupling_gate.verdict}")
+            continue
+        try:
+            results = {
+                source.metric_id: _measure(store, world, snapshot, source)
+                for source in request.metrics
+            }
+        except (KeyError, ValueError):
+            reasons.append(f"{model}:native_measurement_unavailable")
+            continue
+        values[model] = results
+        for verdict in _checks(prepared, results):
+            if verdict.status != "compliant":
+                reasons.append(f"{model}:{verdict.constraint_id}:{verdict.reason}")
+                violated = violated or verdict.status == "violated"
+    if rule is None:
+        reasons.append("protected_rule_not_established")
+    return FiniteProgramOutcome(
+        status="infeasible" if violated else "limited" if reasons else "feasible",
+        joint_result_ref=ref,
+        model_values=values,
+        work_units=performed,
+        reasons=tuple(reasons),
+    )
+
+
+def execute_design_search_portfolio(
+    store: FileSystemCAS, request: DesignSearchRequest, *, trust: CurrentPolicyTrust
+) -> ArtifactRef:
+    """Run a budgeted search through the selected candidate's native Foundry program."""
+    prepared = _prepare(store, request, trust)
+    by_id = {program.candidate_id: program for program in request.programs}
+
+    def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+        program = by_id[candidate.candidate_id]
+        plans = prepared.planned[candidate.candidate_id]
+        attempts = []
+        for model in prepared.worlds:
+            if model not in plans:
+                attempts.append(_ModelAttempt(model_id=model, failure="compile_missing"))
+                continue
+            try:
+                native, composition_ref = execute_composed_program(
+                    store, plans[model], candidate_ref=candidate.candidate_id
+                )
+            except ValueError:
+                attempts.append(_ModelAttempt(model_id=model, failure="native_execution_refused"))
+                continue
+            if not native.ok or native.simulation_result_ref is None:
+                attempts.append(_ModelAttempt(model_id=model, failure="native_execution_refused"))
+                continue
+            attempts.append(
+                _ModelAttempt(
+                    model_id=model,
+                    result_ref=native.simulation_result_ref,
+                    composition_ref=composition_ref,
+                )
+            )
+        trial = _JointTrial(
+            registry_ref=request.registry_ref,
+            decision_ref=request.decision_ref,
+            candidate_id=candidate.candidate_id,
+            worlds=request.model_worlds,
+            compile_reports=program.compile_reports,
+            attempts=tuple(attempts),
+        )
+        ref = _put(store, trial, _trial_inputs(trial))
+        return _read_trial(store, request, prepared, program, ref)
+
+    native_run = run_finite_program_search(
+        prepared.programs, request.budget, request.strategy, evaluate
+    )
+    record = _PortfolioRecord(request=request, run=native_run)
+    return _put(store, record, _portfolio_inputs(record))
+
+
+def _check_trial_replay(
+    store: FileSystemCAS, prepared: _PreparedPortfolio, record: _PortfolioRecord
+) -> None:
+    request, run = record.request, record.run
+    expected_order, expected_schedule = finite_program_schedule(
+        prepared.programs, request.budget, request.strategy
+    )
+    expected_rows = tuple(program.candidate_id for program in prepared.programs)
+    programs = {program.candidate_id: program for program in request.programs}
+    if (
+        run.cheap_order != expected_order
+        or run.scheduled != expected_schedule
+        or run.strategy != request.strategy
+        or run.budget != request.budget
+        or tuple(row.candidate_id for row in run.trials) != expected_rows
+    ):
+        raise ValueError("design_search_replay_candidate_denominator_mismatch")
+    evaluated = []
+    for row, candidate in zip(run.trials, prepared.programs, strict=True):
+        if (
+            row.mechanism_id != candidate.mechanism_id
+            or row.cheap_score != candidate.cheap_score
+            or row.protected_exposures != candidate.protected_exposures
+            or row.cache_hit
+        ):
+            raise ValueError("design_search_replay_candidate_scope_mismatch")
+        if row.joint_result_ref is None:
+            if (
+                row.status != "open"
+                or row.work_units
+                or row.model_values
+                or row.completed_ns is not None
+            ):
+                raise ValueError("design_search_replay_missing_required_trial")
+            continue
+        actual = _read_trial(
+            store, request, prepared, programs[row.candidate_id], row.joint_result_ref
+        )
+        if (
+            row.status != actual.status
+            or row.model_values != actual.model_values
+            or row.work_units != actual.work_units
+            or row.reasons != actual.reasons
+            or row.work_units > candidate.effort_limit
+            or row.completed_ns is None
+            or row.completed_ns > run.elapsed_ns
+            or row.duration_ns > row.completed_ns
+        ):
+            raise ValueError("design_search_replay_joint_result_changed")
+        evaluated.append(row)
+    seen_in_order = tuple(
+        row.candidate_id for row in sorted(evaluated, key=lambda row: row.completed_ns or 0)
+    )
+    if (
+        seen_in_order != expected_schedule[: len(evaluated)]
+        or len(evaluated) != run.native_stage_b
+        or run.native_stage_a != run.native_stage_b
+        or sum(row.work_units for row in evaluated) > request.budget.work_units
+        or (
+            len(evaluated) < len(expected_schedule)
+            and (
+                request.budget.wall_seconds is None
+                or run.stopping_reason != "wall_time_limit"
+                or run.elapsed_ns < int(request.budget.wall_seconds * 1e9)
+            )
+        )
+    ):
+        raise ValueError("design_search_replay_dispatch_or_budget_mismatch")
+
+
+def _value_set(row: FiniteProgramTrial, request: DesignSearchRequest) -> ValueOuterSet:
+    if row.joint_result_ref is None:
+        raise ValueError("design_search_value_basis_missing")
+    coordinates = tuple(axis.metric_id for axis in request.axes)
+    values = zip(
+        *(tuple(outcome[key] for key in coordinates) for outcome in row.model_values.values()),
+        strict=True,
+    )
+    bounds = [(min(group), max(group)) for group in values]
+    return ValueOuterSet.interval_box(
+        coordinates=coordinates,
+        lower=tuple(pair[0] for pair in bounds),
+        upper=tuple(pair[1] for pair in bounds),
+        identification_mode="partial",
+        assumptions=("fixed_one_native_step", "selected_model_set_only"),
+        assumption_status="declared",
+        calibration_scope={"time_role": "candidate_one_step", "coverage": "selected_native_models"},
+        data_trust=DataTrust(
+            tier="finite_native_simulation",
+            trust_cap=0.0,
+            trust_multiplier=0.0,
+            authority_ref=str(row.joint_result_ref.artifact_id),
+        ),
+        world_model_record_ref=str(request.world_ref.artifact_id),
+        epoch=str(request.registry_ref.artifact_id),
+        representation_status="search_only",
+    )
+
+
+def read_design_search_portfolio(
+    store: FileSystemCAS, ref: ArtifactRef, *, trust: CurrentPolicyTrust
+) -> DesignSearchRead:
+    """Reopen actual joined Foundry outputs, and recompute the bounded frontier and counts."""
+    record = validate_core_model_json_artifact(_PortfolioRecord, store, ref)
+    _verify_inputs(store, ref, _portfolio_inputs(record))
+    request = record.request
+    prepared = _prepare(store, request, trust)
+    _check_trial_replay(store, prepared, record)
+    trials = record.run.trials
+    models = tuple(prepared.worlds)
+    frontier, dominated = frontier_for_trials(request.axes, models, trials)
+    feasible = [row for row in trials if row.status == "feasible"]
+    first = min(feasible, key=lambda row: row.completed_ns or 0) if feasible else None
+    attempted = {
+        row.candidate_id: validate_core_model_json_artifact(
+            _JointTrial, store, row.joint_result_ref
+        ).attempts
+        for row in trials
+        if row.joint_result_ref is not None
+    }
+    actual_work_units = sum(row.work_units for row in trials)
+    tariff = request.local_tariff_per_work_unit
+    return DesignSearchRead(
+        search_ref=ref,
+        request=request,
+        axes=request.axes,
+        model_ids=models,
+        trials=trials,
+        candidate_exclusions=prepared.registry_exclusions,
+        frontier_ids=frontier,
+        dominated_by=dominated,
+        value_sets={row.candidate_id: _value_set(row, request) for row in feasible},
+        coverage="open_selected_finite_space"
+        if any(row.status in {"open", "limited"} for row in trials)
+        else "complete_selected_finite_space",
+        actual_work_units=actual_work_units,
+        local_compute_charge=None if tariff is None else actual_work_units * tariff,
+        attempts=record.run.native_stage_b,
+        completed_model_trials=sum(len(row.model_values) for row in trials),
+        distinct_mechanisms_available=len({row.mechanism_id for row in trials}),
+        distinct_mechanisms_executed=len({row.mechanism_id for row in trials if row.work_units}),
+        first_useful_candidate_id=first.candidate_id if first is not None else None,
+        first_useful_ns=first.completed_ns if first is not None else None,
+        native_result_refs={
+            key: {
+                attempt.model_id: attempt.result_ref
+                for attempt in rows
+                if attempt.result_ref is not None
+            }
+            for key, rows in attempted.items()
+        },
+        composition_refs={
+            key: {
+                attempt.model_id: attempt.composition_ref
+                for attempt in rows
+                if attempt.composition_ref is not None
+            }
+            for key, rows in attempted.items()
+        },
+        checked_constraints={
+            row.candidate_id: {
+                name: _checks(prepared, vals) for name, vals in row.model_values.items()
+            }
+            for row in trials
+            if row.model_values
+        },
+        run=record.run,
+    )

@@ -173,6 +173,18 @@ SelectorExpr = Annotated[
     Field(discriminator="kind"),
 ]
 
+# Core's strict JSON reader inspects each selector model's field annotations
+# directly, before a fresh process has constructed any selector instances.
+for _selector_model in (
+    SelectorAll,
+    SelectorAny,
+    SelectorNot,
+    SelectorQuantifier,
+    SelectorAggregate,
+    SelectorTemporalPredicate,
+):
+    _selector_model.model_rebuild(force=True)
+
 
 __all__ = [
     "SelectorAggregate",

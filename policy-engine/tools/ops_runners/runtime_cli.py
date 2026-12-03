@@ -235,6 +235,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_scientist_search_measured_policy(args)
     if args.command == "scientist" and args.scientist_command == "compare-policy-values":
         return _cmd_scientist_compare_policy_values(args)
+    if design_reader := getattr(args, "scientist_design_reader", None):
+        return _cmd_scientist_design_artifact(args, design_reader)
     if args.command == "replay":
         return _dispatch_core("._cli_replay", "_cmd_replay", args)
     if args.command == "resume":
@@ -907,6 +909,147 @@ def _selected_scientist_comparison[Request: BaseModel, Ref: BaseModel, Readback:
     return read(store, ref)
 
 
+def _cmd_scientist_design_artifact(
+    args: argparse.Namespace, read: Callable[[argparse.Namespace], BaseModel]
+) -> int:
+    from contextlib import redirect_stdout
+
+    with redirect_stdout(sys.stderr):
+        result = read(args)
+    print(result.model_dump_json(indent=2))
+    return 0
+
+
+def _read_generated_policy_candidates(args: argparse.Namespace) -> BaseModel:
+    from functools import partial
+
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.quality.candidate_mechanism_registry import (
+        CandidateMechanismRegistryRequest,
+        execute_candidate_mechanism_registry,
+        read_candidate_mechanism_registry,
+    )
+    from polisyos.scientist.policy_design import CurrentPolicyTrust
+
+    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+
+    def generate(store: FileSystemCAS, request: CandidateMechanismRegistryRequest) -> ArtifactRef:
+        return asyncio.run(execute_candidate_mechanism_registry(store, request, trust=trust))
+
+    return _selected_scientist_comparison(
+        args.cas_root,
+        args.request,
+        args.read,
+        CandidateMechanismRegistryRequest,
+        ArtifactRef,
+        generate,
+        partial(read_candidate_mechanism_registry, trust=trust),
+    )
+
+
+def _read_design_feedback(args: argparse.Namespace) -> BaseModel:
+    from functools import partial
+
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.quality.design_feedback import (
+        DesignFeedbackRequest,
+        DesignFeedbackTrust,
+        execute_design_feedback,
+        read_design_feedback,
+    )
+
+    trust = DesignFeedbackTrust.model_validate_json(args.trust.read_bytes())
+    return _selected_scientist_comparison(
+        args.cas_root,
+        args.request,
+        args.read,
+        DesignFeedbackRequest,
+        ArtifactRef,
+        partial(execute_design_feedback, trust=trust),
+        partial(read_design_feedback, trust=trust),
+    )
+
+
+def _read_policy_target(args: argparse.Namespace) -> BaseModel:
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.quality.policy_target_reachability import (
+        PolicyTargetRequest,
+        execute_policy_target,
+        read_policy_target,
+    )
+
+    return _selected_scientist_comparison(
+        args.cas_root,
+        args.request,
+        args.read,
+        PolicyTargetRequest,
+        ArtifactRef,
+        execute_policy_target,
+        read_policy_target,
+    )
+
+
+def _read_correlated_policy_stress(args: argparse.Namespace) -> BaseModel:
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.quality.correlated_policy_stress import (
+        CorrelatedPolicyStressRequest,
+        execute_correlated_policy_stress,
+        read_correlated_policy_stress,
+    )
+
+    return _selected_scientist_comparison(
+        args.cas_root,
+        args.request,
+        args.read,
+        CorrelatedPolicyStressRequest,
+        ArtifactRef,
+        execute_correlated_policy_stress,
+        read_correlated_policy_stress,
+    )
+
+
+def _read_design_search(args: argparse.Namespace) -> BaseModel:
+    from functools import partial
+
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.quality.design_search_portfolio import (
+        DesignSearchRequest,
+        execute_design_search_portfolio,
+        read_design_search_portfolio,
+    )
+    from polisyos.scientist.policy_design import CurrentPolicyTrust
+
+    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    return _selected_scientist_comparison(
+        args.cas_root,
+        args.request,
+        args.read,
+        DesignSearchRequest,
+        ArtifactRef,
+        partial(execute_design_search_portfolio, trust=trust),
+        partial(read_design_search_portfolio, trust=trust),
+    )
+
+
+def _read_search_scale(args: argparse.Namespace) -> BaseModel:
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.quality.search_scale import (
+        SearchScaleRequest,
+        execute_search_scale,
+        read_search_scale,
+    )
+
+    return _selected_scientist_comparison(
+        args.cas_root,
+        args.request,
+        args.read,
+        SearchScaleRequest,
+        ArtifactRef,
+        execute_search_scale,
+        read_search_scale,
+    )
+
+
 def _cmd_scientist_compare_current_policy(args: argparse.Namespace) -> int:
     from contextlib import redirect_stdout
     from functools import partial
@@ -1417,6 +1560,55 @@ def _build_parser() -> argparse.ArgumentParser:
     compare_values.add_argument("--scenario-weight", type=float)
     compare_values.add_argument("--authorization-ref")
     compare_values.add_argument("--trust-config", type=Path)
+
+    for command, summary, read, trusted in (
+        (
+            "generate-policy-candidates",
+            "Generate and compare candidate mechanisms in a selected policy framing",
+            _read_generated_policy_candidates,
+            True,
+        ),
+        (
+            "search-policy-designs",
+            "Run a bounded policy design search and read its observed frontier",
+            _read_design_search,
+            True,
+        ),
+        (
+            "replay-design-feedback",
+            "Recompute the branches affected by a selected policy objection",
+            _read_design_feedback,
+            True,
+        ),
+        (
+            "reach-policy-target",
+            "Estimate whether a policy target is reachable under selected constraints",
+            _read_policy_target,
+            False,
+        ),
+        (
+            "compare-policy-stress",
+            "Compare policy outcomes under coupled shocks and selected models",
+            _read_correlated_policy_stress,
+            False,
+        ),
+        (
+            "search-scale",
+            "Reconcile candidate and physical trial identities for a bounded search",
+            _read_search_scale,
+            False,
+        ),
+    ):
+        design_parser = scientist_sub.add_parser(command, help=summary)
+        design_parser.set_defaults(scientist_design_reader=read)
+        design_parser.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
+        source = design_parser.add_mutually_exclusive_group(required=True)
+        source.add_argument("--request", type=Path, help="Exact design request JSON")
+        source.add_argument("--read", type=Path, help="Selected design artifact ref JSON")
+        if trusted:
+            design_parser.add_argument(
+                "--trust", type=Path, required=True, help="Local issuer trust JSON"
+            )
 
     burn_in = scientist_sub.add_parser("burn-in")
     burn_in.add_argument("--config", required=True, help="JSON config path")

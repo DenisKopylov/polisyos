@@ -1,0 +1,243 @@
+"""Exercise connected and modular search at the native numerical boundary."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from itertools import product
+from typing import TYPE_CHECKING
+
+from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, ensure_ir_artifact_store
+from polisyos.foundry.methods.causal import NCMEngineMethod
+from polisyos.ir.analytics.ncm import ExogenousSpec, NCMSpec, StructuralEquation, persist_ncm_spec
+from polisyos.runtime.quality.search_scale import (
+    ScaleOutcomePoint,
+    ScaleProfile,
+    ScaleProposal,
+    SearchScaleRequest,
+    _bundle,
+    _put,
+    execute_search_scale,
+    read_search_scale,
+)
+from polisyos.scientist.policy_design import FiniteProgramBudget
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
+
+_DENSE = ("desk", "outreach")
+_MODULAR = ("center_hours", "remote_hours")
+_OUTCOMES = (
+    ScaleOutcomePoint(period=1, overall="total_first", protected="group_first"),
+    ScaleOutcomePoint(period=2, overall="total_second", protected="group_second"),
+)
+
+
+def make_scale_case(
+    store: FileSystemCAS, *, side: tuple[int, int], disconnected: bool = False
+) -> SearchScaleRequest:
+    """Produce a reproducible finite program family and selected symbolic model."""
+    dependencies = {
+        "desk": {},
+        "outreach": {},
+        "center_hours": {},
+        "remote_hours": {},
+        "screened": {"desk": 2} if disconnected else {"desk": 2, "outreach": 1},
+        "matched": ({"outreach": 4} if disconnected else {"desk": 1, "outreach": 3, "screened": 1}),
+        "center_access": {"center_hours": 2},
+        "remote_access": {"remote_hours": 3},
+        "total_first": {"screened": 1, "center_access": 1, "remote_access": 1},
+        "group_first": {"matched": 1, "remote_access": 1},
+        "total_second": {"total_first": 1, "matched": 1},
+        "group_second": {"group_first": 1, "center_access": 1},
+    }
+    selected = persist_ncm_spec(
+        ensure_ir_artifact_store(store),
+        NCMSpec(
+            endogenous_vars=list(dependencies),
+            exogenous_specs=[
+                ExogenousSpec(variable=f"u_{node}", associated_endogenous=node)
+                for node in dependencies
+            ],
+            structural_equations=[
+                StructuralEquation(
+                    variable=node,
+                    parents=list(coefficients),
+                    exogenous=f"u_{node}",
+                    equation_type="linear",
+                    equation_params={"coefficients": coefficients},
+                )
+                for node, coefficients in dependencies.items()
+            ],
+            independence_model="dag_markov",
+            fit_method="symbolic_controlled_local",
+        ),
+    )
+    proposals = tuple(
+        ScaleProposal(
+            label=f"{channels[0]}:{left}:{right}",
+            do={channels[0]: left, channels[1]: right},
+            resource_units=left + right,
+        )
+        for channels in (_DENSE, _MODULAR)
+        for left, right in product(range(1, side[0] + 1), range(1, side[1] + 1))
+    )
+    return SearchScaleRequest(
+        profile=ScaleProfile(
+            world_scope="controlled municipal access",
+            model_ref=ArtifactRef.model_validate(selected.model_dump(mode="python")),
+            known_at=datetime(2026, 12, 3, tzinfo=UTC),
+            evidence=dict.fromkeys(dependencies, 0.0),
+            outcome_path=_OUTCOMES,
+            protected_minimum=9,
+            seed=23,
+            budget=FiniteProgramBudget(
+                joint_trials=len(proposals),
+                work_units=2 * len(proposals),
+                protected_trials=2,
+                wall_seconds=480,
+            ),
+            attempts_per_program=2,
+            tariff_microcredits_per_attempt=7,
+        ),
+        proposals=(
+            *proposals,
+            proposals[0].model_copy(update={"label": "same program in other words"}),
+        ),
+    )
+
+
+def scale_oracle(proposal: ScaleProposal) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Independently compute the two finite periods for the selected original model."""
+    do = proposal.do
+    desk, outreach = do.get("desk", 0), do.get("outreach", 0)
+    center, remote = do.get("center_hours", 0), do.get("remote_hours", 0)
+    return (
+        (2 * desk + outreach + 2 * center + 3 * remote, 3 * desk + 4 * outreach + 3 * remote),
+        (
+            5 * desk + 5 * outreach + 2 * center + 3 * remote,
+            3 * desk + 4 * outreach + 2 * center + 3 * remote,
+        ),
+    )
+
+
+def _terminal_ids(
+    store: FileSystemCAS, ref: ArtifactRef
+) -> dict[tuple[tuple[str, float], ...], str]:
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    reader = read_search_scale(store, ref)
+    output = {}
+    for candidate, selected in reader.terminal_results.items():
+        trace = load_core_json_artifact(store, selected)
+        output[tuple(sorted(trace["do"].items()))] = candidate
+    return output
+
+
+def test_search_scale_reconciles_real_attempts_cache_and_complete_small_frontier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    request = make_scale_case(store, side=(2, 2))
+    engine = NCMEngineMethod.pure_step
+    numerical_dispatches = 0
+
+    def interrupted_once(*args, **kwargs):
+        nonlocal numerical_dispatches
+        result = engine(*args, **kwargs)
+        numerical_dispatches += 1
+        if numerical_dispatches == 1:
+            raise TimeoutError("controlled interruption after native execution")
+        return result
+
+    monkeypatch.setattr(NCMEngineMethod, "pure_step", staticmethod(interrupted_once))
+    ref = execute_search_scale(store, request)
+    reader = read_search_scale(FileSystemCAS(tmp_path), ref)
+    assert reader.status == "complete"
+    assert reader.counts is not None
+    assert reader.counts.proposals == 9
+    assert reader.counts.unique_programs == reader.counts.completed_new_trajectories == 8
+    assert reader.counts.physical_attempts == numerical_dispatches == 9
+    assert reader.counts.interrupted_attempts == reader.counts.repeated_attempts == 1
+    assert reader.counts.physical_cost_microcredits == 63
+    assert reader.topology == {"connected": 4, "modular": 4}
+
+    rows = []
+    ids = _terminal_ids(store, ref)
+    for proposal in request.proposals[:-1]:
+        outcome, group = scale_oracle(proposal)[1]
+        if group >= request.profile.protected_minimum:
+            identity = ids[tuple(sorted(proposal.do.items()))]
+            rows.append((identity, (-outcome, -group, proposal.resource_units)))
+    wanted = {
+        i
+        for i, current in rows
+        if not any(
+            j != i and other != current and all(a <= b for a, b in zip(other, current, strict=True))
+            for j, other in rows
+        )
+    }
+    assert set(reader.frontier) == wanted
+
+    warm_ref = execute_search_scale(store, request.model_copy(update={"reuse_from": ref}))
+    warm = read_search_scale(FileSystemCAS(tmp_path), warm_ref)
+    assert warm.counts is not None
+    assert warm.counts.cache_reads == 8
+    assert warm.counts.physical_attempts == warm.counts.physical_cost_microcredits == 0
+    assert warm.terminal_results == reader.terminal_results
+    assert warm.frontier == reader.frontier
+
+    switched_request = make_scale_case(store, side=(2, 2), disconnected=True)
+    switched_ref = execute_search_scale(
+        store, switched_request.model_copy(update={"reuse_from": ref})
+    )
+    switched = read_search_scale(FileSystemCAS(tmp_path), switched_ref)
+    assert switched.counts is not None
+    assert switched.counts.reader_programs == 8
+    assert switched.counts.physical_attempts == 8
+    assert switched.counts.cache_reads == 0
+    assert switched.topology == {"modular": 8}
+    assert switched.terminal_results != warm.terminal_results
+    (tmp_path / "selected-small-oracle.json").write_text(
+        json.dumps(
+            {
+                "request": request.model_dump(mode="json"),
+                "oracle_frontier": sorted(wanted),
+                "first_scope": reader.model_dump(mode="json"),
+                "cache_scope": warm.model_dump(mode="json"),
+                "switched_model_scope": switched.model_dump(mode="json"),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_scale_withholds_counts_if_duplicate_replaces_terminal(tmp_path: Path) -> None:
+    from polisyos.runtime.quality.search_scale import _read, _ScaleCalculations, _ScaleOutput
+
+    store = FileSystemCAS(tmp_path)
+    ref = execute_search_scale(store, make_scale_case(store, side=(2, 2)))
+    before = _bundle(store, ref)
+    attempts = _read(store, "calculated", before.calculated, _ScaleCalculations)
+    repeated = attempts.attempts[0].model_copy(update={"sequence": attempts.attempts[-1].sequence})
+    altered_attempts = attempts.model_copy(update={"attempts": (*attempts.attempts[:-1], repeated)})
+    assert len(altered_attempts.attempts) == len(attempts.attempts)
+    altered_calc = _put(store, "calculated", altered_attempts, {"planned": before.planned})
+    unchanged_projection = _read(store, "received", before.received, _ScaleOutput)
+    altered_received = _put(
+        store,
+        "received",
+        unchanged_projection,
+        {"planned": before.planned, "calculated": altered_calc},
+    )
+    altered = before.model_copy(update={"calculated": altered_calc, "received": altered_received})
+    wrong = _put(store, "selection", altered, altered.sources())
+    refused = read_search_scale(FileSystemCAS(tmp_path), wrong)
+    assert refused.status == "unreconciled"
+    assert refused.reason == "scale_repeated_or_unbound_terminal"
+    assert refused.counts is None
+    assert refused.frontier == ()
+    assert refused.terminal_results == {}

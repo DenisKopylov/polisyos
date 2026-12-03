@@ -24,7 +24,12 @@ from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
     MissingRuntimeMechanismSupportError,
     select_mechanism_executable_binding,
 )
-from polisyos.ir.governance.policy_spec import InterventionSpec, MechanismBinding, ParameterSpec
+from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION
+from polisyos.ir.governance.policy_spec import (
+    InterventionSpec,
+    MechanismBinding,
+    ParameterSpec,
+)
 from polisyos.ir.governance.policy_spec import PolicySpec as PolicySpecModel
 from polisyos.ir.governance.problem_frame import ConstraintSpec, ProblemFrame
 from polisyos.ir.governance.problem_frame import ProblemFrame as ProblemFrameModel
@@ -240,6 +245,8 @@ def lower_trinity(
             if synthetic
             else list(intervention.notes),
         }
+        if intervention.execution_prerequisites:
+            lowered_payload["execution_prerequisites"] = list(intervention.execution_prerequisites)
         params_ref = store.put_json(
             lowered_payload,
             PutOptions(
@@ -264,6 +271,7 @@ def lower_trinity(
                 legacy_kind_alias_used=synthetic,
                 target_selector=_model_dump(intervention.target),
                 priority=intervention.priority,
+                execution_prerequisites=intervention.execution_prerequisites,
                 notes=list(lowered_payload["notes"]),
             )
         )
@@ -289,6 +297,11 @@ def lower_trinity(
         time_semantics=_model_dump(bundle.model_spec.time_semantics),
         environment_config=_model_dump(bundle.model_spec.environment_config),
         policy_fidelity_level=bundle.model_spec.fidelity_level.value,
+        composition_rule=(
+            "priority_and_preconditions.v1"
+            if bundle.policy_spec.schema_version == ORDERED_POLICY_SPEC_SCHEMA_VERSION
+            else None
+        ),
         constraint_mode="hard_soft_v1",
         notes=sorted(set(semantic_notes)),
     )

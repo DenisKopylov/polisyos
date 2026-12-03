@@ -1750,6 +1750,9 @@ class LoweredMechanism(BaseModel):
     legacy_kind_alias_used: bool = False
     target_selector: dict[str, Any] | None = None
     priority: int | None = None
+    execution_prerequisites: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     notes: list[str] = Field(default_factory=list)
 
 
@@ -1800,6 +1803,9 @@ class LoweredIR(BaseModel):
     time_semantics: dict[str, Any] | None = None
     environment_config: dict[str, Any] | None = None
     policy_fidelity_level: str | None = None
+    composition_rule: Literal["priority_and_preconditions.v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     constraint_mode: str = "hard_soft_v1"
     notes: list[str] = Field(default_factory=list)
 

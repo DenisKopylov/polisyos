@@ -26,6 +26,7 @@ import types
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from polisyos.foundry.contracts.specs import validate_mechanism_params
     from polisyos.foundry.methods.backends.protocol import (
         EmbedderProtocol,
         SentenceTransformerEmbedder,
@@ -89,6 +90,7 @@ __all__ = [
     "produce_legal_subject_spine",
     "recognize_legal_correspondence",
     "select_method_candidates_for_requirements",
+    "validate_mechanism_params",
     "validate_source_bound_causal_estimator_interval",
     "validate_source_bound_causal_worker_response",
     "validate_source_bound_gcm_spec",
@@ -221,6 +223,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "select_method_candidates_for_requirements": (
         "polisyos.foundry.methods.selection",
         "select_method_candidates_for_requirements",
+    ),
+    "validate_mechanism_params": (
+        "polisyos.foundry.contracts.specs",
+        "validate_mechanism_params",
     ),
 }
 _RESOLVED_EXPORTS: dict[str, object] = {}

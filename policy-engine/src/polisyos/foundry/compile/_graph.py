@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from graphlib import TopologicalSorter
 from typing import Any
 
-from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.artifacts import ArtifactRef, artifact_ref_identity_key
 from polisyos.core.contracts import (
     ExecutionPlan,
     LoweredIRRef,
@@ -24,6 +24,8 @@ from polisyos.ir.kernel.slots import SlotRegistry
 
 from .method_dataflow import MethodDataflowResolution, resolve_method_output_input_bindings
 
+COMPOSITION_RELATIONS = frozenset({"ordered_before", "execution_precondition"})
+
 
 def build_program_graph(
     store: Any,
@@ -33,6 +35,7 @@ def build_program_graph(
     mechanisms: Iterable[LoweredMechanism],
     constraint_ids: list[str],
     method_plan: ExecutionPlan | None = None,
+    ordered_composition: bool = False,
 ) -> tuple[ProgramGraph, dict[str, ArtifactRef]]:
     """Build program graph."""
     nodes: list[ProgramNode] = []
@@ -156,6 +159,8 @@ def build_program_graph(
             edge_keys.add(key)
             edges.append(edge)
 
+    if ordered_composition:
+        edges.extend(composition_edges(nodes, mechanism_items))
     op_nodes, op_edges = _build_op_nodes(nodes, constraint_ids)
     nodes.extend(op_nodes)
     edges.extend(op_edges)
@@ -171,6 +176,70 @@ def build_program_graph(
         notes=[],
     )
     return graph, params_refs
+
+
+def composition_edges(
+    nodes: Iterable[ProgramNode], mechanisms: Iterable[LoweredMechanism]
+) -> list[ProgramEdge]:
+    """Derive order and execution prerequisites from the lowered native actions."""
+    nodes = tuple(nodes)
+    mechanisms = tuple(mechanisms)
+    sources = {
+        artifact_ref_identity_key(row.effective_params_ref): row
+        for row in mechanisms
+        if row.effective_params_ref is not None
+    }
+    if len(sources) != len(mechanisms):
+        raise ValueError("ordered_composition_mechanism_refs_not_distinct")
+    by_intervention: dict[str, tuple[ProgramNode, ProgramNode, LoweredMechanism]] = {}
+    by_node_id = {node.node_id: node for node in nodes}
+    for node in nodes:
+        if node.op is None or node.op.op_kind != "apply_mechanism":
+            continue
+        applied = (
+            None
+            if node.params_ref is None
+            else sources.get(artifact_ref_identity_key(node.params_ref))
+        )
+        mask = by_node_id.get(str(node.op.params.get("mask_id")))
+        if (
+            applied is None
+            or len(applied.intervention_ids) != 1
+            or applied.intervention_ids[0] in by_intervention
+            or node.mechanism_type != applied.mechanism_id
+            or node.op.params.get("binding_id") != applied.binding_id
+            or node.inputs != applied.inputs
+            or node.outputs != applied.outputs
+            or mask is None
+            or mask.op is None
+            or mask.op.op_kind != "make_mask"
+            or mask.op.params.get("intervention_ids") != applied.intervention_ids
+            or mask.op.params.get("selector") != applied.target_selector
+        ):
+            raise ValueError("ordered_composition_mechanism_projection_mismatch")
+        by_intervention[applied.intervention_ids[0]] = (node, mask, applied)
+    if len(by_intervention) != len(sources):
+        raise ValueError("ordered_composition_mechanism_denominator_mismatch")
+
+    edges: set[tuple[str, str, str]] = set()
+    prioritized = [
+        (node.node_id, mask.node_id, row.priority)
+        for node, mask, row in by_intervention.values()
+        if row.priority is not None
+    ]
+    for source, _, source_priority in prioritized:
+        for target, target_mask, target_priority in prioritized:
+            if source_priority < target_priority:
+                edges.add((source, target, "ordered_before"))
+                edges.add((source, target_mask, "ordered_before"))
+    for node, mask, row in by_intervention.values():
+        for predecessor in row.execution_prerequisites:
+            if predecessor not in by_intervention:
+                raise ValueError("ordered_composition_predecessor_unavailable")
+            prior, _, _ = by_intervention[predecessor]
+            edges.add((prior.node_id, node.node_id, "execution_precondition"))
+            edges.add((prior.node_id, mask.node_id, "ordered_before"))
+    return [ProgramEdge(src=src, dst=dst, relation=role) for src, dst, role in sorted(edges)]
 
 
 def _method_plan_graph_nodes(

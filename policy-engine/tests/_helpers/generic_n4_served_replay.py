@@ -3249,13 +3249,14 @@ async def prepare_generic_n4_served_replay(
     generic_child_profiles_list = []
     for index, (child, child_key) in enumerate(zip(children, child_keys, strict=True)):
         _validate_controlled_skg_source(selected_skg_source)
+        child_profile_id = f"v6-n4-child-{index}"
         generic_child_profiles_list.append(
             _generic_profile_for_selection(
-                tmp_path=tmp_path,
+                tmp_path=tmp_path / "child-materializations" / child_profile_id,
                 source_root=selected_source_root,
                 base_profile=base_profile,
                 base_declaration=base_declaration,
-                profile_id=f"v6-n4-child-{index}",
+                profile_id=child_profile_id,
                 profile_selection_ref=child_key,
                 profile_selection_kind="n4_candidate_child",
                 target_world_slot=child.problem.candidate_lever_space.candidate_levers[

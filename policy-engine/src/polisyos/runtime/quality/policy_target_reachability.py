@@ -1,0 +1,884 @@
+"""Evaluate and replay one frozen finite policy target through compiled Foundry runs."""
+
+from __future__ import annotations
+
+import operator
+from dataclasses import dataclass
+from decimal import Decimal, localcontext
+from fractions import Fraction
+from functools import partial
+from time import monotonic
+from typing import TYPE_CHECKING, Annotated, Literal, Self
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
+    artifact_ref_identity_key,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+)
+from polisyos.core.canon import CanonSpec
+from polisyos.core.contracts import ExecuteRequest, SimulationResultRef
+from polisyos.foundry.execute import (
+    admit_execution_source,
+    execute,
+    get_state_path,
+    load_state_snapshot,
+)
+from polisyos.ir.trinity import load_trinity_bundle_artifact
+from polisyos.runtime.quality.measured_decision_framing import verify_measured_decision_framing
+from polisyos.runtime.quality.world_model_record import (
+    load_world_model_record,
+    world_model_artifact_views,
+)
+from polisyos.scientist.methods.backtesting import read_windowed_cohort_members
+from polisyos.scientist.policy_design import (
+    MeasuredBoundReading,
+    MeasuredDecisionResultRef,
+    check_measured_hard_bound,
+    read_measured_decision,
+)
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore, InputRef
+    from polisyos.ir.governance import ConstraintSpec, ProblemFrame
+    from polisyos.pdc import WorldModelRecord
+
+
+_RULE = "policyos.runtime.finite_policy_target.v1"
+_SPACE = "runtime.quality.policy_target_space"
+_CLOSURE = "runtime.quality.policy_target_closure"
+_RESULT = "runtime.quality.policy_target_result"
+_WORLD = "runtime.quality.world_model_record"
+_PRODUCER = ProducerInfo(component=__name__, version=_RULE)
+_CANON = CanonSpec(forbid_floats=False, forbid_nan_inf=True)
+_Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
+_Money = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=6, allow_inf_nan=False)]
+_Ratio = Annotated[Decimal, Field(ge=0, le=1, allow_inf_nan=False)]
+_Stop = Literal["enumerated", "wall_time", "trial_budget", "native_execution_unavailable"]
+_Coordinate = Literal["capacity", "deadline", "channel"]
+_OperationalCoordinate = Literal["capacity", "deadline", "channel", "budget"]
+_OPERATORS = {
+    "<": operator.lt,
+    "<=": operator.le,
+    "==": operator.eq,
+    "!=": operator.ne,
+    ">=": operator.ge,
+    ">": operator.gt,
+}
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
+
+
+class PolicyTargetProgram(_Record):
+    """One program with fixed delivery requirements and exact native world requests."""
+
+    program_id: _Name
+    channel: _Name
+    capacity_required: int = Field(ge=0, strict=True)
+    delivery_days: int = Field(ge=1, strict=True)
+    spend: _Money
+    runs: dict[_Name, ExecuteRequest] = Field(min_length=1, max_length=8)
+
+
+class PolicyTargetSpace(_Record):
+    """A declared finite scope whose membership is frozen before any evaluation."""
+
+    decision_ref: MeasuredDecisionResultRef
+    cohort_alternative_id: _Name
+    target_metric: _Name
+    outcome_slots: dict[_Name, _Name] = Field(min_length=1)
+    resource_id: _Name
+    resource_unit: _Name
+    currency: _Name
+    base_world: _Name
+    world_refs: dict[_Name, ArtifactRef] = Field(min_length=1, max_length=8)
+    programs: tuple[PolicyTargetProgram, ...] = Field(min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def _validate_family(self) -> Self:
+        ids = tuple(row.program_id for row in self.programs)
+        if (
+            len(tuple(dict.fromkeys(ids))) != len(ids)
+            or self.base_world not in self.world_refs
+            or self.target_metric not in self.outcome_slots
+            or any(row.runs.keys() != self.world_refs.keys() for row in self.programs)
+            or len({artifact_ref_identity_key(ref) for ref in self.world_refs.values()})
+            != len(self.world_refs)
+        ):
+            raise ValueError("policy_target_universe_coordinates_invalid")
+        fingerprints = {
+            tuple(
+                (
+                    world,
+                    artifact_ref_identity_key(run.exec_plan_ref),
+                    artifact_ref_identity_key(run.actuation_selection_ref)
+                    if run.actuation_selection_ref is not None
+                    else None,
+                )
+                for world, run in sorted(row.runs.items())
+            )
+            for row in self.programs
+        }
+        if len(fingerprints) != len(self.programs):
+            raise ValueError("policy_target_duplicate_native_program")
+        return self
+
+
+class PolicyTargetLimits(_Record):
+    """Independent budget, deadline, resource and channel coordinates."""
+
+    capacity: int = Field(ge=0, strict=True)
+    deadline_days: int = Field(ge=1, strict=True)
+    budget: _Money
+    channels: tuple[_Name, ...] = Field(min_length=1)
+    extra_capacity_limit: int = Field(default=0, ge=0, strict=True)
+    capacity_unit_price: _Money | None = None
+    extension_days_limit: int = Field(default=0, ge=0, strict=True)
+    day_price: _Money | None = None
+    channel_prices: dict[_Name, _Money] = Field(default_factory=dict)
+
+
+class PolicyTargetRequest(_Record):
+    """Set a comparative target and a finite search allowance on a selected study."""
+
+    space: PolicyTargetSpace
+    target: _Ratio
+    limits: PolicyTargetLimits
+    max_programs: int = Field(default=32, ge=1, le=32, strict=True)
+    wall_seconds: FiniteFloat | None = Field(default=None, gt=0, le=3600)
+
+
+class _Trial(_Record):
+    program_id: str
+    results: dict[str, SimulationResultRef]
+
+
+class _ClosureReceipt(_Record):
+    space_ref: ArtifactRef
+    trials: tuple[_Trial, ...]
+
+
+class _RunReceipt(_Record):
+    request: PolicyTargetRequest
+    space_ref: ArtifactRef
+    trials: tuple[_Trial, ...]
+    stop_reason: _Stop
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    closure_ref: ArtifactRef | None = None
+
+
+class PolicyTargetLevel(_Record):
+    """Exact success count and cohort denominator with a display ratio."""
+
+    successes: int = Field(ge=0)
+    denominator: int = Field(gt=0)
+    ratio: Decimal
+
+    def exact(self) -> Fraction:
+        """Return the exact level for target and bound comparisons."""
+        return Fraction(self.successes, self.denominator)
+
+
+class PolicyTargetWorldReading(_Record):
+    """Selected poststate, cohort rates and separately evaluated hard conditions."""
+
+    world_id: str
+    result_ref: SimulationResultRef
+    outcomes: dict[str, PolicyTargetLevel]
+    hard_bounds: tuple[MeasuredBoundReading, ...]
+
+
+class PolicyTargetProgramReading(_Record):
+    """One fully executed world family and its deciding feasibility signals."""
+
+    program_id: str
+    channel: str
+    capacity_required: int
+    delivery_days: int
+    spend: Decimal
+    world_results: tuple[PolicyTargetWorldReading, ...]
+    conservative_level: PolicyTargetLevel
+    hard_limits_pass: bool
+    operational_limits: tuple[_OperationalCoordinate, ...]
+
+
+class PolicyTargetRepair(_Record):
+    """One feasible priced change in the frozen resource menu."""
+
+    program_id: str
+    coordinate: _Coordinate
+    capacity: int
+    deadline_days: int
+    channel: str
+    price: Decimal
+    total_spend: Decimal
+    reached_level: PolicyTargetLevel
+
+
+class PolicyTargetLegalCeiling(_Record):
+    """An exact local rule ceiling independently of the enumerated optimum."""
+
+    constraint_id: str
+    rule_owner: str
+    rule_revision: str
+    operator: Literal["<", "<=", "=="]
+    limit: Decimal
+
+
+class PolicyTargetRead(_Record):
+    """A fresh replay-derived incumbent, proof boundary and ways to reach the target."""
+
+    result_ref: ArtifactRef
+    space_ref: ArtifactRef
+    decision_ref: MeasuredDecisionResultRef
+    cohort_alternative_id: str
+    world_refs: dict[str, ArtifactRef]
+    base_world: str
+    target_metric: str
+    outcome_slots: dict[str, str]
+    target: Decimal
+    unit: Literal["ratio"] = "ratio"
+    resource_id: str
+    resource_unit: str
+    currency: str
+    current_limits: PolicyTargetLimits
+    frontier_status: Literal["proved_on_frozen_space", "open"]
+    stop_reason: _Stop
+    elapsed_seconds: float
+    max_programs: int
+    wall_seconds: float | None
+    closure_ref: ArtifactRef | None
+    proof_limitations: tuple[str, ...]
+    total_program_ids: tuple[str, ...]
+    remaining_program_ids: tuple[str, ...]
+    readings: tuple[PolicyTargetProgramReading, ...]
+    best_program_id: str | None
+    best_level: PolicyTargetLevel | None
+    confirmed_ceiling: PolicyTargetLevel | None
+    remaining_gap: Decimal | None
+    reaches_target: bool
+    target_status: Literal[
+        "witnessed_reachable",
+        "unreachable_on_frozen_space",
+        "blocked_by_hard_legal_limit",
+        "unresolved",
+    ]
+    hard_legal_ceiling: tuple[PolicyTargetLegalCeiling, ...]
+    binding_resources: tuple[_OperationalCoordinate, ...]
+    repairs: tuple[PolicyTargetRepair, ...]
+    minimum_repair: PolicyTargetRepair | None
+    minimum_repair_scope: (
+        Literal["minimum_over_frozen_menu", "best_found_over_observed_programs"] | None
+    )
+    next_action: Literal[
+        "use_reached_candidate",
+        "continue_remaining_programs",
+        "try_minimum_repair",
+        "confirm_legal_limit",
+        "revise_declared_program_space",
+    ]
+    authority: Literal["finite_candidate_comparison_only"] = "finite_candidate_comparison_only"
+
+
+@dataclass(frozen=True)
+class _Basis:
+    worlds: dict[str, WorldModelRecord]
+    cohorts: dict[str, tuple[int, ...]]
+    problem_frame: ProblemFrame
+    required: dict[str, ConstraintSpec]
+    attached: dict[str, ConstraintSpec]
+    controlled_ids: frozenset[str]
+    rule_owner: str
+    rule_revision: str
+
+
+def _schema(kind: str) -> SchemaInfo:
+    return SchemaInfo(name=kind, version="1.0")
+
+
+def _persist(
+    store: ArtifactStore, value: _Record, kind: str, inputs: list[InputRef]
+) -> ArtifactRef:
+    return store.put_json(
+        value,
+        PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=_schema(kind),
+            producer=_PRODUCER,
+            inputs=inputs,
+        ),
+        canon_spec=_CANON,
+        return_selected_profile=True,
+    )
+
+
+def _read[T: _Record](store: ArtifactStore, ref: ArtifactRef, kind: str, model: type[T]) -> T:
+    if ref.kind != kind or ref.media_type != "application/json" or not ref.manifest_profile_sha256:
+        raise ValueError("policy_target_selected_artifact_required")
+    manifest = store.get_manifest(ref)
+    if manifest.artifact_schema != _schema(kind) or manifest.producer != _PRODUCER:
+        raise ValueError("policy_target_artifact_owner_mismatch")
+    return model.model_validate(load_core_json_artifact(store, ref))
+
+
+def _space_inputs(space: PolicyTargetSpace) -> list[InputRef]:
+    refs = [input_ref_from_artifact_ref(space.decision_ref, role="l06_measured_decision")]
+    for index, (_, ref) in enumerate(sorted(space.world_refs.items())):
+        refs.append(input_ref_from_artifact_ref(ref, role=f"world:{index}"))
+    for i, program in enumerate(space.programs):
+        for j, native in enumerate(row for _, row in sorted(program.runs.items())):
+            for role, selected in (
+                ("plan", native.exec_plan_ref),
+                ("inputs", native.input_bindings_ref),
+                ("registry", native.registry_bundle_ref),
+                ("actuation", native.actuation_selection_ref),
+            ):
+                if selected is not None:
+                    refs.append(input_ref_from_artifact_ref(selected, role=f"{i}:{j}:{role}"))
+    return refs
+
+
+def _trial_inputs(space_ref: ArtifactRef, trials: tuple[_Trial, ...]) -> list[InputRef]:
+    return [
+        input_ref_from_artifact_ref(space_ref, role="frozen_denominator"),
+        *(
+            input_ref_from_artifact_ref(ref, role=f"trial:{i}:{j}")
+            for i, trial in enumerate(trials)
+            for j, (_, ref) in enumerate(sorted(trial.results.items()))
+        ),
+    ]
+
+
+def _receipt_inputs(receipt: _RunReceipt) -> list[InputRef]:
+    refs = _trial_inputs(receipt.space_ref, receipt.trials)
+    if receipt.closure_ref is not None:
+        refs.append(input_ref_from_artifact_ref(receipt.closure_ref, role="closure"))
+    return refs
+
+
+def _cohort_indices(subjects: tuple[str, ...]) -> tuple[int, ...]:
+    if not subjects or any(not s.isascii() or not s.isdecimal() for s in subjects):
+        raise ValueError("policy_target_world_agent_identity_unbound")
+    indices = tuple(sorted(int(subject) for subject in subjects))
+    if {str(index) for index in indices} != set(subjects):
+        raise ValueError("policy_target_world_agent_identity_unbound")
+    return indices
+
+
+def _basis(store: ArtifactStore, space: PolicyTargetSpace) -> _Basis:
+    decision = read_measured_decision(
+        store, space.decision_ref, verify_framing=partial(verify_measured_decision_framing, store)
+    )
+    rule = decision.controlling_rule
+    frame = load_trinity_bundle_artifact(
+        ensure_ir_artifact_store(store), decision.frame_ref
+    ).problem_frame
+    if rule is None or not any(
+        item.metric_id == space.target_metric and item.direction.value == "maximize"
+        for item in decision.objectives
+    ):
+        raise ValueError("policy_target_goal_or_controlling_rule_unverified")
+    required = {item.constraint_id: item for item in frame.hard_constraints}
+    required.update({item.constraint_id: item for item in rule.constraints})
+    attached = {item.constraint_id: item for item in frame.hard_constraints}
+    wanted = {space.target_metric, *(item.slot_id for item in required.values())}
+    if (
+        wanted != set(space.outcome_slots)
+        or not space.outcome_slots.keys() <= decision.measurement_definitions.keys()
+        or any(
+            definition.unit != "ratio" for definition in decision.measurement_definitions.values()
+        )
+        or any(
+            decision.measurement_definitions[metric].stakeholder_id
+            != rule.protected_groups[item.constraint_id]
+            for item in rule.constraints
+            if item.constraint_id in rule.protected_groups and (metric := item.slot_id) is not None
+        )
+        or any(
+            decision.selection.measurement_definitions[metric]
+            != rule.measurement_definitions[metric]
+            for item in rule.constraints
+            if (metric := item.slot_id) is not None
+        )
+    ):
+        raise ValueError("policy_target_measurement_role_unverified")
+    candidate = decision.selection.alternatives.get(space.cohort_alternative_id)
+    if candidate is None or not space.outcome_slots.keys() <= candidate.keys():
+        raise ValueError("policy_target_selected_cohort_unavailable")
+    cohorts = {
+        metric: _cohort_indices(read_windowed_cohort_members(store, candidate[metric]))
+        for metric in space.outcome_slots
+    }
+    selected_population = decision.measurement_definitions[space.target_metric].population_ref
+    if any(not set(cohort) <= set(cohorts[space.target_metric]) for cohort in cohorts.values()):
+        raise ValueError("policy_target_cohort_outside_population")
+
+    worlds = {}
+    for identifier, ref in space.world_refs.items():
+        if ref.kind != _WORLD or not ref.manifest_profile_sha256:
+            raise ValueError("policy_target_world_unselected")
+        world = load_world_model_record(store, ref)
+        if (world.population_scope, world.policy_domain) != (selected_population, decision.case_id):
+            raise ValueError("policy_target_world_scope_mismatch")
+        if any(
+            (binding := world.slot_binding(slot)) is None or binding.entity_scope != "per_agent"
+            for slot in space.outcome_slots.values()
+        ):
+            raise ValueError("policy_target_world_outcome_slot_unbound")
+        worlds[identifier] = world
+
+    base = worlds[space.base_world]
+    for identifier, world in worlds.items():
+        if (
+            world.region_or_jurisdiction != base.region_or_jurisdiction
+            or world.valid_time_scope != base.valid_time_scope
+            or world.tx_time_scope != base.tx_time_scope
+            or world.resolution != base.resolution
+        ):
+            raise ValueError("policy_target_worlds_not_comparable")
+        views = world_model_artifact_views(world)
+        seeds = set()
+        for program in space.programs:
+            run = program.runs[identifier]
+            if (
+                artifact_ref_identity_key(run.input_bindings_ref)
+                != artifact_ref_identity_key(views.input_bindings_ref)
+                or run.registry_bundle_ref is None
+                or artifact_ref_identity_key(run.registry_bundle_ref)
+                != artifact_ref_identity_key(views.registry_bundle_ref)
+                or not run.exec_plan_ref.manifest_profile_sha256
+                or not run.return_selected_profile
+                or not run.exec_config.deterministic
+                or run.feedback_config_ref is not None
+                or run.parameter_override_bundle_ref is not None
+                or run.observed_range_bundle_ref is not None
+            ):
+                raise ValueError("policy_target_foundry_world_input_mismatch")
+            seeds.add(run.exec_config.seed)
+        if len(seeds) != 1:
+            raise ValueError("policy_target_world_seed_mismatch")
+    return _Basis(
+        worlds=worlds,
+        cohorts=cohorts,
+        problem_frame=frame,
+        required=required,
+        attached=attached,
+        controlled_ids=frozenset(item.constraint_id for item in rule.constraints),
+        rule_owner=rule.rule_owner,
+        rule_revision=rule.revision,
+    )
+
+
+def _level(count: int, denominator: int) -> PolicyTargetLevel:
+    with localcontext() as context:
+        context.prec = 36
+        return PolicyTargetLevel(
+            successes=count, denominator=denominator, ratio=Decimal(count) / denominator
+        )
+
+
+def _measure(
+    store: ArtifactStore,
+    space: PolicyTargetSpace,
+    basis: _Basis,
+    native: ExecuteRequest,
+    world_id: str,
+    ref: SimulationResultRef,
+) -> PolicyTargetWorldReading:
+    world = basis.worlds[world_id]
+    views = world_model_artifact_views(world)
+    execution = admit_execution_source(store, ref)
+    observed = execution.basis
+    snapshot = execution.simulation_result.state_snapshot_ref
+    if (
+        observed is None
+        or observed.request != native
+        or observed.effective_step != 0
+        or snapshot is None
+        or artifact_ref_identity_key(observed.bound_state_snapshot_ref)
+        != artifact_ref_identity_key(views.bound_state_snapshot_ref)
+        or artifact_ref_identity_key(observed.data_snapshot_ref)
+        != artifact_ref_identity_key(views.data_snapshot_ref)
+        or artifact_ref_identity_key(observed.candidate_data_snapshot_ref)
+        != artifact_ref_identity_key(views.data_snapshot_ref)
+        or artifact_ref_identity_key(observed.program_graph_ref)
+        not in {artifact_ref_identity_key(ref) for ref in views.program_graph_refs}
+    ):
+        raise ValueError("policy_target_reopened_execution_basis_mismatch")
+    programmed_frame = load_trinity_bundle_artifact(
+        ensure_ir_artifact_store(store),
+        observed.trinity_bundle_ref,
+    ).problem_frame
+    if programmed_frame != basis.problem_frame:
+        # The physical projection delegates selected cohort aggregates to this reader.
+        physical_frame = basis.problem_frame.model_copy(update={"hard_constraints": []})
+        lineage = store.get_manifest(observed.trinity_bundle_ref).inputs
+        measured_frame = input_ref_from_artifact_ref(
+            space.decision_ref, role="policy_target_measured_decision"
+        )
+        if programmed_frame != physical_frame or [
+            item for item in lineage if item.role == measured_frame.role
+        ] != [measured_frame]:
+            raise ValueError("policy_target_compiled_goal_scope_mismatch")
+    state = load_state_snapshot(store, snapshot_ref=snapshot)
+    active = np.asarray(get_state_path(state, "agents.active"))
+    outcomes = {}
+    for metric, slot in space.outcome_slots.items():
+        binding = world.slot_binding(slot)
+        if binding is None:
+            raise ValueError("policy_target_world_outcome_slot_unbound")
+        values = np.asarray(get_state_path(state, binding.state_path))
+        members = basis.cohorts[metric]
+        if (
+            active.ndim != 1
+            or active.dtype.kind != "b"
+            or values.shape != active.shape
+            or values.dtype.kind != "b"
+            or members[-1] >= values.size
+            or not active[list(members)].all()
+        ):
+            raise ValueError("policy_target_outcome_cohort_state_mismatch")
+        outcomes[metric] = _level(int(values[list(members)].sum()), len(members))
+    thresholds = []
+    for key, rule in sorted(basis.required.items()):
+        measured = outcomes.get(rule.slot_id or "")
+        bound = check_measured_hard_bound(
+            rule,
+            basis.attached.get(key),
+            {k: v.ratio for k, v in outcomes.items()},
+            group_matches=True,
+        )
+        if (
+            measured is not None
+            and bound.threshold is not None
+            and bound.status != "unknown"
+            and rule.operator is not None
+        ):
+            satisfies = _OPERATORS[rule.operator](measured.exact(), Fraction(bound.threshold))
+            bound = bound.model_copy(
+                update={
+                    "status": "compliant" if satisfies else "violated",
+                    "reason": "bound_satisfied" if satisfies else "bound_violated",
+                }
+            )
+        thresholds.append(bound)
+    return PolicyTargetWorldReading(
+        world_id=world_id, result_ref=ref, outcomes=outcomes, hard_bounds=tuple(thresholds)
+    )
+
+
+def execute_policy_target(store: ArtifactStore, request: PolicyTargetRequest) -> ArtifactRef:
+    """Freeze the denominator, then execute real program families within the search allowance."""
+    request = PolicyTargetRequest.model_validate(request)
+    space = request.space
+    basis = _basis(store, space)
+    space_ref = _persist(store, space, _SPACE, _space_inputs(space))
+    start = monotonic()
+    trials = []
+    stop: _Stop = "enumerated"
+    for program in space.programs:
+        if len(trials) >= request.max_programs:
+            stop = "trial_budget"
+            break
+        results = {}
+        for world_id, native in sorted(program.runs.items()):
+            if request.wall_seconds is not None and monotonic() - start >= request.wall_seconds:
+                stop = "wall_time"
+                break
+            result = execute(store, native)
+            if not result.ok or result.simulation_result_ref is None:
+                stop = "native_execution_unavailable"
+                break
+            ref = result.simulation_result_ref
+            _measure(store, space, basis, native, world_id, ref)
+            results[world_id] = ref
+        if stop != "enumerated":
+            break
+        trials.append(_Trial(program_id=program.program_id, results=results))
+    executed = tuple(trials)
+    elapsed_seconds = monotonic() - start
+    if (
+        stop == "enumerated"
+        and request.wall_seconds is not None
+        and elapsed_seconds >= request.wall_seconds
+    ):
+        stop = "wall_time"
+    closure = (
+        _persist(
+            store,
+            _ClosureReceipt(space_ref=space_ref, trials=executed),
+            _CLOSURE,
+            _trial_inputs(space_ref, executed),
+        )
+        if stop == "enumerated"
+        else None
+    )
+    receipt = _RunReceipt(
+        request=request,
+        space_ref=space_ref,
+        trials=executed,
+        stop_reason=stop,
+        elapsed_seconds=elapsed_seconds,
+        closure_ref=closure,
+    )
+    return _persist(store, receipt, _RESULT, _receipt_inputs(receipt))
+
+
+def _closure_limitations(
+    store: ArtifactStore, receipt: _RunReceipt, remaining: tuple[str, ...]
+) -> tuple[str, ...]:
+    limits = []
+    if remaining:
+        limits.append("program_denominator_incomplete")
+    if receipt.stop_reason != "enumerated":
+        limits.append(receipt.stop_reason)
+    if len(receipt.trials) > receipt.request.max_programs:
+        limits.append("trial_budget_inconsistent")
+    if (
+        receipt.stop_reason == "enumerated"
+        and receipt.request.wall_seconds is not None
+        and receipt.elapsed_seconds >= receipt.request.wall_seconds
+    ):
+        limits.append("wall_time_inconsistent")
+    ref = receipt.closure_ref
+    if ref is None:
+        limits.append("closure_missing")
+    else:
+        try:
+            closing = _read(store, ref, _CLOSURE, _ClosureReceipt)
+            valid = (
+                closing.space_ref == receipt.space_ref
+                and closing.trials == receipt.trials
+                and store.get_manifest(ref).inputs
+                == _trial_inputs(receipt.space_ref, receipt.trials)
+            )
+        except (ValueError, OSError, KeyError):
+            valid = False
+        if not valid:
+            limits.append("closure_mismatch")
+    return tuple(limits)
+
+
+def _operational(
+    option: PolicyTargetProgram, limits: PolicyTargetLimits
+) -> tuple[_OperationalCoordinate, ...]:
+    failed: list[_OperationalCoordinate] = []
+    if option.capacity_required > limits.capacity:
+        failed.append("capacity")
+    if option.delivery_days > limits.deadline_days:
+        failed.append("deadline")
+    if option.channel not in limits.channels:
+        failed.append("channel")
+    if option.spend > limits.budget:
+        failed.append("budget")
+    return tuple(failed)
+
+
+def _repairs(
+    options: dict[str, PolicyTargetProgram],
+    readings: tuple[PolicyTargetProgramReading, ...],
+    request: PolicyTargetRequest,
+) -> tuple[PolicyTargetRepair, ...]:
+    alternatives = []
+    limits = request.limits
+    for reading in readings:
+        if (
+            not reading.hard_limits_pass
+            or reading.conservative_level.exact() < Fraction(request.target)
+            or len(reading.operational_limits) != 1
+        ):
+            continue
+        option = options[reading.program_id]
+        (issue,) = reading.operational_limits
+        capacity, deadline, channel = limits.capacity, limits.deadline_days, option.channel
+        price = None
+        coordinate: _Coordinate
+        if issue == "capacity" and limits.capacity_unit_price is not None:
+            coordinate = "capacity"
+            delta = option.capacity_required - capacity
+            if delta <= limits.extra_capacity_limit:
+                price = limits.capacity_unit_price * delta
+                capacity = option.capacity_required
+        elif issue == "deadline" and limits.day_price is not None:
+            coordinate = "deadline"
+            delta = option.delivery_days - deadline
+            if delta <= limits.extension_days_limit:
+                price = limits.day_price * delta
+                deadline = option.delivery_days
+        elif issue == "channel":
+            coordinate = "channel"
+            price = limits.channel_prices.get(channel)
+        else:
+            continue
+        if price is not None and option.spend + price <= limits.budget:
+            alternatives.append(
+                PolicyTargetRepair(
+                    program_id=option.program_id,
+                    coordinate=coordinate,
+                    capacity=capacity,
+                    deadline_days=deadline,
+                    channel=channel,
+                    price=price,
+                    total_spend=option.spend + price,
+                    reached_level=reading.conservative_level,
+                )
+            )
+    return tuple(sorted(alternatives, key=lambda row: (row.price, row.total_spend, row.program_id)))
+
+
+def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRead:
+    """Reopen every terminal Foundry witness and independently determine coverage and bounds."""
+    receipt = _read(store, ref, _RESULT, _RunReceipt)
+    request = receipt.request
+    space = _read(store, receipt.space_ref, _SPACE, PolicyTargetSpace)
+    if (
+        space != request.space
+        or store.get_manifest(receipt.space_ref).inputs != _space_inputs(space)
+        or store.get_manifest(ref).inputs != _receipt_inputs(receipt)
+    ):
+        raise ValueError("policy_target_selected_scope_or_manifest_mismatch")
+    basis = _basis(store, space)
+    options = {program.program_id: program for program in space.programs}
+    readings = {}
+    for trial in receipt.trials:
+        option = options.get(trial.program_id)
+        if (
+            option is None
+            or trial.program_id in readings
+            or trial.results.keys() != option.runs.keys()
+        ):
+            raise ValueError("policy_target_trial_denominator_invalid")
+        models = tuple(
+            _measure(store, space, basis, option.runs[world], world, ref)
+            for world, ref in sorted(trial.results.items())
+        )
+        readings[trial.program_id] = PolicyTargetProgramReading(
+            program_id=trial.program_id,
+            channel=option.channel,
+            capacity_required=option.capacity_required,
+            delivery_days=option.delivery_days,
+            spend=option.spend,
+            world_results=models,
+            conservative_level=min(
+                (item.outcomes[space.target_metric] for item in models), key=PolicyTargetLevel.exact
+            ),
+            hard_limits_pass=all(
+                bound.status == "compliant" for model in models for bound in model.hard_bounds
+            ),
+            operational_limits=_operational(option, request.limits),
+        )
+    remaining = tuple(program_id for program_id in options if program_id not in readings)
+    limitations = _closure_limitations(store, receipt, remaining)
+    if any(
+        bound.status == "unknown"
+        for row in readings.values()
+        for model in row.world_results
+        for bound in model.hard_bounds
+    ):
+        limitations += ("mandatory_constraint_unestablished",)
+    complete = not limitations
+    best = max(
+        (row for row in readings.values() if row.hard_limits_pass and not row.operational_limits),
+        key=lambda row: (row.conservative_level.exact(), -options[row.program_id].spend),
+        default=None,
+    )
+    level = best.conservative_level if best is not None else None
+    target = Fraction(request.target)
+    reached = level is not None and level.exact() >= target
+    pair_repairs = () if reached else _repairs(options, tuple(readings.values()), request)
+    binding_resources = tuple(
+        dict.fromkeys(
+            row.operational_limits[0]
+            for row in readings.values()
+            if not reached
+            and row.hard_limits_pass
+            and row.conservative_level.exact() >= target
+            and len(row.operational_limits) == 1
+        )
+    )
+    hard_caps = []
+    for key in sorted(basis.controlled_ids):
+        rule = basis.required[key]
+        if rule.slot_id != space.target_metric or rule.operator not in ("<", "<=", "=="):
+            continue
+        bound = check_measured_hard_bound(rule, basis.attached.get(key), {}, group_matches=True)
+        if (
+            bound.threshold is not None
+            and bound.reason != "obligatory_condition_unattached_or_scope_mismatched"
+        ):
+            hard_caps.append(
+                PolicyTargetLegalCeiling(
+                    constraint_id=key,
+                    rule_owner=basis.rule_owner,
+                    rule_revision=basis.rule_revision,
+                    operator=rule.operator,
+                    limit=bound.threshold,
+                )
+            )
+    legal_blocks_goal = any(
+        cap.limit < request.target or (cap.operator == "<" and cap.limit == request.target)
+        for cap in hard_caps
+    )
+    if reached:
+        next_action = "use_reached_candidate"
+        target_status = "witnessed_reachable"
+    elif legal_blocks_goal:
+        next_action = "confirm_legal_limit"
+        target_status = "blocked_by_hard_legal_limit"
+    elif not complete:
+        next_action = "continue_remaining_programs"
+        target_status = "unresolved"
+    else:
+        next_action = "try_minimum_repair" if pair_repairs else "revise_declared_program_space"
+        target_status = "unreachable_on_frozen_space"
+    return PolicyTargetRead(
+        result_ref=ref,
+        space_ref=receipt.space_ref,
+        decision_ref=space.decision_ref,
+        cohort_alternative_id=space.cohort_alternative_id,
+        world_refs=space.world_refs,
+        base_world=space.base_world,
+        target_metric=space.target_metric,
+        outcome_slots=space.outcome_slots,
+        target=request.target,
+        resource_id=space.resource_id,
+        resource_unit=space.resource_unit,
+        currency=space.currency,
+        current_limits=request.limits,
+        frontier_status="proved_on_frozen_space" if complete else "open",
+        stop_reason=receipt.stop_reason,
+        elapsed_seconds=receipt.elapsed_seconds,
+        max_programs=request.max_programs,
+        wall_seconds=request.wall_seconds,
+        closure_ref=receipt.closure_ref,
+        proof_limitations=limitations,
+        total_program_ids=tuple(options),
+        remaining_program_ids=remaining,
+        readings=tuple(readings.values()),
+        best_program_id=best.program_id if best else None,
+        best_level=level,
+        confirmed_ceiling=level if complete else None,
+        remaining_gap=max(Decimal(0), request.target - level.ratio) if level is not None else None,
+        reaches_target=reached,
+        target_status=target_status,
+        hard_legal_ceiling=tuple(hard_caps),
+        binding_resources=binding_resources,
+        repairs=pair_repairs,
+        minimum_repair=pair_repairs[0] if pair_repairs else None,
+        minimum_repair_scope=(
+            ("minimum_over_frozen_menu" if complete else "best_found_over_observed_programs")
+            if pair_repairs
+            else None
+        ),
+        next_action=next_action,
+    )

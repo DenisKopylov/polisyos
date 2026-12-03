@@ -5076,6 +5076,7 @@ class GenerationSourceRepository:
         context_job_ref: ArtifactRef | None = None,
         profile_ref: ArtifactRef | None = None,
         n4_child_profile_family_ref: ArtifactRef | None = None,
+        return_selected_profile: bool = False,
     ) -> ArtifactRef:
         """Persist original N4 bytes and return the exact owner-selected view.
 
@@ -5213,7 +5214,7 @@ class GenerationSourceRepository:
         ref = self._writer().put_bytes(
             body,
             options,
-            return_selected_profile=bool(generic_source_inputs),
+            return_selected_profile=return_selected_profile or bool(generic_source_inputs),
         )
         self._verify_current_native_retained_candidate(
             artifact,

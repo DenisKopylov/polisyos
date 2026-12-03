@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from shutil import copyfile
 from threading import Event
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import jwt
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from httpx import Response
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.requests import Request
 
 from polisyos.core.artifacts import FileSystemCAS, PutOptions, SchemaInfo
 from polisyos.core.artifacts.manifest import ProducerInfo
@@ -26,12 +31,27 @@ from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
 from polisyos.runtime.http.deployment_security import ServicePrincipalGrant
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.security import PolicyOSRole
+from polisyos.runtime.http.services.organization_authority import (
+    MembershipGroupBinding,
+    OrganizationAuthorityLedger,
+    OrganizationMembershipEvent,
+    OrganizationMembershipSource,
+    OrganizationPrincipal,
+    SignedOrganizationMembership,
+)
 from polisyos.runtime.http.services.temporary_artifact_grants import (
+    ArtifactDeliveryReceipt,
     ArtifactGrantRecipient,
     LocalArtifactGrantStore,
     TemporaryArtifactGrant,
+    TemporaryArtifactGrantRefusedError,
 )
-from polisyos.runtime.http.temporary_artifact_egress import TemporaryArtifactRead
+from polisyos.runtime.http.temporary_artifact_egress import (
+    TemporaryArtifactEgressMiddleware,
+    TemporaryArtifactRead,
+    mark_source_use_delivery,
+)
 from tests._helpers.runtime_http import _finalize_fixture_run
 from tests.unit.runtime.http.test_artifact_surface_safety import _authority_payload
 from tests.unit.runtime.http.test_runtime_rego_authorization_parity import _opa_eval
@@ -39,7 +59,6 @@ from tests.unit.runtime.http.test_runtime_rego_authorization_parity import _opa_
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
     from starlette.types import Message, Receive, Scope, Send
 
     from polisyos.core.security.authz import AuthzInput
@@ -58,8 +77,92 @@ class _LocalPolicy:
         )
 
 
+@pytest.mark.parametrize(
+    ("status", "payload", "extra_payload", "admitted"),
+    [
+        (200, b'{"selected":"exact"}', b"", True),
+        (201, b'{"selected":"exact"}', b"", True),
+        (204, b"", b"", True),
+        (204, b'{"unexpected":"body"}', b"", False),
+        (303, b"", b"", False),
+        (200, b'{"selected":"exact"}', b"second payload", False),
+    ],
+)
+def test_source_delivery_validates_native_status_and_body_framing(
+    status: int,
+    payload: bytes,
+    extra_payload: bytes,
+    *,
+    admitted: bool,
+) -> None:
+    activity: list[str] = []
+
+    async def emit(scope: Scope, receive: Receive, send: Send) -> None:
+        del receive
+
+        def admit(_stack):
+            activity.append("admitted")
+            return lambda: activity.append("current")
+
+        mark_source_use_delivery(Request(scope), admit=admit)
+        await send({"type": "http.response.start", "status": status, "headers": []})
+        for frame in (b"", payload, b"", extra_payload):
+            await send({"type": "http.response.body", "body": frame, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    client = TestClient(TemporaryArtifactEgressMiddleware(emit))
+    try:
+        response = client.get("/selected")
+    finally:
+        client.close()
+    if not admitted:
+        assert response.status_code == 403
+        assert not payload or payload not in response.content
+        assert not extra_payload or extra_payload not in response.content
+        assert activity == []
+    else:
+        assert response.status_code == status
+        assert response.content == payload
+        assert response.headers["cache-control"] == "no-store"
+        assert activity == ["admitted", "current"]
+
+
+def test_source_delivery_fences_native_gzip_before_outward_bytes() -> None:
+    decoded_body = b'{"selected":"' + b"abc" * 1024 + b'"}'
+    activity: list[str] = []
+
+    async def emit(scope: Scope, receive: Receive, send: Send) -> None:
+        del receive
+
+        def admit(_stack):
+            activity.append("admitted")
+            return lambda: activity.append("current")
+
+        mark_source_use_delivery(Request(scope), admit=admit)
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json")],
+            }
+        )
+        await send({"type": "http.response.body", "body": decoded_body, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    client = TestClient(TemporaryArtifactEgressMiddleware(GZipMiddleware(emit)))
+    try:
+        response = client.get("/selected", headers={"Accept-Encoding": "gzip"})
+    finally:
+        client.close()
+    assert response.status_code == 200
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.content == decoded_body
+    assert activity == ["admitted", "current"]
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["l02-grant", "l03-organization"])
 def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
-    runtime_api_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runtime_api_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, managed: bool
 ) -> None:
     journal = LocalArtifactGrantStore(tmp_path / "artifact-grants.sqlite")
     journal.initialize()
@@ -69,6 +172,7 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
     audience = "polisyos-web"
     key_id = "local-artifact-verifier"
     key = Ed25519PrivateKey.generate()
+    receipt_key = Ed25519PrivateKey.generate()
     provider = SPIFFEIdentityProvider(
         keycloak_issuer_url=issuer,
         keycloak_jwks_uri=f"{issuer}/jwks",
@@ -91,6 +195,56 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
             TenantSpec(tenant_id=tenant, name=f"tenant-{tenant[:8]}", region=cell.region),
             cell.cell_id,
         )
+    subjects = (
+        (tenant_a, "artifact-recipient"),
+        (tenant_a, "other-recipient"),
+        (tenant_b, "artifact-recipient"),
+    )
+    now = datetime.now(UTC)
+    principals = [
+        OrganizationPrincipal(
+            issuer=issuer,
+            audience=audience,
+            subject=subject,
+            tenant_id=tenant,
+            cell_id=cell.cell_id,
+        )
+        for tenant, subject in subjects
+    ]
+    org_operator = principals[0].model_copy(update={"subject": "local-organization-owner"})
+    organization = None
+    if managed:
+        directory_key = Ed25519PrivateKey.generate()
+        organization = OrganizationAuthorityLedger(
+            tmp_path / "members.sqlite",
+            membership_sources=tuple(
+                OrganizationMembershipSource(
+                    tenant_id=tenant,
+                    cell_id=cell.cell_id,
+                    issuer=issuer,
+                    audience=audience,
+                    verification_key=directory_key.public_key().public_bytes_raw().hex(),
+                    group_bindings=(
+                        MembershipGroupBinding(group_id="observers", role=PolicyOSRole.VIEWER),
+                    ),
+                )
+                for tenant in (tenant_a, tenant_b)
+            ),
+        )
+        organization.create_organization(org_operator)
+        for principal in principals:
+            event = OrganizationMembershipEvent(
+                principal=principal,
+                revision=1,
+                state="active",
+                group_ids=frozenset({"observers"}),
+                event_at=now,
+            )
+            organization.apply_membership(
+                SignedOrganizationMembership(
+                    event=event, signature=directory_key.sign(event.signature_payload()).hex()
+                )
+            )
     config = runtime_api_env["app"].state.runtime_container.config
     app = create_runtime_api_app(
         cas_root=runtime_api_env["cas_root"],
@@ -101,13 +255,8 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         opa_client=_LocalPolicy(),
         repo_root=config.repo_root,
         catalog_source_selection=config.catalog_source_selection,
+        organization_authority=organization,
     )
-    subjects = (
-        (tenant_a, "artifact-recipient"),
-        (tenant_a, "other-recipient"),
-        (tenant_b, "artifact-recipient"),
-    )
-    now = datetime.now(UTC)
     tokens = [
         jwt.encode(
             {
@@ -130,12 +279,12 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         ServicePrincipalGrant(
             issuer=issuer,
             audience=audience,
-            subject=subject,
-            tenant_id=tenant,
+            subject=principal.effective_subject if managed else principal.subject,
+            tenant_id=principal.tenant_id,
             cell_id=cell.cell_id,
             permissions=frozenset({RuntimePermission.ARTIFACTS_TEMPORARY_READ}),
         )
-        for tenant, subject in subjects
+        for principal in principals
     ]
     app.state.runtime_deployment_principal_grants = DeploymentPrincipalGrantResolver(
         (grant.identity_key, grant.permissions) for grant in role_grants
@@ -194,6 +343,7 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
                 expires_at=expires_at,
                 issued_by="local-appointment-operator",
                 appointment_ref=f"local-appointment:{grant_id}",
+                recipient_receipt_key_hex=receipt_key.public_key().public_bytes_raw().hex(),
             )
         )
 
@@ -241,7 +391,46 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
 
         await app(scope, receive, observe_send)
 
+    confirmed_deliveries: list[str] = []
+
+    def reconcile_visible_bytes(response: Response, surface: str) -> None:
+        delivery_id = response.headers["X-PolicyOS-Delivery-Id"]
+        binding, events = journal.read_delivery_history(delivery_id)
+        assert binding.surface == surface
+        assert binding.grant.recipient == recipient
+        assert binding.grant.appointment_ref == "local-appointment:active"
+        assert binding.membership_revision == (1 if managed else None)
+        assert [event.phase for event in events] == ["prepared", "possibly_started"]
+        receipt = ArtifactDeliveryReceipt(
+            delivery_id=delivery_id,
+            payload_sha256=hashlib.sha256(response.content).hexdigest(),
+            observed_at=datetime.now(UTC),
+            signature_hex="0" * 128,
+        )
+        wrong_bytes = receipt.model_copy(update={"payload_sha256": "f" * 64})
+        for refused in (
+            receipt.model_copy(update={"signature_hex": key.sign(receipt.signable_bytes()).hex()}),
+            wrong_bytes.model_copy(
+                update={"signature_hex": receipt_key.sign(wrong_bytes.signable_bytes()).hex()}
+            ),
+        ):
+            with pytest.raises(TemporaryArtifactGrantRefusedError):
+                journal.reconcile_receipt(refused)
+            assert journal.read_delivery_history(delivery_id)[1] == events
+        signed = receipt.model_copy(
+            update={"signature_hex": receipt_key.sign(receipt.signable_bytes()).hex()}
+        )
+        journal.reconcile_receipt(signed)
+        journal.reconcile_receipt(signed)
+        assert journal.read_delivery_history(delivery_id)[1][-1].receipt == signed
+        confirmed_deliveries.append(delivery_id)
+
     with TestClient(observe_egress) as client:
+        if managed:
+            me = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tokens[0]}"})
+            assert me.status_code == 200, me.content
+            assert me.json()["user_id"] == principals[0].effective_subject
+            assert me.json()["permissions"] == ["artifacts.temporary_read"]
         manifest = client.get(
             f"/api/v1/artifacts/{ref.artifact_id}",
             headers={"Authorization": f"Bearer {tokens[0]}", "X-Tenant-ID": tenant_a},
@@ -253,6 +442,7 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
             assert response.content == expected_bytes
             assert response.headers["Cache-Control"] == "no-store"
             assert "etag" not in response.headers
+            reconcile_visible_bytes(response, surface)
 
             for refusal in (
                 read(surface, None),
@@ -269,15 +459,21 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
             independent = read(surface, "independent-purpose", purpose="publish")
             assert independent.status_code == 200, independent.text
             assert independent.content == expected_bytes
+            _, unreconciled = journal.read_delivery_history(
+                independent.headers["X-PolicyOS-Delivery-Id"]
+            )
+            assert unreconciled[-1].phase == "possibly_started"
 
         prepared = Event()
         continue_to_egress = Event()
-        prepared_grants: list[str] = []
+        prepared_grants: dict[str, str] = {}
         original_mark_delivery = TemporaryArtifactRead.mark_delivery
 
         def pause_prepared(delivery: TemporaryArtifactRead, body: bytes) -> None:
             original_mark_delivery(delivery, body)
-            prepared_grants.append(delivery.grant.grant_id)
+            prepared_grants[delivery.grant.grant_id] = getattr(
+                delivery.request.state, temporary_artifact_egress._EGRESS_STATE
+            ).binding.delivery_id
             prepared.set()
             assert continue_to_egress.wait(20)
 
@@ -292,6 +488,8 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
                 try:
                     assert prepared.wait(20), "the route did not prepare its exact response"
                     assert not received.done()
+                    _, before = journal.read_delivery_history(prepared_grants[grant_id])
+                    assert [event.phase for event in before] == ["prepared"]
                     # An independent operator opens the same durable journal and commits
                     # revocation while the successful response is still unobservable.
                     LocalArtifactGrantStore(journal.path).revoke(
@@ -303,7 +501,9 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
                 assert denied.status_code == 403, denied.content
                 assert denied.json()["code"] == "temporary_artifact_grant_denied"
                 assert marker.encode() not in denied.content
-        assert prepared_grants == ["prepared-content", "prepared-download"]
+                _, after = journal.read_delivery_history(prepared_grants[grant_id])
+                assert [event.phase for event in after] == ["prepared", "not_sent"]
+        assert list(prepared_grants) == ["prepared-content", "prepared-download"]
         monkeypatch.setattr(TemporaryArtifactRead, "mark_delivery", original_mark_delivery)
         monkeypatch.setattr(temporary_artifact_egress, "datetime", _EgressClock)
         expire_after_headers.set()
@@ -311,8 +511,53 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         assert headers_sent.is_set()
         assert expired_during_send.status_code == 200
         assert expired_during_send.content == b""
+        _, after_expiry = journal.read_delivery_history(
+            expired_during_send.headers["X-PolicyOS-Delivery-Id"]
+        )
+        assert after_expiry[-1].phase == "not_sent"
+        expire_after_headers.clear()
+        headers_sent.clear()
+        if organization is not None:
+            issue("membership-pause")
+            prepared.clear()
+            continue_to_egress.clear()
+            monkeypatch.setattr(TemporaryArtifactRead, "mark_delivery", pause_prepared)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                received = pool.submit(read, "download", "membership-pause")
+                try:
+                    assert prepared.wait(20)
+                    assert (
+                        organization.revoke_member(
+                            org_operator, principals[0], expected_revision=1
+                        ).revision
+                        == 2
+                    )
+                finally:
+                    continue_to_egress.set()
+                denied = received.result(timeout=20)
+            assert denied.status_code == 403
+            assert marker.encode() not in denied.content
+            _, membership_denial = journal.read_delivery_history(
+                prepared_grants["membership-pause"]
+            )
+            assert membership_denial[-1].phase == "not_sent"
+            assert read("content", "membership-pause").status_code == 403
 
     assert journal.require_current("active").artifact_ref == ref
+    journal.revoke("active", revoked_by="local-appointment-operator")
+    restored = LocalArtifactGrantStore(tmp_path / "retrospective.sqlite")
+    copyfile(journal.path, restored.path)
+    copyfile(
+        journal.path.with_name(f"{journal.path.name}.delivery"),
+        restored.path.with_name(f"{restored.path.name}.delivery"),
+    )
+    with pytest.raises(TemporaryArtifactGrantRefusedError):
+        restored.require_current("active")
+    for delivery_id in confirmed_deliveries:
+        binding, events = restored.read_delivery_history(delivery_id)
+        assert binding.grant.recipient == recipient
+        assert [event.phase for event in events] == ["prepared", "possibly_started", "confirmed"]
+        assert events[-1].receipt is not None
     audit = app.state.runtime_access_audit.scan_read_only()
     deliveries = [
         metadata

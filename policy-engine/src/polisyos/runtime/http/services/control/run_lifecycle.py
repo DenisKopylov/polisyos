@@ -2128,7 +2128,7 @@ if TYPE_CHECKING:
     )
     from polisyos.core.llm import LLMProducerIntent, LLMProducerSettlement, LLMSettledResponse
     from polisyos.core.observability import MetricsRegistry, PolicyOSTracer
-    from polisyos.fabric import FastLaneResolutionPolicy
+    from polisyos.fabric import FastLaneResolutionPolicy, PrivateSourceService
     from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
     from polisyos.fabric.connectors.registry import ConnectorRegistry
     from polisyos.fabric.retrieval import RetrievalProviders, RetrievalService
@@ -2177,6 +2177,8 @@ if TYPE_CHECKING:
         ControlJobSupportStatusResponse,
     )
     from polisyos.runtime.http.services.control_plane_store import AcquisitionEvaluationFrontierCAS
+    from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityLedger
+    from polisyos.runtime.http.services.source_retirement import SourceRetirementService
     from polisyos.runtime.quality.acquisition_evaluation import (
         CandidateEvaluationTerminalHistory,
         CandidateExperimentTerminalHistory,
@@ -8569,6 +8571,9 @@ class ControlPlaneService(
         llm_cache_reuse_authorizer: CacheReuseAuthorizer | None = None,
         llm_prompt_cache: PromptCacheProtocol | None = None,
         local_paid_methodjob_profile: LocalPaidMethodJobProfile | None = None,
+        organization_authority: OrganizationAuthorityLedger | None = None,
+        source_retirement: SourceRetirementService | None = None,
+        private_source_service: PrivateSourceService | None = None,
         cycle_substrate_context_admission_owner: _CycleSubstrateContextAdmissionOwner | None = None,
         generic_cycle_simulation_admission_owner: GenericCycleSimulationAdmissionOwner
         | None = None,
@@ -8697,6 +8702,29 @@ class ControlPlaneService(
             ):
                 raise ValueError("local_paid_methodjob_requires_typed_dev_profile")
         self._local_paid_methodjob_profile = local_paid_methodjob_profile
+        if organization_authority is not None:
+            from polisyos.runtime.http.services.organization_authority import (
+                OrganizationAuthorityLedger,
+            )
+
+            if (
+                type(organization_authority) is not OrganizationAuthorityLedger
+                or resolved_policy_resolver.default_profile != "dev"
+            ):
+                raise ValueError("organization_authority_requires_typed_dev_profile")
+        self._organization_authority = organization_authority
+        self._source_retirement = source_retirement
+        if private_source_service is not None:
+            from polisyos.fabric import PrivateSourceService
+
+            if (
+                type(private_source_service) is not PrivateSourceService
+                or resolved_policy_resolver.default_profile != "dev"
+                or source_retirement is None
+                or source_retirement.rights is not private_source_service.rights
+            ):
+                raise ValueError("private_source_worker_requires_shared_local_rights")
+        self._private_source_service = private_source_service
         if (
             enable_contract_testing_credal_source_attempts
             and resolved_policy_resolver.default_profile != "dev"
@@ -18348,6 +18376,7 @@ class ControlPlaneService(
         with clear_tenant_context():
             try:
                 admission = self._control_store.current_execution_job_admission()
+                self._verify_organization_job_actor(admission)
             except ControlJobLeaseLostError:
                 raise
             except ControlJobExecutionAdmissionError as exc:
@@ -18371,6 +18400,38 @@ class ControlPlaneService(
                     admission=admission,
                     execution_scope=admission.scope,
                 )
+
+    def _verify_organization_job_actor(self, admission: ControlJobExecutionAdmission) -> None:
+        """Recheck the durable creator's current membership before opening job inputs."""
+        from polisyos.runtime.http.permissions import RuntimePermission
+        from polisyos.runtime.http.services.organization_authority import (
+            OrganizationAuthorityDenied,
+            OrganizationAuthorityUnavailable,
+        )
+
+        actor = admission.scope.actor_subject
+        directory = self._organization_authority
+        tenant_id, cell_id = admission.scope.tenant_id, admission.scope.cell_id
+        try:
+            managed = bool(directory and tenant_id and directory.applies_to(tenant_id, cell_id))
+            if not managed and not (actor and actor.startswith("org-user:")):
+                return
+            if directory is None or not tenant_id or not cell_id:
+                raise ControlJobExecutionAdmissionError("organization_job_directory_unavailable")
+            if not actor or not actor.startswith("org-user:"):
+                raise ControlJobExecutionAdmissionError("organization_job_creator_unqualified")
+            membership = directory.require_active_subject(tenant_id, cell_id, actor)
+            current_roles = {role.value for role in membership.roles}
+            if not current_roles.issuperset(admission.scope.actor_roles):
+                raise ControlJobExecutionAdmissionError("organization_job_membership_roles_changed")
+            if admission.job.kind in {"natural_language_run", "workflow_run"}:
+                current = directory.appointments.decide(
+                    tenant_id, cell_id, actor, RuntimePermission.RUNS_LAUNCH
+                )
+                if current is not None and current.status != "allowed":
+                    raise ControlJobExecutionAdmissionError(current.reason)
+        except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable) as exc:
+            raise ControlJobExecutionAdmissionError(str(exc)) from exc
 
     def _process_control_job_admitted(
         self,

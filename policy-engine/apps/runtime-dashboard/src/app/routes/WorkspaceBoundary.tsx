@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Suspense } from "react";
 import { useLocation } from "react-router-dom";
 
-import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
+import { type PermissionKey, useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
 import {
   WORKSPACES,
@@ -15,6 +15,7 @@ import { Card, EmptyState, PageSkeleton } from "@polisyos/atlas-ui";
 
 type WorkspaceBoundaryProps = {
   workspaceKey: WorkspaceKey;
+  routePermission?: PermissionKey;
   children: ReactNode;
 };
 
@@ -45,6 +46,7 @@ function WorkspaceContentFrame({
 
 export function WorkspaceBoundary({
   children,
+  routePermission,
   workspaceKey,
 }: WorkspaceBoundaryProps) {
   const location = useLocation();
@@ -58,7 +60,8 @@ export function WorkspaceBoundary({
     : true;
   const workspaceAllowed =
     authz?.decision.kind === "verified" &&
-    authz.decision.isWorkspaceAllowed(workspaceKey);
+    (authz.decision.isWorkspaceAllowed(workspaceKey) ||
+      (routePermission !== undefined && authz.decision.can(routePermission)));
 
   if (!workspaceEnabled) {
     return (

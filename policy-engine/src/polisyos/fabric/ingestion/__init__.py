@@ -24,6 +24,7 @@ from .ingestion_providers import (
     resolve_ingestion_dependencies,
 )
 from .source_collection import SourceCollection, SourceCollectionMember, load_source_collection
+from .source_rights import SourceRightsJournal
 
 __all__ = [
     "ConnectorManifestSpec",
@@ -33,6 +34,7 @@ __all__ = [
     "RawFetchResultSink",
     "SourceCollection",
     "SourceCollectionMember",
+    "SourceRightsJournal",
     "build_connector_provenance_graph",
     "build_filesystem_artifact_store",
     "canonicalize_ingestion_scalar",

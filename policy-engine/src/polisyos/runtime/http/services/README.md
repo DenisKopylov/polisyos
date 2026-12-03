@@ -27,11 +27,13 @@ state, and lifecycle timestamps. The deployment permission covers that status ro
 In the protected development profile, set `POLISYOS_LOCAL_ARTIFACT_GRANTS_DB` to the
 absolute path of an operator-owned SQLite journal. Compose the secured app with
 `enable_security_middlewares=True` and `deployment_security=build_deployment_security(config)`.
-The operator initializes the
-journal with `LocalArtifactGrantStore.initialize()`, provisions an exact appointment
+The operator initializes both journals with `LocalArtifactGrantStore.initialize()`,
+provisions an exact appointment
 with `issue()`, and revokes its immutable grant ID with `revoke()`. The appointment
 records the issuer, audience, subject, tenant, cell, selected artifact manifest,
-purpose, validity interval, assigning operator, and appointment reference.
+purpose, validity interval, assigning operator, and appointment reference. For a
+managed member, use the verified issuer-qualified runtime subject in the deployment
+permission and the original verified recipient identity in the appointment.
 
 Give the exact deployment principal `artifacts.temporary_read` to reach
 `GET /api/v1/artifacts/{artifact_id}/content` and `/download`. Send the exact
@@ -39,8 +41,22 @@ Give the exact deployment principal `artifacts.temporary_read` to reach
 `X-PolicyOS-Artifact-Purpose` on every request. The ordinary tenant and
 artifact-admission checks still apply. Both routes serve the exact selected bytes
 with `no-store` and serialize the current grant check and first selected body
-handoff against local revocation. The access audit records the appointment and
-expiry for completed delivery.
+handoff against local revocation. They recheck the current managed membership
+revision and any selected source restrictions at the same boundary. In Dashboard,
+open the exact artifact profile and supply the grant and purpose through the
+temporary download form. The form verifies the downloaded content digest before
+saving. Its grant values stay in the authenticated request headers.
+
+The operator keeps the grant journal and its sibling `.delivery` SQLite journal
+together. A response exposes `X-PolicyOS-Delivery-ID` for correlating independent
+readback. The delivery journal retains the exact prepared authorization and
+records `not_sent` after a refusal before the body or `possibly_started` before
+sending the protected body. Local transport acceptance is recorded in the access
+audit. To establish receipt, pin the recipient's independent Ed25519 verification
+key in the grant and use `reconcile_receipt()` with the signed delivery ID, byte
+digest and observation time. `read_delivery_history()` reopens the former grant,
+membership revision, and verified receipt after revocation. Existing operators
+can rerun `initialize()` to provision the new journal before enabling delivery.
 
 Ordinary NL compilation binds every factory client to the live job's logical run,
 actual attempt, producer ledger and cache dependencies. `control/producer_basis.py`
@@ -549,3 +565,38 @@ through readback. An unavailable or mismatched receipt marks the charge outcome
 unknown, preserves the reservation and suppresses redispatch. The normal job API
 exposes the charge and both attempt numbers after successful settlement.
 The provider owns the account allowance and physical execution records.
+
+## Organization membership and appointment authority
+
+The protected local development profile can pin an `OrganizationAuthorityLedger`
+to the Runtime API and Control worker. A managed issuer pair resolves one verified
+OIDC subject and an exact tenant and cell. Its effective Runtime actor includes
+the issuer and audience. A signed membership snapshot binds the source revision
+and stable group IDs. Older revisions remain in SQLite for audit. An emergency
+disable takes precedence over later snapshots.
+
+An appointment gives or withholds named Runtime permissions within one cell.
+Its source is an exact document digest and line range. The issuer must hold
+configured competence for the actions, and the independent verifier must sign
+the same appointment and delegation reference. Missing verification produces
+an administrator review record. Conflicting live verified actions are held.
+Current readers revalidate the proof keys, effective time, expiry and selected
+revision. `/api/v1/auth/me` shows the subject's current action outcomes and
+scope-limited source excerpts, with administrator visibility confined to its cell.
+
+The worker rechecks the issuer-qualified creator before reading job inputs.
+Managed review collaboration checks permission at connect, on each message
+and immediately before sending a snapshot. Its rooms are isolated by tenant
+and cell, while the response keeps the caller's review ID.
+
+## Local onboarding and protected source lifecycle
+
+The [organization operator procedure](../../../../../docs/how-to/operate-local-organization-onboarding.md)
+walks an enrolled training administrator through ownership, the first admitted
+source result, trial readback, transfer, and emergency revocation.
+
+The source producer and the runtime readback fence share one configured rights
+journal. Artifact views resolve exact dependencies before delivery. The worker
+uses the same scope and dependencies at model admission and result publication.
+The [local protected-source recovery procedure](../../../../../docs/runbooks/retained-artifact-recovery.md#local-protected-source)
+covers revocation, disposal of authorized copies, and quarantined restore.

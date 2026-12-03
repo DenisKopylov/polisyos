@@ -268,6 +268,7 @@ class DeploymentSecurityConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
     identity_verifier: IdentityVerifierConfig
+    additional_identity_verifiers: tuple[IdentityVerifierConfig, ...] = ()
     step_up_verifier: StepUpVerifierConfig
     cell_registry_path: Path
     opa: OPADeploymentConfig
@@ -280,6 +281,12 @@ class DeploymentSecurityConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_unique_principals(self) -> Self:
+        issuers = [
+            item.issuer.rstrip("/")
+            for item in (self.identity_verifier, *self.additional_identity_verifiers)
+        ]
+        if len(issuers) != len(set(issuers)):
+            raise ValueError("duplicate deployment identity issuer")
         keys = [grant.identity_key for grant in self.service_principals]
         if len(keys) != len(set(keys)):
             raise ValueError("duplicate exact service principal binding")
@@ -388,7 +395,12 @@ class DeploymentJWTStepUpAssertionVerifier(JWTStepUpAssertionVerifier):
 class DeploymentIdentityProvider(SPIFFEIdentityProvider):
     """OIDC provider constrained to the exact deployment algorithm/provenance policy."""
 
-    def __init__(self, config: IdentityVerifierConfig) -> None:
+    def __init__(
+        self,
+        config: IdentityVerifierConfig,
+        *,
+        additional: tuple[IdentityVerifierConfig, ...] = (),
+    ) -> None:
         if type(config) is not IdentityVerifierConfig:
             raise TypeError("config must be an IdentityVerifierConfig")
         super().__init__(
@@ -406,6 +418,9 @@ class DeploymentIdentityProvider(SPIFFEIdentityProvider):
         self._deployment_jwks_client = _DeploymentJWKSClient(
             jwks_uri=config.jwks_uri,
             lifespan_seconds=config.jwks_cache_ttl_seconds,
+        )
+        self._additional_issuers = MappingProxyType(
+            {item.issuer.rstrip("/"): DeploymentIdentityProvider(item) for item in additional}
         )
 
     @property
@@ -430,9 +445,15 @@ class DeploymentIdentityProvider(SPIFFEIdentityProvider):
             )
         except Exception as exc:
             raise TokenValidationError("Token header validation failed") from exc
+        issuer = unverified_payload.get("iss")
+        selected = self._additional_issuers.get(issuer, self) if type(issuer) is str else self
         algorithm = str(header.get("alg", "")).strip()
-        if algorithm not in self._deployment_algorithms:
+        if algorithm not in selected._deployment_algorithms:
             raise TokenValidationError("JWT algorithm is not trusted by deployment policy")
+        if issuer != selected._issuer:
+            raise TokenValidationError("JWT issuer is not an exact configured identity source")
+        if selected is not self:
+            return selected.extract_user_claims(jwt_token, expected_cell_id=expected_cell_id)
         if (
             unverified_payload.get("aud") != self._deployment_audience
             or type(unverified_payload.get("aud")) is not str
@@ -894,6 +915,59 @@ def _deployment_jwks_client_state(value: object) -> dict[str, object]:
     }
 
 
+def _deployment_identity_owner_state(identity: DeploymentIdentityProvider) -> dict[str, object]:
+    if type(identity) is not DeploymentIdentityProvider:
+        raise TypeError("deployment identity exact provider changed")
+    identity_jwks_cache = getattr(identity, "_jwks_cache", None)
+    if type(identity_jwks_cache) is not dict or identity_jwks_cache:
+        raise TypeError("deployment identity inherited JWKS cache must remain empty")
+    if type(identity._additional_issuers) is not MappingProxyType:
+        raise TypeError("deployment identity additional issuer map changed")
+    if any(
+        type(child) is not DeploymentIdentityProvider
+        or child._issuer != issuer
+        or child._additional_issuers
+        for issuer, child in identity._additional_issuers.items()
+    ):
+        raise TypeError("deployment identity issuer binding changed")
+    return {
+        "object_identity": id(identity),
+        "issuer": getattr(identity, "_issuer", None),
+        "jwks_uri": getattr(identity, "_jwks_uri", None),
+        "audience": getattr(identity, "_audience", None),
+        "client_id": getattr(identity, "_client_id", None),
+        "spiffe_socket": getattr(identity, "_spiffe_socket", None),
+        "trust_domain": getattr(identity, "_trust_domain", None),
+        "allowed_cells": sorted(getattr(identity, "_allowed_cells", None) or ()),
+        "required_mfa_roles": sorted(
+            role.value for role in getattr(identity, "_required_mfa_roles", ())
+        ),
+        "allowed_key_ids": sorted(getattr(identity, "_allowed_jwt_kids", ())),
+        "revoked_key_ids": sorted(getattr(identity, "_revoked_jwt_kids", ())),
+        "jwks_cache_ttl_seconds": getattr(
+            identity,
+            "_jwks_cache_ttl_seconds",
+            None,
+        ),
+        "inherited_jwks_cache_expires": getattr(
+            identity,
+            "_jwks_cache_expires",
+            None,
+        ),
+        "pinned_jwks_client": _deployment_jwks_client_state(
+            getattr(identity, "_deployment_jwks_client", None)
+        ),
+        "deployment_algorithms": sorted(getattr(identity, "_deployment_algorithms", ())),
+        "deployment_audience": getattr(identity, "_deployment_audience", None),
+        "deployment_provenance": identity.deployment_provenance.model_dump(mode="json"),
+        "instance_callables": _instance_callable_state(identity),
+        "additional_issuers": {
+            issuer: _deployment_identity_owner_state(child)
+            for issuer, child in identity._additional_issuers.items()
+        },
+    }
+
+
 def _deployment_authority_state_fingerprint(
     runtime: RuntimeDeploymentSecurity,
 ) -> str:
@@ -904,49 +978,15 @@ def _deployment_authority_state_fingerprint(
     exact class behavior, instance overrides, grant/cell state, and cache-free
     OPA transport remain attested, so refresh cannot re-compose authority.
     """
-    identity = runtime.identity_provider
     opa = runtime.opa_client
     step_up = runtime.step_up_verifier
-    identity_jwks_cache = getattr(identity, "_jwks_cache", None)
-    if type(identity_jwks_cache) is not dict or identity_jwks_cache:
-        raise TypeError("deployment identity inherited JWKS cache must remain empty")
     opa_cache = getattr(opa, "_cache", None)
     if type(opa_cache) is not _DeploymentNoDecisionCache:
         raise TypeError("deployment OPA decision cache identity changed")
     if getattr(opa, "_session", None) is not None:
         raise TypeError("deployment OPA must not retain a mutable client session")
     payload: dict[str, object] = {
-        "identity": {
-            "issuer": getattr(identity, "_issuer", None),
-            "jwks_uri": getattr(identity, "_jwks_uri", None),
-            "audience": getattr(identity, "_audience", None),
-            "client_id": getattr(identity, "_client_id", None),
-            "spiffe_socket": getattr(identity, "_spiffe_socket", None),
-            "trust_domain": getattr(identity, "_trust_domain", None),
-            "allowed_cells": sorted(getattr(identity, "_allowed_cells", None) or ()),
-            "required_mfa_roles": sorted(
-                role.value for role in getattr(identity, "_required_mfa_roles", ())
-            ),
-            "allowed_key_ids": sorted(getattr(identity, "_allowed_jwt_kids", ())),
-            "revoked_key_ids": sorted(getattr(identity, "_revoked_jwt_kids", ())),
-            "jwks_cache_ttl_seconds": getattr(
-                identity,
-                "_jwks_cache_ttl_seconds",
-                None,
-            ),
-            "inherited_jwks_cache_expires": getattr(
-                identity,
-                "_jwks_cache_expires",
-                None,
-            ),
-            "pinned_jwks_client": _deployment_jwks_client_state(
-                getattr(identity, "_deployment_jwks_client", None)
-            ),
-            "deployment_algorithms": sorted(getattr(identity, "_deployment_algorithms", ())),
-            "deployment_audience": getattr(identity, "_deployment_audience", None),
-            "deployment_provenance": identity.deployment_provenance.model_dump(mode="json"),
-            "instance_callables": _instance_callable_state(identity),
-        },
+        "identity": _deployment_identity_owner_state(runtime.identity_provider),
         "opa": {
             "url": getattr(opa, "_opa_url", None),
             "policy_path": getattr(opa, "_policy_path", None),
@@ -1133,7 +1173,9 @@ def build_deployment_security(
         if resolution.cell_id != grant.cell_id:
             raise ValueError("service principal cell does not match the deployment registry")
     identity = config.identity_verifier
-    identity_provider = DeploymentIdentityProvider(identity)
+    identity_provider = DeploymentIdentityProvider(
+        identity, additional=config.additional_identity_verifiers
+    )
     opa_client = DeploymentOPAClient(config.opa)
     runtime = object.__new__(RuntimeDeploymentSecurity)
     object.__setattr__(runtime, "config", config)

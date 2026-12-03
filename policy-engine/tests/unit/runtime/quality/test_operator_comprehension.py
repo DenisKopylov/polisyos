@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,92 @@ def test_persisted_synthetic_run_recomputes_and_corrupt_field_refuses(tmp_path):
     payload["result"]["result"] = "not_established"
     with pytest.raises(ValueError, match="recompute"):
         module.recompute_instrument_payload(payload)
+
+
+def test_local_operator_trial_requires_persisted_scoped_source_and_no_field_credit(tmp_path):
+    module = owner()
+    import polisyos.runtime.http.services.control  # noqa: F401
+    from polisyos.core.artifacts import (
+        FileSystemCAS,
+        PutOptions,
+        SchemaInfo,
+        input_ref_from_artifact_ref,
+        validate_core_model_json_artifact,
+    )
+    from polisyos.core.contracts import DataSnapshot, SelectedArtifactRef
+    from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
+    from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
+
+    root = tmp_path / "cas"
+    path = tmp_path / "control.sqlite3"
+    store = FileSystemCAS(root)
+    data = store.put_json(
+        {"observed": 1}, PutOptions(kind="fabric.dataset", media_type="application/json")
+    )
+    snapshot = DataSnapshot(data_ref=data)
+    selected = store.put_json(
+        snapshot,
+        PutOptions(
+            kind=DataSnapshot.ARTIFACT_KIND,
+            media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=DataSnapshot.ARTIFACT_SCHEMA_NAME, version=DataSnapshot.ARTIFACT_SCHEMA_VERSION
+            ),
+            inputs=[input_ref_from_artifact_ref(data, role="data_ref")],
+        ),
+        return_selected_profile=True,
+    )
+    ref = SelectedArtifactRef.model_validate(selected.model_dump(mode="python"))
+    seed = module.OperatorTrialInvocation(
+        tenant_id="training-a",
+        cell_id="training-cell",
+        operator_subject="signed-training-operator",
+        ownership_revision=1,
+        invocation_id="real-operating-event",
+        source_result_ref=ref,
+        source_grant_id="signed-grant-1",
+        invoked_at=datetime.now(UTC),
+    )
+    log = RuntimeDiagnosticEventLog(
+        store=ControlPlaneStore(backend="sqlite", sqlite_path=path), artifact_store=store
+    )
+    reopened = FileSystemCAS(root)
+    fresh_log = RuntimeDiagnosticEventLog(
+        store=ControlPlaneStore(backend="sqlite", sqlite_path=path), artifact_store=reopened
+    )
+
+    def resolve_source(selected_ref):
+        assert validate_core_model_json_artifact(DataSnapshot, reopened, selected_ref) == snapshot
+
+    def read(event_id, tenant="training-a"):
+        return module.read_local_operator_trial(
+            fresh_log,
+            event_id,
+            tenant_id=tenant,
+            cell_id="training-cell",
+            verify_source=resolve_source,
+        )
+
+    spec = corpus()
+    with pytest.raises(ValueError, match="event_unresolved"):
+        read("local-operator-trial:real-operating-event")
+    with pytest.raises(ValueError, match="events_unbound"):
+        module.run_local_operator_trial(
+            spec, events(spec), design=design(), event_log=log, invocation=seed
+        )
+    raw = [{**row, "participant_pseudonym": seed.operator_subject} for row in events(spec)]
+    receipt = module.run_local_operator_trial(
+        spec, raw, design=design(), event_log=log, invocation=seed
+    )
+    trial = read(receipt.event_id)
+    assert trial.result == "instrument_demonstrated"
+    assert trial.invocation.source_result_ref == ref
+    assert trial.production_sample_credit is trial.human_comprehension_established is False
+    with pytest.raises(ValueError, match="event_scope_mismatch"):
+        read(receipt.event_id, tenant="training-b")
+    synthetic = module.run_instrument(spec, events(spec), design=design(), event_log=log)
+    with pytest.raises(ValueError, match="event_scope_mismatch"):
+        read(synthetic.event_id)
 
 
 def test_event_order_is_not_elapsed_time_and_late_commit_cannot_demonstrate():

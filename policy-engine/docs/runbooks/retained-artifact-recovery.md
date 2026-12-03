@@ -163,6 +163,33 @@ uv run pytest tests/unit/fabric/data_plane/test_quarantine.py tests/unit/fabric/
 uv run pytest tests/unit/fabric/test_quality_indicators.py tests/unit/fabric/test_lineage.py -q
 ```
 
+## Local protected source
+
+`LocalSourceRecovery` operates on a dedicated development source profile. Supply
+the live signed source-rights journal, the same `SourceRetirementService` used
+by Runtime, the approved workspace and connector identity, and the dedicated
+cache and prefetch scheduler. The embedding supplies a verified operator scope.
+
+1. Record the holder's signed revocation in the live source-rights journal.
+   Keep the journal and the retirement receipt outside the data backup.
+2. Call `decommission` with the exact grant and current revocation digest.
+   The operator drains the dedicated schedule and removes its indexed cache entries
+   and the checksum-matching working file. Shared CAS objects can remain physically
+   present under their storage disposition, with today's source-backed reads denied.
+3. As the incoming operator, call `restore` with the retirement receipt, the
+   current live journal, the named backup, the intended reader scope, and a new
+   destination in the approved workspace. Import runs in quarantine. The
+   resulting inventory contains only the views admitted for that reader and
+   their authorized material inputs. A historical release with a material
+   dependency on withheld bytes stays in quarantine. A standalone retained
+   release can preserve historical identity in its provenance.
+4. Bind a fresh Runtime reader to the returned CAS path and the same live
+   rights journal. Check the expected retained edition and a withheld exact
+   profile through the normal artifact read endpoint.
+
+The integration test `tests/integration/runtime/http/test_source_retirement.py`
+exercises a backup from before revocation and rejects the backup's old rights journal.
+
 ## Rollback / Mitigation
 
 - If bundle integrity is unconfirmed, stop the restore and switch to

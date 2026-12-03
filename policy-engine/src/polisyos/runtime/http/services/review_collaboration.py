@@ -6,8 +6,10 @@ import asyncio
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal, Protocol
 from uuid import uuid4
+
+from anyio import BrokenResourceError, ClosedResourceError
 
 from polisyos.common.logger import get_logger
 from polisyos.runtime.http.services.channel_contracts import (
@@ -23,10 +25,15 @@ from polisyos.runtime.http.services.channel_contracts import (
 
 logger = get_logger(__name__)
 
-if TYPE_CHECKING:
-    from starlette.websockets import WebSocket as WebSocketType
-else:
-    WebSocketType = Any
+
+class ReviewTransport(Protocol):
+    """Expose only the delivery operations consumed by the collaboration hub."""
+
+    async def send_json(self, data: dict[str, Any]) -> None:
+        """Send one validated collaboration snapshot."""
+
+    async def close(self, code: int = 1000, reason: str | None = None) -> None:
+        """Close the collaboration channel."""
 
 
 ReviewChannel = Literal["review.cursor", "review.lock", "review.presence"]
@@ -106,7 +113,7 @@ class OutboundReviewRecipient:
     """A specific websocket recipient plus its registered collaboration session ID."""
 
     session_id: str
-    websocket: WebSocketType
+    websocket: ReviewTransport
 
 
 class ReviewCollaborationHub:
@@ -115,8 +122,8 @@ class ReviewCollaborationHub:
     def __init__(self, *, lease_ttl_seconds: int = 25) -> None:
         self._lease_ttl_seconds = lease_ttl_seconds
         self._guard = asyncio.Lock()
-        self._subscribers: dict[tuple[ReviewChannel, str], dict[str, WebSocketType]] = defaultdict(
-            dict
+        self._subscribers: dict[tuple[ReviewChannel, str], dict[str, ReviewTransport]] = (
+            defaultdict(dict)
         )
         self._presence_sessions: dict[str, dict[str, ReviewCollaborationSession]] = defaultdict(
             dict
@@ -126,7 +133,7 @@ class ReviewCollaborationHub:
 
     async def register(
         self,
-        websocket: WebSocketType,
+        websocket: ReviewTransport,
         session: ReviewCollaborationSession,
     ) -> list[OutboundReviewMessage]:
         async with self._guard:
@@ -241,7 +248,7 @@ class ReviewCollaborationHub:
         session: ReviewCollaborationSession,
         payload: dict[str, Any],
         *,
-        websocket: WebSocketType,
+        websocket: ReviewTransport,
     ) -> list[OutboundReviewMessage]:
         message_type = str(payload.get("type") or "").strip().lower()
         now = _utcnow()
@@ -363,7 +370,13 @@ class ReviewCollaborationHub:
             for recipient in list(message.recipients):
                 try:
                     await recipient.websocket.send_json(serialized_payload)
-                except (AttributeError, RuntimeError, ValueError) as exc:
+                except (
+                    AttributeError,
+                    BrokenResourceError,
+                    ClosedResourceError,
+                    RuntimeError,
+                    ValueError,
+                ) as exc:
                     logger.debug("Failed to send review message: %s", exc)
                     failed_session_ids.append(recipient.session_id)
             if failed_session_ids:
@@ -390,7 +403,13 @@ class ReviewCollaborationHub:
         for websocket in recipients:
             try:
                 await websocket.close(code=1012, reason="Runtime shutting down")
-            except (AttributeError, RuntimeError, ValueError):
+            except (
+                AttributeError,
+                BrokenResourceError,
+                ClosedResourceError,
+                RuntimeError,
+                ValueError,
+            ):
                 continue
 
     @staticmethod

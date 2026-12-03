@@ -150,7 +150,14 @@ def test_rego_permission_vocabulary_matches_canonical_server_enum() -> None:
     service_read_contracts = _opa_eval(
         "data.polisyos.authz.action_permission.service_read_contracts"
     )
-    assert set(service_read_contracts) == {RuntimePermission.RUNS_VIEW.value}
+    assert set(service_read_contracts) == {
+        RuntimePermission.ARTIFACTS_TEMPORARY_READ.value,
+        RuntimePermission.RUNS_VIEW.value,
+    }
+    assert set(service_read_contracts[RuntimePermission.ARTIFACTS_TEMPORARY_READ.value]) == {
+        "^/api/v1/auth/me$",
+        "^/api/v1/artifacts/sha256:[0-9a-f]{64}/(content|download)$",
+    }
 
 
 def _runtime_policy_bytes(policy_dir: Path) -> dict[str, bytes]:
@@ -202,6 +209,7 @@ def test_rego_deployment_only_permissions_have_no_canonical_role_grant() -> None
     )
 
     assert deployment_only == {
+        RuntimePermission.ARTIFACTS_TEMPORARY_READ.value,
         RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW.value,
         RuntimePermission.JOBS_CANCEL.value,
         RuntimePermission.REGISTERED_SQL_ADMIT.value,

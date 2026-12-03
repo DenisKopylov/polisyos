@@ -1,0 +1,53 @@
+id = "2026-12-03-local-organization-access"
+title = "Qualify organization access in the local development profile"
+type = "added"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "The local runtime can use current organization membership, holder-authorized source intake, and revocation checks at artifact delivery and worker use."
+evidence = [
+  "src/polisyos/runtime/http/routes/README.md",
+  "src/polisyos/runtime/http/services/README.md",
+  "schemas/runtime_api_v1.openapi.json",
+]
+surface_classification = "public_stable: Runtime API v1 and the Fabric package boundary"
+compatibility = "The organization and private Fabric routes are additive. Existing runtime embeddings can omit the local organization collaborators."
+migration = "Configure the enrolled local directory, pinned holder keys, and shared source rights owner before enabling the local routes."
+api = "Runtime v1 includes organization onboarding and handoff, private source discovery and materialization, and holder-compute receipt intake."
+limitations = "The qualified integration uses the explicitly configured local development profile and training organizations."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/http/routes/README.md"]
+
+[[compatibility_change]]
+id = "local-organization-access-openapi"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "public_stable: Runtime API v1 local organization and private Fabric operations"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "New operations and an optional organization authority projection describe the selected local access profile."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "local-organization-access-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "public_stable: Runtime client and Dashboard API types"
+owner = "team-frontend"
+version_owner = "team-frontend"
+deprecation_window = "not_applicable"
+release_note = "The generated client schema types describe the local organization and private Fabric operations."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "local-organization-fabric-facade"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.fabric holder and private-source integration"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "The Fabric facade exposes the configured private-source and holder-compute owners and their wire contracts."
+generated_client_compatibility = "not_applicable"
+migration_docs = ["src/polisyos/runtime/http/routes/README.md"]

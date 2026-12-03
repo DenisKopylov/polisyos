@@ -346,3 +346,22 @@ The ingestion facade exposes the existing selected readers and provenance builde
 The graph records declared operations; construction does not verify rights, source
 currency or scientific validity. Consumers still verify the complete selected
 manifest and producer bindings before using an evidence profile.
+
+## Approved-folder source use
+
+The development profile can bind a stock file source to an operator-owned folder,
+a selected dataset, and a narrow date and column projection. The Fabric source
+rights journal verifies the holder-issued grant for the effective recipient,
+purpose, audience, exact source digest, dates and each requested effect. Catalog
+discovery uses connector metadata without opening the file. Reading, derivation,
+storage, model use and release have separate effect checks.
+
+Selected materializations use the ordinary DataSnapshot contract. The snapshot,
+its normalized rows and its connector basis each enroll their exact CAS profile
+in the same source rights journal. A runtime reader that sees
+`fabric.private_source` as the manifest producer must resolve this binding
+before disclosing bytes. A current source grant remains necessary when a reader
+opens a previously materialized object. If the active grant omits an effect,
+the refusal carries the public catalog alternative.
+
+The qualified storage profile is a scoped development CAS for synthetic projections.

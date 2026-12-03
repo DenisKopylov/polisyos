@@ -1,0 +1,488 @@
+"""Current holder-issued authorization for bounded Fabric source effects."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import UTC, date, datetime
+from hashlib import sha256
+from typing import TYPE_CHECKING, Annotated, Literal
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.canon import to_canonical_bytes
+from polisyos.fabric.security.access_control import (
+    AccessAuditEvent,
+    DataClassification,
+    JsonlAccessAuditLog,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+    from pathlib import Path
+
+    from polisyos.core.security import AccessScope
+
+_Token = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")]
+_Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+_Signature = Annotated[str, Field(pattern=r"^[0-9a-f]{128}$")]
+_PolicyRevision = Annotated[int, Field(gt=0)]
+SourceEffect = Literal["discover", "read", "store", "model", "derive", "release", "compute"]
+
+
+class _SourceContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class SourceDateWindow(_SourceContract):
+    """The exact inclusive period approved for a selected source use."""
+
+    start: date
+    end: date
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _parse_http_date(cls, value: object) -> object:
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            return date.fromisoformat(value)
+        return value
+
+    @model_validator(mode="after")
+    def _ordered(self) -> SourceDateWindow:
+        if self.start > self.end:
+            raise ValueError("source_date_window_invalid")
+        return self
+
+
+class SourceHolder(_SourceContract):
+    """The source institution and deployment cell responsible for the data."""
+
+    issuer_id: _Token
+    tenant_id: _Token
+    cell_id: _Token
+
+
+class SourceRecipient(_SourceContract):
+    """The authenticated analysis consumer, scoped to tenant and cell."""
+
+    tenant_id: _Token
+    cell_id: _Token
+    subject: _Token
+
+    def matches(self, scope: AccessScope) -> bool:
+        """Bind this recipient to the effective authenticated user scope."""
+        return scope.principal_type == "user" and (
+            scope.tenant_id,
+            scope.cell_id,
+            scope.user_sub,
+        ) == (self.tenant_id, self.cell_id, self.subject)
+
+
+class SourceUseRequest(_SourceContract):
+    """Resolve one exact source version and intended use under a named grant."""
+
+    grant_id: _Token
+    source_id: _Token
+    source_sha256: _Digest
+    purpose: _Token
+    audience: _Token
+    window: SourceDateWindow
+
+
+class SourceUseGrant(SourceUseRequest):
+    """Holder-signed admission for specified effects and an exact selected window."""
+
+    schema_version: Literal["fabric.source-use-grant.v1"] = "fabric.source-use-grant.v1"
+    holder: SourceHolder
+    recipient: SourceRecipient
+    effects: tuple[SourceEffect, ...] = Field(min_length=1)
+    rights_revision: _PolicyRevision
+    legal_profile: _Token
+    storage_profile: _Token
+    issued_at: AwareDatetime
+    effective_at: AwareDatetime
+    expires_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _sequence(self) -> SourceUseGrant:
+        if len(self.effects) != len(set(self.effects)):
+            raise ValueError("source_grant_effects_repeat")
+        if not self.issued_at <= self.effective_at < self.expires_at:
+            raise ValueError("source_grant_times_invalid")
+        return self
+
+    def signature_payload(self) -> bytes:
+        """Return domain-separated canonical bytes for the issuing authority."""
+        return b"polisyos.fabric.source-use-grant.v1\0" + to_canonical_bytes(
+            self.model_dump(mode="json")
+        )
+
+
+class SignedSourceUseGrant(_SourceContract):
+    """An immutable grant plus the source holder's detached Ed25519 signature."""
+
+    grant: SourceUseGrant
+    signature: _Signature
+
+
+class SourceUseRevocation(_SourceContract):
+    """Revoke one precise grant and receipt as a new facts revision."""
+
+    schema_version: Literal["fabric.source-use-revocation.v1"] = "fabric.source-use-revocation.v1"
+    grant_id: _Token
+    grant_event_sha256: _Digest
+    holder: SourceHolder
+    rights_revision: _PolicyRevision
+    reason: _Token
+    issued_at: AwareDatetime
+
+    def signature_payload(self) -> bytes:
+        """Return domain-separated canonical bytes for source revocation."""
+        return b"polisyos.fabric.source-use-revocation.v1\0" + to_canonical_bytes(
+            self.model_dump(mode="json")
+        )
+
+
+class SignedSourceUseRevocation(_SourceContract):
+    """Typed source revocation verified with the original configured holder key."""
+
+    revocation: SourceUseRevocation
+    signature: _Signature
+
+
+class SourceBinding(_SourceContract):
+    """Exact emitted artifact profile and its source rights dependency."""
+
+    grant_id: _Token
+    source_id: _Token
+    source_sha256: _Digest
+    grant_event_sha256: _Digest
+    artifact_ref: ArtifactRef
+
+
+class SourceRightsHead(_SourceContract):
+    """Latest authoritative lifecycle receipt for a selected grant."""
+
+    grant: SourceUseGrant
+    grant_event_sha256: _Digest
+    current_event_sha256: _Digest
+    rights_revision: _PolicyRevision
+    status: Literal["current", "not_yet_effective", "expired", "revoked"]
+
+
+class SourceAccessRefusalError(ValueError):
+    """Source access failed. A public catalog remains a separate supported path."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.open_route = "public_catalog"
+
+
+SourceAccessRefusal = SourceAccessRefusalError
+
+
+def _event_digest(event: _SourceContract) -> str:
+    return "sha256:" + sha256(to_canonical_bytes(event.model_dump(mode="json"))).hexdigest()
+
+
+def _selected_identity(ref: ArtifactRef) -> str:
+    if ref.manifest_profile_sha256 is None:
+        raise SourceAccessRefusal("source_cas_profile_required")
+    return to_canonical_bytes(ref.model_dump(mode="json")).decode("utf-8")
+
+
+class SourceRightsJournal:
+    """Verify holder signatures and serialize revocation with affected effects."""
+
+    def __init__(self, path: Path, *, holder_keys: Mapping[SourceHolder, bytes]) -> None:
+        self._path = path
+        self._keys = {
+            holder: Ed25519PublicKey.from_public_bytes(key) for holder, key in holder_keys.items()
+        }
+        self._audit = JsonlAccessAuditLog(path.with_suffix(".access.jsonl"))
+        with self._write() as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS source_rights ("
+                "grant_id TEXT NOT NULL, event_kind TEXT NOT NULL, signed BLOB NOT NULL, "
+                "PRIMARY KEY(grant_id,event_kind))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS source_bindings ("
+                "identity TEXT PRIMARY KEY, binding BLOB NOT NULL)"
+            )
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self._path, timeout=5, check_same_thread=False)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def audit(
+        self,
+        scope: AccessScope,
+        request: SourceUseRequest,
+        *,
+        effects: tuple[SourceEffect, ...],
+        refusal: str = "",
+    ) -> None:
+        """Append an access decision without exposing storage locators or source rows."""
+        self._audit.append(
+            AccessAuditEvent(
+                actor=scope.user_sub,
+                tenant=scope.tenant_id,
+                table=request.source_id,
+                classification=DataClassification.CONFIDENTIAL,
+                decision="denied" if refusal else "admitted",
+                denied_reason=refusal,
+                purpose_of_use=request.purpose,
+                metadata={
+                    "grant_id": request.grant_id,
+                    "source_sha256": request.source_sha256,
+                    "audience": request.audience,
+                    "effects": effects,
+                    "open_route": "public_catalog" if refusal else None,
+                },
+            )
+        )
+
+    def _verify(self, holder: SourceHolder, signature: str, payload: bytes) -> None:
+        key = self._keys.get(holder)
+        if key is None:
+            raise SourceAccessRefusal("source_holder_unknown")
+        try:
+            key.verify(bytes.fromhex(signature), payload)
+        except InvalidSignature as exc:
+            raise SourceAccessRefusal("source_authority_signature_invalid") from exc
+
+    def _grant(self, db: sqlite3.Connection, grant_id: str) -> SignedSourceUseGrant:
+        row = db.execute(
+            "SELECT signed FROM source_rights WHERE grant_id = ? AND event_kind = 'grant'",
+            (grant_id,),
+        ).fetchone()
+        if row is None:
+            raise SourceAccessRefusal("source_grant_unknown")
+        signed = SignedSourceUseGrant.model_validate_json(row[0])
+        if signed.grant.grant_id != grant_id:
+            raise SourceAccessRefusal("source_grant_journal_mismatch")
+        self._verify(signed.grant.holder, signed.signature, signed.grant.signature_payload())
+        return signed
+
+    def _revocation(
+        self,
+        db: sqlite3.Connection,
+        grant: SignedSourceUseGrant,
+    ) -> SignedSourceUseRevocation | None:
+        row = db.execute(
+            "SELECT signed FROM source_rights WHERE grant_id = ? AND event_kind = 'revoke'",
+            (grant.grant.grant_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        event = SignedSourceUseRevocation.model_validate_json(row[0])
+        self._verify_revocation(grant, event)
+        return event
+
+    def _verify_revocation(
+        self, grant: SignedSourceUseGrant, signed: SignedSourceUseRevocation
+    ) -> None:
+        event = signed.revocation
+        if (
+            event.grant_id != grant.grant.grant_id
+            or event.holder != grant.grant.holder
+            or event.grant_event_sha256 != _event_digest(grant)
+            or event.rights_revision <= grant.grant.rights_revision
+            or not grant.grant.issued_at <= event.issued_at <= datetime.now(UTC)
+        ):
+            raise SourceAccessRefusal("source_revocation_does_not_bind_grant")
+        self._verify(event.holder, signed.signature, event.signature_payload())
+
+    def issue(self, signed: SignedSourceUseGrant) -> str:
+        """Persist an externally signed grant and return its immutable event digest."""
+        grant = signed.grant
+        self._verify(grant.holder, signed.signature, grant.signature_payload())
+        if grant.issued_at > datetime.now(UTC):
+            raise SourceAccessRefusal("source_grant_issued_in_future")
+        with self._write() as db:
+            self._append(db, grant.grant_id, "grant", signed)
+        return _event_digest(signed)
+
+    def revoke(self, signed: SignedSourceUseRevocation) -> str:
+        """Persist a holder-signed revocation against the exact grant event."""
+        grant_id = signed.revocation.grant_id
+        with self._write() as db:
+            self._verify_revocation(self._grant(db, grant_id), signed)
+            self._append(db, grant_id, "revoke", signed)
+        return _event_digest(signed)
+
+    @staticmethod
+    def _append(
+        db: sqlite3.Connection,
+        grant_id: str,
+        kind: Literal["grant", "revoke"],
+        signed: _SourceContract,
+    ) -> None:
+        payload = to_canonical_bytes(signed.model_dump(mode="json"))
+        row = db.execute(
+            "SELECT signed FROM source_rights WHERE grant_id = ? AND event_kind = ?",
+            (grant_id, kind),
+        ).fetchone()
+        if row is None:
+            db.execute("INSERT INTO source_rights VALUES (?, ?, ?)", (grant_id, kind, payload))
+        elif row[0] != payload:
+            raise SourceAccessRefusal("source_rights_event_conflict")
+
+    def _head(self, db: sqlite3.Connection, grant_id: str) -> SourceRightsHead:
+        signed = self._grant(db, grant_id)
+        grant = signed.grant
+        digest = _event_digest(signed)
+        revocation = self._revocation(db, signed)
+        if revocation is not None:
+            return SourceRightsHead(
+                grant=grant,
+                grant_event_sha256=digest,
+                current_event_sha256=_event_digest(revocation),
+                rights_revision=revocation.revocation.rights_revision,
+                status="revoked",
+            )
+        now = datetime.now(UTC)
+        status: Literal["current", "not_yet_effective", "expired"] = "current"
+        if now < grant.effective_at:
+            status = "not_yet_effective"
+        elif now >= grant.expires_at:
+            status = "expired"
+        return SourceRightsHead(
+            grant=grant,
+            grant_event_sha256=digest,
+            current_event_sha256=digest,
+            rights_revision=grant.rights_revision,
+            status=status,
+        )
+
+    def current_head(self, grant_id: str) -> SourceRightsHead:
+        """Read the latest independently signed grant or revocation facts."""
+        with closing(sqlite3.connect(self._path, timeout=5)) as db, db:
+            db.execute("BEGIN")
+            return self._head(db, grant_id)
+
+    def _require_current(self, db: sqlite3.Connection, grant_id: str) -> SourceRightsHead:
+        head = self._head(db, grant_id)
+        if head.status != "current":
+            raise SourceAccessRefusal(f"source_grant_{head.status}")
+        return head
+
+    @contextmanager
+    def hold_source_currentness(
+        self,
+        grant_ids: tuple[str, ...],
+        *,
+        scope: AccessScope | None = None,
+        required_effects: tuple[SourceEffect, ...] = (),
+        purpose: str | None = None,
+        audience: str | None = None,
+    ) -> Iterator[None]:
+        """Hold the current rights of all selected grant dependencies through an effect."""
+        with self._write() as db:
+            for grant_id in dict.fromkeys(grant_ids):
+                head = self._require_current(db, grant_id)
+                grant = head.grant
+                if scope is not None and not grant.recipient.matches(scope):
+                    raise SourceAccessRefusal("source_grant_recipient_mismatch")
+                if not set(required_effects).issubset(grant.effects):
+                    raise SourceAccessRefusal("source_grant_effect_forbidden")
+                if (purpose is not None and purpose != grant.purpose) or (
+                    audience is not None and audience != grant.audience
+                ):
+                    raise SourceAccessRefusal("source_grant_request_mismatch")
+            yield
+
+    @contextmanager
+    def admit(
+        self,
+        scope: AccessScope,
+        request: SourceUseRequest,
+        effects: tuple[SourceEffect, ...],
+    ) -> Iterator[SourceRightsHead]:
+        """Validate signed source/request/effect identity and hold the currentness lock."""
+        try:
+            with self._write() as db:
+                head = self._require_current(db, request.grant_id)
+                grant = head.grant
+                if not grant.recipient.matches(scope):
+                    raise SourceAccessRefusal("source_grant_recipient_mismatch")
+                if any(
+                    getattr(request, field) != getattr(grant, field)
+                    for field in SourceUseRequest.model_fields
+                ):
+                    raise SourceAccessRefusal("source_grant_request_mismatch")
+                if not effects or not set(effects).issubset(grant.effects):
+                    raise SourceAccessRefusal("source_grant_effect_forbidden")
+                yield head
+        except SourceAccessRefusal as exc:
+            self.audit(scope, request, effects=effects, refusal=exc.reason)
+            raise
+        self.audit(scope, request, effects=effects)
+
+    def bind_artifacts(
+        self,
+        scope: AccessScope,
+        request: SourceUseRequest,
+        refs: tuple[ArtifactRef, ...],
+    ) -> None:
+        """Publish typed source dependencies for the actual selected artifact profiles."""
+        effects: tuple[SourceEffect, ...] = ("store",)
+        with self._write() as db:
+            head = self._require_current(db, request.grant_id)
+            grant = head.grant
+            if (
+                not grant.recipient.matches(scope)
+                or not set(effects).issubset(grant.effects)
+                or any(
+                    getattr(request, field) != getattr(grant, field)
+                    for field in SourceUseRequest.model_fields
+                )
+            ):
+                raise SourceAccessRefusal("source_binding_not_admitted")
+            for ref in refs:
+                identity = _selected_identity(ref)
+                binding = SourceBinding(
+                    grant_id=grant.grant_id,
+                    source_id=grant.source_id,
+                    source_sha256=grant.source_sha256,
+                    grant_event_sha256=head.grant_event_sha256,
+                    artifact_ref=ref,
+                )
+                payload = to_canonical_bytes(binding.model_dump(mode="json"))
+                db.execute(
+                    "INSERT OR IGNORE INTO source_bindings VALUES (?, ?)", (identity, payload)
+                )
+                if db.execute(
+                    "SELECT binding FROM source_bindings WHERE identity = ?", (identity,)
+                ).fetchone() != (payload,):
+                    raise SourceAccessRefusal("source_binding_conflict")
+
+    def source_binding_for_ref(self, ref: ArtifactRef) -> SourceBinding | None:
+        """Validate the immutable dependency of a fully selected CAS artifact."""
+        if ref.manifest_profile_sha256 is None:
+            return None
+        identity = _selected_identity(ref)
+        with closing(sqlite3.connect(self._path, timeout=5)) as db:
+            row = db.execute(
+                "SELECT binding FROM source_bindings WHERE identity = ?", (identity,)
+            ).fetchone()
+            if row is None:
+                return None
+            binding = SourceBinding.model_validate_json(row[0])
+            grant = self._grant(db, binding.grant_id)
+        if (
+            _selected_identity(binding.artifact_ref) != identity
+            or binding.source_id != grant.grant.source_id
+            or binding.source_sha256 != grant.grant.source_sha256
+            or binding.grant_event_sha256 != _event_digest(grant)
+        ):
+            raise SourceAccessRefusal("source_binding_integrity_mismatch")
+        return binding

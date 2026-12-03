@@ -50,7 +50,10 @@ export const artifactRoute: RouteObject = {
   path: artifactRouteModule.path,
   handle: artifactRouteHandle,
   element: (
-    <WorkspaceBoundary workspaceKey="runsDecisions">
+    <WorkspaceBoundary
+      workspaceKey="runsDecisions"
+      routePermission="artifacts.temporary_read"
+    >
       <ArtifactInspectorPage />
     </WorkspaceBoundary>
   ),

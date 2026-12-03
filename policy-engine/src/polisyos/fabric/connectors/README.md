@@ -435,3 +435,23 @@ retain their original identities. The 1.0 unit reader retains its original hash
 profile and exposes a legacy replay limitation instead of restamping old bytes.
 Legacy nonempty-set artifacts may refuse if their original hash cannot be
 reproduced; there is no automatic migration or reinterpretation.
+
+## Holder-side bounded computation
+
+The development holder profile uses the bounded local file connector under the
+same signed source rights owner. A configured Control lease verifier checks the
+active job before reservation and after the actual source operation. The holder
+computes a fixed integer sum over a grant-selected period and verified distinct
+protected units. A small slice produces a suppression reason without a count
+or a sum. Raw rows, unit identities and the receipt signing key stay at the
+holder.
+
+The holder reserves the exact query and original job before reading data.
+An exact replay opens the recorded signed receipt. An unresolved reservation
+prevents another physical calculation. The recipient pins the holder's
+verification key and profile, reopens the current grant, and enrolls only the
+precise verified receipt through the Runtime holder-compute receive route.
+Consumers reopen that selected
+profile under the same recipient, purpose and audience. A holder completion
+receipt supplies evidence of this selected operation and has no broader
+disclosure authority.

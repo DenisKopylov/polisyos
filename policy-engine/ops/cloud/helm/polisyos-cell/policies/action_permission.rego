@@ -41,6 +41,10 @@ permission_vocabulary := {
 	"lineage.batch.read",
 	"mobility.analyze",
 	"mode.analyst",
+	"organization.emergency_revoke",
+	"organization.onboard",
+	"organization.operator_trial",
+	"organization.transfer",
 	"platform.admin",
 	"platform.view",
 	"runs.batch.read",
@@ -68,6 +72,7 @@ binding_authority_vocabulary := {
 authorization_source_vocabulary := {
 	"canonical_role_permissions",
 	"deployment_service_principal",
+	"organization_appointment",
 }
 
 deployment_only_permissions := {
@@ -105,18 +110,21 @@ action_contracts := {
 	"evidence.acquire": {
 		"runtime.evidence.acquisition": {"request_bound"},
 		"runtime.evidence.acquisition.candidate_experiment": {"request_bound"},
+		"runtime.fabric.private_source.materialize": {"request_bound"},
 		candidate_terminal_custody_resource_class: {"request_bound"},
 		model_revision_terminal_custody_resource_class: {"request_bound"},
 	},
 	"evidence.discover": {
 		"runtime.capability_discovery.search": {"tenant_collection"},
 		"runtime.evidence.discover": {"request_bound"},
+		"runtime.fabric.private_source.discover": {"request_bound"},
 	},
 	"evidence.preview": {"runtime.evidence.preview": {"request_bound"}},
 	"evidence.promotions.approve": {"runtime.evidence.promotion.approve": {"content_resolved_unscoped"}},
 	"evidence.promotions.reject": {"runtime.evidence.promotion.reject": {"content_resolved_unscoped"}},
 	"evidence.resolve": {
 		"runtime.evidence.resolve": {"request_bound"},
+		"runtime.fabric.holder_compute.receive": {"request_bound"},
 		"runtime.run.normative_evidence": {"ownership_verified"},
 	},
 	"evidence.sae.analyze": {"runtime.evidence.sae_causal_frontier": {"request_bound"}},
@@ -130,6 +138,20 @@ action_contracts := {
 	"mobility.analyze": {
 		"runtime.mobility_bounds": {"tenant_collection"},
 		"runtime.mobility_estimate": {"tenant_collection"},
+	},
+	"organization.emergency_revoke": {
+		"runtime.organization.members.emergency_revoke": {"tenant_collection"},
+	},
+	"organization.onboard": {
+		"runtime.organization.onboarding.create": {"tenant_collection"},
+		"runtime.organization.onboarding.read": {"tenant_collection"},
+	},
+	"organization.operator_trial": {
+		"runtime.organization.operator_trial.create": {"tenant_collection"},
+		"runtime.organization.operator_trial.read": {"tenant_collection"},
+	},
+	"organization.transfer": {
+		"runtime.organization.ownership.transfer": {"tenant_collection"},
 	},
 	"platform.admin": {"runtime.run.public_verification_record": {"ownership_verified"}},
 	"runs.batch.read": {"runtime.run.batch": {"ownership_verified"}},
@@ -215,6 +237,42 @@ protected_resource_paths := {
 		"method": "POST",
 		"patterns": {"^/api/v1/runs/[^/]+/model-input-use/[^/]+/terminal-custody$"},
 	},
+	"runtime.fabric.private_source.discover": {
+		"method": "POST",
+		"patterns": {"^/api/v1/fabric/private-sources/discover$"},
+	},
+	"runtime.fabric.holder_compute.receive": {
+		"method": "POST",
+		"patterns": {"^/api/v1/fabric/holder-compute/receive$"},
+	},
+	"runtime.fabric.private_source.materialize": {
+		"method": "POST",
+		"patterns": {"^/api/v1/fabric/private-sources/materialize$"},
+	},
+	"runtime.organization.members.emergency_revoke": {
+		"method": "POST",
+		"patterns": {"^/api/v1/organization/members/emergency-revoke$"},
+	},
+	"runtime.organization.onboarding.create": {
+		"method": "POST",
+		"patterns": {"^/api/v1/organization/onboarding$"},
+	},
+	"runtime.organization.onboarding.read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/organization/onboarding$"},
+	},
+	"runtime.organization.operator_trial.create": {
+		"method": "POST",
+		"patterns": {"^/api/v1/organization/operator-trials$"},
+	},
+	"runtime.organization.operator_trial.read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/organization/operator-trials/[^/]+$"},
+	},
+	"runtime.organization.ownership.transfer": {
+		"method": "POST",
+		"patterns": {"^/api/v1/organization/ownership/transfer$"},
+	},
 	"runtime.registered_sql.materialization": {
 		"method": "POST",
 		"patterns": {"^/api/v1/control/registered-sql/materializations$"},
@@ -243,6 +301,7 @@ protected_resource_paths := {
 
 service_read_contracts := {
 	"artifacts.temporary_read": {
+		"^/api/v1/auth/me$",
 		"^/api/v1/artifacts/sha256:[0-9a-f]{64}/(content|download)$",
 	},
 	"runs.view": {

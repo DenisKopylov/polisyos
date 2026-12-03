@@ -36,6 +36,24 @@ service_read_allow if {
 	data.polisyos.authz.action_permission.service_read_allow with input as input
 }
 
+organization_review_allow if {
+	principal_projection_request
+	input.request.method == "WEBSOCKET"
+	input.request.path == "/api/v1/review/live"
+	input.identity.principal_type == "user"
+	input.identity.authorization_source == "organization_appointment"
+	input.identity.permissions == ["runs.review"]
+	input.identity.cell_id != ""
+	regex.match("^runtime[.]review[.]review[.](cursor|lock|presence)[.](connect|subscribe|message[.][a-z0-9._-]+)$", input.resource.kind)
+	tenant_boundary_allow
+	data_classification_allow
+	delegation_guard_allow
+}
+
+allow if {
+	organization_review_allow
+}
+
 allow if {
 	not action_request
 	not principal_projection_request
@@ -86,6 +104,7 @@ deny_reasons contains reason if {
 
 deny_reasons contains reason if {
 	principal_projection_request
+	not organization_review_allow
 	some reason in data.polisyos.authz.action_permission.deny_reasons with input as input
 }
 

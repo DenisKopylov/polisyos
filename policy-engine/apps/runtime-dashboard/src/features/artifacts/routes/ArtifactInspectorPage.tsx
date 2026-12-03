@@ -32,6 +32,7 @@ import {
   renderArtifactViewer,
 } from "@/features/artifacts/components/ArtifactViewerRegistry";
 import DistributionalHistogramPreview from "@/features/artifacts/components/simulation/DistributionalHistogramPreview";
+import { TemporaryArtifactDownload } from "@/features/artifacts/components/TemporaryArtifactDownload";
 import { BureaucraticArtifactView } from "@/features/artifacts/bureaucratic/BureaucraticArtifactView";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
@@ -75,12 +76,16 @@ export default function ArtifactInspector() {
   const expectedRef = invalidReferenceSelection
     ? undefined
     : referenceSelection.ref;
+  const readScope = useArtifactReadScope();
+  const temporaryRecipient = readScope?.permissions.includes(
+    "artifacts.temporary_read",
+  );
   const manifestProfileSha256 = expectedRef?.manifest_profile_sha256 ?? null;
-  const queryArtifact = invalidReferenceSelection ? undefined : expectedRef;
+  const queryArtifact = temporaryRecipient ? undefined : expectedRef;
   const selectedRefKey = expectedRef
     ? evidenceArtifactRefKey(expectedRef)
     : null;
-  const selectedArtifactId = expectedRef?.artifact_id ?? null;
+  const selectedArtifactId = queryArtifact?.artifact_id ?? null;
   const selectedArtifactKind = expectedRef?.kind ?? null;
   const selectedArtifactMediaType = expectedRef?.media_type ?? null;
   const selectedArtifactProfile = expectedRef?.manifest_profile_sha256 ?? null;
@@ -107,7 +112,6 @@ export default function ArtifactInspector() {
     selectedArtifactProfile,
   ]);
   const authzUser = authz.user;
-  const readScope = useArtifactReadScope();
   const histogramScopeKey =
     selectedHistogramRef && readScope?.cellId
       ? JSON.stringify({ artifactRef: selectedRefKey, readScope })
@@ -406,6 +410,35 @@ export default function ArtifactInspector() {
         preview: resolvedPreview,
       })
     : null;
+
+  if (readScope && temporaryRecipient) {
+    const exactRef =
+      expectedRef &&
+      /^sha256:[0-9a-f]{64}$/u.test(expectedRef.artifact_id) &&
+      manifestProfileSha256 !== null &&
+      /^sha256:[0-9a-f]{64}$/u.test(manifestProfileSha256);
+    return (
+      <Card>
+        <h2 className="mb-3 text-xl font-semibold">
+          {t("pages.artifacts.temporaryDownload")}
+        </h2>
+        {exactRef ? (
+          <TemporaryArtifactDownload
+            key={JSON.stringify([
+              readScope,
+              expectedRef,
+              manifestProfileSha256,
+            ])}
+            artifactId={expectedRef.artifact_id}
+            profile={manifestProfileSha256}
+            scope={readScope}
+          />
+        ) : (
+          <p role="alert">{t("pages.artifacts.temporarySelectionRequired")}</p>
+        )}
+      </Card>
+    );
+  }
 
   return (
     <div className="space-y-4" data-testid="artifact-page">

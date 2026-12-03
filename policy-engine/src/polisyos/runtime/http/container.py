@@ -65,6 +65,7 @@ if TYPE_CHECKING:
 
     from polisyos.core import contracts as core_contracts
     from polisyos.core.contracts import CatalogRunProfile
+    from polisyos.fabric import PrivateSourceService
     from polisyos.runtime.http.execution_policy import ResolvedExecutionPolicy
     from polisyos.runtime.http.security import RuntimeSecurityConfig
     from polisyos.runtime.http.services.control.evaluation_safety import (
@@ -74,9 +75,11 @@ if TYPE_CHECKING:
         LocalPaidMethodJobProfile,
     )
     from polisyos.runtime.http.services.human_decisions import HumanDecisionService
+    from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityLedger
     from polisyos.runtime.http.services.public_decision_verification import (
         PublicDecisionVerificationService,
     )
+    from polisyos.runtime.http.services.source_retirement import SourceRetirementService
     from polisyos.runtime.quality.acquisition_movement import AcquisitionMovementService
     from polisyos.runtime.quality.approval import ProductionApprovalPacketResolver
     from polisyos.runtime.quality.epoch_certificate_issuance import (
@@ -257,6 +260,9 @@ class RuntimeContainerConfig:
     )
     repo_root: Path | None = None
     allow_candidate_run_predictive_calibration_surface: bool = True
+    organization_authority: OrganizationAuthorityLedger | None = None
+    private_source_service: PrivateSourceService | None = None
+    source_retirement: SourceRetirementService | None = None
     _resolved_process_worker_profile: common_async_tools.SharedExecutorProfile = field(
         init=False,
         repr=False,
@@ -846,10 +852,17 @@ class RuntimeServiceContainer:
                     llm_producer_settlement_store=self.llm_producer_settlement_store,
                     llm_cache_reuse_authorizer=self.llm_cache_reuse_authorizer,
                     llm_prompt_cache=self.llm_prompt_cache,
+                    organization_authority=self.config.organization_authority,
+                    private_source_service=self.config.private_source_service,
+                    source_retirement=self.config.source_retirement,
                     local_paid_methodjob_profile=self.config.overrides.local_paid_methodjob_profile,
                     blueprint_hte_profile=self.config.overrides.blueprint_hte_profile,
                 )
                 self.control_service = control_service
+            if getattr(app.state, "local_organization_onboarding", None) is not None:
+                app.state.runtime_organization_trial_event_log = (
+                    control_service._diagnostic_event_log
+                )
             control_service.bind_llm_producer_settlement_store(self.llm_producer_settlement_store)
             control_service.bind_llm_cache_reuse(
                 authorizer=self.llm_cache_reuse_authorizer,

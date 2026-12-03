@@ -6,11 +6,15 @@ import contextvars
 import os
 from typing import TYPE_CHECKING, Any, cast
 
+from anyio import to_thread
+from pydantic import ValidationError
+
 from polisyos.common.logger import get_logger
 from polisyos.core.observability import get_metrics
 from polisyos.core.security import (
     AccessScope,
     MFARequiredError,
+    PolicyOSRole,
     SPIFFEIdentityProvider,
     TokenValidationError,
     UserIdentityClaims,
@@ -25,6 +29,12 @@ from polisyos.runtime.http.errors import problem_response
 from polisyos.runtime.http.security import (
     clear_request_auth_context,
     is_fixture_identity_claims,
+)
+from polisyos.runtime.http.services.organization_authority import (
+    OrganizationAuthorityDenied,
+    OrganizationAuthorityLedger,
+    OrganizationAuthorityUnavailable,
+    OrganizationPrincipal,
 )
 
 if TYPE_CHECKING:
@@ -99,6 +109,7 @@ class JWTAuthMiddleware(_BaseHTTPMiddleware):
         public_paths: frozenset[str] = _PUBLIC_PATHS,
         expected_cell_id: str | None = None,
         metrics: MetricsRegistry | None = None,
+        organization_authority: OrganizationAuthorityLedger | None = None,
     ) -> None:
         if _JSONResponse is None:
             raise RuntimeError("JWTAuthMiddleware requires starlette/fastapi dependencies")
@@ -107,6 +118,12 @@ class JWTAuthMiddleware(_BaseHTTPMiddleware):
         self._tenant_header = tenant_header
         self._public_paths = public_paths
         self._metrics = metrics if metrics is not None else _default_metrics()
+        if (
+            organization_authority is not None
+            and type(organization_authority) is not OrganizationAuthorityLedger
+        ):
+            raise TypeError("organization authority must be the exact local ledger")
+        self._organization_authority = organization_authority
         configured_cell_id = os.getenv("POLISYOS_CELL_ID", "").strip()
         self._expected_cell_id = expected_cell_id or configured_cell_id or None
 
@@ -241,6 +258,52 @@ class JWTAuthMiddleware(_BaseHTTPMiddleware):
                 error="tenant_binding_mismatch",
             )
 
+        directory = self._organization_authority
+        if directory is not None:
+            try:
+                managed = await to_thread.run_sync(
+                    directory.applies_to, claims.tenant_id, claims.cell_id
+                )
+                if managed:
+                    principal = OrganizationPrincipal.from_claims(claims)
+                    membership = await to_thread.run_sync(
+                        directory.require_active_subject,
+                        principal.tenant_id,
+                        principal.cell_id,
+                        principal.effective_subject,
+                    )
+                    if membership.principal != principal:
+                        raise OrganizationAuthorityDenied("organization_identity_binding_mismatch")
+                    if PolicyOSRole.ADMIN in membership.roles and not claims.mfa_verified:
+                        raise OrganizationAuthorityDenied("organization_admin_mfa_required")
+                    request.state.organization_principal = principal
+                    request.state.organization_membership = membership
+                    claims = claims.model_copy(
+                        update={"sub": principal.effective_subject, "roles": membership.roles}
+                    )
+            except (OrganizationAuthorityDenied, ValidationError) as exc:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, OrganizationAuthorityDenied)
+                    else "organization_identity_incomplete"
+                )
+                await _audit_identity_denial(request, reason=reason)
+                clear_request_auth_context(request.state)
+                return problem_response(
+                    status_code=403,
+                    code=reason,
+                    detail="Current membership is required for this organization",
+                    request_id=request_id,
+                    instance=path,
+                )
+            except OrganizationAuthorityUnavailable:
+                return problem_response(
+                    status_code=503,
+                    code="organization_directory_unavailable",
+                    detail="Current membership could not be read",
+                    request_id=request_id,
+                    instance=path,
+                )
         request.state.user_claims = claims
         request.state.authenticated_tenant_id = claims.tenant_id
         request.state.access_scope = AccessScope.from_user_claims(claims)

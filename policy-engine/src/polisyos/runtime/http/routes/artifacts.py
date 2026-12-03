@@ -91,6 +91,10 @@ from polisyos.runtime.http.services.distributional_histogram import (
     load_distributional_histogram_run_owner,
 )
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
+from polisyos.runtime.http.services.source_retirement import (
+    prepare_source_delivery,
+    source_delivery_marked,
+)
 from polisyos.runtime.http.temporary_artifact_egress import prepare_temporary_artifact_read
 from polisyos.runtime.quality.authority import authority_surface_decision
 from polisyos.runtime.quality.technical_inspection_evidence import (
@@ -397,6 +401,7 @@ if router is not None:
                     read_budget=manifest_read_budget,
                 )
                 manifest = manifest_read.manifest
+                prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
                 _require_json_artifact_profile(manifest, manifest_read.declaration)
                 _ensure_surface_admission_allowed(
                     manifest.model_dump(mode="json"),
@@ -473,6 +478,7 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}",
             )
             manifest = manifest_read.manifest
+            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
             _require_json_artifact_profile(manifest, manifest_read.declaration)
             _ensure_surface_admission_allowed(
                 manifest.model_dump(mode="json"),
@@ -512,7 +518,7 @@ if router is not None:
             last_modified=view.created_at,
             profile_selected=manifest_profile_sha256 is not None,
         )
-        if not_modified is not None:
+        if not_modified is not None and not source_delivery_marked(request):
             add_artifact_link_relations(
                 not_modified,
                 artifact_id=str(parsed_id),
@@ -586,6 +592,7 @@ if router is not None:
                 artifact_ref_or_route=route_ref,
             )
             manifest = manifest_read.manifest
+            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
             _require_json_artifact_profile(manifest, manifest_read.declaration)
             projection = ctx.artifacts.get_predictive_coverage_diagnostic(
                 parsed_id,
@@ -632,7 +639,7 @@ if router is not None:
             last_modified=manifest.created_at,
             profile_selected=manifest_profile_sha256 is not None,
         )
-        if not_modified is not None:
+        if not_modified is not None and not source_delivery_marked(request):
             return not_modified
         set_artifact_view_headers(
             response,
@@ -759,6 +766,13 @@ if router is not None:
             if not raw_representation:
                 _require_json_artifact_profile(manifest, declaration)
             selected_ref = _artifact_ref_for_manifest(manifest)
+            prepare_source_delivery(
+                request,
+                selected_ref,
+                purpose=temporary_read.grant.purpose if temporary_read is not None else None,
+            )
+            if evidence_ref is not None:
+                prepare_source_delivery(request, evidence_ref)
             selected_profile = artifact_manifest_profile_sha256(manifest)
             if raw_representation:
                 if temporary_read is not None:
@@ -794,7 +808,7 @@ if router is not None:
                     if temporary_read is None
                     else None
                 )
-                if not_modified is not None:
+                if not_modified is not None and not source_delivery_marked(request):
                     add_artifact_link_relations(
                         not_modified,
                         artifact_id=str(parsed_id),
@@ -994,7 +1008,7 @@ if router is not None:
                 )
                 else None
             )
-            if not_modified is not None:
+            if not_modified is not None and not source_delivery_marked(request):
                 add_artifact_link_relations(
                     not_modified,
                     artifact_id=str(parsed_id),
@@ -1111,6 +1125,7 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/lineage",
             )
             manifest = manifest_read.manifest
+            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
             _require_json_artifact_profile(manifest, manifest_read.declaration)
             lineage = ctx.artifacts.get_lineage_view(
                 parsed_id,
@@ -1147,7 +1162,7 @@ if router is not None:
             last_modified=manifest.created_at,
             profile_selected=manifest_profile_sha256 is not None,
         )
-        if not_modified is not None:
+        if not_modified is not None and not source_delivery_marked(request):
             add_artifact_link_relations(
                 not_modified,
                 artifact_id=str(parsed_id),
@@ -1237,6 +1252,9 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/schema",
             )
             manifest = manifest_read.manifest
+            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
+            if evidence_ref is not None:
+                prepare_source_delivery(request, evidence_ref)
             declaration = manifest_read.declaration
             _require_json_artifact_profile(manifest, declaration)
             schema_view = ctx.artifacts.get_schema_view(
@@ -1295,7 +1313,7 @@ if router is not None:
             if evidence_ref is None
             else None
         )
-        if not_modified is not None:
+        if not_modified is not None and not source_delivery_marked(request):
             add_artifact_link_relations(
                 not_modified,
                 artifact_id=str(parsed_id),
@@ -1371,6 +1389,7 @@ if router is not None:
             selected_manifest = manifest_read.manifest
             _require_json_artifact_profile(selected_manifest, manifest_read.declaration)
             selected_ref = _artifact_ref_for_manifest(selected_manifest)
+            prepare_source_delivery(request, selected_ref)
             payload = ctx.store.get_bytes(selected_ref)
             _ensure_surface_admission_allowed(
                 payload,
@@ -1509,6 +1528,7 @@ if router is not None:
             selected_manifest = manifest_read.manifest
             _require_json_artifact_profile(selected_manifest, manifest_read.declaration)
             selected_ref = _artifact_ref_for_manifest(selected_manifest)
+            prepare_source_delivery(request, selected_ref)
             payload = ctx.store.get_bytes(selected_ref)
             _ensure_surface_admission_allowed(
                 payload,
@@ -1631,6 +1651,11 @@ if router is not None:
             )
             manifest = manifest_read.manifest
             selected_ref = _artifact_ref_for_manifest(manifest)
+            prepare_source_delivery(
+                request,
+                selected_ref,
+                purpose=temporary_read.grant.purpose if temporary_read is not None else None,
+            )
             if temporary_read is not None:
                 temporary_read.require_ref(selected_ref)
             payload = ctx.store.get_bytes(selected_ref)
@@ -1673,7 +1698,7 @@ if router is not None:
             if temporary_read is None
             else None
         )
-        if not_modified is not None:
+        if not_modified is not None and not source_delivery_marked(request):
             add_artifact_link_relations(
                 not_modified,
                 artifact_id=str(parsed_id),

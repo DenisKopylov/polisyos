@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Literal
@@ -28,7 +29,7 @@ from polisyos.scientist import SchedulingDecision
 from .job_nl_publication import _n4_proposal_progress_with_budget
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from polisyos.core.contracts.control import (
         ControlJobCandidateContinuation,
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
         ControlJobResponse,
         ControlJobResumeRequest,
     )
+    from polisyos.core.security import AccessScope
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
     )
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
         GenericModelInputInitialFrontierCAS,
         NLCandidatePauseSelection,
     )
+    from polisyos.runtime.http.services.source_retirement import SourceRetirementService
     from polisyos.runtime.quality.acquisition_evaluation import (
         GenericModelInputInitialReconciliationOutcome,
     )
@@ -397,6 +400,70 @@ class ControlNLJobExecutionMixin:
                 verify_admission=verify_admission,
             )
 
+    def _nl_source_context(
+        self, context: _ControlNLJobContext
+    ) -> tuple[SourceRetirementService, AccessScope] | None:
+        """Bind configured source policy to the job's verified creation identity."""
+        from polisyos.core.security import AccessScope, PIIAccessLevel
+
+        service = getattr(self, "_source_retirement", None)
+        execution = context.execution_scope
+        if (
+            service is None
+            or execution.status != "established"
+            or not execution.actor_authenticated
+            or not execution.tenant_id
+            or not execution.cell_id
+            or not execution.actor_subject
+        ):
+            return None
+        scope = AccessScope(
+            tenant_id=execution.tenant_id,
+            cell_id=execution.cell_id,
+            user_sub=execution.actor_subject,
+            principal_type="user",
+            roles=frozenset(),
+            max_pii_tier=PIIAccessLevel.NONE,
+            mfa_verified=False,
+        )
+        return (service, scope) if service.covers(scope) else None
+
+    @contextmanager
+    def _guard_nl_source_use(
+        self, context: _ControlNLJobContext, *, for_model: bool
+    ) -> Iterator[ArtifactRef | None]:
+        """Fence one native producer effect using its admitted source selection."""
+        from polisyos.core.contracts import DataSourceBinding
+        from polisyos.runtime.http.services.source_retirement import SourceDeliveryRefusedError
+
+        from .nl_pipeline import NaturalLanguagePipelineRefusalError
+
+        raw_source = context.payload.get("data_source")
+        configured = self._nl_source_context(context)
+        if configured is None or raw_source is None:
+            yield None
+            return
+
+        service, scope = configured
+        requested = DataSourceBinding.model_validate(raw_source).data_snapshot_ref
+        if requested is None:
+            yield None
+            return
+        with ExitStack() as stack:
+            try:
+                selected = service.worker_selected_ref(requested, scope=scope)
+                if selected is not None:
+                    stack.enter_context(
+                        service.hold_current_delivery(
+                            selected, scope=scope, effect="model" if for_model else "derive"
+                        )
+                    )
+            except SourceDeliveryRefusedError as exc:
+                raise NaturalLanguagePipelineRefusalError(
+                    "nl_source_use_refused", str(exc)
+                ) from exc
+            yield selected
+
     def _execute_control_nl_job(
         self, context: _ControlNLJobContext
     ) -> CompiledRecursiveGenerationCycleRun | None:
@@ -425,6 +492,8 @@ class ControlNLJobExecutionMixin:
                 del selected
                 self._control_store.claim_nl_job_resume(selection)
         try:
+            with self._guard_nl_source_use(context, for_model=True):
+                pass
             if resume is None:
                 self._run_local_paid_methodjob_before_generation(context)
         finally:
@@ -440,16 +509,19 @@ class ControlNLJobExecutionMixin:
             # candidate's original Core trace still has no terminal output.
             if context.core_run_context is None:
                 raise ValueError("nl_pause_originating_core_run_unavailable") from pause
-            context.core_run_context.suspend_for_resume()
-            parked = self._control_store.pause_nl_job_at_n5_checkpoint(
-                operation_sha256=pause.operation_sha256, checkpoint_ref=pause.ref
-            )
-            self._read_paused_candidate_n5_checkpoint(parked)
+            with self._guard_nl_source_use(context, for_model=False):
+                context.core_run_context.suspend_for_resume()
+                parked = self._control_store.pause_nl_job_at_n5_checkpoint(
+                    operation_sha256=pause.operation_sha256, checkpoint_ref=pause.ref
+                )
+                self._read_paused_candidate_n5_checkpoint(parked)
             return None
         except Exception as error:
             from .job_attempt_publication import _clear_original_error_candidate_progress
 
             _clear_original_error_candidate_progress(error)
+            if getattr(error, "code", None) == "nl_source_use_refused":
+                raise
             try:
                 self._preserve_failed_nl_candidate_n5(context, error=error)
             except Exception as preservation_error:
@@ -500,21 +572,22 @@ class ControlNLJobExecutionMixin:
                         "Could not attach candidate failure diagnostic: %s", diagnostic_error
                     )
             raise
-        if isinstance(compiled, N4CandidateScenarioProposalOnlyExecution):
-            self._complete_nl_scenario_proposal_only(context, compiled)
-            return None
-        if isinstance(compiled, N4CandidateProposalExecution):
-            self._complete_nl_candidate_proposal(context, compiled)
-            return None
-        if context.intent_band in {
-            ExecutionIntentBand.CANDIDATE_ONLY,
-            ExecutionIntentBand.DATA_TRUST_REQUIRED,
-        }:
-            self._complete_nl_candidate_only_result(context)
-            return None
-        if context.intent_band is ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT:
-            self._complete_nl_simulation_result(context, compiled)
-            return None
+        with self._guard_nl_source_use(context, for_model=False):
+            if isinstance(compiled, N4CandidateScenarioProposalOnlyExecution):
+                self._complete_nl_scenario_proposal_only(context, compiled)
+                return None
+            if isinstance(compiled, N4CandidateProposalExecution):
+                self._complete_nl_candidate_proposal(context, compiled)
+                return None
+            if context.intent_band in {
+                ExecutionIntentBand.CANDIDATE_ONLY,
+                ExecutionIntentBand.DATA_TRUST_REQUIRED,
+            }:
+                self._complete_nl_candidate_only_result(context)
+                return None
+            if context.intent_band is ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT:
+                self._complete_nl_simulation_result(context, compiled)
+                return None
         return compiled
 
     def _reopen_owned_candidate_n5_completion(
@@ -1338,9 +1411,38 @@ class ControlNLJobExecutionMixin:
         selected_data_snapshot_ref = None
         if data_source is not None and type(data_source.data_snapshot_ref) is DataSnapshotRef:
             snapshot_ref = data_source.data_snapshot_ref
-            snapshot = validate_core_model_json_artifact(
-                DataSnapshot, self._artifact_store, snapshot_ref
-            )
+            configured = self._nl_source_context(context)
+            private_source = getattr(self, "_private_source_service", None)
+            snapshot = None
+            if configured is not None:
+                from polisyos.fabric import SourceAccessRefusal
+                from polisyos.runtime.http.services.source_retirement import (
+                    SourceDeliveryRefusedError,
+                )
+
+                source_owner, actor = configured
+                try:
+                    original_use = source_owner.original_source_use(snapshot_ref, scope=actor)
+                    if original_use is not None:
+                        if private_source is None:
+                            raise SourceDeliveryRefusedError(
+                                "nl_private_source_reader_not_configured"
+                            )
+                        snapshot = private_source.read_snapshot(
+                            actor,
+                            original_use,
+                            snapshot_ref,
+                            store=source_owner.cas.for_tenant(actor.tenant_id, actor.cell_id),
+                            for_model=True,
+                        )
+                except (SourceAccessRefusal, SourceDeliveryRefusedError) as exc:
+                    raise NaturalLanguagePipelineRefusalError(
+                        "nl_source_use_refused", str(exc)
+                    ) from exc
+            if snapshot is None:
+                snapshot = validate_core_model_json_artifact(
+                    DataSnapshot, self._artifact_store, snapshot_ref
+                )
             if type(snapshot.source_lineage) is MeasurementRootDataSnapshotLineage:
                 selected_data_snapshot_ref = snapshot_ref
         measurement_root_execution_binding = bind_measurement_root_execution_scope(
@@ -1366,6 +1468,8 @@ class ControlNLJobExecutionMixin:
                     expected=context.admission
                 )
             )
+            with self._guard_nl_source_use(context, for_model=True):
+                pass
 
         def persist_producer_intent(source: _ControlJobProducerIntent) -> ArtifactRef:
             actual_binding = source.begin_receipt.run_binding

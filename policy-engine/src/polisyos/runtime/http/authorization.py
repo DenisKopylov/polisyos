@@ -84,6 +84,7 @@ _OPTIONAL_ACTION_RESULT_STATE_FIELD = "optional_action_permission_result"
 _BOUND_ACTION_PERMISSION_SEAL = object()
 CANONICAL_ROLE_AUTHORIZATION_SOURCE = "canonical_role_permissions"
 DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE = "deployment_service_principal"
+ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE = "organization_appointment"
 
 _DeploymentPrincipalKey = tuple[str, str, str, str, str]
 
@@ -721,6 +722,50 @@ class ActionPermissionDependency:
                         key=lambda permission: permission.value,
                     )
                     authorization_source = DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE
+        org_principal = getattr(state, "organization_principal", None)
+        if org_principal is not None:
+            from polisyos.runtime.http.services.organization_authority import (
+                OrganizationAuthorityDenied,
+                OrganizationAuthorityLedger,
+                OrganizationAuthorityUnavailable,
+                OrganizationPrincipal,
+            )
+
+            directory = getattr(app_state, "runtime_organization_authority", None)
+            if (
+                type(directory) is not OrganizationAuthorityLedger
+                or type(org_principal) is not OrganizationPrincipal
+                or claims is None
+                or claims.is_expired
+                or (subject, tenant_id, effective_cell_id)
+                != (org_principal.effective_subject, org_principal.tenant_id, org_principal.cell_id)
+            ):
+                raise forbidden(
+                    "Organization identity scope changed", code="organization_identity_changed"
+                )
+            try:
+                membership = directory.require_active_subject(tenant_id, effective_cell_id, subject)
+                if membership.principal != org_principal or membership.roles != roles:
+                    raise OrganizationAuthorityDenied("organization_membership_changed")
+                decision = directory.appointments.decide(
+                    tenant_id, effective_cell_id, subject, self.requirement.permission
+                )
+            except OrganizationAuthorityDenied as exc:
+                raise forbidden(
+                    "Current organization membership is required", code=str(exc)
+                ) from exc
+            except OrganizationAuthorityUnavailable as exc:
+                raise service_unavailable(
+                    "Organization authority is unavailable", code=str(exc)
+                ) from exc
+            if decision is not None:
+                if decision.status != "allowed":
+                    raise forbidden(
+                        "The exact institutional appointment does not allow this action",
+                        code=decision.reason,
+                    )
+                granted_permissions = [self.requirement.permission]
+                authorization_source = ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE
         if self.requirement.permission not in granted_permissions:
             raise forbidden(
                 f"Permission {self.requirement.permission.value!r} is required",

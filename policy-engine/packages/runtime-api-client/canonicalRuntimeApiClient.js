@@ -725,6 +725,18 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async readOrganizationWorkspace() {
+    const path = `/api/v1/organization/onboarding`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async readOrganizationOperatorTrial(params) {
+    const path = `/api/v1/organization/operator-trials/${encodeURIComponent(String(this.readWireParam(params, "event_id", true)))}`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async verifyPublicDecisionRecord(params) {
     const path = `/api/v1/public-decisions/verification`;
     const query = this.buildQuery({

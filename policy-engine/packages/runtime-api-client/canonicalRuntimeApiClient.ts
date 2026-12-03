@@ -197,6 +197,12 @@ export type AudienceClass = RuntimeApiComponents["schemas"]["AudienceClass"];
 
 export type AuthMeResponse = RuntimeApiComponents["schemas"]["AuthMeResponse"];
 
+export type AuthOrganizationAppointment =
+  RuntimeApiComponents["schemas"]["AuthOrganizationAppointment"];
+
+export type AuthOrganizationAuthority =
+  RuntimeApiComponents["schemas"]["AuthOrganizationAuthority"];
+
 export type AuthoredText = RuntimeApiComponents["schemas"]["AuthoredText"];
 
 export type AuthorityAbstainingRunPaperCase =
@@ -821,6 +827,9 @@ export type DistributionalHistogramPreview =
 export type DistributionalReportRef =
   RuntimeApiComponents["schemas"]["DistributionalReportRef"];
 
+export type EmergencyMemberRevokeRequest =
+  RuntimeApiComponents["schemas"]["EmergencyMemberRevokeRequest"];
+
 export type EngineCensusPayload =
   RuntimeApiComponents["schemas"]["EngineCensusPayload"];
 
@@ -1081,6 +1090,21 @@ export type HistoricalProducerAvailability =
 export type HistoricalProducerAvailabilityReadReceipt =
   RuntimeApiComponents["schemas"]["HistoricalProducerAvailabilityReadReceipt"];
 
+export type HolderAggregate =
+  RuntimeApiComponents["schemas"]["HolderAggregate"];
+
+export type HolderComputeLease =
+  RuntimeApiComponents["schemas"]["HolderComputeLease"];
+
+export type HolderComputeQuery =
+  RuntimeApiComponents["schemas"]["HolderComputeQuery"];
+
+export type HolderComputeReceipt =
+  RuntimeApiComponents["schemas"]["HolderComputeReceipt"];
+
+export type HolderComputeReceiveRequest =
+  RuntimeApiComponents["schemas"]["HolderComputeReceiveRequest"];
+
 export type HumanDecisionAllowedDecision =
   RuntimeApiComponents["schemas"]["HumanDecisionAllowedDecision"];
 
@@ -1175,6 +1199,9 @@ export type InstrumentInstanceRow =
 
 export type InstrumentProofProfile =
   RuntimeApiComponents["schemas"]["InstrumentProofProfile"];
+
+export type InstrumentReceipt =
+  RuntimeApiComponents["schemas"]["InstrumentReceipt"];
 
 export type InvalidConfidenceLedgerRiskSpendPacket =
   RuntimeApiComponents["schemas"]["InvalidConfidenceLedgerRiskSpendPacket"];
@@ -1447,6 +1474,30 @@ export type OperatorDiagnostic =
 export type OperatorProjectionStateLabel =
   RuntimeApiComponents["schemas"]["OperatorProjectionStateLabel"];
 
+export type OperatorTrialInvocation =
+  RuntimeApiComponents["schemas"]["OperatorTrialInvocation"];
+
+export type OperatorTrialObservation =
+  RuntimeApiComponents["schemas"]["OperatorTrialObservation"];
+
+export type OperatorTrialReadback =
+  RuntimeApiComponents["schemas"]["OperatorTrialReadback"];
+
+export type OrganizationHandoffRequest =
+  RuntimeApiComponents["schemas"]["OrganizationHandoffRequest"];
+
+export type OrganizationOnboardingState =
+  RuntimeApiComponents["schemas"]["OrganizationOnboardingState"];
+
+export type OrganizationOperatorTrialRequest =
+  RuntimeApiComponents["schemas"]["OrganizationOperatorTrialRequest"];
+
+export type OrganizationPrincipal =
+  RuntimeApiComponents["schemas"]["OrganizationPrincipal"];
+
+export type OrganizationTrialSnapshotRef =
+  RuntimeApiComponents["schemas"]["OrganizationTrialSnapshotRef"];
+
 export type OutcomeOfInterest =
   RuntimeApiComponents["schemas"]["OutcomeOfInterest"];
 
@@ -1544,6 +1595,9 @@ export type PreflightDiagnosticView =
 
 export type PreflightReportView =
   RuntimeApiComponents["schemas"]["PreflightReportView"];
+
+export type PrivateSourceDescription =
+  RuntimeApiComponents["schemas"]["PrivateSourceDescription"];
 
 export type ProducerInfo = RuntimeApiComponents["schemas"]["ProducerInfo"];
 
@@ -2080,6 +2134,9 @@ export type SelectedVariableBindingRef =
 export type SessionAuthorityProvenance =
   RuntimeApiComponents["schemas"]["SessionAuthorityProvenance"];
 
+export type SignedHolderComputeReceipt =
+  RuntimeApiComponents["schemas"]["SignedHolderComputeReceipt"];
+
 export type SimulationResult =
   RuntimeApiComponents["schemas"]["SimulationResult"];
 
@@ -2113,14 +2170,25 @@ export type SourceContractRef =
 export type SourceCurrentUseProjection =
   RuntimeApiComponents["schemas"]["SourceCurrentUseProjection"];
 
+export type SourceDateWindow =
+  RuntimeApiComponents["schemas"]["SourceDateWindow"];
+
+export type SourceHolder = RuntimeApiComponents["schemas"]["SourceHolder"];
+
 export type SourceProfileInfo =
   RuntimeApiComponents["schemas"]["SourceProfileInfo"];
 
 export type SourceProfilesListResponse =
   RuntimeApiComponents["schemas"]["SourceProfilesListResponse"];
 
+export type SourceRecipient =
+  RuntimeApiComponents["schemas"]["SourceRecipient"];
+
 export type SourceRegistrationReceipt =
   RuntimeApiComponents["schemas"]["SourceRegistrationReceipt"];
+
+export type SourceUseRequest =
+  RuntimeApiComponents["schemas"]["SourceUseRequest"];
 
 export type StateSnapshotRef =
   RuntimeApiComponents["schemas"]["StateSnapshotRef"];
@@ -3587,6 +3655,32 @@ export class RuntimeApiClient {
     const path = `/api/v1/mobility/reports/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/diagnostics`;
     const query = undefined;
     return this.request<MobilityDiagnosticsResponse>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async readOrganizationWorkspace(): Promise<OrganizationOnboardingState> {
+    const path = `/api/v1/organization/onboarding`;
+    const query = undefined;
+    return this.request<OrganizationOnboardingState>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async readOrganizationOperatorTrial(params: {
+    event_id: string;
+  }): Promise<OperatorTrialReadback> {
+    const path = `/api/v1/organization/operator-trials/${encodeURIComponent(String(this.readWireParam(params, "event_id", true)))}`;
+    const query = undefined;
+    return this.request<OperatorTrialReadback>(
       "GET",
       path,
       query,

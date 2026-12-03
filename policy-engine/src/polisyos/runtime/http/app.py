@@ -60,9 +60,12 @@ from polisyos.runtime.http.routes.governed_projections import (
     router as governed_projections_router,
 )
 from polisyos.runtime.http.routes.health import router as health_router
+from polisyos.runtime.http.routes.holder_compute import holder_compute_router
 from polisyos.runtime.http.routes.human_decisions import router as human_decisions_router
 from polisyos.runtime.http.routes.lineage import router as lineage_router
 from polisyos.runtime.http.routes.mobility import router as mobility_router
+from polisyos.runtime.http.routes.organization_onboarding import organization_onboarding_router
+from polisyos.runtime.http.routes.private_sources import router as private_sources_router
 from polisyos.runtime.http.routes.public_decisions import router as public_decisions_router
 from polisyos.runtime.http.routes.registered_sql import router as registered_sql_router
 from polisyos.runtime.http.routes.review import router as review_router
@@ -70,6 +73,7 @@ from polisyos.runtime.http.routes.runs import router as runs_router
 from polisyos.runtime.http.routes.scenarios import router as scenarios_router
 from polisyos.runtime.http.routes.temporal import router as temporal_router
 from polisyos.runtime.http.security import RuntimeSecurityConfig, is_fixture_identity_enabled
+from polisyos.runtime.http.services.source_retirement import SourceRetirementService
 from polisyos.runtime.http.services.temporary_artifact_grants import LocalArtifactGrantStore
 from polisyos.runtime.http.step_up import (
     assert_high_stakes_step_up_contract,
@@ -82,6 +86,13 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
     from polisyos.core.contracts import CatalogRunProfile
+    from polisyos.fabric import HolderComputeReceiver, PrivateSourceService
+    from polisyos.runtime.http.services.organization_authority import (
+        OrganizationAuthorityLedger,
+    )
+    from polisyos.runtime.http.services.organization_onboarding import (
+        OrganizationOnboardingProfile,
+    )
     from polisyos.runtime.http.step_up import StepUpAssertionVerifier, StepUpReplayStore
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationProfileV1,
@@ -145,6 +156,11 @@ def create_runtime_api_app(
     enable_csrf_protection: bool | None = None,
     step_up_verifier: StepUpAssertionVerifier | None = None,
     step_up_replay_store: StepUpReplayStore | None = None,
+    organization_authority: OrganizationAuthorityLedger | None = None,
+    local_organization_onboarding: OrganizationOnboardingProfile | None = None,
+    private_source_service: PrivateSourceService | None = None,
+    holder_compute_receiver: HolderComputeReceiver | None = None,
+    source_retirement: SourceRetirementService | None = None,
 ) -> Any:
     """Create the runtime API app with optional candidate runtime profiles.
 
@@ -169,6 +185,10 @@ def create_runtime_api_app(
     root for owner-bound reads; it does not change CAS/output roots or
     package-resource resolution. ``fastlane_resolution_policy`` is a trusted
     composition setting for candidate-list bounds; requests cannot override it.
+
+    The organization authority, onboarding, and private-source owners are
+    explicit local development composition inputs. They require enforced
+    authenticated security and scoped artifacts.
     """
     if FastAPI is None:
         raise RuntimeError("Runtime HTTP API requires fastapi/starlette dependencies")
@@ -267,6 +287,62 @@ def create_runtime_api_app(
     security_middlewares_enabled = (
         enable_security_middlewares or deployment_policy.security_required
     )
+    if any(
+        owner is not None
+        for owner in (
+            organization_authority,
+            local_organization_onboarding,
+            private_source_service,
+            holder_compute_receiver,
+            source_retirement,
+        )
+    ) and (
+        policy_resolver.default_profile != "dev"
+        or not security_middlewares_enabled
+        or not security_chain_available
+        or not authz_enforce
+        or authz_shadow_mode
+        or fixture_identity_enabled
+        or allow_unscoped_artifacts
+    ):
+        raise RuntimeBootstrapError(
+            "Local organization services require enforced security and scoped artifacts in dev."
+        )
+    if local_organization_onboarding is not None and (
+        organization_authority is None
+        or (container_overrides is not None and container_overrides.control_service is not None)
+    ):
+        raise RuntimeBootstrapError(
+            "Local organization onboarding requires the managed directory "
+            "and runtime-owned Control service."
+        )
+    if source_retirement is not None and (
+        type(source_retirement) is not SourceRetirementService
+        or source_retirement.cas.root != normalized_cas_root.resolve()
+    ):
+        raise RuntimeBootstrapError("Source currentness requires the runtime's exact local CAS.")
+    if private_source_service is not None:
+        from polisyos.fabric import PrivateSourceService
+
+        if (
+            type(private_source_service) is not PrivateSourceService
+            or source_retirement is None
+            or private_source_service.rights is not source_retirement.rights
+        ):
+            raise RuntimeBootstrapError(
+                "Private sources and artifact currentness require the same source rights owner."
+            )
+    if holder_compute_receiver is not None:
+        from polisyos.fabric import HolderComputeReceiver
+
+        if (
+            type(holder_compute_receiver) is not HolderComputeReceiver
+            or source_retirement is None
+            or holder_compute_receiver.rights is not source_retirement.rights
+        ):
+            raise RuntimeBootstrapError(
+                "Holder receipts and artifact currentness require the same source rights owner."
+            )
     local_grants_path = os.getenv("POLISYOS_LOCAL_ARTIFACT_GRANTS_DB")
     local_grants = None
     if local_grants_path is not None:
@@ -297,6 +373,9 @@ def create_runtime_api_app(
             allow_candidate_run_predictive_calibration_surface=(
                 allow_candidate_run_predictive_calibration_surface
             ),
+            organization_authority=organization_authority,
+            private_source_service=private_source_service,
+            source_retirement=source_retirement,
             artifact_redaction_hooks=artifact_redaction_hooks,
             metrics_factory=metrics_factory,
             tracer_factory=tracer_factory,
@@ -364,6 +443,11 @@ def create_runtime_api_app(
         deployment_security.principal_grants if deployment_security is not None else None
     )
     app.state.local_artifact_grants = local_grants
+    app.state.runtime_organization_authority = organization_authority
+    app.state.local_organization_onboarding = local_organization_onboarding
+    app.state.runtime_private_source_service = private_source_service
+    app.state.runtime_holder_compute_receiver = holder_compute_receiver
+    app.state.source_retirement = source_retirement
     runtime_container.install(app)
     if deployment_security is not None:
         register_deployment_security_installation(
@@ -433,6 +517,7 @@ def create_runtime_api_app(
             JWTAuthMiddleware,
             identity_provider=identity_provider,
             metrics=runtime_container.runtime_metrics,
+            organization_authority=organization_authority,
         )
 
     if deployment_security is not None and policy_resolver.default_profile != "dev":
@@ -485,6 +570,9 @@ def create_runtime_api_app(
         app.include_router(temporal_router)
     if fabric_router is not None:
         app.include_router(fabric_router)
+    app.include_router(private_sources_router)
+    app.include_router(holder_compute_router)
+    app.include_router(organization_onboarding_router)
     if debug_router is not None:
         app.include_router(debug_router)
     if artifacts_router is not None:
@@ -504,7 +592,16 @@ def create_runtime_api_app(
     if governed_projections_router is not None:
         app.include_router(governed_projections_router)
 
-    if local_grants is not None:
+    if any(
+        owner is not None
+        for owner in (
+            local_grants,
+            organization_authority,
+            private_source_service,
+            holder_compute_receiver,
+            source_retirement,
+        )
+    ):
         app.add_middleware(TemporaryArtifactEgressMiddleware)
     assert_mutating_route_authorization_contract(app)
     assert_high_stakes_step_up_contract(app)

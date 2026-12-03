@@ -93,7 +93,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
-| `polisyos.fabric` | `public_stable` | `lazy_facade` | 57 | `team-polisyos` | `src/polisyos/fabric/README.md` |
+| `polisyos.fabric` | `public_stable` | `lazy_facade` | 67 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 31 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 62 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
@@ -5115,13 +5115,13 @@ write_participation_requirement_bundle
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 57 |
-| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 57 |
+| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 67 |
+| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 67 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `eager_exports` | conditional (41/59) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 17 |
-| `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 16 |
+| `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 21 |
 | `polisyos.fabric.product_integration` | `src/polisyos/fabric/product_integration/__init__.py` | `eager_exports` | 3 |
 
@@ -5131,7 +5131,7 @@ write_participation_requirement_bundle
 - Facade: `lazy_facade`
 - Summary: Stable Fabric facade for connector ingestion, world-query, and catalog APIs.
 
-<details><summary>Entrypoint exports (57)</summary>
+<details><summary>Entrypoint exports (67)</summary>
 
 ```text
 AccessRef
@@ -5150,16 +5150,26 @@ FederationFetchRequest
 FederationFetchSource
 FederationSnapshotProjectionError
 FieldSpec
+HolderComputeLease
+HolderComputeQuery
+HolderComputeReceiver
+HolderComputeService
 IngestionStoreBindingError
 LineageRef
+PrivateSourceDescription
+PrivateSourceService
 ProcessingGuarantee
 ProcessingGuaranteeContract
 QualityRef
 ReplayRef
 SchemaType
+SignedHolderComputeReceipt
 SimulationDB
+SourceAccessRefusal
 SourceContract
 SourceContractRef
+SourceEffect
+SourceUseRequest
 TemporalRef
 TenantSidecarScope
 TypedGap
@@ -5201,7 +5211,7 @@ world
 - Facade: `eager_exports`
 - Summary: Explicit public Fabric API facade and connector bridge.
 
-<details><summary>Entrypoint exports (57)</summary>
+<details><summary>Entrypoint exports (67)</summary>
 
 ```text
 AccessRef
@@ -5220,16 +5230,26 @@ FederationFetchRequest
 FederationFetchSource
 FederationSnapshotProjectionError
 FieldSpec
+HolderComputeLease
+HolderComputeQuery
+HolderComputeReceiver
+HolderComputeService
 IngestionStoreBindingError
 LineageRef
+PrivateSourceDescription
+PrivateSourceService
 ProcessingGuarantee
 ProcessingGuaranteeContract
 QualityRef
 ReplayRef
 SchemaType
+SignedHolderComputeReceipt
 SimulationDB
+SourceAccessRefusal
 SourceContract
 SourceContractRef
+SourceEffect
+SourceUseRequest
 TemporalRef
 TenantSidecarScope
 TypedGap
@@ -5706,7 +5726,7 @@ structure_doc
 - Facade: `lazy_facade`
 - Summary: Fabric ingestion runtime and provider dependencies.
 
-<details><summary>Entrypoint exports (16)</summary>
+<details><summary>Entrypoint exports (17)</summary>
 
 ```text
 ConnectorManifestSpec
@@ -5716,6 +5736,7 @@ PreTransformFetchResultSink
 RawFetchResultSink
 SourceCollection
 SourceCollectionMember
+SourceRightsJournal
 build_connector_provenance_graph
 build_filesystem_artifact_store
 canonicalize_ingestion_scalar
@@ -5779,7 +5800,7 @@ evidence_paths_from_fabric_decision_data
 
 </details>
 
-<details><summary>Supported exports (57)</summary>
+<details><summary>Supported exports (67)</summary>
 
 ```text
 AccessRef
@@ -5798,16 +5819,26 @@ FederationFetchRequest
 FederationFetchSource
 FederationSnapshotProjectionError
 FieldSpec
+HolderComputeLease
+HolderComputeQuery
+HolderComputeReceiver
+HolderComputeService
 IngestionStoreBindingError
 LineageRef
+PrivateSourceDescription
+PrivateSourceService
 ProcessingGuarantee
 ProcessingGuaranteeContract
 QualityRef
 ReplayRef
 SchemaType
+SignedHolderComputeReceipt
 SimulationDB
+SourceAccessRefusal
 SourceContract
 SourceContractRef
+SourceEffect
+SourceUseRequest
 TemporalRef
 TenantSidecarScope
 TypedGap

@@ -41,6 +41,10 @@ class RuntimePermission(StrEnum):
     LINEAGE_BATCH_READ = "lineage.batch.read"
     MOBILITY_ANALYZE = "mobility.analyze"
     MODE_ANALYST = "mode.analyst"
+    ORGANIZATION_EMERGENCY_REVOKE = "organization.emergency_revoke"
+    ORGANIZATION_ONBOARD = "organization.onboard"
+    ORGANIZATION_OPERATOR_TRIAL = "organization.operator_trial"
+    ORGANIZATION_TRANSFER = "organization.transfer"
     PLATFORM_ADMIN = "platform.admin"
     PLATFORM_VIEW = "platform.view"
     RUNS_BATCH_READ = "runs.batch.read"
@@ -95,6 +99,10 @@ ROLE_PERMISSION_GRANTS: Final[Mapping[PolicyOSRole, frozenset[RuntimePermission]
                     RuntimePermission.LINEAGE_BATCH_READ,
                     RuntimePermission.MOBILITY_ANALYZE,
                     RuntimePermission.MODE_ANALYST,
+                    RuntimePermission.ORGANIZATION_EMERGENCY_REVOKE,
+                    RuntimePermission.ORGANIZATION_ONBOARD,
+                    RuntimePermission.ORGANIZATION_OPERATOR_TRIAL,
+                    RuntimePermission.ORGANIZATION_TRANSFER,
                     RuntimePermission.PLATFORM_ADMIN,
                     RuntimePermission.PLATFORM_VIEW,
                     RuntimePermission.RUNS_BATCH_READ,
@@ -152,6 +160,7 @@ ROLE_PERMISSION_GRANTS: Final[Mapping[PolicyOSRole, frozenset[RuntimePermission]
                     RuntimePermission.KNOWLEDGE_SEARCH,
                     RuntimePermission.KNOWLEDGE_VIEW,
                     RuntimePermission.LINEAGE_BATCH_READ,
+                    RuntimePermission.ORGANIZATION_TRANSFER,
                     RuntimePermission.PLATFORM_VIEW,
                     RuntimePermission.RUNS_BATCH_READ,
                     RuntimePermission.RUNS_VIEW,

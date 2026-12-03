@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -25,7 +26,19 @@ from polisyos.runtime.http.errors import (
 )
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.security import UserIdentityClaims, is_fixture_identity_claims
+from polisyos.runtime.http.services.organization_authority import (
+    OrganizationAuthorityDenied,
+    OrganizationAuthorityLedger,
+    OrganizationAuthorityUnavailable,
+    OrganizationMembership,
+    OrganizationPrincipal,
+)
+from polisyos.runtime.http.services.source_retirement import (
+    SourceDeliveryMarker,
+    SourceDeliveryRefusedError,
+)
 from polisyos.runtime.http.services.temporary_artifact_grants import (
+    ArtifactDeliveryBinding,
     ArtifactGrantRecipient,
     GrantSelector,
     LocalArtifactGrantStore,
@@ -35,6 +48,8 @@ from polisyos.runtime.http.services.temporary_artifact_grants import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from starlette.requests import Request
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -43,7 +58,9 @@ if TYPE_CHECKING:
 
 _GRANT_HEADER = "X-PolicyOS-Artifact-Grant"
 _PURPOSE_HEADER = "X-PolicyOS-Artifact-Purpose"
+_DELIVERY_HEADER = b"x-policyos-delivery-id"
 _EGRESS_STATE = "temporary_artifact_egress"
+_SOURCE_EGRESS_STATE = "source_delivery"
 _SELECTOR = TypeAdapter(GrantSelector)
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,6 +87,8 @@ class TemporaryArtifactRead:
     grant: TemporaryArtifactGrant
     claims: UserIdentityClaims
     request: Request
+    organization: OrganizationAuthorityLedger | None = None
+    membership_revision: int | None = None
 
     def require_ref(self, selected_ref: ArtifactRef) -> None:
         """Check the fully qualified CAS selection before reading bytes."""
@@ -80,7 +99,21 @@ class TemporaryArtifactRead:
 
     def mark_delivery(self, payload: bytes) -> None:
         """Bind the prepared response to the outer application egress check."""
-        setattr(self.request.state, _EGRESS_STATE, _PreparedTemporaryDelivery(self, payload))
+        surface = self.request.url.path.rsplit("/", 1)[-1]
+        if surface != "content" and surface != "download":
+            raise _denied()
+        try:
+            binding = self.store.prepare_delivery(
+                self.grant,
+                surface=surface,
+                payload_sha256=hashlib.sha256(payload).hexdigest(),
+                membership_revision=self.membership_revision,
+            )
+        except TemporaryArtifactGrantUnavailableError as exc:
+            raise _unavailable() from exc
+        setattr(
+            self.request.state, _EGRESS_STATE, _PreparedTemporaryDelivery(self, binding, payload)
+        )
 
     def require_current_time(self) -> None:
         """Check grant and JWT time against the current output boundary."""
@@ -93,15 +126,25 @@ class TemporaryArtifactRead:
     def admit_egress(self, stack: ExitStack) -> None:
         """Recheck the sealed appointment and current JWT before release."""
         try:
+            if self.organization is not None:
+                membership = stack.enter_context(
+                    self.organization.hold_active_subject(
+                        self.grant.recipient.tenant_id,
+                        self.grant.recipient.cell_id,
+                        self.claims.sub,
+                    )
+                )
+                if membership.revision != self.membership_revision:
+                    raise _denied()
             stack.enter_context(self.store.admit_egress(self.grant))
             self.require_current_time()
-        except TemporaryArtifactGrantRefusedError as exc:
+        except (TemporaryArtifactGrantRefusedError, OrganizationAuthorityDenied) as exc:
             raise _denied() from exc
-        except TemporaryArtifactGrantUnavailableError as exc:
+        except (TemporaryArtifactGrantUnavailableError, OrganizationAuthorityUnavailable) as exc:
             raise _unavailable() from exc
 
-    def audit_delivery(self) -> None:
-        """Record the source and effective expiry after the body is delivered."""
+    def audit_delivery(self, binding: ArtifactDeliveryBinding) -> None:
+        """Record local transport acceptance and the authority bound to the attempt."""
         grant = self.grant
         record_data_access_audit(
             self.request,
@@ -111,10 +154,13 @@ class TemporaryArtifactRead:
                 "representation": "temporary_artifact_bytes",
                 "manifest_profile_sha256": grant.artifact_ref.manifest_profile_sha256,
                 "temporary_grant_id": grant.grant_id,
+                "delivery_id": binding.delivery_id,
+                "delivery_state": "possibly_started",
                 "appointment_ref": grant.appointment_ref,
                 "issued_by": grant.issued_by,
                 "purpose": grant.purpose,
                 "expires_at": grant.expires_at.isoformat(),
+                "membership_revision": binding.membership_revision,
             },
         )
 
@@ -122,7 +168,32 @@ class TemporaryArtifactRead:
 @dataclass(frozen=True, slots=True)
 class _PreparedTemporaryDelivery:
     authorization: TemporaryArtifactRead
+    binding: ArtifactDeliveryBinding
     payload: bytes
+
+    def mark_send_boundary(self, *, may_have_started: bool) -> None:
+        try:
+            self.authorization.store.mark_send_boundary(
+                self.binding, may_have_started=may_have_started
+            )
+        except TemporaryArtifactGrantRefusedError as exc:
+            raise _denied() from exc
+        except TemporaryArtifactGrantUnavailableError as exc:
+            raise _unavailable() from exc
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedSourceUse:
+    admit_egress: Callable[[ExitStack], Callable[[], None]]
+
+
+def mark_source_use_delivery(
+    request: Request, *, admit: Callable[[ExitStack], Callable[[], None]]
+) -> None:
+    """Attach a direct source-use fence and its held-deadline check to the response."""
+    if getattr(request.state, _SOURCE_EGRESS_STATE, None) is not None:
+        raise _unavailable()
+    setattr(request.state, _SOURCE_EGRESS_STATE, _PreparedSourceUse(admit))
 
 
 def prepare_temporary_artifact_read(
@@ -167,20 +238,54 @@ def prepare_temporary_artifact_read(
     store = getattr(request.app.state, "local_artifact_grants", None)
     if type(store) is not LocalArtifactGrantStore:
         raise _unavailable()
+    organization = getattr(request.app.state, "runtime_organization_authority", None)
+    principal = getattr(request.state, "organization_principal", None)
+    prepared_membership = getattr(request.state, "organization_membership", None)
+    revision: int | None = None
     try:
+        if type(organization) is OrganizationAuthorityLedger and organization.applies_to(
+            scope.tenant_id, scope.cell_id
+        ):
+            if (
+                type(principal) is not OrganizationPrincipal
+                or principal.effective_subject != scope.user_sub
+                or principal.tenant_id != scope.tenant_id
+                or principal.cell_id != scope.cell_id
+                or principal.issuer != claims.iss
+                or principal.audience != claims.aud
+            ):
+                raise _denied()
+            membership = organization.require_active_subject(
+                scope.tenant_id, scope.cell_id, scope.user_sub
+            )
+            if (
+                type(prepared_membership) is not OrganizationMembership
+                or membership != prepared_membership
+                or membership.principal != principal
+            ):
+                raise _denied()
+            revision = membership.revision
+        else:
+            if principal is not None:
+                raise _unavailable()
+            organization = None
         grant_id = _SELECTOR.validate_python(grant_values[0])
         purpose = _SELECTOR.validate_python(purposes[0])
         recipient = ArtifactGrantRecipient(
             issuer=claims.iss,
             audience=claims.aud,
-            subject=scope.user_sub,
+            subject=principal.subject if principal is not None else scope.user_sub,
             tenant_id=scope.tenant_id,
             cell_id=scope.cell_id,
         )
         grant = store.require_current(grant_id)
-    except (ValidationError, TemporaryArtifactGrantRefusedError) as exc:
+    except (
+        ValidationError,
+        TemporaryArtifactGrantRefusedError,
+        OrganizationAuthorityDenied,
+    ) as exc:
         raise _denied() from exc
-    except TemporaryArtifactGrantUnavailableError as exc:
+    except (TemporaryArtifactGrantUnavailableError, OrganizationAuthorityUnavailable) as exc:
         raise _unavailable() from exc
     if (
         grant.recipient != recipient
@@ -189,11 +294,18 @@ def prepare_temporary_artifact_read(
         or grant.artifact_ref.manifest_profile_sha256 != manifest_profile_sha256
     ):
         raise _denied()
-    return TemporaryArtifactRead(store=store, grant=grant, claims=claims, request=request)
+    return TemporaryArtifactRead(
+        store=store,
+        grant=grant,
+        claims=claims,
+        request=request,
+        organization=organization,
+        membership_revision=revision,
+    )
 
 
 class TemporaryArtifactEgressMiddleware:
-    """Check the live grant before outward response headers or artifact bytes."""
+    """Send selected protected artifact bytes through one live release boundary."""
 
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
@@ -204,80 +316,174 @@ class TemporaryArtifactEgressMiddleware:
             return
         start: Message | None = None
         delivery: _PreparedTemporaryDelivery | None = None
-        payload_received = False
+        source: SourceDeliveryMarker | _PreparedSourceUse | None = None
+        body_parts: list[bytes] = []
+        source_gzip = False
         finished = False
         fence = ExitStack()
 
-        async def refuse_before_start(
-            authorization: TemporaryArtifactRead, exc: RuntimeHTTPError
-        ) -> None:
+        async def mark_not_sent() -> None:
+            if delivery is not None:
+                try:
+                    await to_thread.run_sync(
+                        lambda: delivery.mark_send_boundary(may_have_started=False)
+                    )
+                except RuntimeHTTPError:
+                    _LOGGER.exception("Failed to record withheld artifact attempt")
+
+        async def refuse_before_start(exc: RuntimeHTTPError) -> None:
             nonlocal finished
             finished = True
+            await mark_not_sent()
             response = problem_response(
                 status_code=exc.status_code,
                 code=exc.code,
                 detail=exc.detail,
-                request_id=getattr(authorization.request.state, "request_id", None),
+                request_id=scope.get("state", {}).get("request_id"),
                 instance=scope["path"],
             )
             response.headers["Cache-Control"] = "no-store"
             await response(scope, receive, send)
 
+        async def refuse_response_shape() -> None:
+            if delivery is not None:
+                await refuse_before_start(_denied())
+            else:
+                await refuse_before_start(
+                    forbidden(
+                        "The protected response could not be admitted",
+                        code="protected_response_shape_not_admitted",
+                    )
+                )
+
+        def admit() -> Callable[[], None] | None:
+            if delivery is not None:
+                delivery.authorization.admit_egress(fence)
+            if source is not None:
+                try:
+                    return source.admit_egress(fence)
+                except SourceDeliveryRefusedError as exc:
+                    raise forbidden(
+                        "A current source-use right is required",
+                        code="source_delivery_right_not_current",
+                    ) from exc
+            return None
+
         async def guarded_send(message: Message) -> None:
-            nonlocal start, delivery, finished, payload_received
+            nonlocal start, delivery, source, source_gzip, finished
             if finished:
                 return
             if message["type"] == "http.response.start":
-                prepared = scope.get("state", {}).get(_EGRESS_STATE)
+                state = scope.get("state", {})
+                prepared = state.get(_EGRESS_STATE)
+                source_marker = state.get(_SOURCE_EGRESS_STATE)
                 status = message["status"]
-                if type(prepared) is _PreparedTemporaryDelivery and 200 <= status < 400:
-                    if status != 200:
-                        await refuse_before_start(prepared.authorization, _denied())
+                if 200 <= status < 400 and (prepared is not None or source_marker is not None):
+                    if type(prepared) is _PreparedTemporaryDelivery:
+                        delivery = prepared
+                    if type(source_marker) in (SourceDeliveryMarker, _PreparedSourceUse):
+                        source = source_marker
+                    status_admitted = (
+                        status == 200
+                        if prepared is not None
+                        else 200 <= status < 300 and status not in (206, 226)
+                    )
+                    if (
+                        not status_admitted
+                        or (prepared is not None and delivery is None)
+                        or (source_marker is not None and source is None)
+                    ):
+                        await refuse_response_shape()
                         return
-                    delivery = prepared
+                    source_gzip = delivery is None and any(
+                        key == b"content-encoding" and value == b"gzip"
+                        for key, value in message.get("headers", [])
+                    )
                     start = message
                     return
-            if delivery is None:
+            if delivery is None and source is None:
                 await send(message)
                 return
-            authorization = delivery.authorization
             if start is None or message["type"] != "http.response.body":
-                await refuse_before_start(authorization, _denied())
+                await refuse_response_shape()
                 return
             body = message.get("body", b"")
             more_body = bool(message.get("more_body", False))
-            if (payload_received and (body or more_body)) or (
-                not payload_received and body != delivery.payload
+            if more_body and not body:
+                # Nested BaseHTTP adapters can insert empty continuations. They
+                # carry no payload and do not change the protected body boundary.
+                return
+            if (
+                (body_parts and body and not source_gzip)
+                or (not body_parts and delivery is not None and body != delivery.payload)
+                or (start["status"] in (204, 205) and body)
             ):
-                await refuse_before_start(authorization, _denied())
+                await refuse_response_shape()
                 return
+            if body:
+                body_parts.append(body)
             if more_body:
-                # Stock BaseHTTPMiddleware wraps a whole payload with a terminal empty frame.
-                payload_received = True
+                # For generic source projections the native gzip encoder may
+                # send its footer in a separate final fragment.
                 return
+            payload = body_parts[0] if len(body_parts) == 1 else b"".join(body_parts)
             try:
-                await to_thread.run_sync(authorization.admit_egress, fence)
+                source_clock = await to_thread.run_sync(admit)
             except RuntimeHTTPError as exc:
-                await refuse_before_start(authorization, exc)
+                await refuse_before_start(exc)
                 return
             # An expiry during response-header backpressure must allow an empty close.
             start["headers"] = [
-                (key, value) for key, value in start.get("headers", []) if key != b"content-length"
+                (key, value)
+                for key, value in start.get("headers", [])
+                if key not in (b"content-length", b"cache-control", b"etag", b"last-modified")
             ]
+            start["headers"].append((b"cache-control", b"no-store"))
+            if delivery is not None:
+                start["headers"].append((_DELIVERY_HEADER, delivery.binding.delivery_id.encode()))
             await send(start)
             finished = True
             try:
-                authorization.require_current_time()
-            except RuntimeHTTPError:
+                if source_clock is not None:
+                    source_clock()
+            except SourceDeliveryRefusedError:
+                await mark_not_sent()
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
                 return
-            await send({"type": "http.response.body", "body": delivery.payload, "more_body": False})
+            if delivery is not None:
+                bound_delivery = delivery
+                try:
+                    bound_delivery.authorization.require_current_time()
+                except RuntimeHTTPError:
+                    await mark_not_sent()
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    return
+                try:
+                    await to_thread.run_sync(
+                        lambda: bound_delivery.mark_send_boundary(may_have_started=True)
+                    )
+                    bound_delivery.authorization.require_current_time()
+                    if source_clock is not None:
+                        source_clock()
+                except (RuntimeHTTPError, SourceDeliveryRefusedError):
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    return
+            await send(
+                {
+                    "type": "http.response.body",
+                    "body": payload,
+                    "more_body": False,
+                }
+            )
             with CancelScope(shield=True):
                 await to_thread.run_sync(fence.close)
-            try:
-                await to_thread.run_sync(authorization.audit_delivery)
-            except (OSError, RuntimeError):
-                _LOGGER.exception("Failed to record delivered temporary artifact")
+            if delivery is not None:
+                try:
+                    await to_thread.run_sync(
+                        delivery.authorization.audit_delivery, delivery.binding
+                    )
+                except (OSError, RuntimeError):
+                    _LOGGER.exception("Failed to record delivered temporary artifact")
 
         try:
             await self._app(scope, receive, guarded_send)

@@ -3,6 +3,13 @@ package polisyos.authz.role_access_test
 import data.polisyos.authz.role_access
 import rego.v1
 
+test_current_viewer_can_read_only_own_profile_path if {
+	req := {"request": {"method": "GET", "path": "/api/v1/auth/me"}, "identity": {"principal_type": "user", "roles": ["viewer"], "sub": "managed-actor"}}
+	data.polisyos.authz.role_access.allow with input as req
+	not data.polisyos.authz.role_access.allow with input as object.union(req, {"request": {"method": "POST", "path": "/api/v1/auth/me"}})
+	not data.polisyos.authz.role_access.allow with input as object.union(req, {"request": {"method": "GET", "path": "/api/v1/auth/me/other"}})
+}
+
 test_admin_full_access if {
 	role_access.allow with input as {
 		"identity": {"roles": ["admin"], "mfa_verified": true},

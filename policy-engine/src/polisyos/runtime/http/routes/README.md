@@ -49,6 +49,26 @@ translate requests to service calls, set authz context, and return contract-back
   exact-byte response path in the existing access-audit trail; generic artifact
   reads and generic audit appends cannot mint them.
 
+## Local private source and organization routes
+
+The private Fabric discovery and materialization routes bind the request to a
+holder-issued source grant. Discovery returns the selected version and use
+conditions. Materialization writes the approved projection to the scoped CAS
+and returns the exact native snapshot profile. Both responses recheck the same
+grant at the outward response boundary. Ordinary readers and workers of the
+selected profile resolve current source rights through the snapshot's lineage.
+
+The holder-compute receive route admits an exact signed result for the configured
+execution profile. It stores only the authorized aggregate and returns its
+selected CAS reference through the same source and recipient fence.
+
+The local organization routes use the same authenticated tenant, cell, and
+institutional directory as the runtime worker. The configured bootstrap subject
+can activate its enrolled space. The current owner or designated successor uses
+revision-fenced operations for handoff and emergency revocation. Training
+operator trials persist the invocation and selected source result in the
+existing diagnostic event log.
+
 ## Selected candidate causal report
 
 The artifact content GET accepts `candidate_causal_preview=true` with an exact

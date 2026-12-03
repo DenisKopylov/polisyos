@@ -379,6 +379,17 @@ class ControlNLJobPublicationMixin:
         context: _ControlNLJobContext,
         compiled: CompiledRecursiveGenerationCycleRun,
     ) -> None:
+        """Commit completed output only while its admitted source is current."""
+        with self._guard_nl_source_use(context, for_model=False) as selected_source:
+            self._publish_control_nl_result(context, compiled, selected_source=selected_source)
+
+    def _publish_control_nl_result(
+        self,
+        context: _ControlNLJobContext,
+        compiled: CompiledRecursiveGenerationCycleRun,
+        *,
+        selected_source: ArtifactRef | None,
+    ) -> None:
         """Persist compiled, normative, Core, and terminal job artifacts."""
         job = context.job
         payload = context.payload
@@ -391,6 +402,11 @@ class ControlNLJobPublicationMixin:
             compiled.model_dump(mode="json"),
             kind="runtime.compiled_recursive_generation_cycle",
             schema_name="polisyos.runtime.CompiledRecursiveGenerationCycleRun",
+            **(
+                {"inputs": [selected_source], "input_roles": ("governed_data_snapshot",)}
+                if selected_source is not None
+                else {}
+            ),
             tenant_context=(
                 ArtifactTenantContextInfo(
                     tenant_id=execution_scope.tenant_id,

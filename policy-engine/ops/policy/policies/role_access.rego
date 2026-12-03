@@ -47,6 +47,15 @@ allow if {
 	not mfa_required
 }
 
+allow if {
+	input.request.method == "GET"
+	input.request.path == "/api/v1/auth/me"
+	input.identity.principal_type == "user"
+	input.identity.sub != ""
+	some role in input.identity.roles
+	role in {"analyst", "viewer"}
+}
+
 mfa_required if {
 	some pattern in sensitive_paths
 	regex.match(pattern, input.request.path)

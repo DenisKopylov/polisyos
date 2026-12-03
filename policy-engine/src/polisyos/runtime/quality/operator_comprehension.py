@@ -15,13 +15,14 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.canon import (
     CanonSpec,
     from_canonical_obj,
     to_canonical_bytes,
 )
+from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.runtime.quality.diagnostic_events import DiagnosticEvent
 from polisyos.runtime.quality.event_log import (
     DiagnosticEventPayloadPolicy,
@@ -29,7 +30,7 @@ from polisyos.runtime.quality.event_log import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 
 class InstrumentModel(BaseModel):
@@ -228,6 +229,32 @@ class InstrumentReceipt(InstrumentModel):
 
     event_id: str
     payload_ref: str
+
+
+class OperatorTrialInvocation(InstrumentModel):
+    """Bind a local trial to an authenticated, persisted organization action."""
+
+    schema_version: Literal["1"] = "1"
+    tenant_id: str = Field(min_length=1)
+    cell_id: str = Field(min_length=1)
+    operator_subject: str = Field(min_length=1, max_length=256)
+    ownership_revision: int = Field(ge=1)
+    invocation_id: str = Field(min_length=1, max_length=128)
+    source_result_ref: SelectedArtifactRef
+    source_grant_id: str = Field(min_length=1, max_length=256)
+    invoked_at: AwareDatetime
+    profile: Literal["local_organization_training"] = "local_organization_training"
+
+
+class OperatorTrialReadback(InstrumentModel):
+    """Expose a replayed training diagnostic and its evidence boundary."""
+
+    receipt: InstrumentReceipt
+    invocation: OperatorTrialInvocation
+    result: Literal["instrument_demonstrated", "not_established"]
+    stop_reason: str | None
+    production_sample_credit: Literal[False] = False
+    human_comprehension_established: Literal[False] = False
 
 
 def _digest(payload: object) -> str:
@@ -462,13 +489,45 @@ def run_instrument(
     event_log: RuntimeDiagnosticEventLog,
 ) -> InstrumentReceipt:
     """Produce and persist one synthetic run through the existing diagnostic owner."""
+    return _append_instrument(corpus, events, design=design, event_log=event_log)
+
+
+def run_local_operator_trial(
+    corpus: ComprehensionCorpus,
+    events: Sequence[Mapping[str, Any]],
+    *,
+    design: Mapping[str, Any],
+    event_log: RuntimeDiagnosticEventLog,
+    invocation: OperatorTrialInvocation,
+) -> InstrumentReceipt:
+    """Persist an actual authenticated local invocation without production credit."""
+    bound = OperatorTrialInvocation.model_validate(invocation)
+    if bound.tenant_id == "synthetic-instrument" or bound.operator_subject == "synthetic":
+        raise ValueError("operator_trial_training_identity_invalid")
+    if not events or any(
+        TrialEvent.model_validate(raw).participant_pseudonym != bound.operator_subject
+        for raw in events
+    ):
+        raise ValueError("operator_trial_events_unbound")
+    return _append_instrument(corpus, events, design=design, event_log=event_log, invocation=bound)
+
+
+def _append_instrument(
+    corpus: ComprehensionCorpus,
+    events: Sequence[Mapping[str, Any]],
+    *,
+    design: Mapping[str, Any],
+    event_log: RuntimeDiagnosticEventLog,
+    invocation: OperatorTrialInvocation | None = None,
+) -> InstrumentReceipt:
     result = score_trials(corpus, events, design=design)
-    run_id = uuid.uuid4().hex
+    run_id = invocation.invocation_id if invocation is not None else uuid.uuid4().hex
+    event_id = f"local-operator-trial:{run_id}" if invocation else f"comprehension:{run_id}"
     event = DiagnosticEvent(
-        event_id=f"comprehension:{run_id}",
+        event_id=event_id,
         event_source="polisyos.runtime.operator_comprehension",
         event_type="polisyos.runtime.diagnostic.producer_execution.v1",
-        event_time=datetime.now(UTC),
+        event_time=invocation.invoked_at if invocation else datetime.now(UTC),
         event_subject=f"instrument/{run_id}",
         schema_name="polisyos.runtime.quality.diagnostic_event",
         schema_version="1.0",
@@ -477,21 +536,29 @@ def run_instrument(
         parent_span_id=None,
         run_id=run_id,
         job_id=run_id,
-        tenant_id="synthetic-instrument",
-        cell_id="research",
+        tenant_id=invocation.tenant_id if invocation else "synthetic-instrument",
+        cell_id=invocation.cell_id if invocation else "research",
         producer_component=__name__,
         producer_version="2",
-        execution_profile="research",
+        execution_profile="dev" if invocation else "research",
         phase="operator_comprehension",
         state_before="sealed",
         state_after=result.result,
         payload_ref=None,
         artifact_refs=(),
-        input_refs=(corpus.seal,),
+        input_refs=(
+            (
+                corpus.seal,
+                str(invocation.source_result_ref.artifact_id),
+                invocation.source_result_ref.manifest_profile_sha256,
+            )
+            if invocation
+            else (corpus.seal,)
+        ),
         blocking_status="blocking",
-        redaction_policy_ref="research-synthetic-only",
+        redaction_policy_ref=invocation.profile if invocation else "research-synthetic-only",
         duplicate_of=None,
-        dedupe_key=f"comprehension:{run_id}",
+        dedupe_key=event_id,
     )
     row = event_log.append(
         event,
@@ -500,6 +567,7 @@ def run_instrument(
             "events": list(events),
             "design": dict(design),
             "result": result.model_dump(mode="json"),
+            **({"invocation": invocation.model_dump(mode="json")} if invocation else {}),
         },
         payload_policy=DiagnosticEventPayloadPolicy(sensitive=True),
     )
@@ -535,3 +603,58 @@ def read_instrument_result(
     if record.event.state_after != result.result:
         raise ValueError("instrument_event_recompute_mismatch")
     return result
+
+
+def read_local_operator_trial(
+    event_log: RuntimeDiagnosticEventLog,
+    event_id: str,
+    *,
+    tenant_id: str,
+    cell_id: str,
+    verify_source: Callable[[SelectedArtifactRef], None],
+) -> OperatorTrialReadback:
+    """Resolve the exact local event and recompute its frozen diagnostic inputs."""
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    rows = event_log.list_events(event_id=event_id)
+    if len(rows) != 1 or not rows[0].payload_ref:
+        raise ValueError("operator_trial_event_unresolved")
+    row = rows[0]
+    event = row.event
+    if (
+        event.tenant_id != tenant_id
+        or event.cell_id != cell_id
+        or event.execution_profile != "dev"
+        or event.redaction_policy_ref != "local_organization_training"
+        or event.event_source != "polisyos.runtime.operator_comprehension"
+    ):
+        raise ValueError("operator_trial_event_scope_mismatch")
+    payload = load_core_json_artifact(event_log.artifact_store, row.payload_ref)
+    invocation = OperatorTrialInvocation.model_validate(payload.get("invocation"))
+    result = recompute_instrument_payload(payload)
+    if (
+        invocation.tenant_id != tenant_id
+        or invocation.cell_id != cell_id
+        or event_id != f"local-operator-trial:{invocation.invocation_id}"
+        or event.event_time != invocation.invoked_at
+        or event.input_refs
+        != (
+            result.corpus_seal,
+            str(invocation.source_result_ref.artifact_id),
+            invocation.source_result_ref.manifest_profile_sha256,
+        )
+        or result.result != event.state_after
+        or not payload["events"]
+        or any(
+            TrialEvent.model_validate(raw).participant_pseudonym != invocation.operator_subject
+            for raw in payload["events"]
+        )
+    ):
+        raise ValueError("operator_trial_event_recompute_mismatch")
+    verify_source(invocation.source_result_ref)
+    return OperatorTrialReadback(
+        receipt=InstrumentReceipt(event_id=event_id, payload_ref=row.payload_ref),
+        invocation=invocation,
+        result=result.result,
+        stop_reason=result.stop_reason,
+    )

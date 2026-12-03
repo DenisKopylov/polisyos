@@ -1246,6 +1246,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fabric/holder-compute/receive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive Fabric Holder Compute
+         * @description Verify and store one holder aggregate for the exact current recipient.
+         */
+        post: operations["receive_fabric_holder_compute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/fabric/impact": {
         parameters: {
             query?: never;
@@ -1257,6 +1277,46 @@ export interface paths {
         put?: never;
         /** Analyze Fabric Impact */
         post: operations["analyze_fabric_impact"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fabric/private-sources/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discover Private Fabric Source
+         * @description Find the approved source and version for the exact authenticated use.
+         */
+        post: operations["discover_private_fabric_source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fabric/private-sources/materialize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Materialize Private Fabric Source
+         * @description Store an authorized selection and return its exact native snapshot profile.
+         */
+        post: operations["materialize_private_fabric_source"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1495,6 +1555,110 @@ export interface paths {
         get: operations["get_mobility_report_diagnostics"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organization/members/emergency-revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Organization Member
+         * @description Immediately withdraw the selected membership from this organization.
+         */
+        post: operations["revoke_organization_member"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organization/onboarding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Organization Workspace
+         * @description Read the current organization revision for the current owner.
+         */
+        get: operations["read_organization_workspace"];
+        put?: never;
+        /**
+         * Open Organization Workspace
+         * @description Activate the workspace for the independently enrolled administrator.
+         */
+        post: operations["open_organization_workspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organization/operator-trials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Organization Operator Trial
+         * @description Run the authenticated local operator trial over a real authorized snapshot.
+         */
+        post: operations["run_organization_operator_trial"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organization/operator-trials/{event_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Organization Operator Trial
+         * @description Recompute a persisted operator trial for the current owner after restart.
+         */
+        get: operations["read_organization_operator_trial"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/organization/ownership/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Organization Handoff
+         * @description Replace the prior owner after the exact preappointed successor accepts.
+         */
+        post: operations["accept_organization_handoff"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4136,6 +4300,7 @@ export interface components {
              * @default false
              */
             mfa_verified: boolean;
+            organization_authority?: components["schemas"]["AuthOrganizationAuthority"] | null;
             /** Permissions */
             permissions?: components["schemas"]["RuntimePermission"][];
             /**
@@ -4150,6 +4315,68 @@ export interface components {
             tenant_id: string;
             /** User Id */
             user_id: string;
+        };
+        /**
+         * AuthOrganizationAppointment
+         * @description Expose a scope-limited appointment source to its subject or cell administrator.
+         */
+        AuthOrganizationAppointment: {
+            /** Appointment Id */
+            appointment_id: string;
+            /** Cell Id */
+            cell_id: string;
+            /** Document Sha256 */
+            document_sha256: string;
+            /**
+             * Effective At
+             * Format: date-time
+             */
+            effective_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Issuer */
+            issuer: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Revision */
+            revision: number;
+            /** Selected Fragment */
+            selected_fragment: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "verified" | "review_required";
+            /** Subject */
+            subject: string;
+            /** Tenant Id */
+            tenant_id: string;
+            /** Verifier */
+            verifier: string | null;
+        };
+        /**
+         * AuthOrganizationAuthority
+         * @description Project the currently verified membership and reasons for exact action decisions.
+         */
+        AuthOrganizationAuthority: {
+            /** Action Status */
+            action_status: {
+                [key: string]: string;
+            };
+            /** Appointments */
+            appointments: components["schemas"]["AuthOrganizationAppointment"][];
+            /** Membership Revision */
+            membership_revision: number;
+            /** Source Revision */
+            source_revision: number;
         };
         /**
          * AuthoredText
@@ -10026,6 +10253,15 @@ export interface components {
             media_type: "application/json";
         };
         /**
+         * EmergencyMemberRevokeRequest
+         * @description Apply a revision-fenced emergency stop in the operator's organization.
+         */
+        EmergencyMemberRevokeRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            target: components["schemas"]["OrganizationPrincipal"];
+        };
+        /**
          * EngineCensusPayload
          * @description Engine census summary without the row table.
          */
@@ -12323,6 +12559,91 @@ export interface components {
             unresolved_by_construction: ("non_table_sections_uninterpreted" | "other_sources_unselected" | "current_availability_not_measured")[];
         };
         /**
+         * HolderAggregate
+         * @description One admitted sum or a non-disclosing small-slice status.
+         */
+        HolderAggregate: {
+            /** Reason */
+            reason?: "insufficient_protected_units" | null;
+            /** Row Count */
+            row_count?: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "complete" | "suppressed";
+            /** Total */
+            total?: number | null;
+        };
+        /**
+         * HolderComputeLease
+         * @description Exact native worker ownership checked by the configured job owner.
+         */
+        HolderComputeLease: {
+            /** Attempt */
+            attempt: number;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Job Id */
+            job_id: string;
+            /** Lease Id */
+            lease_id: string;
+        };
+        /**
+         * HolderComputeQuery
+         * @description Receive one bound operation and durable replay identity, without raw locations.
+         */
+        HolderComputeQuery: {
+            /**
+             * Executable Version
+             * @default bounded-integer-sum.v1
+             * @constant
+             */
+            executable_version?: "bounded-integer-sum.v1";
+            /** Execution Profile */
+            execution_profile: string;
+            /** Idempotency Key */
+            idempotency_key: string;
+            use: _RuntimeApiRequestView_53_6f_75_72_63_65_55_73_65_52_65_71_75_65_73_74;
+        };
+        /**
+         * HolderComputeReceipt
+         * @description Record original query, exact assignment, signer, and output together.
+         */
+        HolderComputeReceipt: {
+            /** Grant Event Sha256 */
+            grant_event_sha256: string;
+            holder: _RuntimeApiRequestView_53_6f_75_72_63_65_48_6f_6c_64_65_72;
+            /** Minimum Units */
+            minimum_units: number;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            originating_lease: components["schemas"]["HolderComputeLease"];
+            query: components["schemas"]["HolderComputeQuery"];
+            recipient: components["schemas"]["SourceRecipient"];
+            result: components["schemas"]["HolderAggregate"];
+            /**
+             * Schema Version
+             * @default 1.0
+             * @constant
+             */
+            schema_version?: "1.0";
+        };
+        /**
+         * HolderComputeReceiveRequest
+         * @description Exact holder query and its independently signed receipt.
+         */
+        HolderComputeReceiveRequest: {
+            query: components["schemas"]["HolderComputeQuery"];
+            receipt: components["schemas"]["SignedHolderComputeReceipt"];
+        };
+        /**
          * HumanDecisionAllowedDecision
          * @description One signed offered action and the server-admitted decision modes.
          */
@@ -13625,6 +13946,16 @@ export interface components {
             proof_kernel_id: string;
             /** Refusal Code */
             refusal_code?: string | null;
+        };
+        /**
+         * InstrumentReceipt
+         * @description Persisted producer event address for consumer-side recomputation.
+         */
+        InstrumentReceipt: {
+            /** Event Id */
+            event_id: string;
+            /** Payload Ref */
+            payload_ref: string;
         };
         /**
          * InvalidConfidenceLedgerRiskSpendPacket
@@ -16226,6 +16557,154 @@ export interface components {
             state: "draft" | "projection_only" | "redacted" | "stale" | "contested" | "projected" | "blocked" | "readiness_closed" | "approved" | "rejected" | "published_blocked" | "publishable";
         };
         /**
+         * OperatorTrialInvocation
+         * @description Bind a local trial to an authenticated, persisted organization action.
+         */
+        OperatorTrialInvocation: {
+            /** Cell Id */
+            cell_id: string;
+            /** Invocation Id */
+            invocation_id: string;
+            /**
+             * Invoked At
+             * Format: date-time
+             */
+            invoked_at: string;
+            /** Operator Subject */
+            operator_subject: string;
+            /** Ownership Revision */
+            ownership_revision: number;
+            /**
+             * Profile
+             * @default local_organization_training
+             * @constant
+             */
+            profile: "local_organization_training";
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: "1";
+            /** Source Grant Id */
+            source_grant_id: string;
+            source_result_ref: components["schemas"]["SelectedArtifactRef"];
+            /** Tenant Id */
+            tenant_id: string;
+        };
+        /**
+         * OperatorTrialObservation
+         * @description Report the operator's action while the server binds its authenticated identity.
+         */
+        OperatorTrialObservation: {
+            /** Elapsed Seconds */
+            elapsed_seconds?: number | null;
+            /** Item Id */
+            item_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "selected_blocker" | "retrospective_blocker" | "confidence" | "action_attempt" | "action_commit" | "timeout" | "environment_failure" | "feedback";
+            /** Sequence */
+            sequence: number;
+            /** Value */
+            value: string;
+        };
+        /**
+         * OperatorTrialReadback
+         * @description Expose a replayed training diagnostic and its evidence boundary.
+         */
+        OperatorTrialReadback: {
+            /**
+             * Human Comprehension Established
+             * @default false
+             * @constant
+             */
+            human_comprehension_established: false;
+            invocation: components["schemas"]["OperatorTrialInvocation"];
+            /**
+             * Production Sample Credit
+             * @default false
+             * @constant
+             */
+            production_sample_credit: false;
+            receipt: components["schemas"]["InstrumentReceipt"];
+            /**
+             * Result
+             * @enum {string}
+             */
+            result: "instrument_demonstrated" | "not_established";
+            /** Stop Reason */
+            stop_reason: string | null;
+        };
+        /**
+         * OrganizationHandoffRequest
+         * @description Accept the exact independently selected ownership revision.
+         */
+        OrganizationHandoffRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+        };
+        /**
+         * OrganizationOnboardingState
+         * @description Current owner and revision of the enrolled local space.
+         */
+        OrganizationOnboardingState: {
+            /** Cell Id */
+            cell_id: string;
+            /** Owner Subject */
+            owner_subject: string;
+            /** Ownership Revision */
+            ownership_revision: number;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Tenant Id */
+            tenant_id: string;
+        };
+        /**
+         * OrganizationOperatorTrialRequest
+         * @description Bind trial observations to the operator's first admitted source result.
+         */
+        OrganizationOperatorTrialRequest: {
+            /** Events */
+            events: components["schemas"]["OperatorTrialObservation"][];
+            snapshot_ref: components["schemas"]["OrganizationTrialSnapshotRef"];
+            source_request: _RuntimeApiRequestView_53_6f_75_72_63_65_55_73_65_52_65_71_75_65_73_74;
+        };
+        /**
+         * OrganizationPrincipal
+         * @description Bind the exact external OIDC identity to an organization cell.
+         */
+        OrganizationPrincipal: {
+            /** Audience */
+            audience: string;
+            /** Cell Id */
+            cell_id: string;
+            /** Issuer */
+            issuer: string;
+            /** Subject */
+            subject: string;
+            /** Tenant Id */
+            tenant_id: string;
+        };
+        /**
+         * OrganizationTrialSnapshotRef
+         * @description Accept a selected source snapshot while preserving the existing output schema.
+         */
+        OrganizationTrialSnapshotRef: {
+            artifact_id: components["schemas"]["ArtifactID-Input"];
+            /** Kind */
+            kind: string;
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /** Media Type */
+            media_type: string;
+        };
+        /**
          * OutcomeOfInterest
          * @description Represent the target variable the value gate will estimate.
          */
@@ -17494,6 +17973,48 @@ export interface components {
              */
             ready_to_run: boolean;
             report_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+        };
+        /**
+         * PrivateSourceDescription
+         * @description Safe catalog metadata for the grant-selected source version.
+         */
+        PrivateSourceDescription: {
+            /**
+             * Connector Id
+             * @default files.tabular
+             * @constant
+             */
+            connector_id: "files.tabular";
+            /** Connector Version */
+            connector_version: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /**
+             * Effective At
+             * Format: date-time
+             */
+            effective_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Grant Event Sha256 */
+            grant_event_sha256: string;
+            holder: components["schemas"]["SourceHolder"];
+            /** Legal Profile */
+            legal_profile: string;
+            request: components["schemas"]["SourceUseRequest"];
+            /** Rights Revision */
+            rights_revision: number;
+            /**
+             * Source Version Status
+             * @default appointed
+             * @constant
+             */
+            source_version_status: "appointed";
+            /** Storage Profile */
+            storage_profile: string;
         };
         /**
          * ProducerInfo
@@ -23186,7 +23707,7 @@ export interface components {
          * @description Closed action-permission vocabulary owned by the runtime server.
          * @enum {string}
          */
-        RuntimePermission: "analysis.execute" | "artifacts.batch.read" | "artifacts.render" | "artifacts.temporary_read" | "control.support_status.view" | "dashboard.view" | "decisions.validity.publish" | "evidence.acquire" | "evidence.discover" | "evidence.preview" | "evidence.promotions.approve" | "evidence.promotions.reject" | "evidence.resolve" | "evidence.review" | "evidence.sae.analyze" | "evidence.view" | "fabric.impact.analyze" | "fabric.quality.read" | "fabric.trust.read" | "knowledge.search" | "knowledge.trigger" | "knowledge.view" | "lineage.batch.read" | "mobility.analyze" | "mode.analyst" | "platform.admin" | "platform.view" | "runs.batch.read" | "runs.feedback.evaluate" | "runs.human_decisions.create" | "jobs.cancel" | "runs.launch" | "runs.production_approval.create" | "runs.reissue" | "runs.review" | "runs.view" | "scenarios.create" | "sources.registered_sql.admit" | "sources.registered_sql.register" | "sources.registered_sql.withdraw";
+        RuntimePermission: "analysis.execute" | "artifacts.batch.read" | "artifacts.render" | "artifacts.temporary_read" | "control.support_status.view" | "dashboard.view" | "decisions.validity.publish" | "evidence.acquire" | "evidence.discover" | "evidence.preview" | "evidence.promotions.approve" | "evidence.promotions.reject" | "evidence.resolve" | "evidence.review" | "evidence.sae.analyze" | "evidence.view" | "fabric.impact.analyze" | "fabric.quality.read" | "fabric.trust.read" | "knowledge.search" | "knowledge.trigger" | "knowledge.view" | "lineage.batch.read" | "mobility.analyze" | "mode.analyst" | "organization.emergency_revoke" | "organization.onboard" | "organization.operator_trial" | "organization.transfer" | "platform.admin" | "platform.view" | "runs.batch.read" | "runs.feedback.evaluate" | "runs.human_decisions.create" | "jobs.cancel" | "runs.launch" | "runs.production_approval.create" | "runs.reissue" | "runs.review" | "runs.view" | "scenarios.create" | "sources.registered_sql.admit" | "sources.registered_sql.register" | "sources.registered_sql.withdraw";
         /**
          * ScenarioAssumption
          * @description Named scenario assumption with provenance.
@@ -23719,6 +24240,15 @@ export interface components {
         /** @enum {string} */
         SessionAuthorityProvenance: "canonical_repo" | "verification";
         /**
+         * SignedHolderComputeReceipt
+         * @description Authenticate one exact holder result with the independently pinned holder key.
+         */
+        SignedHolderComputeReceipt: {
+            receipt: components["schemas"]["HolderComputeReceipt"];
+            /** Signature */
+            signature: string;
+        };
+        /**
          * SimulationResult
          * @description Top-level execution artifact tying plans, metrics, traces, and optional reports together.
          */
@@ -24125,6 +24655,34 @@ export interface components {
             status: "current" | "withdrawn" | "unknown";
         };
         /**
+         * SourceDateWindow
+         * @description The exact inclusive period approved for a selected source use.
+         */
+        SourceDateWindow: {
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+        };
+        /**
+         * SourceHolder
+         * @description The source institution and deployment cell responsible for the data.
+         */
+        SourceHolder: {
+            /** Cell Id */
+            cell_id: string;
+            /** Issuer Id */
+            issuer_id: string;
+            /** Tenant Id */
+            tenant_id: string;
+        };
+        /**
          * SourceProfileInfo
          * @description Describe one curated data-source profile available to retrieval flows.
          */
@@ -24172,6 +24730,18 @@ export interface components {
             profiles?: components["schemas"]["SourceProfileInfo"][];
         };
         /**
+         * SourceRecipient
+         * @description The authenticated analysis consumer, scoped to tenant and cell.
+         */
+        SourceRecipient: {
+            /** Cell Id */
+            cell_id: string;
+            /** Subject */
+            subject: string;
+            /** Tenant Id */
+            tenant_id: string;
+        };
+        /**
          * SourceRegistrationReceipt
          * @description Committed internal registration, not external database currentness.
          */
@@ -24215,6 +24785,23 @@ export interface components {
             /** Tenant Id */
             tenant_id: string;
             use_contract_ref: components["schemas"]["ArtifactRef-Output"];
+        };
+        /**
+         * SourceUseRequest
+         * @description Resolve one exact source version and intended use under a named grant.
+         */
+        SourceUseRequest: {
+            /** Audience */
+            audience: string;
+            /** Grant Id */
+            grant_id: string;
+            /** Purpose */
+            purpose: string;
+            /** Source Id */
+            source_id: string;
+            /** Source Sha256 */
+            source_sha256: string;
+            window: components["schemas"]["SourceDateWindow"];
         };
         /**
          * StateSnapshotRef
@@ -31830,6 +32417,94 @@ export interface operations {
             };
         };
     };
+    receive_fabric_holder_compute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HolderComputeReceiveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactRef-Output"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
     analyze_fabric_impact: {
         parameters: {
             query?: {
@@ -31857,6 +32532,182 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FabricImpactAnalysisResponse"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    discover_private_fabric_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": _RuntimeApiRequestView_53_6f_75_72_63_65_55_73_65_52_65_71_75_65_73_74;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrivateSourceDescription"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    materialize_private_fabric_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": _RuntimeApiRequestView_53_6f_75_72_63_65_55_73_65_52_65_71_75_65_73_74;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactRef-Output"];
                 };
             };
             /** @description Malformed request payload or parameters. */
@@ -33138,6 +33989,605 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MobilityDiagnosticsResponse"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    revoke_organization_member: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmergencyMemberRevokeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    read_organization_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "cell_id": "01a23afd-5711-7e75-93f8-ad92f1a4d709",
+                     *       "owner_subject": "org-user:2222222222222222222222222222222222222222222222222222222222222222",
+                     *       "ownership_revision": 2,
+                     *       "recorded_at": "2026-12-03T08:05:00Z",
+                     *       "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OrganizationOnboardingState"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    open_organization_workspace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "cell_id": "01a23afd-5711-7e75-93f8-ad92f1a4d709",
+                     *       "owner_subject": "org-user:1111111111111111111111111111111111111111111111111111111111111111",
+                     *       "ownership_revision": 1,
+                     *       "recorded_at": "2026-12-03T08:00:00Z",
+                     *       "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OrganizationOnboardingState"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Request validation failed. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    run_organization_operator_trial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationOperatorTrialRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "human_comprehension_established": false,
+                     *       "invocation": {
+                     *         "cell_id": "01a23afd-5711-7e75-93f8-ad92f1a4d709",
+                     *         "invocation_id": "178fa9c912474bbda2624798e2ac648a",
+                     *         "invoked_at": "2026-12-03T08:01:00Z",
+                     *         "operator_subject": "org-user:1111111111111111111111111111111111111111111111111111111111111111",
+                     *         "ownership_revision": 1,
+                     *         "profile": "local_organization_training",
+                     *         "schema_version": "1",
+                     *         "source_grant_id": "training-source-grant",
+                     *         "source_result_ref": {
+                     *           "artifact_id": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+                     *           "kind": "fabric.data_snapshot",
+                     *           "manifest_profile_sha256": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+                     *           "media_type": "application/json"
+                     *         },
+                     *         "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+                     *       },
+                     *       "production_sample_credit": false,
+                     *       "receipt": {
+                     *         "event_id": "local-operator-trial:178fa9c912474bbda2624798e2ac648a",
+                     *         "payload_ref": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+                     *       },
+                     *       "result": "not_established",
+                     *       "stop_reason": "no_eligible_opportunities"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OperatorTrialReadback"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    read_organization_operator_trial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "human_comprehension_established": false,
+                     *       "invocation": {
+                     *         "cell_id": "01a23afd-5711-7e75-93f8-ad92f1a4d709",
+                     *         "invocation_id": "178fa9c912474bbda2624798e2ac648a",
+                     *         "invoked_at": "2026-12-03T08:01:00Z",
+                     *         "operator_subject": "org-user:1111111111111111111111111111111111111111111111111111111111111111",
+                     *         "ownership_revision": 1,
+                     *         "profile": "local_organization_training",
+                     *         "schema_version": "1",
+                     *         "source_grant_id": "training-source-grant",
+                     *         "source_result_ref": {
+                     *           "artifact_id": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+                     *           "kind": "fabric.data_snapshot",
+                     *           "manifest_profile_sha256": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+                     *           "media_type": "application/json"
+                     *         },
+                     *         "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+                     *       },
+                     *       "production_sample_credit": false,
+                     *       "receipt": {
+                     *         "event_id": "local-operator-trial:178fa9c912474bbda2624798e2ac648a",
+                     *         "payload_ref": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+                     *       },
+                     *       "result": "not_established",
+                     *       "stop_reason": "no_eligible_opportunities"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OperatorTrialReadback"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    accept_organization_handoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrganizationHandoffRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "cell_id": "01a23afd-5711-7e75-93f8-ad92f1a4d709",
+                     *       "owner_subject": "org-user:2222222222222222222222222222222222222222222222222222222222222222",
+                     *       "ownership_revision": 2,
+                     *       "recorded_at": "2026-12-03T08:05:00Z",
+                     *       "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["OrganizationOnboardingState"];
                 };
             };
             /** @description Malformed request payload or parameters. */
@@ -38735,6 +40185,39 @@ type _RuntimeApiRequestView_53_65_61_72_63_68_52_65_71_75_65_73_74 = {
              * @constant
              */
             schema_version?: "policyos.core.contracts.search.v1";
+        };
+type _RuntimeApiRequestView_53_6f_75_72_63_65_44_61_74_65_57_69_6e_64_6f_77 = {
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+        };
+type _RuntimeApiRequestView_53_6f_75_72_63_65_48_6f_6c_64_65_72 = {
+            /** Cell Id */
+            cell_id: string;
+            /** Issuer Id */
+            issuer_id: string;
+            /** Tenant Id */
+            tenant_id: string;
+        };
+type _RuntimeApiRequestView_53_6f_75_72_63_65_55_73_65_52_65_71_75_65_73_74 = {
+            /** Audience */
+            audience: string;
+            /** Grant Id */
+            grant_id: string;
+            /** Purpose */
+            purpose: string;
+            /** Source Id */
+            source_id: string;
+            /** Source Sha256 */
+            source_sha256: string;
+            window: _RuntimeApiRequestView_53_6f_75_72_63_65_44_61_74_65_57_69_6e_64_6f_77;
         };
 type _RuntimeApiRequestView_54_65_6d_70_6f_72_61_6c_53_63_6f_70_65 = {
             /** Branch */

@@ -39,6 +39,32 @@ runtime_action_input_at(candidate, method, path, source) := object.union(candida
 	"peer": {"spiffe_id": ""},
 })
 
+test_organization_transfer_requires_exact_scope_and_route if {
+	permission := "organization.transfer"
+	resource := "runtime.organization.ownership.transfer"
+	path := "/api/v1/organization/ownership/transfer"
+	authorized := runtime_action_input(permission, resource, "tenant_collection", "tenant-a", [permission])
+	foreign := runtime_action_input(permission, resource, "tenant_collection", "tenant-b", [permission])
+	action_permission.allow with input as runtime_action_input_at(authorized, "POST", path, "canonical_role_permissions")
+	not action_permission.allow with input as runtime_action_input_at(authorized, "GET", path, "canonical_role_permissions")
+	not action_permission.allow with input as runtime_action_input_at(authorized, "POST", "/api/v1/organization/onboarding", "canonical_role_permissions")
+	not action_permission.allow with input as runtime_action_input_at(foreign, "POST", path, "canonical_role_permissions")
+}
+
+test_private_source_discovery_cannot_authorize_materialization if {
+	permission := "evidence.discover"
+	candidate := runtime_action_input(permission, "runtime.fabric.private_source.discover", "request_bound", "", [permission])
+	action_permission.allow with input as runtime_action_input_at(candidate, "POST", "/api/v1/fabric/private-sources/discover", "canonical_role_permissions")
+	not action_permission.allow with input as runtime_action_input_at(candidate, "POST", "/api/v1/fabric/private-sources/materialize", "canonical_role_permissions")
+}
+
+test_organization_appointment_preserves_deployment_only_boundary if {
+	candidate := runtime_action_input("jobs.cancel", "runtime.control_job.cancel", "ownership_verified", "tenant-a", ["jobs.cancel"])
+	path := "/api/v1/control/jobs/job-a/cancel"
+	action_permission.allow with input as runtime_action_input_at(candidate, "POST", path, "deployment_service_principal")
+	not action_permission.allow with input as runtime_action_input_at(candidate, "POST", path, "organization_appointment")
+}
+
 owned_action_contracts := {
 {"permission": permission, "resource_class": resource_class} |
 	some permission

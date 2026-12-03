@@ -10085,8 +10085,8 @@
         "polisyos.fabric.product_integration"
       ],
       "major_subsystem": true,
-      "export_count": 57,
-      "known_export_count": 57,
+      "export_count": 67,
+      "known_export_count": 67,
       "exports": [
         "AccessRef",
         "AuthoredText",
@@ -10104,16 +10104,26 @@
         "FederationFetchSource",
         "FederationSnapshotProjectionError",
         "FieldSpec",
+        "HolderComputeLease",
+        "HolderComputeQuery",
+        "HolderComputeReceiver",
+        "HolderComputeService",
         "IngestionStoreBindingError",
         "LineageRef",
+        "PrivateSourceDescription",
+        "PrivateSourceService",
         "ProcessingGuarantee",
         "ProcessingGuaranteeContract",
         "QualityRef",
         "ReplayRef",
         "SchemaType",
+        "SignedHolderComputeReceipt",
         "SimulationDB",
+        "SourceAccessRefusal",
         "SourceContract",
         "SourceContractRef",
+        "SourceEffect",
+        "SourceUseRequest",
         "TemporalRef",
         "TenantSidecarScope",
         "TypedGap",
@@ -10155,8 +10165,8 @@
         {
           "module": "polisyos.fabric",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 57,
-          "known_export_count": 57,
+          "export_count": 67,
+          "known_export_count": 67,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10174,16 +10184,26 @@
             "FederationFetchSource",
             "FederationSnapshotProjectionError",
             "FieldSpec",
+            "HolderComputeLease",
+            "HolderComputeQuery",
+            "HolderComputeReceiver",
+            "HolderComputeService",
             "IngestionStoreBindingError",
             "LineageRef",
+            "PrivateSourceDescription",
+            "PrivateSourceService",
             "ProcessingGuarantee",
             "ProcessingGuaranteeContract",
             "QualityRef",
             "ReplayRef",
             "SchemaType",
+            "SignedHolderComputeReceipt",
             "SimulationDB",
+            "SourceAccessRefusal",
             "SourceContract",
             "SourceContractRef",
+            "SourceEffect",
+            "SourceUseRequest",
             "TemporalRef",
             "TenantSidecarScope",
             "TypedGap",
@@ -10240,8 +10260,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14104,
-                "sha256": "4f0a8997c49487a25c5fd4abfae7f5874653dd1408548da3e443017f12f4664a"
+                "bytes": 15551,
+                "sha256": "c5a254131a2de1ba0ea3545b71be54675d9e9e9a09606c1b648d3e9d8021962a"
               },
               {
                 "path": "src/polisyos/fabric",
@@ -10423,8 +10443,8 @@
         {
           "module": "polisyos.fabric.api",
           "facade_mode_observed": "eager_exports",
-          "export_count": 57,
-          "known_export_count": 57,
+          "export_count": 67,
+          "known_export_count": 67,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10442,16 +10462,26 @@
             "FederationFetchSource",
             "FederationSnapshotProjectionError",
             "FieldSpec",
+            "HolderComputeLease",
+            "HolderComputeQuery",
+            "HolderComputeReceiver",
+            "HolderComputeService",
             "IngestionStoreBindingError",
             "LineageRef",
+            "PrivateSourceDescription",
+            "PrivateSourceService",
             "ProcessingGuarantee",
             "ProcessingGuaranteeContract",
             "QualityRef",
             "ReplayRef",
             "SchemaType",
+            "SignedHolderComputeReceipt",
             "SimulationDB",
+            "SourceAccessRefusal",
             "SourceContract",
             "SourceContractRef",
+            "SourceEffect",
+            "SourceUseRequest",
             "TemporalRef",
             "TenantSidecarScope",
             "TypedGap",
@@ -10527,8 +10557,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14104,
-                "sha256": "4f0a8997c49487a25c5fd4abfae7f5874653dd1408548da3e443017f12f4664a"
+                "bytes": 15551,
+                "sha256": "c5a254131a2de1ba0ea3545b71be54675d9e9e9a09606c1b648d3e9d8021962a"
               },
               {
                 "path": "src/polisyos/fabric.py",
@@ -10558,8 +10588,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14104,
-                "sha256": "4f0a8997c49487a25c5fd4abfae7f5874653dd1408548da3e443017f12f4664a"
+                "bytes": 15551,
+                "sha256": "c5a254131a2de1ba0ea3545b71be54675d9e9e9a09606c1b648d3e9d8021962a"
               },
               {
                 "path": "src/polisyos/fabric/api",
@@ -11648,8 +11678,8 @@
         {
           "module": "polisyos.fabric.ingestion",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 16,
-          "known_export_count": 16,
+          "export_count": 17,
+          "known_export_count": 17,
           "exports": [
             "ConnectorManifestSpec",
             "DatasetFetchSpec",
@@ -11658,6 +11688,7 @@
             "RawFetchResultSink",
             "SourceCollection",
             "SourceCollectionMember",
+            "SourceRightsJournal",
             "build_connector_provenance_graph",
             "build_filesystem_artifact_store",
             "canonicalize_ingestion_scalar",
@@ -11692,8 +11723,8 @@
                 "path": "src/polisyos/fabric/ingestion/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 1573,
-                "sha256": "79c5183905a20764a4355d51fe21856bf15ecd418c31d240fc33645a26b1c59e"
+                "bytes": 1647,
+                "sha256": "c41b334a1a4f1b882acf4fdb600aaca1abe8e27a4fcef20a345a351e5e742670"
               },
               {
                 "path": "src/polisyos/fabric/ingestion",
@@ -11726,6 +11757,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/fabric/ingestion/private_source.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/fabric/ingestion/source_collection.py",
                 "operation": "is_file",
                 "status": "present",
@@ -11733,6 +11770,12 @@
               },
               {
                 "path": "src/polisyos/fabric/ingestion/source_progress.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/source_rights.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

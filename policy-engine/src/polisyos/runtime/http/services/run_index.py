@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from polisyos.core.artifacts.backends.config import with_ambient_ownership_enforcement_if_supported
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.contracts.runtime import CursorPage, RunDetails, RunSummary, SourceKind
@@ -114,7 +115,9 @@ class RunIndexService:
         self._refresh_ttl_seconds = max(refresh_ttl_seconds, 0.1)
         self._max_cached_decoded_records = max(int(max_cached_runs), 1)
         self._metrics = metrics
-        self._decision_validity_service = DecisionValidityService(store)
+        self._decision_validity_service = DecisionValidityService(
+            with_ambient_ownership_enforcement_if_supported(store)
+        )
         self._refresh_lock = threading.Lock()
         self._snapshot = _RunIndexSnapshot(
             entries_by_path=MappingProxyType({}),
@@ -263,9 +266,11 @@ class RunIndexService:
 
         if record.decision_packet_ref is None:
             return record
-        evaluation = self._decision_validity_service.read_current_projection(
-            str(record.decision_packet_ref.artifact_id)
+        evaluation = self._decision_validity_service.read_run_index_projection(
+            record.decision_packet_ref
         )
+        if evaluation is None:
+            return record
         superseded_by_ref = (
             ArtifactRef(
                 artifact_id=ArtifactID.model_validate(evaluation.superseded_by_ref),
@@ -504,11 +509,7 @@ class RunIndexService:
         result = load_core_run(store=self._store, run_dir=run_dir, recover_pending=False)
         if result is None:
             return None
-        return _core_result_to_indexed(
-            result,
-            run_dir=run_dir,
-            decision_validity_service=self._decision_validity_service,
-        )
+        return _core_result_to_indexed(result, run_dir=run_dir)
 
     def _record_cache_event(self, *, operation: str, outcome: str) -> None:
         recorder = getattr(self._metrics, "record_runtime_cache_event", None)
@@ -541,21 +542,8 @@ def _core_result_to_indexed(
     result: CoreRunAdapterResult,
     *,
     run_dir: Path,
-    decision_validity_service: DecisionValidityService,
 ) -> IndexedRunRecord:
-    validity = None
-    superseded_by_ref = None
-    if result.decision_packet_ref is not None:
-        evaluation, _ = decision_validity_service.get_evaluation(
-            str(result.decision_packet_ref.artifact_id)
-        )
-        validity = evaluation
-        if evaluation.superseded_by_ref:
-            superseded_by_ref = ArtifactRef(
-                artifact_id=ArtifactID.model_validate(evaluation.superseded_by_ref),
-                kind=result.decision_packet_ref.kind,
-                media_type=result.decision_packet_ref.media_type,
-            )
+    """Build shared lookup metadata before any caller-specific validity read."""
     details = RunDetails(
         run_id=result.run_id,
         source_kind="core_run",
@@ -576,10 +564,6 @@ def _core_result_to_indexed(
         has_workflow_report=result.workflow_report_ref is not None,
         workflow_report_ref=result.workflow_report_ref,
         warnings=list(result.warnings),
-        decision_validity_status=(validity.status if validity is not None else None),
-        decision_validity_checked_at=(validity.evaluated_at if validity is not None else None),
-        decision_review_required=bool(validity.review_required) if validity is not None else False,
-        decision_superseded_by_ref=superseded_by_ref,
     )
     summary = RunSummary(
         run_id=result.run_id,
@@ -597,10 +581,6 @@ def _core_result_to_indexed(
         root_artifact_count=len(result.root_artifacts),
         has_workflow_report=result.workflow_report_ref is not None,
         warnings=list(result.warnings),
-        decision_validity_status=(validity.status if validity is not None else None),
-        decision_validity_checked_at=(validity.evaluated_at if validity is not None else None),
-        decision_review_required=bool(validity.review_required) if validity is not None else False,
-        decision_superseded_by_ref=superseded_by_ref,
     )
     return IndexedRunRecord(
         run_id=result.run_id,

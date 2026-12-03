@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactOwnershipError
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     ArtifactTenantContextInfo,
@@ -186,6 +187,24 @@ def test_decision_lineage_requires_the_exact_scope_and_selected_packet(tmp_path:
         ),
     )
     assert fresh_owner.read_current_projection(legacy_id).status == DecisionValidityStatus.ACTIVE
+    peer_legacy = create_packet(1, "b-legacy", current=changed)
+    peer_legacy_id = str(peer_legacy.artifact_id)
+    authorities[1].register_decision_packet(
+        packet_ref=peer_legacy_id,
+        envelope=changed,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=changed.decision_lineage_key, status=DecisionValidityStatus.ACTIVE
+        ),
+    )
+    # An older blob-only copy does not give A access to B's selected packet view.
+    root.record_artifact_owner(
+        peer_legacy.artifact_id,
+        tenant_id=scopes[0][0],
+        cell_id=scopes[0][1],
+        writer="tests.decision_validity.legacy_copy",
+    )
+    with pytest.raises(ArtifactOwnershipError):
+        stores[0].verify(peer_legacy)
     event = DecisionDependencyEvent(
         event_id="shared-event",
         dedupe_key="shared-event",
@@ -207,9 +226,13 @@ def test_decision_lineage_requires_the_exact_scope_and_selected_packet(tmp_path:
     assert (
         authorities[1].read_current_projection(b_packet_id).status == DecisionValidityStatus.ACTIVE
     )
-    [b_updated] = authorities[1].record_dependency_event(event=event)
-    assert b_updated.decision_packet_ref == b_packet_id
-    assert b_updated.status == DecisionValidityStatus.STALE
+    assert (
+        authorities[1].read_current_projection(peer_legacy_id).status
+        == DecisionValidityStatus.ACTIVE
+    )
+    b_updates = authorities[1].record_dependency_event(event=event)
+    assert {row.decision_packet_ref for row in b_updates} == {b_packet_id, peer_legacy_id}
+    assert all(row.status == DecisionValidityStatus.STALE for row in b_updates)
     assert authorities[2].read_current_projection(other_cell_packet_id).status == (
         DecisionValidityStatus.ACTIVE
     )

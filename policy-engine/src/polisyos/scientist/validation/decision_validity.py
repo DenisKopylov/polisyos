@@ -19,7 +19,11 @@ from typing import TYPE_CHECKING, Any, Concatenate, Literal, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.common.timestamps import to_iso_utc, utc_now
-from polisyos.core.artifacts import ArtifactOwnershipError, read_core_json_artifact
+from polisyos.core.artifacts import (
+    ArtifactOwnershipError,
+    artifact_ref_for_manifest,
+    read_core_json_artifact,
+)
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
@@ -110,6 +114,10 @@ _EPOCH_IMPACT_SNAPSHOT_CANON = CanonSpec()
 
 def _serialize_datetime(value: datetime | None) -> str | None:
     return to_iso_utc(value) if value is not None else None
+
+
+class _DecisionValidityScopeMismatch(ValueError):
+    """The active CAS owner does not match the selected packet owner."""
 
 
 class _DecisionPacketOwner(BaseModel):
@@ -395,7 +403,7 @@ class _DecisionValidityStateStore:
         if (access is not None and (access.tenant_id, access.cell_id) != scope) or (
             active_tenant is not None and (active_tenant, get_current_cell_id()) != scope
         ):
-            raise ValueError("decision_validity_packet_scope_mismatch")
+            raise _DecisionValidityScopeMismatch("decision_validity_packet_scope_mismatch")
         return scope
 
     def load_packet(self, packet_ref: str) -> _DecisionPacketState | None:
@@ -403,7 +411,7 @@ class _DecisionValidityStateStore:
         if state is None or state.owner is None:
             return state
         if state.owner.scope != self.artifact_owner_scope():
-            raise ValueError("decision_validity_packet_scope_mismatch")
+            raise _DecisionValidityScopeMismatch("decision_validity_packet_scope_mismatch")
         selection = state.owner.selected_packet_ref
         store = self._artifact_store
         if (
@@ -471,7 +479,7 @@ class _DecisionValidityStateStore:
         artifact_id = ArtifactID.model_validate(packet_ref)
         try:
             manifest = store.get_manifest(artifact_id)
-            verified = store.verify(artifact_id).ok
+            verified = store.verify(artifact_ref_for_manifest(manifest)).ok
         except ArtifactOwnershipError:
             return False
         if (
@@ -2103,7 +2111,29 @@ class DecisionValidityService:
     def read_current_projection(self, packet_ref: str) -> DecisionValidityEvaluation:
         """Read current owner state plus a restart-safe pending-batch overlay."""
 
-        state = self._state.load_packet(packet_ref)
+        return self._read_current_projection(packet_ref, self._state.load_packet(packet_ref))
+
+    def read_run_index_projection(
+        self, selected_ref: ArtifactRef
+    ) -> DecisionValidityEvaluation | None:
+        """Overlay validity when the active owner can read the indexed packet view."""
+        packet_ref = str(selected_ref.artifact_id)
+        try:
+            state = self._state.load_packet(packet_ref)
+            if (
+                state is not None
+                and state.owner is not None
+                and artifact_ref_identity_key(state.owner.selected_packet_ref)
+                != artifact_ref_identity_key(selected_ref)
+            ):
+                return None
+            return self._read_current_projection(packet_ref, state)
+        except (_DecisionValidityScopeMismatch, ArtifactOwnershipError):
+            return None
+
+    def _read_current_projection(
+        self, packet_ref: str, state: _DecisionPacketState | None
+    ) -> DecisionValidityEvaluation:
         if state is not None and state.evaluation_ref is not None:
             loaded = self._load_evaluation(state.evaluation_ref)
             if loaded is not None:

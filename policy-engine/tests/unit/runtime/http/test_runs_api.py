@@ -114,6 +114,59 @@ def _read_first_sse_snapshot(client: Any, path: str) -> dict[str, Any]:
     raise AssertionError(f"No snapshot event emitted by {path}")
 
 
+def test_run_index_reads_scoped_decision_validity_only_for_current_owner(runtime_api_env) -> None:
+    context = runtime_api_env["app"].state.runtime_api_ctx
+    tenant_id = runtime_api_env["tenant_a"]
+    cell_id = runtime_api_env["cell_a"]
+    run_id = "R_index_scoped_decision_validity"
+    envelope = DecisionValidityEnvelope(
+        decision_lineage_key="index-scoped-owner",
+        policy_fingerprint="index-scoped-owner",
+    )
+    with _runtime_api_tenant_scope(runtime_api_env):
+        selected_ref = context.store.put_json(
+            {"run_id": run_id, "decision_validity_envelope": envelope.model_dump(mode="json")},
+            PutOptions(kind="scientist.decision_packet", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        DecisionValidityService(context.store).register_decision_packet(
+            packet_ref=str(selected_ref.artifact_id),
+            selected_packet_ref=selected_ref,
+            envelope=envelope,
+            baseline=DecisionValidityEvaluation(
+                decision_lineage_key=envelope.decision_lineage_key,
+                status=DecisionValidityStatus.ACTIVE,
+            ),
+        )
+        run = RunContext.start(
+            store=context.store,
+            registry_bundle=runtime_api_env["registry_bundle_ref"],
+            run_id=run_id,
+            run_dir=context.core_runs_root / run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        run.add_output(selected_ref)
+        run.finalize(status="completed")
+
+    cold_index = RunIndexService(
+        store=context.run_index.store, core_runs_root=context.core_runs_root
+    )
+    cold_index.refresh(force=True)
+    indexed = cold_index.get_run(run_id)
+    assert indexed.decision_packet_ref == selected_ref
+    assert (indexed.details.tenant_id, indexed.details.cell_id) == (tenant_id, cell_id)
+    assert indexed.summary.decision_validity_status is None
+
+    owned = _with_runtime_api_owner(runtime_api_env, cold_index.get_run, run_id)
+    assert owned.summary.decision_validity_status == DecisionValidityStatus.ACTIVE
+    with tenant_scope(None, tenant_id=tenant_id, cell_id="cell-other"):
+        sibling = cold_index.get_run(run_id)
+        assert sibling.details.decision_validity_status is None
+        assert sibling.summary.decision_validity_status is None
+    assert cold_index.get_run(run_id).summary.decision_validity_status is None
+
+
 def test_run_index_generation_invalidates_cached_active_status(runtime_api_env) -> None:
     """A pending DV owner phase invalidates ACTIVE without touching the run dir."""
 

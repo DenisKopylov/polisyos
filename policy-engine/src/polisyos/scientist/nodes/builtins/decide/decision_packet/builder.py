@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Literal
 
 from pydantic import BaseModel
@@ -135,6 +136,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_VERIFIED_POLICY_REPORT_REF,
     ARTIFACT_VOI_RUN_REPORT_REF,
     ARTIFACT_WITHDRAWAL_RECORD_REF,
+    INPUT_TRINITY_BUNDLE_REF,
     REPORT_GOVERNANCE_REPORT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import (
@@ -549,7 +551,10 @@ class BuildDecisionPacketNode:
             build_knowledge_basis=_build_knowledge_basis,
             build_transportability_basis=_build_transportability_basis,
             build_watched_triggers=_build_watched_triggers,
-            load_normative_frame_payload=_load_normative_frame_payload,
+            load_normative_frame_payload=partial(
+                _load_normative_frame_payload,
+                selected_trinity_ref=state.inputs.get(INPUT_TRINITY_BUNDLE_REF),
+            ),
             build_feedback_loop=_build_feedback_loop,
         )
         gate_outcome, claim_attachment, validation_ref, judge_verdict_ref = (

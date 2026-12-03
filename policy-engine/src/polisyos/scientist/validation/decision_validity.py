@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Concatenate, Literal, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.common.timestamps import to_iso_utc, utc_now
-from polisyos.core.artifacts import read_core_json_artifact
+from polisyos.core.artifacts import ArtifactOwnershipError, read_core_json_artifact
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
@@ -68,6 +68,11 @@ from polisyos.core.contracts.decision_validity import (
     SourceRegistrationReceipt,
 )
 from polisyos.core.contracts.feedback import DecisionMonitoringContract
+from polisyos.core.security.tenant_context import (
+    get_current_access_scope_or_none,
+    get_current_cell_id,
+    get_current_tenant_id_or_none,
+)
 from polisyos.scientist.orchestration.engine.operational_monitoring import (
     get_operational_monitor,
 )
@@ -84,6 +89,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore
 
 _StateModel = TypeVar("_StateModel", bound=BaseModel)
+type _DecisionOwnerScope = tuple[str, str | None]
 
 _DECISION_VALIDITY_JSON_LOAD_ERRORS = (OSError, ValueError, json.JSONDecodeError)
 _DECISION_VALIDITY_MODEL_ERRORS = (TypeError, ValueError, ValidationError)
@@ -106,11 +112,19 @@ def _serialize_datetime(value: datetime | None) -> str | None:
     return to_iso_utc(value) if value is not None else None
 
 
+class _DecisionPacketOwner(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scope: _DecisionOwnerScope
+    selected_packet_ref: ArtifactRef
+
+
 class _DecisionPacketState(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     packet_ref: str
     decision_lineage_key: str
+    owner: _DecisionPacketOwner | None = Field(default=None, exclude_if=lambda value: value is None)
     current_status: DecisionValidityStatus = DecisionValidityStatus.WARNING
     last_checked_at: datetime | None = None
     evaluation_ref: str | None = None
@@ -296,6 +310,7 @@ class _DecisionValidityStateStore:
     """Persist decision validity packets, lineage heads, dependencies, and dedupe state."""
 
     def __init__(self, cas: ArtifactStore | Path) -> None:
+        self._artifact_store = None if isinstance(cas, Path) else cas
         root_value = cas if isinstance(cas, Path) else getattr(cas, "root", cas)
         if isinstance(root_value, str):
             root_path = Path(root_value)
@@ -329,34 +344,158 @@ class _DecisionValidityStateStore:
     def _packet_path(self, packet_ref: str) -> Path:
         return self._packets / f"{self.make_key(packet_ref)}.json"
 
-    def _lineage_path(self, lineage_key: str) -> Path:
-        return self._lineages / f"{self.make_key(lineage_key)}.json"
+    def _lineage_path(self, lineage_key: str, owner_scope: _DecisionOwnerScope | None) -> Path:
+        if owner_scope is None:
+            return self._lineages / f"{self.make_key(lineage_key)}.json"
+        digest = content_hash(to_canonical_bytes([*owner_scope, lineage_key]))
+        return self._lineages / f"owner-v1-{digest}.json"
 
-    def _dependency_path(self, dependency_key: str) -> Path:
-        return self._dependencies / f"{self.make_key(dependency_key)}.json"
+    @staticmethod
+    def _owner_index(root: Path, owner_scope: _DecisionOwnerScope | None) -> Path:
+        if owner_scope is None:
+            return root
+        digest = content_hash(to_canonical_bytes(list(owner_scope)))
+        return root / f"owner-v1-{digest}"
+
+    def _dependency_path(
+        self, dependency_key: str, owner_scope: _DecisionOwnerScope | None = None
+    ) -> Path:
+        return self._owner_index(self._dependencies, owner_scope) / (
+            f"{self.make_key(dependency_key)}.json"
+        )
 
     def _dedupe_path(self, dedupe_key: str) -> Path:
-        return self._dedupes / f"{self.make_key(dedupe_key)}.json"
+        directory = self._owner_index(self._dedupes, self.artifact_owner_scope())
+        return directory / f"{self.make_key(dedupe_key)}.json"
+
+    def artifact_owner_scope(self) -> _DecisionOwnerScope | None:
+        """Resolve the actual CAS scope, checking any active request or run scope."""
+        store = self._artifact_store
+        read_scope = getattr(store, "ownership_scope_evidence", None)
+        if not callable(read_scope):
+            return None
+        owner_scope = read_scope()
+        if not isinstance(owner_scope, dict):
+            raise ValueError("decision_validity_packet_scope_not_established")
+        if not owner_scope:
+            return None
+        tenant_id, cell_id = owner_scope.get("tenant_id"), owner_scope.get("cell_id")
+        enforces_scope = getattr(store, "has_scoped_read_owner", None)
+        if (
+            not isinstance(tenant_id, str)
+            or not tenant_id
+            or (cell_id is not None and not isinstance(cell_id, str))
+            or not callable(enforces_scope)
+            or not enforces_scope(tenant_id=tenant_id, cell_id=cell_id)
+        ):
+            raise ValueError("decision_validity_packet_scope_not_established")
+        scope = (tenant_id, cell_id)
+        access = get_current_access_scope_or_none()
+        active_tenant = get_current_tenant_id_or_none()
+        if (access is not None and (access.tenant_id, access.cell_id) != scope) or (
+            active_tenant is not None and (active_tenant, get_current_cell_id()) != scope
+        ):
+            raise ValueError("decision_validity_packet_scope_mismatch")
+        return scope
 
     def load_packet(self, packet_ref: str) -> _DecisionPacketState | None:
-        return self._load_model_strict(self._packet_path(packet_ref), _DecisionPacketState)
+        state = self._load_model_strict(self._packet_path(packet_ref), _DecisionPacketState)
+        if state is None or state.owner is None:
+            return state
+        if state.owner.scope != self.artifact_owner_scope():
+            raise ValueError("decision_validity_packet_scope_mismatch")
+        selection = state.owner.selected_packet_ref
+        store = self._artifact_store
+        if (
+            store is None
+            or state.packet_ref != packet_ref
+            or str(selection.artifact_id) != packet_ref
+            or selection.kind != "scientist.decision_packet"
+            or selection.media_type != "application/json"
+            or selection.manifest_profile_sha256 is None
+        ):
+            raise ValueError("decision_validity_selected_packet_ref_invalid")
+        store.get_manifest(selection)
+        return state
 
     def save_packet(self, state: _DecisionPacketState) -> None:
         self._save_model(self._packet_path(state.packet_ref), state)
 
-    def load_lineage(self, lineage_key: str) -> _DecisionLineageState | None:
-        return self._load_model_strict(self._lineage_path(lineage_key), _DecisionLineageState)
-
-    def save_lineage(self, state: _DecisionLineageState) -> None:
-        self._save_model(self._lineage_path(state.decision_lineage_key), state)
-
-    def load_dependency(self, dependency_key: str) -> _DecisionDependencyIndex | None:
+    def load_lineage(
+        self, lineage_key: str, *, owner_scope: _DecisionOwnerScope | None = None
+    ) -> _DecisionLineageState | None:
         return self._load_model_strict(
-            self._dependency_path(dependency_key), _DecisionDependencyIndex
+            self._lineage_path(lineage_key, owner_scope), _DecisionLineageState
         )
 
-    def save_dependency(self, state: _DecisionDependencyIndex) -> None:
-        self._save_model(self._dependency_path(state.dependency_key), state)
+    def save_lineage(
+        self, state: _DecisionLineageState, *, owner_scope: _DecisionOwnerScope | None = None
+    ) -> None:
+        self._save_model(self._lineage_path(state.decision_lineage_key, owner_scope), state)
+
+    def load_dependency(self, dependency_key: str) -> _DecisionDependencyIndex | None:
+        scope = self.artifact_owner_scope()
+        current = self.load_dependency_index(dependency_key, owner_scope=scope)
+        if scope is None:
+            return current
+        legacy = self.load_dependency_index(dependency_key, owner_scope=None)
+        if legacy is None:
+            return current
+
+        packets: list[_DecisionPacketState] = []
+        for packet_ref in legacy.packet_refs:
+            packet = self._load_model_strict(self._packet_path(packet_ref), _DecisionPacketState)
+            if packet is None or packet.packet_ref != packet_ref:
+                raise ValueError("decision_validity_dependency_packet_unresolved")
+            if packet.owner is None and self.legacy_packet_owned(packet_ref):
+                packets.append(packet)
+        if not packets:
+            return current
+        if current is not None and (
+            current.dependency_kind != legacy.dependency_kind
+            or current.artifact_id != legacy.artifact_id
+        ):
+            raise ValueError("decision_dependency_owner_identity_mismatch")
+        packet_refs = set(current.packet_refs if current is not None else ())
+        lineage_keys = set(current.lineage_keys if current is not None else ())
+        packet_refs.update(packet.packet_ref for packet in packets)
+        lineage_keys.update(packet.decision_lineage_key for packet in packets)
+        return (current or legacy).model_copy(
+            update={"packet_refs": sorted(packet_refs), "lineage_keys": sorted(lineage_keys)}
+        )
+
+    def legacy_packet_owned(self, packet_ref: str) -> bool:
+        """Admit a historical default manifest through the active CAS owner."""
+        store = self._artifact_store
+        assert store is not None
+        artifact_id = ArtifactID.model_validate(packet_ref)
+        try:
+            manifest = store.get_manifest(artifact_id)
+            verified = store.verify(artifact_id).ok
+        except ArtifactOwnershipError:
+            return False
+        if (
+            manifest.kind != "scientist.decision_packet"
+            or manifest.media_type != "application/json"
+            or not verified
+        ):
+            raise ValueError("decision_validity_dependency_packet_unresolved")
+        return True
+
+    def load_dependency_index(
+        self, dependency_key: str, *, owner_scope: _DecisionOwnerScope | None
+    ) -> _DecisionDependencyIndex | None:
+        owner = self._load_model_strict(
+            self._dependency_path(dependency_key, owner_scope), _DecisionDependencyIndex
+        )
+        if owner is not None and owner.dependency_key != dependency_key:
+            raise ValueError("decision_dependency_owner_identity_mismatch")
+        return owner
+
+    def save_dependency(
+        self, state: _DecisionDependencyIndex, *, owner_scope: _DecisionOwnerScope | None = None
+    ) -> None:
+        self._save_model(self._dependency_path(state.dependency_key, owner_scope), state)
 
     def load_dedupe_event_id(self, dedupe_key: str) -> str | None:
         path = self._dedupe_path(dedupe_key)
@@ -385,6 +524,10 @@ class _DecisionValidityStateStore:
     ) -> _CompletedHteValidityApplication | None:
         path = self._dedupe_path(dedupe_key)
         if not path.exists():
+            # The earlier application has a frozen target denominator. A new
+            # scoped application cannot infer that denominator from a legacy key.
+            if path.parent != self._dedupes and (self._dedupes / path.name).exists():
+                raise ValueError("completed_hte_validity_legacy_scope_not_established")
             return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -620,6 +763,7 @@ class _DecisionValidityStateStore:
 
     @staticmethod
     def _write_bytes_atomic(path: Path, payload: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         descriptor = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
@@ -1606,16 +1750,23 @@ class DecisionValidityService:
             raise ValueError("dependency_denominator_unresolved") from exc
 
         try:
+            owner_scope = self._state.artifact_owner_scope()
             owners: dict[str, _DecisionDependencyIndex] = {}
-            for path in sorted(self._state._dependencies.glob("*.json")):
-                owner = self._state._load_model_strict(path, _DecisionDependencyIndex)
-                if (
-                    owner is None
-                    or path != self._state._dependency_path(owner.dependency_key)
-                    or owner.dependency_key in owners
-                ):
-                    raise ValueError("dependency index address mismatch")
-                owners[owner.dependency_key] = owner
+            scopes = (None,) if owner_scope is None else (None, owner_scope)
+            dependency_keys: set[str] = set()
+            for scope in scopes:
+                root = self._state._owner_index(self._state._dependencies, scope)
+                for path in sorted(root.glob("*.json")):
+                    owner = self._state._load_model_strict(path, _DecisionDependencyIndex)
+                    if owner is None or path != self._state._dependency_path(
+                        owner.dependency_key, scope
+                    ):
+                        raise ValueError("dependency index address mismatch")
+                    dependency_keys.add(owner.dependency_key)
+            for key in sorted(dependency_keys):
+                owner = self._state.load_dependency(key)
+                if owner is not None:
+                    owners[key] = owner
             packets: dict[str, _DecisionPacketState] = {}
             for path in sorted(self._state._packets.glob("*.json")):
                 packet = self._state._load_model_strict(path, _DecisionPacketState)
@@ -1625,17 +1776,24 @@ class DecisionValidityService:
                     or packet.packet_ref in packets
                 ):
                     raise ValueError("packet index address mismatch")
+                if packet.owner is not None and packet.owner.scope != owner_scope:
+                    continue
+                if (
+                    packet.owner is None
+                    and owner_scope is not None
+                    and not self._state.legacy_packet_owned(packet.packet_ref)
+                ):
+                    continue
                 packets[packet.packet_ref] = packet
-            # The existing index is shared owner state. A matching dependency
-            # artifact cannot grant access to a different tenant's packet. Read
-            # every indexed packet before selection; never drop an inaccessible
-            # member and call the remaining inventory complete.
+            # Reconcile every member of this owner's inventory before selecting
+            # targets. An unreadable member of that scope makes the inventory incomplete.
             for packet in packets.values():
                 packet_id = ArtifactID.model_validate(packet.packet_ref)
-                packet_raw = self._store.get_bytes(packet_id)
-                packet_manifest = self._store.get_manifest(packet_id)
+                selection = packet.owner.selected_packet_ref if packet.owner else packet_id
+                packet_raw = self._store.get_bytes(selection)
+                packet_manifest = self._store.get_manifest(selection)
                 if (
-                    not self._store.verify(packet_id).ok
+                    not self._store.verify(selection).ok
                     or packet_manifest.artifact_id != packet_id
                     or packet_manifest.kind != "scientist.decision_packet"
                     or packet_manifest.media_type != "application/json"
@@ -1798,8 +1956,6 @@ class DecisionValidityService:
         Raises:
             ValueError: A supplied selected identity or expected head is unavailable.
         """
-        dependency_keys = envelope.dependency_keys()
-        head = self._state.load_lineage(envelope.decision_lineage_key)
         if selected_packet_ref is not None and (
             str(selected_packet_ref.artifact_id) != packet_ref
             or selected_packet_ref.kind != "scientist.decision_packet"
@@ -1807,14 +1963,40 @@ class DecisionValidityService:
             or selected_packet_ref.manifest_profile_sha256 is None
         ):
             raise ValueError("decision_validity_selected_packet_ref_invalid")
+        packet_owner = None
+        owner_scope = (
+            self._state.artifact_owner_scope() if selected_packet_ref is not None else None
+        )
+        if owner_scope is not None and selected_packet_ref is not None:
+            if not self._store.verify(selected_packet_ref).ok:
+                raise ValueError("decision_validity_selected_packet_unavailable")
+            packet_owner = _DecisionPacketOwner(
+                scope=owner_scope, selected_packet_ref=selected_packet_ref
+            )
+        previous = self._state.load_packet(packet_ref)
+        if previous is not None and previous.owner != packet_owner:
+            raise ValueError("decision_validity_packet_owner_not_established")
+
+        dependency_keys = envelope.dependency_keys()
+        head = self._state.load_lineage(envelope.decision_lineage_key, owner_scope=owner_scope)
+        if owner_scope is not None and head is not None:
+            predecessor = self._state.load_packet(head.head_packet_ref)
+            if (
+                predecessor is None
+                or predecessor.decision_lineage_key != envelope.decision_lineage_key
+                or predecessor.owner is None
+                or predecessor.owner.scope != owner_scope
+                or predecessor.owner.selected_packet_ref != head.selected_head_packet_ref
+            ):
+                raise ValueError("decision_validity_lineage_head_owner_not_established")
         if expected_head_packet_ref is not None:
             if head is None or head.selected_head_packet_ref is None or selected_packet_ref is None:
                 raise ValueError("decision_validity_expected_head_not_established")
-            if (
-                str(expected_head_packet_ref.artifact_id) != head.head_packet_ref
-                or artifact_ref_identity_key(expected_head_packet_ref)
-                != artifact_ref_identity_key(head.selected_head_packet_ref)
-            ):
+            if str(
+                expected_head_packet_ref.artifact_id
+            ) != head.head_packet_ref or artifact_ref_identity_key(
+                expected_head_packet_ref
+            ) != artifact_ref_identity_key(head.selected_head_packet_ref):
                 raise ValueError("decision_validity_expected_head_not_current")
             if (
                 not self._store.verify(expected_head_packet_ref).ok
@@ -1840,10 +2022,12 @@ class DecisionValidityService:
             evaluation=evaluation,
             sticky_triggers=[],
             monitoring_contract_ref=monitoring_contract_ref,
+            packet_owner=packet_owner,
         )
         self._register_dependencies(
             packet_ref=packet_ref,
             decision_lineage_key=envelope.decision_lineage_key,
+            owner_scope=owner_scope,
             dependencies=tuple(
                 dependency
                 for section in (
@@ -1863,7 +2047,8 @@ class DecisionValidityService:
                 selected_head_packet_ref=selected_packet_ref,
                 evaluation_ref=packet_state.evaluation_ref if packet_state is not None else None,
                 updated_at=utc_now(),
-            )
+            ),
+            owner_scope=owner_scope,
         )
         if supersedes_ref and supersedes_ref != packet_ref:
             self._mark_superseded(
@@ -2035,17 +2220,36 @@ class DecisionValidityService:
             for row in owner_rows
         ):
             raise ValueError("semantic_epoch_dependency_requires_owner_batch")
+        packet_refs = list(
+            dict.fromkeys(
+                packet_ref
+                for dependency in owner_rows
+                if dependency is not None
+                for packet_ref in dependency.packet_refs
+            )
+        )
+        completed: set[str] = set()
+        for packet_ref in packet_refs:
+            packet = self._state.load_packet(packet_ref)
+            if packet is None:
+                raise ValueError("decision_validity_dependency_packet_unresolved")
+            prior = next(
+                (row for row in packet.lifecycle_events if row.event_id == event.event_id), None
+            )
+            if prior is None:
+                continue
+            if prior.model_dump(mode="json", exclude={"recorded_at"}) != event.model_dump(
+                mode="json", exclude={"recorded_at"}
+            ):
+                raise ValueError("decision_validity_dependency_event_conflict")
+            if any(
+                transition.triggered_by_event_id == event.event_id
+                for transition in packet.transition_history
+            ):
+                completed.add(packet_ref)
         if self._state.load_dedupe_event_id(event.dedupe_key):
-            cached_evaluations: list[DecisionValidityEvaluation] = []
-            for dependency_key in event.dependency_keys:
-                dependency = self._state.load_dependency(dependency_key)
-                if dependency is None:
-                    continue
-                for packet_ref in dependency.packet_refs:
-                    cached_evaluations.append(self.ensure_evaluation(packet_ref))
-            return cached_evaluations
+            return [self.ensure_evaluation(packet_ref) for packet_ref in packet_refs]
 
-        self._state.save_dedupe_event_id(event.dedupe_key, event.event_id)
         if event.trigger_type == DecisionTriggerType.CONTEXT_PROFILE_DRIFT:
             get_operational_monitor().record_alert(
                 alert_type="drift",
@@ -2055,17 +2259,15 @@ class DecisionValidityService:
                     "event_id": event.event_id,
                 },
             )
-        packet_refs: list[str] = []
-        for dependency_key in event.dependency_keys:
-            dependency = self._state.load_dependency(dependency_key)
-            if dependency is None:
-                continue
-            for packet_ref in dependency.packet_refs:
-                if packet_ref not in packet_refs:
-                    packet_refs.append(packet_ref)
         evaluations: list[DecisionValidityEvaluation] = []
         for packet_ref in packet_refs:
-            evaluations.append(self._apply_event_to_packet(packet_ref=packet_ref, event=event))
+            evaluation = (
+                self.read_current_projection(packet_ref)
+                if packet_ref in completed
+                else self._apply_event_to_packet(packet_ref=packet_ref, event=event)
+            )
+            evaluations.append(evaluation)
+        self._state.save_dedupe_event_id(event.dedupe_key, event.event_id)
         return evaluations
 
     @_owner_transactional
@@ -2376,6 +2578,7 @@ class DecisionValidityService:
         sticky_triggers: list[DecisionTriggerRecord],
         monitoring_contract_ref: str | None = None,
         return_selected_profile: bool = False,
+        packet_owner: _DecisionPacketOwner | None = None,
     ) -> ArtifactRef:
         packet_artifact_id = ArtifactID.model_validate(packet_ref)
         options = ArtifactWriteOptions(
@@ -2401,6 +2604,7 @@ class DecisionValidityService:
         packet_state = _DecisionPacketState(
             packet_ref=packet_ref,
             decision_lineage_key=evaluation.decision_lineage_key,
+            owner=packet_owner if packet_owner is not None else (state.owner if state else None),
             current_status=evaluation.status,
             last_checked_at=evaluation.evaluated_at,
             evaluation_ref=str(evaluation_ref.artifact_id),
@@ -2992,13 +3196,16 @@ class DecisionValidityService:
         *,
         packet_ref: str,
         decision_lineage_key: str,
+        owner_scope: _DecisionOwnerScope | None,
         dependencies: tuple[object, ...],
     ) -> None:
         for dependency in dependencies:
             dependency_key = str(dependency.key)
             dependency_kind = DecisionDependencyKind(dependency.kind)
             artifact_id = getattr(dependency, "artifact_id", None)
-            dependency_state = self._state.load_dependency(dependency_key)
+            dependency_state = self._state.load_dependency_index(
+                dependency_key, owner_scope=owner_scope
+            )
             if dependency_state is None:
                 dependency_state = _DecisionDependencyIndex(
                     dependency_key=dependency_key,
@@ -3023,12 +3230,18 @@ class DecisionValidityService:
                         "lineage_keys": sorted(lineage_keys),
                         "updated_at": utc_now(),
                     }
-                )
+                ),
+                owner_scope=owner_scope,
             )
 
     def _load_packet_payload(self, packet_ref: str) -> dict[str, Any]:
-        artifact_id = ArtifactID.model_validate(packet_ref)
-        payload = read_core_json_artifact(self._store, artifact_id).value
+        state = self._state.load_packet(packet_ref)
+        selection = (
+            state.owner.selected_packet_ref
+            if state is not None and state.owner is not None
+            else ArtifactID.model_validate(packet_ref)
+        )
+        payload = read_core_json_artifact(self._store, selection).value
         return payload if isinstance(payload, dict) else {}
 
     def _load_evaluation(self, evaluation_ref: str) -> DecisionValidityEvaluation | None:

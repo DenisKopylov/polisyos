@@ -404,7 +404,7 @@ def _dedupe_dependency_refs(
 
 def _load_json_payload_by_ref(
     ctx: ExecutionContext,
-    ref_value: str | None,
+    ref_value: str | ArtifactRef | None,
     *,
     packet_payload: dict[str, object] | None = None,
     operation: str | None = None,
@@ -413,11 +413,16 @@ def _load_json_payload_by_ref(
 ) -> dict[str, Any] | None:
     from polisyos.core.artifacts import load_core_json_artifact
 
-    if not isinstance(ref_value, str) or not ref_value:
+    if not isinstance(ref_value, (str, ArtifactRef)) or not ref_value:
         return None
+    ref_label = str(ref_value.artifact_id) if isinstance(ref_value, ArtifactRef) else ref_value
     try:
-        artifact_id = ArtifactID.model_validate(ref_value)
-        payload = load_core_json_artifact(ctx.store, artifact_id)
+        selector = (
+            ref_value
+            if isinstance(ref_value, ArtifactRef)
+            else ArtifactID.model_validate(ref_value)
+        )
+        payload = load_core_json_artifact(ctx.store, selector)
     except _DECISION_PACKET_LOAD_ERRORS as exc:
         if operation is not None and reason is not None:
             _record_decision_packet_section_degraded(
@@ -425,7 +430,7 @@ def _load_json_payload_by_ref(
                 operation=operation,
                 reason=reason,
                 exc=exc,
-                artifact_id=ref_value,
+                artifact_id=ref_label,
                 artifact_key=artifact_key,
             )
         return None
@@ -437,7 +442,7 @@ def _load_json_payload_by_ref(
             operation=operation,
             reason=reason,
             exc=TypeError("artifact payload must decode to a JSON object"),
-            artifact_id=ref_value,
+            artifact_id=ref_label,
             artifact_key=artifact_key,
         )
     return None

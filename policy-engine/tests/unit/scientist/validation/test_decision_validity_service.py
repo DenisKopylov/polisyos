@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactRef, CanonInfo, InputRef, SchemaInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    ArtifactTenantContextInfo,
+    CanonInfo,
+    InputRef,
+    SchemaInfo,
+)
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
@@ -28,6 +34,7 @@ from polisyos.core.contracts.decision_validity import (
     EpochValidityBatchTarget,
 )
 from polisyos.core.contracts.feedback import DecisionMonitoringContract
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.runtime.quality import semantic_epoch as semantic_epoch_runtime
 from polisyos.runtime.quality.epoch_validity_cascade import (
     EpochDependencyDenominatorReceipt,
@@ -71,6 +78,166 @@ def _put_json(store: FileSystemCAS, payload, *, kind: str):
         ),
         canon_spec=CanonSpec(forbid_floats=False),
     )
+
+
+def test_decision_lineage_requires_the_exact_scope_and_selected_packet(tmp_path: Path) -> None:
+    root = FileSystemCAS(tmp_path)
+    scopes = (("tenant-a", "cell-a"), ("tenant-b", "cell-a"), ("tenant-a", "cell-b"))
+    stores = [root.for_tenant(*scope) for scope in scopes]
+    authorities = [DecisionValidityService(store) for store in stores]
+    envelope = DecisionValidityEnvelope(
+        decision_lineage_key="equal-policy-fingerprint",
+        policy_fingerprint="equal-policy-fingerprint",
+        data_basis=DecisionBasisSection(
+            dependencies=[DecisionDependencyRef(kind=DecisionDependencyKind.DATASET, key="shared")]
+        ),
+    )
+    changed = envelope.model_copy(
+        update={"decision_lineage_key": "changed-policy", "policy_fingerprint": "changed-policy"}
+    )
+
+    def create_packet(
+        index: int, run_id: str, *, current: DecisionValidityEnvelope = envelope
+    ) -> ArtifactRef:
+        tenant_id, cell_id = scopes[index]
+        return stores[index].put_json(
+            {
+                "run_id": run_id,
+                "policy_id": "programme_17",
+                "decision_validity_envelope": current.model_dump(mode="json"),
+            },
+            PutOptions(
+                kind="scientist.decision_packet",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.scientist.DecisionPacket", version="3.4"),
+                tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+            ),
+            return_selected_profile=True,
+        )
+
+    def register(
+        index: int,
+        packet: ArtifactRef,
+        *,
+        current: DecisionValidityEnvelope = envelope,
+        expected: ArtifactRef | None = None,
+    ) -> DecisionValidityEvaluation:
+        return authorities[index].register_decision_packet(
+            packet_ref=str(packet.artifact_id),
+            envelope=current,
+            baseline=DecisionValidityEvaluation(
+                decision_lineage_key=current.decision_lineage_key,
+                status=DecisionValidityStatus.ACTIVE,
+            ),
+            selected_packet_ref=packet,
+            expected_head_packet_ref=expected,
+        )
+
+    original = create_packet(0, "a-first")
+    initial_bytes = stores[0].get_bytes(original)
+    original_id = str(original.artifact_id)
+    assert register(0, original).supersedes_decision_ref is None
+    peers: list[ArtifactRef] = []
+    for index, label in enumerate(("b-first", "a-other-cell"), start=1):
+        peer = create_packet(index, label)
+        peers.append(peer)
+        with pytest.raises(ValueError, match="decision_validity_expected_head_not_established"):
+            register(index, peer, expected=original)
+        assert register(index, peer).supersedes_decision_ref is None
+
+        same_bytes = create_packet(index, "a-first")
+        assert same_bytes.artifact_id == original.artifact_id
+        assert same_bytes.manifest_profile_sha256 != original.manifest_profile_sha256
+        assert stores[index].verify(same_bytes).ok
+        with pytest.raises(ValueError, match="decision_validity_packet_scope_mismatch"):
+            register(index, same_bytes)
+        with pytest.raises(ValueError, match="decision_validity_packet_scope_mismatch"):
+            authorities[index].read_current_projection(original_id)
+
+    with tenant_scope(None, tenant_id=scopes[1][0], cell_id=scopes[1][1]):
+        with pytest.raises(ValueError, match="decision_validity_packet_scope_mismatch"):
+            authorities[0].read_current_projection(original_id)
+
+    candidate = create_packet(0, "a-changed-policy", current=changed)
+    with pytest.raises(ValueError, match="decision_validity_expected_head_not_established"):
+        register(0, candidate, current=changed, expected=original)
+    assert register(0, candidate, current=changed).supersedes_decision_ref is None
+    fresh_owner = DecisionValidityService(root.for_tenant(*scopes[0]))
+    assert fresh_owner.read_current_projection(original_id).status == DecisionValidityStatus.ACTIVE
+
+    continuation = create_packet(0, "a-same-lineage")
+    assert register(0, continuation, expected=original).supersedes_decision_ref == original_id
+    assert (
+        fresh_owner.read_current_projection(original_id).status == DecisionValidityStatus.SUPERSEDED
+    )
+    assert (
+        fresh_owner.read_current_projection(str(candidate.artifact_id)).supersedes_decision_ref
+        is None
+    )
+    assert stores[0].get_bytes(original) == initial_bytes
+
+    legacy = create_packet(0, "a-legacy")
+    legacy_id = str(legacy.artifact_id)
+    authorities[0].register_decision_packet(
+        packet_ref=legacy_id,
+        envelope=envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=envelope.decision_lineage_key, status=DecisionValidityStatus.ACTIVE
+        ),
+    )
+    assert fresh_owner.read_current_projection(legacy_id).status == DecisionValidityStatus.ACTIVE
+    event = DecisionDependencyEvent(
+        event_id="shared-event",
+        dedupe_key="shared-event",
+        trigger_type=DecisionTriggerType.DATA_INVALIDATION,
+        status=DecisionValidityStatus.STALE,
+        reason="A source correction requires review",
+        dependency_keys=envelope.dependency_keys(),
+    )
+    # An earlier event may already have completed for just one owned packet.
+    authorities[0]._apply_event_to_packet(packet_ref=legacy_id, event=event)
+    DecisionValidityService(root)._state.save_dedupe_event_id(event.dedupe_key, event.event_id)
+    legacy_state_path = fresh_owner._state._packet_path(legacy_id)
+    legacy_history = legacy_state_path.read_bytes()
+    assert {
+        row.decision_packet_ref for row in authorities[0].record_dependency_event(event=event)
+    } == {original_id, legacy_id, str(continuation.artifact_id), str(candidate.artifact_id)}
+    assert legacy_state_path.read_bytes() == legacy_history
+    b_packet_id, other_cell_packet_id = (str(peer.artifact_id) for peer in peers)
+    assert (
+        authorities[1].read_current_projection(b_packet_id).status == DecisionValidityStatus.ACTIVE
+    )
+    [b_updated] = authorities[1].record_dependency_event(event=event)
+    assert b_updated.decision_packet_ref == b_packet_id
+    assert b_updated.status == DecisionValidityStatus.STALE
+    assert authorities[2].read_current_projection(other_cell_packet_id).status == (
+        DecisionValidityStatus.ACTIVE
+    )
+
+
+def test_scoped_hte_retry_keeps_legacy_target_denominator_unresolved(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path)
+    event = DecisionDependencyEvent(
+        event_id="existing-hte-event",
+        dedupe_key="existing-hte-dedupe",
+        trigger_type=DecisionTriggerType.METRIC_INVALIDATION,
+        status=DecisionValidityStatus.STALE,
+        reason="completed_hte_source_owner_selection_updated",
+        dependency_keys=["hte_completed_source_run:historical"],
+        source_ref="sha256:" + "a" * 64,
+        payload={"source_run_id": "historical"},
+    )
+    legacy = DecisionValidityService(store)._state
+    legacy.save_completed_hte_application(
+        _CompletedHteValidityApplication(event=event, packet_refs=("sha256:" + "b" * 64,))
+    )
+    path = legacy._dedupe_path(event.dedupe_key)
+    retained = path.read_bytes()
+    scoped = DecisionValidityService(store.for_tenant("tenant-a", "cell-a"))
+    with pytest.raises(ValueError, match="completed_hte_validity_legacy_scope_not_established"):
+        scoped.apply_completed_hte_source_validity_event(event=event)
+    assert path.read_bytes() == retained
+    assert not scoped._state._dedupe_path(event.dedupe_key).exists()
 
 
 def test_concurrent_same_packet_persistence_has_no_fixed_temp_collision(

@@ -3,22 +3,29 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from polisyos.core.artifacts import ensure_ir_artifact_store
-from polisyos.core.artifacts.manifest import artifact_ref_identity_key
+import pytest
+
+from polisyos.core.artifacts import PutOptions, SchemaInfo, ensure_ir_artifact_store
+from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo, artifact_ref_identity_key
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import from_canonical_bytes
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
+from polisyos.core.security import tenant_scope
 from polisyos.ir.governance.validation import load_validation_report
 from polisyos.ir.registry.refs import ValidationReportRef
 from polisyos.scientist.governance.report import load_governance_report_artifact
 from polisyos.scientist.nodes.builtins.decide.build_decision_packet import BuildDecisionPacketNode
+from polisyos.scientist.nodes.builtins.decide.decision_packet.basis_sections import (
+    _load_normative_frame_payload,
+)
 from polisyos.scientist.nodes.builtins.governance.run_governance import RunGovernanceNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DECISION_PACKET_REF,
     ARTIFACT_JUDGE_VERDICT_REF,
     ARTIFACT_VALIDATION_REPORT_REF,
     INPUT_REGISTRY_BUNDLE_REF,
+    INPUT_TRINITY_BUNDLE_REF,
     REPORT_GOVERNANCE_REPORT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
@@ -49,6 +56,39 @@ def _passing_judge_verdict() -> dict[str, object]:
         "blocking_failures": [],
         "warnings": [],
     }
+
+
+def test_normative_frame_reopens_selected_trinity_view_for_current_owner(tmp_path: Path) -> None:
+    """The normative reader retains the owner's view of shared content bytes."""
+    frame = {"jurisdiction": "fixture"}
+    bundle = {"problem_frame": {"normative_frame": frame}}
+    selections = {}
+    for tenant in ("tenant-a", "tenant-b"):
+        with tenant_scope(None, tenant_id=tenant, cell_id="cell"):
+            store = FileSystemCAS(tmp_path, tenant_id=tenant, cell_id="cell")
+            selections[tenant] = store.put_json(
+                bundle,
+                PutOptions(
+                    kind="ir.trinity_bundle",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.ir.TrinityBundle", version="1.0"),
+                    tenant_context=ArtifactTenantContextInfo(tenant_id=tenant, cell_id="cell"),
+                ),
+                return_selected_profile=True,
+            )
+    own, foreign = selections["tenant-b"], selections["tenant-a"]
+    assert own.artifact_id == foreign.artifact_id
+    assert own.manifest_profile_sha256 != foreign.manifest_profile_sha256
+    with tenant_scope(None, tenant_id="tenant-b", cell_id="cell"):
+        registry = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+        run = RunContext.start(store=store, registry_bundle=registry, run_id="R_normative_frame")
+        ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger(__name__))
+        fields = {"inputs": {INPUT_TRINITY_BUNDLE_REF: str(own.artifact_id)}}
+        assert _load_normative_frame_payload(ctx, fields, selected_trinity_ref=own) == frame
+        assert _load_normative_frame_payload(ctx, fields, selected_trinity_ref=foreign) is None
+        fields["inputs"][INPUT_TRINITY_BUNDLE_REF] = "sha256:" + "0" * 64
+        with pytest.raises(ValueError, match="decision_normative_frame_trinity_binding_mismatch"):
+            _load_normative_frame_payload(ctx, fields, selected_trinity_ref=own)
 
 
 def _run_phase5_packet(

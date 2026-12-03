@@ -1073,11 +1073,17 @@ def _build_watched_triggers(
 def _load_normative_frame_payload(
     ctx: ExecutionContext,
     packet_payload: dict[str, object],
+    *,
+    selected_trinity_ref: ArtifactRef | None = None,
 ) -> dict[str, Any] | None:
     trinity_bundle_ref = _path_get(packet_payload, ("inputs", INPUT_TRINITY_BUNDLE_REF))
+    if selected_trinity_ref is not None and str(selected_trinity_ref.artifact_id) != (
+        trinity_bundle_ref
+    ):
+        raise ValueError("decision_normative_frame_trinity_binding_mismatch")
     bundle = _load_json_payload_by_ref(
         ctx,
-        trinity_bundle_ref,
+        selected_trinity_ref if selected_trinity_ref is not None else trinity_bundle_ref,
         packet_payload=packet_payload,
         operation="load_decision_basis_trinity_bundle",
         reason="decision_basis_trinity_bundle_load_failed",

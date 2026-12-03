@@ -45,6 +45,7 @@ from polisyos.scientist.orchestration.llm.provider_verification import ProviderP
 from polisyos.scientist.validation.decision_validity import DecisionValidityService
 from tests._helpers.control_worker import dispatch_one_control_job
 from tests.unit.runtime.http.test_runtime_api_authz import (
+    _align_decision_packet_owner,
     _AllowOPA,
     _build_secure_client,
     _claims,
@@ -210,6 +211,9 @@ def _align_secure_artifact_ownership(
 ) -> None:
     store = FileSystemCAS(runtime_api_env["cas_root"])
     for artifact_id in artifact_ids:
+        if artifact_id == runtime_api_env["decision_packet_artifact_id"]:
+            _align_decision_packet_owner(runtime_api_env, cell_id=cell_id)
+            continue
         store.record_artifact_owner(
             artifact_id,
             tenant_id=runtime_api_env["tenant_a"],

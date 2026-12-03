@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from anyio import CancelScope, to_thread
 from pydantic import TypeAdapter, ValidationError
 
-from polisyos.core.artifacts.manifest import artifact_ref_identity_key
+from polisyos.core.artifacts import artifact_ref_identity_key
 from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
 from polisyos.runtime.http.dependencies import record_data_access_audit, require_access_scope
 from polisyos.runtime.http.deployment_security_attestation import (
@@ -38,8 +38,7 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-    from polisyos.core.artifacts.ids import ArtifactID
-    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts import ArtifactID, ArtifactRef
 
 
 _GRANT_HEADER = "X-PolicyOS-Artifact-Grant"

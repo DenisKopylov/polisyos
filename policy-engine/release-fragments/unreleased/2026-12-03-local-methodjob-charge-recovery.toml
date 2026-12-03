@@ -1,0 +1,32 @@
+id = "2026-12-03-local-methodjob-charge-recovery"
+title = "Reconcile local MethodJob charges after worker loss"
+type = "added"
+component = "scientist-methods"
+owner = "team-polisyos"
+summary = "A restarted development worker can settle an exact signed provider receipt under the original reservation and expose both attempt numbers."
+evidence = [
+  "src/polisyos/scientist/__init__.py",
+  "src/polisyos/runtime/http/services/README.md",
+  "tests/integration/runtime/http/test_nl_paid_methodjob_provider_recovery.py",
+]
+change_class = "python-public-api"
+surface_classification = "public_stable: polisyos.scientist MethodJob provider and execution imports"
+compatibility = "Four additive Scientist facade exports refer to the canonical provider and execution classes. Local provider configuration is optional."
+migration = "Development runtime embeddings can supply the pinned local MethodJob profile. Use the same profile and durable ledger after restart."
+api = "Scientist exports LocalMethodJobProvider, PaidMethodJobExecutor, PaidMethodJobOutcome, and PaidMethodJobUnresolvedError."
+limitations = "Recovery is available for the explicitly configured local development profile. The provider owns its account allowance and physical execution records."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+
+[[compatibility_change]]
+id = "local-methodjob-scientist-facade"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.scientist MethodJob provider and execution imports"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "The Scientist facade exposes canonical types for local MethodJob execution and receipt reconciliation."
+generated_client_compatibility = "not_applicable"
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]

@@ -14,22 +14,22 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts import SelectedArtifactRef
-from polisyos.scientist.compute.job_spec import JobSpec
-from polisyos.scientist.methods.autotune.methodjob_provider import LocalMethodJobProvider
-from polisyos.scientist.methods.autotune.paid_methodjob import (
+from polisyos.scientist import (
+    LocalMethodJobProvider,
     PaidMethodJobExecutor,
     PaidMethodJobOutcome,
 )
+from polisyos.scientist.compute import JobSpec
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from polisyos.core.contracts.control import DataSourceBinding
-    from polisyos.scientist.orchestration.engine.budget_ledger import (
+    from polisyos.core.contracts import DataSourceBinding
+    from polisyos.scientist.orchestration.engine import (
         BudgetLedgerProducerRunBinding,
+        BudgetMiddleware,
     )
-    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
 
 class LocalPaidMethodJobWork(BaseModel):

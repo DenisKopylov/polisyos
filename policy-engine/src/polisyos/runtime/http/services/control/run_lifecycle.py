@@ -15741,7 +15741,7 @@ class ControlPlaneService(
     ) -> dict[str, Any]:
         """Reconcile compute accounting under the exact completed Control job."""
         from polisyos.core.artifacts import FileSystemCAS
-        from polisyos.scientist.methods.autotune.paid_methodjob import (
+        from polisyos.scientist import (
             PaidMethodJobExecutor,
             PaidMethodJobUnresolvedError,
         )

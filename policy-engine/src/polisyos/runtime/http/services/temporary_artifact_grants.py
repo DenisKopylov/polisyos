@@ -17,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts import ArtifactRef
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

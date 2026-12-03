@@ -72,7 +72,7 @@ from polisyos.core.contracts.decision_validity import (
     SourceRegistrationReceipt,
 )
 from polisyos.core.contracts.feedback import DecisionMonitoringContract
-from polisyos.core.security.tenant_context import (
+from polisyos.core.security import (
     get_current_access_scope_or_none,
     get_current_cell_id,
     get_current_tenant_id_or_none,

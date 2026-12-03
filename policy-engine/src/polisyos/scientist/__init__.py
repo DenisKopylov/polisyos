@@ -14,6 +14,12 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from polisyos.scientist.methods.autotune.methodjob_provider import LocalMethodJobProvider
+    from polisyos.scientist.methods.autotune.paid_methodjob import (
+        PaidMethodJobExecutor,
+        PaidMethodJobOutcome,
+        PaidMethodJobUnresolvedError,
+    )
     from polisyos.scientist.methods.search import (
         LessonRegistry,
         TransferContext,
@@ -92,6 +98,10 @@ __all__ = [
     "EpochClaimLifecycleBridgeService",
     "ExperimentState",
     "KnowledgeToolkit",
+    "LocalMethodJobProvider",
+    "PaidMethodJobExecutor",
+    "PaidMethodJobOutcome",
+    "PaidMethodJobUnresolvedError",
     "ScientistLegalBenchmarkRunner",
     "ScientistRetrievalBenchmarkOutcome",
     "SchedulingDecision",
@@ -217,6 +227,22 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "prepare_blueprint_hte_context",
     ),
     "BudgetState": ("polisyos.scientist.orchestration.engine.budget", "BudgetState"),
+    "LocalMethodJobProvider": (
+        "polisyos.scientist.methods.autotune.methodjob_provider",
+        "LocalMethodJobProvider",
+    ),
+    "PaidMethodJobExecutor": (
+        "polisyos.scientist.methods.autotune.paid_methodjob",
+        "PaidMethodJobExecutor",
+    ),
+    "PaidMethodJobOutcome": (
+        "polisyos.scientist.methods.autotune.paid_methodjob",
+        "PaidMethodJobOutcome",
+    ),
+    "PaidMethodJobUnresolvedError": (
+        "polisyos.scientist.methods.autotune.paid_methodjob",
+        "PaidMethodJobUnresolvedError",
+    ),
     "SchedulingDecision": (
         "polisyos.scientist.methods.search.voi_scheduler",
         "SchedulingDecision",

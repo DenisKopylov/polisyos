@@ -545,7 +545,7 @@ Use the same profile and durable producer ledger when restarting the worker.
 
 The normal NL worker records the original attempt and reservation before
 dispatch. A successor verifies the receipt and selected result references
-through readback. An unavailable or mismatched receipt keeps the reservation
-pending and suppresses redispatch. The normal job API exposes the charge and
-the original and reconciling attempt numbers after successful settlement.
+through readback. An unavailable or mismatched receipt marks the charge outcome
+unknown, preserves the reservation and suppresses redispatch. The normal job API
+exposes the charge and both attempt numbers after successful settlement.
 The provider owns the account allowance and physical execution records.

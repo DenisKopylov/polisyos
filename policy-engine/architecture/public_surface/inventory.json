@@ -14999,8 +14999,8 @@
         "polisyos.scientist.policy_design"
       ],
       "major_subsystem": true,
-      "export_count": 58,
-      "known_export_count": 58,
+      "export_count": 62,
+      "known_export_count": 62,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -15031,6 +15031,10 @@
         "EpochClaimLifecycleBridgeService",
         "ExperimentState",
         "KnowledgeToolkit",
+        "LocalMethodJobProvider",
+        "PaidMethodJobExecutor",
+        "PaidMethodJobOutcome",
+        "PaidMethodJobUnresolvedError",
         "ScientistLegalBenchmarkRunner",
         "ScientistRetrievalBenchmarkOutcome",
         "SchedulingDecision",
@@ -15070,8 +15074,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 58,
-          "known_export_count": 58,
+          "export_count": 62,
+          "known_export_count": 62,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -15102,6 +15106,10 @@
             "EpochClaimLifecycleBridgeService",
             "ExperimentState",
             "KnowledgeToolkit",
+            "LocalMethodJobProvider",
+            "PaidMethodJobExecutor",
+            "PaidMethodJobOutcome",
+            "PaidMethodJobUnresolvedError",
             "ScientistLegalBenchmarkRunner",
             "ScientistRetrievalBenchmarkOutcome",
             "SchedulingDecision",
@@ -15156,8 +15164,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15335,
-                "sha256": "325ce79583732fe9e3f833b55c0e265b8a534fdc2069e4fa9e51c75a41502238"
+                "bytes": 16276,
+                "sha256": "45ddbf11cb50863ded323dc35e6df4aa94960f5b2c26f3ac8fc57f23ffa3a084"
               },
               {
                 "path": "src/polisyos/scientist",

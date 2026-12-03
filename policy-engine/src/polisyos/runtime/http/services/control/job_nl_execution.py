@@ -356,7 +356,7 @@ class ControlNLJobExecutionMixin:
 
     def _run_local_paid_methodjob_before_generation(self, context: _ControlNLJobContext) -> None:
         """Recover candidate paid work before publishing an NL generation owner."""
-        from polisyos.core.contracts.control import DataSourceBinding
+        from polisyos.core.contracts import DataSourceBinding
         from polisyos.runtime.http.resilience import run_guarded_dependency_operation
         from polisyos.runtime.http.services.control_plane_store import ControlJobLeaseLostError
 

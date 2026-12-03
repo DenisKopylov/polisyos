@@ -8,14 +8,17 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from polisyos.common.timestamps import utc_now
-from polisyos.core.artifacts import read_core_json_artifact
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
-from polisyos.core.artifacts.signing import Ed25519Verifier
+from polisyos.common import timestamps
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    Ed25519Verifier,
+    SchemaInfo,
+    read_core_json_artifact,
+)
 from polisyos.core.canon import content_hash, to_canonical_bytes
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.artifacts import ArtifactStore
 
 LOCAL_DECISION_CUSTODY_PROFILE_ENV = "POLISYOS_LOCAL_DECISION_CUSTODY_PROFILE"
 LOCAL_DECISION_CUSTODY_ASSIGNMENT_KIND = "scientist.decision_custody_assignment"
@@ -152,7 +155,7 @@ def read_local_decision_custody_assignment(
         != (run_id, tenant_id, cell_id)
         or assignment.assigning_system != trust.assigning_system
         or assignment.rule_version != trust.rule_version
-        or assignment.effective_at > utc_now()
+        or assignment.effective_at > timestamps.utc_now()
     ):
         raise ValueError("local_decision_custody_assignment_mismatch")
     return assignment

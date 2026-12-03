@@ -58,7 +58,7 @@ export default function Header({ onOpenHelp, onOpenSearch }: HeaderProps) {
   const { flags } = useFeatureFlags();
   const { isClerk, mode } = useInterfaceMode();
   const atlasEnabled = flags.enableAtlasV2;
-  const { theme, toggleTheme } = useTheme();
+  const { resolvedTheme, theme, toggleTheme } = useTheme();
   const { locale, setLocale, t } = useI18n();
   const workspace = WORKSPACES[resolveWorkspaceKey(location.pathname)];
   const header = workspace.resolveHeader(location.pathname);
@@ -108,7 +108,7 @@ export default function Header({ onOpenHelp, onOpenSearch }: HeaderProps) {
             <JanusGlyph
               decorative
               data-testid="atlas-logo-mark-24"
-              inverted={theme === "dark"}
+              inverted={resolvedTheme === "dark"}
               size={24}
               variant="mark"
             />

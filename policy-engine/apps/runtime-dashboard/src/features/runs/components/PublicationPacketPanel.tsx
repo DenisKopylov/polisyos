@@ -26,7 +26,10 @@ export function PublicationPacketPanel({
   const { t } = useI18n();
 
   return (
-    <section className="space-y-4" data-testid="publication-packet-panel">
+    <section
+      className="min-w-0 space-y-4 [overflow-wrap:anywhere]"
+      data-testid="publication-packet-panel"
+    >
       <div className="panel-header">
         <div>
           <p className="eyebrow">{t("phase35.eyebrow")}</p>

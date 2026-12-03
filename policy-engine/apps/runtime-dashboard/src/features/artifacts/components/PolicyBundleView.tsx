@@ -19,6 +19,8 @@ import { formatDate } from "@/shared/lib/utils";
 import { ApiErrorAlert } from "@/shared/ui";
 
 type PolicyBundle = components["schemas"]["PolicyBundleView"];
+type EditionStatus = components["schemas"]["DecisionValidityStatus"];
+type DecisionReadiness = components["schemas"]["DecisionReadiness"];
 type SelectedPacket = {
   artifact_id: string;
   kind: string;
@@ -38,6 +40,25 @@ const messages = {
     constraints: "Constraint findings",
     assumptions: "Assumptions",
     notEstablished: "Not established",
+    statuses: {
+      active: "active",
+      warning: "warning",
+      stale: "stale",
+      review_required: "review required",
+      superseded: "superseded",
+      reissued: "reissued",
+      withdrawn: "withdrawn",
+      revoked: "revoked",
+      requires_human_review: "human review required",
+    } satisfies Record<EditionStatus, string>,
+    readinessStates: {
+      research_artifact: "research artifact",
+      analyst_advisory: "analyst advisory",
+      external_briefing: "external briefing",
+      simulation_ready: "ready for simulation",
+      recommendation_ready: "ready for recommendation",
+      deployment_ready: "ready for deployment",
+    } satisfies Record<DecisionReadiness, string>,
     actions: {
       read_candidate: "Read the candidate",
       review_basis: "Review the basis before use",
@@ -55,6 +76,25 @@ const messages = {
     constraints: "Висновки щодо обмежень",
     assumptions: "Припущення",
     notEstablished: "Не встановлено",
+    statuses: {
+      active: "активна",
+      warning: "є попередження",
+      stale: "застаріла",
+      review_required: "потрібен перегляд",
+      superseded: "замінена новою редакцією",
+      reissued: "перевидана",
+      withdrawn: "знята з використання",
+      revoked: "відкликана",
+      requires_human_review: "потрібен розгляд людиною",
+    } satisfies Record<EditionStatus, string>,
+    readinessStates: {
+      research_artifact: "дослідницький матеріал",
+      analyst_advisory: "аналітична довідка",
+      external_briefing: "зовнішня довідка",
+      simulation_ready: "готовий до моделювання",
+      recommendation_ready: "готовий до рекомендації",
+      deployment_ready: "готовий до впровадження",
+    } satisfies Record<DecisionReadiness, string>,
     actions: {
       read_candidate: "Прочитати проєкт",
       review_basis: "Перевірити підстави перед використанням",
@@ -120,6 +160,12 @@ export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
     return <p role="status">{t("common.loading")}</p>;
   }
   const { data } = view;
+  const { issue_status: issueStatus, current_status: currentStatus } =
+    data.validity;
+  const readiness = data.candidate_readiness;
+  const readinessText = Object.hasOwn(copy.readinessStates, readiness)
+    ? copy.readinessStates[readiness as DecisionReadiness]
+    : readiness.replaceAll("_", " ");
   const findings = [
     { label: copy.uncertainty, values: data.uncertainty },
     { label: copy.constraints, values: data.constraint_notes },
@@ -133,10 +179,12 @@ export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         <div>
           <dt className="text-muted">{copy.statusAtIssue}</dt>
-          <dd>{data.validity.issue_status ?? copy.notEstablished}</dd>
+          <dd data-validity-status={issueStatus ?? undefined}>
+            {issueStatus ? copy.statuses[issueStatus] : copy.notEstablished}
+          </dd>
           {data.validity.issue_evaluated_at ? (
             <time dateTime={data.validity.issue_evaluated_at}>
-              {formatDate(data.validity.issue_evaluated_at)}
+              {formatDate(data.validity.issue_evaluated_at, locale)}
             </time>
           ) : null}
         </div>
@@ -145,19 +193,22 @@ export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
           <dd>
             <Badge
               kind={data.validity.current_review_required ? "warn" : "neutral"}
+              data-validity-status={currentStatus ?? undefined}
             >
-              {data.validity.current_status ?? copy.notEstablished}
+              {currentStatus
+                ? copy.statuses[currentStatus]
+                : copy.notEstablished}
             </Badge>
           </dd>
           {data.validity.current_evaluated_at ? (
             <time dateTime={data.validity.current_evaluated_at}>
-              {formatDate(data.validity.current_evaluated_at)}
+              {formatDate(data.validity.current_evaluated_at, locale)}
             </time>
           ) : null}
         </div>
         <div>
           <dt className="text-muted">{copy.readiness}</dt>
-          <dd>{data.candidate_readiness.replaceAll("_", " ")}</dd>
+          <dd data-candidate-readiness={readiness}>{readinessText}</dd>
         </div>
         <div>
           <dt className="text-muted">{copy.nextAction}</dt>

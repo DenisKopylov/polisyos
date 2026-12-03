@@ -10,6 +10,7 @@ import {
   useRuntimeApiIncident,
 } from "@/app/providers/RuntimeApiProvider";
 import { emitRuntimeApiEvent } from "@/api/runtimeApiEvents";
+import * as loginNavigation from "@/features/auth/domain/loginRedirect";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
@@ -101,6 +102,42 @@ describe("RuntimeApiProvider", () => {
         "/login?next=%2Fruns%3Fstatus%3Drunning",
       ),
     );
+  });
+
+  it("preserves the requested workspace while sign-in is already open", async () => {
+    const signInPath = "/login?next=%2Fcompose%3Fmode%3Dnl";
+    renderWithProviders(
+      <RuntimeApiProvider>
+        <RuntimeIncidentProbe />
+      </RuntimeApiProvider>,
+      { initialEntries: [signInPath] },
+    );
+    await screen.findByTestId("runtime-incident-auth-ready");
+
+    const resolveLogin = vi
+      .spyOn(loginNavigation, "buildLoginNavigationTarget")
+      .mockReturnValue({
+        href: "/identity/sign-in?next=%2Flogin",
+        mode: "document",
+        usesDedicatedLogin: true,
+      });
+    try {
+      act(() => {
+        emitRuntimeApiEvent({
+          code: "unauthorized",
+          detail: "session unavailable",
+          requestId: "req-sign-in",
+          source: "runtime",
+          status: 401,
+          timestamp: Date.now(),
+        });
+      });
+
+      expect(resolveLogin).not.toHaveBeenCalled();
+      expect(screen.getByTestId("location")).toHaveTextContent(signInPath);
+    } finally {
+      resolveLogin.mockRestore();
+    }
   });
 
   it("dedupes repeated incidents within the cooldown window", async () => {

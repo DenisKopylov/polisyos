@@ -31,6 +31,19 @@ export default defineConfig({
         enabled: false,
       },
       filename: "sw.js",
+      manifest: {
+        name: "PolicyOS",
+        short_name: "PolicyOS",
+        background_color: "#fbf8f2",
+        theme_color: "#fbf8f2",
+        icons: [
+          {
+            src: "/atlas/logo-mark.svg",
+            sizes: "any",
+            type: "image/svg+xml",
+          },
+        ],
+      },
       injectManifest: {
         globPatterns: ["**/*.{css,js,html,woff2,png,svg}"],
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,

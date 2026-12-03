@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import type { GovernanceIssueView } from "@/shared/lib/domain/governance";
 import { useAuthz } from "@/app/authz/AuthzProvider";
@@ -32,6 +32,8 @@ function DisputeRegistryPanel({
   const { t } = useI18n();
   const [draftTitle, setDraftTitle] = useState("");
   const [draftBasis, setDraftBasis] = useState("policy");
+  const [feedback, setFeedback] = useState<"saved" | "failed" | null>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
   const [localDisputes, setLocalDisputes] = useState<DisputeRecord[]>(() =>
     readStoredDisputes(scope, runId),
   );
@@ -62,8 +64,12 @@ function DisputeRegistryPanel({
           </Label>
           <Input
             id="dispute-title"
+            ref={titleRef}
             value={draftTitle}
-            onChange={(event) => setDraftTitle(event.target.value)}
+            onChange={(event) => {
+              setDraftTitle(event.target.value);
+              setFeedback(null);
+            }}
             placeholder={t("phase32.disputes.placeholder")}
           />
         </div>
@@ -72,7 +78,10 @@ function DisputeRegistryPanel({
           <Select
             id="dispute-basis"
             value={draftBasis}
-            onChange={(event) => setDraftBasis(event.target.value)}
+            onChange={(event) => {
+              setDraftBasis(event.target.value);
+              setFeedback(null);
+            }}
           >
             <option value="policy">{t("phase32.disputes.basisPolicy")}</option>
             <option value="data">{t("phase32.disputes.basisData")}</option>
@@ -88,6 +97,7 @@ function DisputeRegistryPanel({
               try {
                 now = new Date().toISOString();
               } catch {
+                setFeedback("failed");
                 return;
               }
               const next = [
@@ -104,10 +114,13 @@ function DisputeRegistryPanel({
                 ...localDisputes,
               ] satisfies DisputeRecord[];
               if (!writeStoredDisputes(scope, runId, next)) {
+                setFeedback("failed");
                 return;
               }
               setLocalDisputes(next);
               setDraftTitle("");
+              setFeedback("saved");
+              titleRef.current?.focus();
             }}
             variant="primary"
           >
@@ -115,6 +128,14 @@ function DisputeRegistryPanel({
           </Button>
         </div>
       </div>
+
+      <p role="status" aria-live="polite">
+        {feedback === "saved"
+          ? t("phase32.disputes.localSaved")
+          : feedback === "failed"
+            ? t("phase32.disputes.localSaveFailed")
+            : ""}
+      </p>
 
       <div className="space-y-2">
         {disputes.map((dispute) => (
@@ -132,14 +153,30 @@ function DisputeRegistryPanel({
                       dispute.actor === "governance"
                         ? t("phase32.disputes.actorGovernance")
                         : t("phase32.disputes.actorReviewer"),
-                    basis: dispute.basis,
+                    basis:
+                      dispute.basis === "policy"
+                        ? t("phase32.disputes.basisPolicy")
+                        : dispute.basis === "data"
+                          ? t("phase32.disputes.basisData")
+                          : dispute.basis === "legal"
+                            ? t("phase32.disputes.basisLegal")
+                            : dispute.basis,
                     date: formatDate(dispute.openedAt),
-                    target: dispute.target,
+                    target:
+                      dispute.target === "decision"
+                        ? t("phase32.disputes.targetDecision")
+                        : dispute.target,
                   })}
                 </p>
               </div>
               <Badge kind={statusKind(dispute.status)}>
-                {dispute.status.label}
+                {dispute.status.label === "open"
+                  ? t("phase32.disputes.statusOpen")
+                  : dispute.status.label === "under_review"
+                    ? t("phase32.disputes.statusUnderReview")
+                    : dispute.status.label === "resolved"
+                      ? t("phase32.disputes.statusResolved")
+                      : dispute.status.label}
               </Badge>
             </div>
             <p className="text-muted mt-2 font-mono text-xs">

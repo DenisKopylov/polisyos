@@ -816,15 +816,21 @@ const V32_ACTIVE_LOCALE_ROOTS = [
   "pages.runs.designWorkspace",
   "pages.runs.openDecisionSuccessor",
   "pages.runs.tabs.causal",
+  "phase32.disputes.localSaveFailed",
+  "phase32.disputes.localSaved",
+  "phase32.disputes.statusOpen",
+  "phase32.disputes.statusResolved",
+  "phase32.disputes.statusUnderReview",
+  "phase32.disputes.targetDecision",
   "phase35.viewer.governed.downloadDocument",
   "phase35.viewer.governed.downloadUnavailable",
   "phase35.viewer.governed.machineVerification",
   "phase35.viewer.governed.signatureReview",
   "policyRevision",
 ] as const;
-const V32_ACTIVE_LOCALE_LEAF_COUNT = 247;
+const V32_ACTIVE_LOCALE_LEAF_COUNT = 253;
 const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
-  "e92bd0bbeca5030b1dbb6fa966c35be08d67e3b463ae1a0a918367315575b846";
+  "c4525f9ad71b0ee7e7168ed22ac9df247121df96f8b57f28322d9a07676060f7";
 const V32_RU_LOCALE_LEAF_COUNT = 13;
 const V32_RU_LEAF_VALUE_SHA256 =
   "21b672be6b1febe9640609f00825e3e1b2f11c1687dcd1f44b0724c585d5a5fe";

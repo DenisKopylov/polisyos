@@ -8,23 +8,23 @@ describe("UncertaintyBand", () => {
   it.each([
     {
       accessibleName:
-        "GDP effect. Point estimate 0.230 %. Confidence interval at 80% ranges from 0.09 to 0.37 %.",
+        "GDP effect (%). Point estimate 0.230. Confidence interval at 80% ranges from 0.09 to 0.37.",
       locale: "en",
       levelLabel: "80% CI",
       scalarLabel: "scalar",
-      estimate: "0.230 %",
-      lower: "0.09 %",
-      upper: "0.37 %",
+      estimate: "0.230",
+      lower: "0.09",
+      upper: "0.37",
     },
     {
       accessibleName:
-        "Смуга невизначеності. Точкова оцінка 0,230 %. Довірчий інтервал рівня 80% охоплює значення від\u00a00,09 до\u00a00,37 %.",
+        "Смуга невизначеності (%). Точкова оцінка 0,230. Довірчий інтервал рівня 80% охоплює значення від\u00a00,09 до\u00a00,37.",
       locale: "uk",
       levelLabel: "80% ДІ",
       scalarLabel: "скалярне значення",
-      estimate: "0,230 %",
-      lower: "0,09 %",
-      upper: "0,37 %",
+      estimate: "0,230",
+      lower: "0,09",
+      upper: "0,37",
     },
   ])(
     "describes the actual scalar level, unit and visible precision in $locale",
@@ -55,6 +55,7 @@ describe("UncertaintyBand", () => {
         expect(screen.getByText(estimate)).toBeVisible();
         expect(screen.getByText(lower)).toBeVisible();
         expect(screen.getByText(upper)).toBeVisible();
+        expect(screen.getByText("%")).toBeVisible();
         expect(screen.getByText(levelLabel)).toBeVisible();
         expect(screen.getByText(scalarLabel)).toBeVisible();
         expect(chart).not.toHaveAccessibleName(/95%/);

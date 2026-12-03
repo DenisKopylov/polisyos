@@ -78,8 +78,12 @@ function updateDocumentTheme(
   preference: ThemePreference,
   resolved: ResolvedTheme,
 ) {
-  document.documentElement.dataset.theme =
-    themeModeDescriptors[resolved].attribute;
+  const themeDescriptor = themeModeDescriptors[resolved];
+  document.documentElement.dataset.theme = themeDescriptor.attribute;
+  document.documentElement.style.setProperty(
+    "--atlas-bounds-stroke",
+    themeDescriptor.tokens["--color-bounds-stroke"],
+  );
   document.documentElement.dataset.themePreference =
     themeModeDescriptors[preference].attribute;
   if (preference === "system") {

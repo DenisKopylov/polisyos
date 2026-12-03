@@ -62,19 +62,34 @@ function formatPValue(value: number, locale: ProductLocale): string {
   );
 }
 
-function formatMetricPoint(formatted: string, locale: ProductLocale): string {
+function formatMetricPoint(
+  { formatted, value }: SimulationMetric,
+  locale: ProductLocale,
+): string {
   // Preserve the model's selected decimal precision and explicit positive sign.
   const decimal = /^[+-]?\d+(?:\.(\d+))?$/u.exec(formatted);
   if (!decimal) return formatted;
 
+  const rounded = Number(formatted);
+  const presentation = {
+    signDisplay: formatted.startsWith("+") ? "always" : "auto",
+    useGrouping: false,
+  } as const;
+  if (rounded === 0 && Number.isFinite(value) && value !== 0) {
+    return formatNumber(
+      value,
+      { ...presentation, maximumSignificantDigits: 4 },
+      locale,
+    );
+  }
+
   const precision = decimal[1]?.length ?? 0;
   return formatNumber(
-    Number(formatted),
+    rounded,
     {
+      ...presentation,
       minimumFractionDigits: precision,
       maximumFractionDigits: precision,
-      signDisplay: formatted.startsWith("+") ? "always" : "auto",
-      useGrouping: false,
     },
     locale,
   );
@@ -223,7 +238,7 @@ export default function MetricsPanel({
                 >
                   <p className="text-muted text-xs uppercase">{metric.label}</p>
                   <p className="text-lg font-semibold">
-                    {formatMetricPoint(metric.formatted, locale)}
+                    {formatMetricPoint(metric, locale)}
                     {metric.unit ? ` ${metric.unit}` : ""}
                   </p>
                   {interval ? (

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { RouteIconProvider } from "@/app/providers/RouteIconProvider";
+import { AtlasBrand } from "@/shared/brand/AtlasBrand";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { exportCapturedResponseBytes } from "@/shared/ui/dataExport";
 import {
@@ -361,12 +362,13 @@ export default function PublicDecisionViewerPage() {
   return (
     <div className="min-h-screen bg-[var(--canvas)]">
       <RouteIconProvider surface="public" />
-      <header className="border-line bg-panel/90 sticky top-0 z-20 border-b px-4 py-3 backdrop-blur">
+      <header className="border-line bg-panel/90 sticky top-0 z-20 border-b px-4 py-3 backdrop-blur print:static">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
           <Link
             to="/welcome"
-            className="font-sans text-lg font-extrabold tracking-tight text-[var(--ink)]"
+            className="flex items-center gap-2 font-sans text-lg font-extrabold tracking-tight text-[var(--ink)]"
           >
+            <AtlasBrand alt="" className="shrink-0" size={24} variant="mark" />
             PolicyOS
           </Link>
           <div className="flex flex-wrap items-center gap-2">

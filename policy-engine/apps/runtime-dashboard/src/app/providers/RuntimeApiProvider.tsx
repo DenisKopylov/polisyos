@@ -45,7 +45,7 @@ export function RuntimeApiProvider({ children }: PropsWithChildren) {
   const redirectingRef = useRef(false);
 
   const redirectToLogin = useEffectEvent((reason: string) => {
-    if (redirectingRef.current) {
+    if (redirectingRef.current || location.pathname === LOGIN_PATH) {
       return;
     }
 
@@ -64,9 +64,7 @@ export function RuntimeApiProvider({ children }: PropsWithChildren) {
     });
 
     if (loginTarget.mode === "spa") {
-      if (location.pathname !== LOGIN_PATH) {
-        void navigate(loginTarget.href, { replace: true });
-      }
+      void navigate(loginTarget.href, { replace: true });
       return;
     }
 

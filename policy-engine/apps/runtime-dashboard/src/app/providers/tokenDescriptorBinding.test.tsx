@@ -35,11 +35,13 @@ const { tokenDescriptors, useFeatureFlagMock } = vi.hoisted(() => ({
         attribute: "dark",
         colorScheme: "dark",
         metaThemeColor: "#0d0d0d",
+        tokens: { "--color-bounds-stroke": "#8242c6" },
       },
       light: {
         attribute: "light",
         colorScheme: "light",
         metaThemeColor: "#fefefe",
+        tokens: { "--color-bounds-stroke": "#ca6a38" },
       },
       system: {
         attribute: "system",
@@ -108,6 +110,7 @@ describe("living mode owners use generated token descriptors", () => {
     resetPreferencesStore();
     document.documentElement.removeAttribute("data-density");
     document.documentElement.removeAttribute("data-theme");
+    document.documentElement.style.removeProperty("--atlas-bounds-stroke");
   });
 
   it("uses the generated system query and meta colors in ThemeProvider", async () => {
@@ -123,6 +126,19 @@ describe("living mode owners use generated token descriptors", () => {
       "content",
       tokenDescriptors.themeModeDescriptors.dark.metaThemeColor,
     );
+  });
+
+  it("projects the resolved dark and default light interval colors", () => {
+    const readStroke = () =>
+      document.documentElement.style.getPropertyValue("--atlas-bounds-stroke");
+    const dark = render(<ThemeProvider>theme</ThemeProvider>);
+    expect(readStroke()).toBe("#8242c6");
+    dark.unmount();
+
+    useFeatureFlagMock.mockReturnValue(false);
+    render(<ThemeProvider>theme</ThemeProvider>);
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(readStroke()).toBe("#ca6a38");
   });
 
   it("uses the generated density attribute in DensityProvider", async () => {

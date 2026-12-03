@@ -98,7 +98,7 @@ export function ToastProvider({ children }: PropsWithChildren) {
       <div
         aria-label={t("common.notifications")}
         role="region"
-        className="pointer-events-none fixed top-4 right-4 z-50 flex w-full max-w-sm flex-col gap-3"
+        className="pointer-events-none fixed top-4 right-4 z-50 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-3"
       >
         {toasts.map((toast) => (
           <section
@@ -106,7 +106,7 @@ export function ToastProvider({ children }: PropsWithChildren) {
             className={`shadow-panel pointer-events-auto rounded-[var(--radius-card)] border px-4 py-3 ${toneClassName[toast.tone ?? "info"]}`}
           >
             <div className="flex items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0 flex-1 break-words">
                 <p className="font-semibold">{toast.title}</p>
                 {toast.description ? (
                   <p className="mt-1 text-sm opacity-90">{toast.description}</p>

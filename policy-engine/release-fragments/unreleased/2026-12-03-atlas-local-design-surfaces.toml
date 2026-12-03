@@ -1,0 +1,25 @@
+id = "2026-12-03-atlas-local-design-surfaces"
+title = "Keep Atlas identity and evidence readable on local Runtime surfaces"
+type = "changed"
+component = "runtime-dashboard"
+owner = "team-design"
+summary = "Atlas identity appears on login and public decisions, and the authenticated Janus mark follows the resolved theme. Public print preserves the verification details. Generated interval tokens reach both viewers, long units and bounds remain readable, and protected statuses use the selected locale. Simulation summaries preserve the sign and digits of small nonzero values."
+evidence = [
+  "apps/runtime-dashboard/src/app/layout/Header.tsx",
+  "apps/runtime-dashboard/src/app/providers/RuntimeApiProvider.test.tsx",
+  "apps/runtime-dashboard/src/app/providers/tokenDescriptorBinding.test.tsx",
+  "apps/runtime-dashboard/src/features/auth/routes/LoginPage.tsx",
+  "apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx",
+  "apps/runtime-dashboard/src/features/artifacts/components/PolicyBundleView.tsx",
+  "apps/runtime-dashboard/src/shared/charts/uncertaintyCharts.test.tsx",
+  "apps/runtime-dashboard/scripts/tokenProjectionParity.test.ts",
+]
+change_class = "internal"
+surface_classification = "public_stable: Runtime public verification display and Dashboard manifest; internal: authenticated Dashboard and Atlas rendering"
+compatibility = "Existing public decision URLs, exact signed records, API schemas and authorization remain compatible. A background 401 on the login page preserves the explicit return destination. Deploy the Dashboard with the regenerated Atlas output from this revision."
+migration = "Use the normal Dashboard build. Existing bookmarks retain the same destinations."
+limitations = "The local profile establishes the tested browser and print behavior. Independent participant comprehension, target screen-reader speech and external brand approval are separate evidence."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = []
+runbook_docs = []

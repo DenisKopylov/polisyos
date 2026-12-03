@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { buildLoginNavigationTarget } from "@/features/auth/domain/loginRedirect";
 import { parseLoginSearchParams } from "@/features/auth/domain/searchParams";
+import { AtlasBrand } from "@/shared/brand/AtlasBrand";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { Button, Card } from "@polisyos/atlas-ui";
 
@@ -21,6 +22,7 @@ export default function LoginPage() {
       data-testid="login-page"
     >
       <Card className="w-full space-y-4">
+        <AtlasBrand alt={t("landing.heroTitle")} size={48} variant="mark" />
         <div>
           <p className="eyebrow">{t("pages.login.eyebrow")}</p>
           <h1 className="mt-2 text-3xl font-semibold">

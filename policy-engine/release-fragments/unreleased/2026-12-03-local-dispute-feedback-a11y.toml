@@ -1,0 +1,17 @@
+id = "2026-12-03-local-dispute-feedback-a11y"
+title = "Announce the result of locally saved review notes"
+type = "fixed"
+component = "runtime-dashboard"
+owner = "team-policyos-runtime"
+summary = "The dispute panel announces whether a review note was saved on this device or could not be saved, retains the note after a failed write, and returns keyboard focus to the note field after success. Notifications, runtime incident details and publication provenance wrap on narrow screens."
+change_class = "internal"
+surface_classification = "internal: Runtime Dashboard dispute panel, notification layout, runtime incident banner and publication packet"
+compatibility = "The existing identity-scoped local note format, permissions and expiry remain unchanged. No server submission or review authority is introduced."
+migration = "No migration is needed. Existing saved local notes remain available under their original identity and run scope."
+api = "No Runtime API changed."
+limitations = "A saved note remains local to this device; it is not a delivered or authoritative review decision."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = []
+runbook_docs = []
+evidence = ["apps/runtime-dashboard/src/features/runs/components/DisputeRegistryPanel.test.tsx", "apps/runtime-dashboard/src/app/providers/ToastProvider.test.tsx", "apps/runtime-dashboard/src/app/layout/layoutSurfaces.test.tsx"]

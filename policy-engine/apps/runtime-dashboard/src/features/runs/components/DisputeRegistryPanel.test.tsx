@@ -60,6 +60,12 @@ describe("DisputeRegistryPanel persistence", () => {
     const view = render(<DisputeRegistryPanel issues={[]} runId="run-a" />);
 
     await addDispute("Reviewer objection");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "phase32.disputes.localSaved",
+    );
+    expect(screen.getByRole("status")).toHaveAttribute("aria-live", "polite");
+    expect(screen.getByLabelText("phase32.disputes.titleLabel")).toHaveFocus();
+    expect(screen.getByText("phase32.disputes.statusOpen")).toBeVisible();
     expect(screen.getByTestId("dispute-registry-panel")).toHaveTextContent(
       "Reviewer objection",
     );
@@ -141,6 +147,9 @@ describe("DisputeRegistryPanel persistence", () => {
       expect(screen.getByLabelText("phase32.disputes.titleLabel")).toHaveValue(
         "Unstored objection",
       );
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "phase32.disputes.localSaveFailed",
+      );
       failureSpy.mockRestore();
     },
   );
@@ -163,6 +172,9 @@ describe("DisputeRegistryPanel persistence", () => {
 
     expect(screen.getByTestId("dispute-registry-panel")).not.toHaveTextContent(
       "Clock-failed objection",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "phase32.disputes.localSaveFailed",
     );
     expect(window.localStorage).toHaveLength(0);
     timestamp.mockRestore();

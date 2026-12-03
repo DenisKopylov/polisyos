@@ -95,9 +95,11 @@ export function GradedErrorBar({
   const formatBound = (bound: number) =>
     formatNumber(bound, boundFormat, locale);
   const primaryBand = sorted[0];
+  const title = label ?? t("shared.charts.uncertaintyBand.label");
+  const titleWithUnit = normalizedUnit ? `${title} (${normalizedUnit})` : title;
   const ariaDescription = primaryBand
     ? t("shared.charts.uncertaintyBand.scalarDescription", {
-        label: label ?? t("shared.charts.uncertaintyBand.label"),
+        label: titleWithUnit,
         value: formattedEstimate,
         type: t("shared.charts.uncertaintyBand.semantics.confidence_interval"),
         level: formatNumber(
@@ -107,7 +109,7 @@ export function GradedErrorBar({
         ),
         lower: formatBound(primaryBand.lower),
         upper: formatBound(primaryBand.upper),
-        unit: unitSuffix,
+        unit: "",
       })
     : label
       ? `${label}: ${formattedEstimate}${unitSuffix}`
@@ -115,7 +117,7 @@ export function GradedErrorBar({
 
   return (
     <div
-      className={cn("inline-block", className)}
+      className={cn("inline-block max-w-full", className)}
       role="img"
       aria-label={ariaDescription}
     >
@@ -184,53 +186,38 @@ export function GradedErrorBar({
           fill={pointColor}
         >
           {formattedEstimate}
-          {unitSuffix}
         </text>
-
-        {sorted.map((band) => (
-          <g key={`${band.level}-labels`}>
-            <text
-              x={toX(band.lower)}
-              y={centerY + BAR_HEIGHT + 14}
-              textAnchor="middle"
-              fontSize={10}
-              fill={chartTheme.neutral}
-            >
-              {formatBound(band.lower)}
-              {unitSuffix}
-            </text>
-            <text
-              x={toX(band.upper)}
-              y={centerY + BAR_HEIGHT + 14}
-              textAnchor="middle"
-              fontSize={10}
-              fill={chartTheme.neutral}
-            >
-              {formatBound(band.upper)}
-              {unitSuffix}
-            </text>
-          </g>
-        ))}
-
-        {sorted.map((band, index) => (
-          <text
-            key={`${band.level}-legend`}
-            x={svgWidth - PADDING.right}
-            y={centerY + BAR_HEIGHT + 14 + index * 12}
-            textAnchor="end"
-            fontSize={10}
-            fill={chartTheme.neutral}
-          >
-            {t("shared.charts.common.confidenceIntervalShort", {
-              confidence: formatNumber(
-                band.level * 100,
-                { maximumFractionDigits: 1 },
-                locale,
-              ),
-            })}
-          </text>
-        ))}
       </svg>
+      {normalizedUnit ? (
+        <p className="text-muted-foreground m-0 text-xs break-words">
+          {normalizedUnit}
+        </p>
+      ) : null}
+      {sorted.length ? (
+        <dl className="text-muted-foreground m-0 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {sorted.map((band) => (
+            <div
+              key={band.level}
+              className="flex flex-wrap items-baseline gap-x-2"
+            >
+              <dt className="font-semibold">
+                {t("shared.charts.common.confidenceIntervalShort", {
+                  confidence: formatNumber(
+                    band.level * 100,
+                    { maximumFractionDigits: 1 },
+                    locale,
+                  ),
+                })}
+              </dt>
+              <dd className="m-0 flex flex-wrap gap-x-1 font-mono">
+                <span>{formatBound(band.lower)}</span>
+                <span aria-hidden="true">–</span>
+                <span>{formatBound(band.upper)}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
     </div>
   );
 }

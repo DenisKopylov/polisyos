@@ -1,7 +1,7 @@
 {
   "$description": "Generated Atlas token exchange projection",
   "$extensions": {
-    "polisyos.sourceDigest": "d51da988f57a7dfeea4226ae3d40953db84a3b9e8e7ac0623b317f3bcefed1bf"
+    "polisyos.sourceDigest": "da0275fd2ba09e8496941e516421a8be7a9ab28f07a2d52b02bdbbadc0dbebef"
   },
   "tokens": {
     "tokens/modes/contrast.tokens.json.contrast.forcedColors.backdropFilter": "none",
@@ -435,7 +435,7 @@
     "tokens/modes/motion.tokens.json.motionMode.reduced.tokens.--animation-iteration-count": 1,
     "tokens/modes/motion.tokens.json.motionMode.reduced.tokens.--scroll-behavior": "auto",
     "tokens/modes/motion.tokens.json.motionMode.reduced.tokens.--transition-duration": "0.01ms",
-    "tokens/modes/print.tokens.json.printMode.export.applicationRules.appShell.declarations.grid-template-columns": "1fr",
+    "tokens/modes/print.tokens.json.printMode.export.applicationRules.appShell.declarations.grid-template-columns": "minmax(0, 1fr)",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.appShell.declarations.min-block-size": "auto",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.appShell.selectors.selector1": ".app-shell",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.body.declarations.background": "white !important",
@@ -462,7 +462,12 @@
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.shell.declarations.border": "none",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.shell.declarations.border-radius": "0",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.shell.declarations.box-shadow": "none",
+    "tokens/modes/print.tokens.json.printMode.export.applicationRules.shell.declarations.overflow": "visible",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.shell.selectors.selector1": ".atlas-shell",
+    "tokens/modes/print.tokens.json.printMode.export.applicationRules.shellFrame.declarations.inline-size": "auto",
+    "tokens/modes/print.tokens.json.printMode.export.applicationRules.shellFrame.declarations.margin": "0",
+    "tokens/modes/print.tokens.json.printMode.export.applicationRules.shellFrame.declarations.padding": "0",
+    "tokens/modes/print.tokens.json.printMode.export.applicationRules.shellFrame.selectors.selector1": ".atlas-shell-frame",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.surface.declarations.padding": "0",
     "tokens/modes/print.tokens.json.printMode.export.applicationRules.surface.selectors.selector1": ".surface",
     "tokens/modes/print.tokens.json.printMode.export.mediaQuery": "print",

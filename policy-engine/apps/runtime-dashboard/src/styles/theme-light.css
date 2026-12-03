@@ -58,7 +58,7 @@
     --color-ci-80: color-mix(in srgb, var(--accent) 15%, transparent);
     --color-ci-95: color-mix(in srgb, var(--accent) 6%, transparent);
     --color-bounds-fill: color-mix(in srgb, var(--accent) 8%, transparent);
-    --color-bounds-stroke: color-mix(in srgb, var(--accent) 30%, transparent);
+    --color-bounds-stroke: var(--atlas-bounds-stroke, var(--chart-primary));
     --color-uncertainty-point-estimate: var(--chart-primary);
     --color-uncertainty-confidence-interval: var(--color-bounds-stroke);
     --color-uncertainty-counterfactual-interval: var(--warning);

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceDigest": "d51da988f57a7dfeea4226ae3d40953db84a3b9e8e7ac0623b317f3bcefed1bf",
+  "sourceDigest": "da0275fd2ba09e8496941e516421a8be7a9ab28f07a2d52b02bdbbadc0dbebef",
   "sourceFiles": [
     "tokens/modes/contrast.tokens.json",
     "tokens/modes/dark.tokens.json",

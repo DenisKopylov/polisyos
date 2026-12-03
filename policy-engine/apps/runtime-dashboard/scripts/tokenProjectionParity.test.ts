@@ -340,6 +340,7 @@ function admittedThemeTokens(live: Record<string, string>) {
   return Object.fromEntries(
     Object.entries(live).filter(
       ([name]) =>
+        name !== "--color-bounds-stroke" &&
         !DEFERRED_COMPONENT_TOKENS.includes(
           name as (typeof DEFERRED_COMPONENT_TOKENS)[number],
         ),
@@ -358,13 +359,13 @@ describe("DTCG token projection parity", () => {
     });
 
     expectExactTokens(
-      themeModeDescriptors.dark.tokens,
+      admittedThemeTokens(themeModeDescriptors.dark.tokens),
       admittedThemeTokens(
         customProperties([darkThemeCss], ':root[data-theme="dark"]'),
       ),
     );
     expectExactTokens(
-      themeModeDescriptors.light.tokens,
+      admittedThemeTokens(themeModeDescriptors.light.tokens),
       admittedThemeTokens(
         customProperties([lightThemeCss], ':root[data-theme="light"]'),
       ),
@@ -413,11 +414,34 @@ describe("DTCG token projection parity", () => {
     expect(semanticColorAliases["--color-transport-live"]).toBe(
       "var(--chart-secondary)",
     );
+    const { "--color-bounds-stroke": projectedStroke, ...cssAliases } =
+      semanticColorAliases;
+    expect(themeModeDescriptors.light.tokens["--color-bounds-stroke"]).toBe(
+      projectedStroke,
+    );
     expectTokenSubset(
-      semanticColorAliases,
+      cssAliases,
       customProperties([lightThemeCss], ':root[data-theme="light"]'),
     );
     expect(chartColorAliases).toEqual(chartTheme);
+  });
+
+  it("uses a single CSS bridge for the provider-owned interval color", () => {
+    expect(
+      customProperties([lightThemeCss], ":root")["--color-bounds-stroke"],
+    ).toBe("var(--atlas-bounds-stroke, var(--chart-primary))");
+    expect(
+      ruleContextForProperty(darkThemeCss, "--color-bounds-stroke"),
+    ).toEqual([]);
+    expect(
+      ruleContextForProperty(lightThemeCss, "--color-bounds-stroke"),
+    ).toEqual([
+      {
+        layer: "base",
+        media: null,
+        selectors: [":root", ':root[data-theme="light"]'],
+      },
+    ]);
   });
 
   it("switches comfortable compact and condensed density at runtime", () => {

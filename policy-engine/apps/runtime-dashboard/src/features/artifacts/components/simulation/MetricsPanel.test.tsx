@@ -69,6 +69,40 @@ describe("MetricsPanel", () => {
     );
   });
 
+  it.each([
+    { locale: "en", point: -0.002, displayed: "-0.002" },
+    { locale: "en", point: 0.002, displayed: "+0.002" },
+    { locale: "en", point: 0, displayed: "+0.00" },
+    { locale: "en", point: 0.4, displayed: "+0.40" },
+    { locale: "uk", point: -0.002, displayed: "-0,002" },
+    { locale: "uk", point: 0.002, displayed: "+0,002" },
+    { locale: "uk", point: 0, displayed: "+0,00" },
+    { locale: "uk", point: 0.4, displayed: "+0,40" },
+  ] as const)(
+    "shows the point $point as $displayed in the $locale summary card",
+    ({ locale, point, displayed }) => {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      const model = normalizeSimulationPayload("ir.uncertainty_envelope", {
+        point_estimate: point,
+      });
+      if (!model) throw new Error("Expected a simulation metrics model");
+
+      renderWithProviders(
+        <MetricsPanel
+          metricComparisons={[]}
+          metricValidationFamilyAdjustment={null}
+          metrics={model.metrics}
+          showUncertainty={false}
+          timeSeries={[]}
+        />,
+      );
+
+      const card = within(screen.getByRole("article"));
+      expect(card.getByText("Point Estimate")).toBeVisible();
+      expect(card.getByText(displayed, { exact: true })).toBeVisible();
+    },
+  );
+
   it("uses the same Ukrainian metric and its known unit in the interval and chart", () => {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
     const model = normalizeSimulationPayload("foundry.metrics", {
@@ -103,10 +137,11 @@ describe("MetricsPanel", () => {
     ).toHaveTextContent(/80\s*%/u);
     const chart = screen.getByRole("img");
     expect(chart).toHaveAccessibleName(
-      /Інтервал для GDP Change\. Точкова оцінка 0,230 %\. Довірчий інтервал рівня 80%.*0,091.*0,371 %/u,
+      /Інтервал для GDP Change \(%\)\. Точкова оцінка 0,230\. Довірчий інтервал рівня 80%.*0,091.*0,371/u,
     );
-    expect(within(chart).getByText("0,091 %")).toBeVisible();
-    expect(within(chart).getByText("0,371 %")).toBeVisible();
+    expect(within(chart).getByText("%", { exact: true })).toBeVisible();
+    expect(within(chart).getByText("0,091")).toBeVisible();
+    expect(within(chart).getByText("0,371")).toBeVisible();
     expect(screen.queryByText(/95\s*%/u)).not.toBeInTheDocument();
   });
 

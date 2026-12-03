@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 
 import { FanChart } from "@/shared/charts/FanChart";
 import { QuantileDotplot } from "@/shared/charts/QuantileDotplot";
@@ -20,6 +20,40 @@ describe("uncertainty charts", () => {
       /point estimate 0\.230/i,
     );
     expect(screen.getAllByText("GDP effect").length).toBeGreaterThan(0);
+  });
+
+  it("keeps a wrapped unit and separate labels for all scalar confidence bands", () => {
+    const unit =
+      "percentage points of participating households with sustained access";
+    renderWithProviders(
+      <UncertaintyBand
+        estimate={0.23}
+        bands={[
+          { lower: 0.09, upper: 0.37, level: 0.95 },
+          { lower: 0.11, upper: 0.34, level: 0.8 },
+        ]}
+        label="Coverage"
+        unit={unit}
+      />,
+    );
+
+    const chart = screen.getByRole("img");
+    expect(chart).toHaveAccessibleName(
+      `Coverage (${unit}). Point estimate 0.230. Confidence interval at 95% ranges from 0.09 to 0.37.`,
+    );
+    expect(within(chart).getAllByText(unit)).toHaveLength(1);
+    expect(
+      within(chart).queryByText(unit, { selector: "svg text" }),
+    ).toBeNull();
+    const levels = within(chart).getAllByRole("term");
+    const intervals = within(chart).getAllByRole("definition");
+    expect(levels.map((level) => level.textContent)).toEqual([
+      "95% CI",
+      "80% CI",
+    ]);
+    expect(intervals).toHaveLength(2);
+    expect(intervals[0]).toHaveTextContent(/0\.09.*0\.37/);
+    expect(intervals[1]).toHaveTextContent(/0\.11.*0\.34/);
   });
 
   it("renders a fan chart with an as-of marker", () => {

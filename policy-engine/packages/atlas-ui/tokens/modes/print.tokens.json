@@ -297,6 +297,16 @@
                   "color": "black !important"
                 }
               },
+              "shellFrame": {
+                "selectors": {
+                  "selector1": ".atlas-shell-frame"
+                },
+                "declarations": {
+                  "inline-size": "auto",
+                  "margin": "0",
+                  "padding": "0"
+                }
+              },
               "shell": {
                 "selectors": {
                   "selector1": ".atlas-shell"
@@ -306,7 +316,8 @@
                   "border-radius": "0",
                   "background": "white",
                   "backdrop-filter": "none",
-                  "box-shadow": "none"
+                  "box-shadow": "none",
+                  "overflow": "visible"
                 }
               },
               "navigation": {
@@ -346,7 +357,7 @@
                   "selector1": ".app-shell"
                 },
                 "declarations": {
-                  "grid-template-columns": "1fr",
+                  "grid-template-columns": "minmax(0, 1fr)",
                   "min-block-size": "auto"
                 }
               },

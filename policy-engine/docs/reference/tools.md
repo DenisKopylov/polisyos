@@ -388,6 +388,7 @@ Generated from `tools.registry` command metadata.
 | `runtime` | `replay-canary-bundle` | `active` | `polisyos-tools runtime replay-canary-bundle` | Build deterministic replay refs for a sanitized canary evidence bundle. | - | - | - |
 | `runtime` | `run-canary-matrix` | `active` | `polisyos-tools runtime run-canary-matrix` | Execute real PolicyOS canary matrix lanes and emit a lane scorecard summary. | - | - | - |
 | `runtime` | `runtime-state-cleanup` | `active` | `polisyos-tools runtime runtime-state-cleanup` | Clean registered .polisyos runtime-state slots with dry-run summaries. | - | - | - |
+| `runtime` | `world-branch-comparison` | `active` | `polisyos-tools runtime world-branch-comparison` | Compare regional worlds and review protected heads in a local Runtime workspace. | - | - | - |
 | `ukraine_data` | `build-edr-identity-seed-candidates` | `active` | `polisyos-tools ukraine_data build-edr-identity-seed-candidates` | ukraine_data/build_edr_identity_seed_candidates | - | - | - |
 | `ukraine_data` | `build-p1-source-bindings` | `active` | `polisyos-tools ukraine_data build-p1-source-bindings` | Build pragmatic D1 source bindings from downloaded public raw layers. | - | - | - |
 | `ukraine_data` | `build-spending-contracts-procurement-proxy` | `active` | `polisyos-tools ukraine_data build-spending-contracts-procurement-proxy` | Materialize the Spending contracts procurement proxy as a standalone source run. | - | - | - |
@@ -410,6 +411,7 @@ Generated from `tools.registry` command metadata.
 | `benchmarks` | `benchmark-lex-llm-steady-state` | `active` | `polisyos-tools benchmarks benchmark-lex-llm-steady-state` | Compatibility wrapper for the Lex steady-state benchmark entry point. | - | - | - |
 | `benchmarks` | `benchmark-lex-llm-sweep` | `active` | `polisyos-tools benchmarks benchmark-lex-llm-sweep` | Compatibility wrapper for the Lex sweep benchmark entry point. | - | - | - |
 | `benchmarks` | `build-release-summary` | `active` | `polisyos-tools benchmarks build-release-summary` | Merge benchmark JSON artifacts into a contour-aware release summary. | - | - | - |
+| `benchmarks` | `model-roles` | `active` | `polisyos-tools benchmarks model-roles` | Measure candidate-only role outputs against a held-out policy rubric. | - | - | - |
 | `benchmarks` | `prepare-real-benchmark-data` | `active` | `polisyos-tools benchmarks prepare-real-benchmark-data` | Download a lightweight real-data benchmark pack for local execution. | - | - | - |
 | `benchmarks` | `run-all` | `active` | `polisyos-tools benchmarks run-all` | Run the benchmark suite registry through the canonical tools surface. | - | - | - |
 | `benchmarks` | `run-local-sota-profile` | `active` | `polisyos-tools benchmarks run-local-sota-profile` | Run the local SOTA benchmark profile through the zoned research tooling surface. | - | - | - |

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import jwt
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from httpx import Response
@@ -64,15 +65,18 @@ from tests.unit.runtime.quality.test_operator_comprehension import corpus, event
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
     from fastapi import Request
 
 _ORG = "/api/v1/organization"
 _SOURCE = "/api/v1/fabric/private-sources"
 
 
+@pytest.mark.parametrize("owner_subject", ["first-owner", "alternate-owner"])
 def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_case(
-    runtime_api_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runtime_api_env: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    owner_subject: str,
 ) -> None:
     """Bind elapsed observations to real API actions and independently signed material."""
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
@@ -108,12 +112,12 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         )
 
     initial, successor, unrelated, support = (
-        principal("first-owner"),
+        principal(owner_subject),
         principal("standby"),
         principal("unrelated-member"),
         principal("support"),
     )
-    foreign = principal("first-owner", foreign_tenant)
+    foreign = principal(owner_subject, foreign_tenant)
     now = datetime.now(UTC)
     auth = SPIFFEIdentityProvider(
         keycloak_issuer_url=issuer,
@@ -146,7 +150,13 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         issuer_key=issuing_key.public_key().public_bytes_raw().hex(),
         independent_verifier="independent-delegation-checker",
         verifier_key=verification_key.public_key().public_bytes_raw().hex(),
-        competent_actions=frozenset({RuntimePermission.RUNS_LAUNCH, RuntimePermission.RUNS_REVIEW}),
+        competent_actions=frozenset(
+            {
+                RuntimePermission.RUNS_LAUNCH,
+                RuntimePermission.RUNS_REVIEW,
+                RuntimePermission.SCENARIOS_CREATE,
+            }
+        ),
     )
 
     def directory() -> OrganizationAuthorityLedger:
@@ -174,21 +184,63 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
     enroll(unrelated, "observer-team")
     enroll(support, "observer-team")
     enroll(foreign, "owner-team")
+    if owner_subject == "alternate-owner":
+        documents = (
+            (
+                "launch-order",
+                RuntimePermission.RUNS_LAUNCH,
+                "Training council order\nAuthorized to launch.\nThe source grant limits execution.",
+                2,
+                3,
+                True,
+            ),
+            (
+                "scenario-order",
+                RuntimePermission.SCENARIOS_CREATE,
+                "Annex A\nCreate scenarios within the training workspace.",
+                2,
+                2,
+                True,
+            ),
+            (
+                "review-proposal",
+                RuntimePermission.RUNS_REVIEW,
+                "Annex B\nDraft assignment\nReview appointment awaits independent approval.",
+                3,
+                3,
+                False,
+            ),
+        )
+    else:
+        documents = (
+            (
+                "research-task",
+                RuntimePermission.RUNS_LAUNCH,
+                "Appoint the local operator for research-task.",
+                1,
+                1,
+                True,
+            ),
+            (
+                "review-task",
+                RuntimePermission.RUNS_REVIEW,
+                "Appoint the local operator for review-task.",
+                1,
+                1,
+                False,
+            ),
+        )
     mandates = []
-    for label, permission, checked in (
-        ("research-task", RuntimePermission.RUNS_LAUNCH, True),
-        ("review-task", RuntimePermission.RUNS_REVIEW, False),
-    ):
-        source_card = f"Appoint the local operator for {label}."
+    for label, permission, source_card, first_line, last_line, checked in documents:
         mandate = OrganizationAppointment(
             appointment_id=label,
             revision=1,
             institutional_issuer=trust.institutional_issuer,
             principal=initial,
             source_document_sha256=hashlib.sha256(source_card.encode()).hexdigest(),
-            first_line=1,
-            last_line=1,
-            selected_fragment=source_card,
+            first_line=first_line,
+            last_line=last_line,
+            selected_fragment="\n".join(source_card.splitlines()[first_line - 1 : last_line]),
             delegation_ref="training-appointment-delegation-v1" if checked else None,
             actions=(OrganizationMandateAction(permission=permission, effect="allow"),),
             issued_at=now - timedelta(minutes=5),
@@ -208,8 +260,8 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             ),
             source_document=source_card,
         )
-        mandates.append((label, row.outcome, row.reason))
-    assert [item[1] for item in mandates] == ["verified", "review_required"]
+        assert row.outcome == ("verified" if checked else "review_required")
+        mandates.append(row)
 
     holder = SourceHolder(
         issuer_id="training-holder", tenant_id=foreign_tenant, cell_id=cell.cell_id
@@ -356,6 +408,7 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             client.post(f"{_ORG}/onboarding", headers=headers(foreign)),
             403,
         )
+        operator_started = monotonic()
         workspace = mark(
             "self-service activation", client.post(f"{_ORG}/onboarding", headers=first)
         )
@@ -363,21 +416,41 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             workspace["owner_subject"] == initial.effective_subject
             and workspace["ownership_revision"] == 1
         )
-        assert (
-            mark(
-                "retry activation without a duplicate workspace",
-                client.post(f"{_ORG}/onboarding", headers=first),
+        authority = mark(
+            "operator reads mandate dispositions", client.get("/api/v1/auth/me", headers=first)
+        )
+        projected = {
+            item["appointment_id"]: item
+            for item in authority["organization_authority"]["appointments"]
+        }
+        assert set(projected) == {row.appointment.appointment_id for row in mandates}
+        for row in mandates:
+            mandate = row.appointment
+            readback = projected[mandate.appointment_id]
+            assert (
+                readback["subject"],
+                readback["document_sha256"],
+                readback["selected_fragment"],
+                readback["status"],
+                readback["reason"],
+            ) == (
+                initial.effective_subject,
+                mandate.source_document_sha256,
+                mandate.selected_fragment,
+                row.outcome,
+                row.reason,
             )
-            == workspace
+            (action,) = mandate.actions
+            assert (action.permission.value in authority["permissions"]) == (
+                row.outcome == "verified"
+            )
+        verified_count = sum(row["status"] == "verified" for row in projected.values())
+        assert (verified_count, len(projected)) == (
+            (2, 3) if owner_subject == "alternate-owner" else (1, 2)
         )
         mark(
             "permitted catalog",
             client.post(f"{_SOURCE}/discover", headers=first, json=use.model_dump(mode="json")),
-        )
-        mark(
-            "acquisition without fresh proof is refused",
-            client.post(f"{_SOURCE}/materialize", headers=first, json=use.model_dump(mode="json")),
-            403,
         )
         source_payload, step_up = _signed_materialization(
             use.model_dump(mode="json"),
@@ -398,8 +471,21 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
                 content=source_payload,
             ),
         )
+        first_result_seconds = round(monotonic() - operator_started, 6)
         assert snapshot["kind"] == "fabric.data_snapshot"
         assert "PRIVATE_CONTROL" not in json.dumps(snapshot)
+        assert (
+            mark(
+                "retry activation without a duplicate workspace",
+                client.post(f"{_ORG}/onboarding", headers=first),
+            )
+            == workspace
+        )
+        mark(
+            "acquisition without fresh proof is refused",
+            client.post(f"{_SOURCE}/materialize", headers=first, json=use.model_dump(mode="json")),
+            403,
+        )
         missing_trial = f"{_ORG}/operator-trials/local-operator-trial:unexecuted-registered-command"
         mark("instrument call removed", client.get(missing_trial, headers=first), 404)
         observations = [
@@ -481,6 +567,9 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             assert release.wait(timeout=10)
             enroll(initial, "owner-team", revision=2)
 
+        former_revision = ledger.require_active_subject(
+            tenant, cell.cell_id, initial.effective_subject
+        ).revision
         with monkeypatch.context() as boundary, ThreadPoolExecutor(max_workers=2) as pool:
             boundary.setattr(
                 organization_onboarding, "mark_source_use_delivery", pause_prepared_old_read
@@ -495,6 +584,18 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
                 )
                 assert transferred["ownership_revision"] == 2
                 assert transferred["owner_subject"] == successor.effective_subject
+                mark(
+                    "successor uses emergency revocation before the late directory revision",
+                    client.post(
+                        f"{_ORG}/members/emergency-revoke",
+                        headers=next_owner,
+                        json={
+                            "target": initial.model_dump(mode="json"),
+                            "expected_revision": former_revision + 1,
+                        },
+                    ),
+                    204,
+                )
                 mark(
                     "old token denied before delayed feed",
                     client.get(trial_path, headers=first),
@@ -554,10 +655,18 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         json.dumps(
             {
                 "profile": "local_organization_training",
+                "operator_subject": initial.effective_subject,
+                "first_result_seconds_from_bootstrap": first_result_seconds,
                 "timeline": timeline,
-                "mandate_denominator": len(mandates),
-                "mandates": mandates,
-                "self_service_steps": 4,
+                "mandate_denominator": len(projected),
+                "verified_mandates": verified_count,
+                "mandates": list(projected.values()),
+                "self_service_steps": [
+                    "self-service activation",
+                    "operator reads mandate dispositions",
+                    "permitted catalog",
+                    "permitted first result",
+                ],
                 "engineer_steps_in_self_service_path": 0,
                 "preconfigured_external_inputs": [
                     "OIDC keys",

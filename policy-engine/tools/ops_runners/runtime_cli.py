@@ -220,6 +220,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_scientist_reflexion_replay_eval(args)
     if args.command == "scientist" and args.scientist_command == "backtest":
         return _cmd_scientist_backtest(args)
+    if args.command == "scientist" and args.scientist_command == "n5-compare-models":
+        return _cmd_scientist_compare_models(args)
     if args.command == "replay":
         return _dispatch_core("._cli_replay", "_cmd_replay", args)
     if args.command == "resume":
@@ -828,6 +830,28 @@ def _cmd_scientist_calibration_report(args: Any) -> int:
     return 0
 
 
+def _cmd_scientist_compare_models(args: argparse.Namespace) -> int:
+    from contextlib import redirect_stdout
+
+    with redirect_stdout(sys.stderr):
+        from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+        from polisyos.runtime.quality.n5_modelwise_program_comparison import (
+            ModelwiseProgramRequest,
+            execute_modelwise_program,
+            read_modelwise_program,
+        )
+
+        store = FileSystemCAS(args.cas_root)
+        if args.request is not None:
+            request = ModelwiseProgramRequest.model_validate_json(args.request.read_bytes())
+            ref = execute_modelwise_program(store, request)
+        else:
+            ref = ArtifactRef.model_validate_json(args.read.read_bytes())
+        comparison = read_modelwise_program(store, ref)
+    print(comparison.model_dump_json(indent=2))
+    return 0
+
+
 def _cmd_scientist_backtest(args: Any) -> int:
     try:
         backtesting_cli = importlib.import_module("polisyos.scientist.methods.backtesting.cli")
@@ -1143,6 +1167,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     original_producer = scientist_sub.add_parser("n5-original-producer")
     original_producer.add_argument("--action", required=True, help="Candidate original action JSON")
+    compare_models = scientist_sub.add_parser(
+        "n5-compare-models", help="Compare compiled policy arms across selected candidate SCMs"
+    )
+    compare_models.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
+    comparison_source = compare_models.add_mutually_exclusive_group(required=True)
+    comparison_source.add_argument("--request", type=Path, help="Exact compiled comparison JSON")
+    comparison_source.add_argument("--read", type=Path, help="Selected comparison artifact ref JSON")
 
     burn_in = scientist_sub.add_parser("burn-in")
     burn_in.add_argument("--config", required=True, help="JSON config path")

@@ -32,6 +32,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.acquisition_executor import (
         _PreparedLiveCatalogAuthorization,
     )
+    from polisyos.runtime.quality.acquisition_measurement_handoff import (
+        MeasurementAcquisitionOutcome,
+    )
     from polisyos.runtime.quality.acquisition_route_loop import (
         NativeDerivationInputsPending,
         NativePaidInputAdmissionSelection,
@@ -853,6 +856,7 @@ class WorldBankWDIAcquisitionExecutionPort:
         paid: bool | None = None,
     ) -> tuple[WorldBankWDIRouteExecutionBinding, _PaidLiveAttemptLease | None]:
         self._require_native_quote_or_paid_attempt(closure, allow_paid=False)
+        self._require_current_measurement_offer(closure)
         bindings = resolve_world_bank_wdi_route_execution_bindings(
             closure=closure,
             authority=self._authority,
@@ -909,6 +913,7 @@ class WorldBankWDIAcquisitionExecutionPort:
             )
         if bridge is not None and bridge.has_admission_attempt(closure):
             if bridge.has_deferred_admission(closure):
+                self._require_current_measurement_offer(closure)
                 owner_refs, growth = bridge.resume_deferred_admission(
                     closure, action_phase_ref=action_phase_ref
                 )
@@ -934,6 +939,7 @@ class WorldBankWDIAcquisitionExecutionPort:
         ):
             raise LiveAcquisitionExecutionError("live_route_lease_authorization_drift")
         self._require_native_quote_or_paid_attempt(closure, allow_paid=False)
+        self._require_current_measurement_offer(closure)
         self._claim_reserved_binding(binding)
         journal_path = self._governed_journal_path(binding)
         cache_namespace = _connector_cache_namespace(binding)
@@ -1000,6 +1006,7 @@ class WorldBankWDIAcquisitionExecutionPort:
         growth = None
         if bridge is not None:
             try:
+                self._require_current_measurement_offer(closure)
                 growth = bridge.admit(
                     closure=closure,
                     binding_id=binding.binding_id,
@@ -1482,6 +1489,15 @@ class WorldBankWDIAcquisitionExecutionPort:
             ("not_established", None) if bridge is None else bridge.project_growth_outcome(closure)
         )
 
+    def project_measurement_outcome(
+        self,
+        closure: VerifiedAcquisitionRouteClosure,
+        growth: AcquisitionWorldGrowthReceipt,
+    ) -> MeasurementAcquisitionOutcome | None:
+        """Expose the existing bridge's recomputed post-acquisition recommendation."""
+        bridge = self._world_growth_bridge
+        return None if bridge is None else bridge.project_measurement_outcome(closure, growth)
+
     def complete_positive_admission(
         self,
         closure: VerifiedAcquisitionRouteClosure,
@@ -1578,6 +1594,31 @@ class WorldBankWDIAcquisitionExecutionPort:
         }
         return _PaidLiveAttemptLease.model_validate(
             {**payload, "content_sha256": fabric_data_plane.content_sha256(payload)}
+        )
+
+    def _require_current_measurement_offer(self, closure: VerifiedAcquisitionRouteClosure) -> None:
+        """Recheck adopted award, useful window and source before fresh connector I/O."""
+        from datetime import UTC, datetime
+
+        from polisyos.runtime.quality.acquisition_planner import verify_ordinary_acquisition_offers
+
+        offer = closure.ordinary_offer
+        if offer is None or offer.measurement_handoff is None:
+            return
+        if offer.measurement_handoff.observation_rule is None:
+            raise LiveAcquisitionExecutionError("measurement_acquisition_signal_rule_not_adopted")
+        bridge = self._world_growth_bridge
+        if bridge is None or offer not in bridge.config.ordinary_offers:
+            raise LiveAcquisitionExecutionError("measurement_acquisition_offer_not_adopted")
+        verify_ordinary_acquisition_offers(
+            self._artifact_store,
+            authority=self._authority,
+            scope=offer.scope,
+            planner_report=closure.planner_report,
+            cost_basis=closure.cost_basis_record,
+            constraints=_constraints_from_live_variable_route(closure),
+            offers=(offer,),
+            now=datetime.now(UTC),
         )
 
     def _reserve_first_fresh(

@@ -364,12 +364,23 @@ class PolicyFlags(BaseModel):
     allow_mock_fallback: bool = False
 
 
+class WorldModelCorrectionRequest(BaseModel):
+    """Select the decision and the two exact worlds for an observed correction."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    predecessor_packet_ref: ArtifactRef
+    previous_world_ref: ArtifactRef
+    corrected_world_ref: ArtifactRef
+
+
 class DecisionValidityEventRequest(BaseModel):
     """Request an append-only decision-validity event and lifecycle re-evaluation."""
 
     model_config = ConfigDict(extra="forbid")
 
     monitor_event_ref: ArtifactRef | None = None
+    world_model_correction: WorldModelCorrectionRequest | None = None
     trigger_type: DecisionTriggerType | None = None
     status: DecisionValidityStatus | None = None
     reason: str | None = Field(default=None, min_length=1, max_length=512)
@@ -391,6 +402,12 @@ class DecisionValidityEventRequest(BaseModel):
             "occurred_at",
             "payload",
         }
+        if self.world_model_correction is not None:
+            if self.monitor_event_ref is not None or legacy_fields.intersection(
+                self.model_fields_set
+            ):
+                raise ValueError("world_model_correction forbids other event intake fields")
+            return self
         if self.monitor_event_ref is not None:
             supplied = legacy_fields.intersection(self.model_fields_set)
             if supplied:

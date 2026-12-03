@@ -8,7 +8,10 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -29,17 +32,15 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.contracts import DataSnapshot, SelectedArtifactRef
 from polisyos.foundry.methods import MethodRegistry
-from polisyos.runtime.http.app import create_runtime_api_app
-from polisyos.runtime.http.container import RuntimeContainerOverrides
 from polisyos.runtime.http.services.control.local_paid_methodjob import (
     LocalPaidMethodJobProfile,
     LocalPaidMethodJobWork,
 )
-from polisyos.runtime.http.services.control_worker import ControlWorker
 from polisyos.scientist.methods.autotune.methodjob_provider import (
     LocalMethodJobProviderProfile,
     SignedMethodJobProviderCharge,
 )
+from polisyos.scientist.methods.autotune.paid_methodjob import persist_local_methodjob_tariff
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
@@ -67,15 +68,28 @@ def _provider(root: Path, config: dict[str, Any]) -> FixtureMethodJobProvider:
     )
 
 
-def _open_runtime(root: Path, config: dict[str, Any], *, receipt_view: str = "exact") -> Any:
+def _open_runtime(
+    root: Path,
+    config: dict[str, Any],
+    *,
+    receipt_view: str = "exact",
+    credential: str | None = None,
+) -> Any:
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.container import RuntimeContainerOverrides
+
     provider = _provider(root, config)
     if receipt_view == "missing":
         provider = replace(provider, receipt_view="missing")
     if receipt_view == "changed":
         provider = replace(provider, receipt_view="changed")
-    budget_key = f"nl-run:{config['run_id']}"
+    if credential is not None:
+        provider = replace(provider, credential=credential)
+    budget_keys = [f"nl-run:{run_id}" for run_id in config.get("run_ids", [config["run_id"]])]
     owner = BudgetMiddleware(
-        BudgetState(limits={budget_key: BudgetLimit(key=budget_key, max_usd=Decimal("1.00"))}),
+        BudgetState(
+            limits={key: BudgetLimit(key=key, max_usd=Decimal("1.00")) for key in budget_keys}
+        ),
         ledger=FileBudgetLedger(root / "runtime-ledger.json"),
     )
     MethodRegistry.get_instance().register(_S05LocalScoreMethod, override=True)
@@ -120,6 +134,16 @@ def _child(root: Path, phase: str) -> None:
     config = json.loads((root / "fixture.json").read_text(encoding="utf-8"))
     if phase == "provider":
         MethodRegistry.get_instance().register(_S05LocalScoreMethod, override=True)
+        cents_tariff = config.get("provider_tariff_cents")
+        account_options: dict[str, Any] = {"account_limit": _CHARGE, "hold_first_ack": True}
+        if cents_tariff is not None:
+            account_options = {
+                "account_limit": Decimal(cents_tariff["account_limit"]) / Decimal(100),
+                "hold_first_ack": False,
+                "expected_charge": Decimal(cents_tariff["physical_execution_price"]) / Decimal(100),
+                "initial_delivery_count": 2,
+                "credentials": frozenset(config["contender_credentials"].values()),
+            }
         serve_fixture_compute_account(
             root=root / "provider",
             cas_root=Path(config["cas_root"]),
@@ -127,11 +151,21 @@ def _child(root: Path, phase: str) -> None:
             cell_id=config["cell_id"],
             profile=_provider(root, config).profile,
             key=Ed25519PrivateKey.from_private_bytes((root / "provider" / "signer").read_bytes()),
-            account_limit=_CHARGE,
-            hold_first_ack=True,
+            **account_options,
         )
         return
-    app = _open_runtime(root, config, receipt_view=phase.removeprefix("worker-"))
+    _dispatch_worker(root, config, phase)
+
+
+def _dispatch_worker(root: Path, config: dict[str, Any], phase: str) -> None:
+    from polisyos.runtime.http.services.control_worker import ControlWorker
+
+    app = _open_runtime(
+        root,
+        config,
+        receipt_view=phase.removeprefix("worker-"),
+        credential=config.get("contender_credentials", {}).get(phase),
+    )
     with TestClient(app):
         service = app.state._control_service
         worker = ControlWorker(
@@ -146,7 +180,9 @@ def _child(root: Path, phase: str) -> None:
             assert worker.stop()
 
 
-def _prepare_fixture(root: Path, *, run_id: str) -> tuple[dict[str, Any], Path]:
+def _prepare_fixture(
+    root: Path, *, run_id: str, charge_usd: Decimal = _CHARGE
+) -> tuple[dict[str, Any], Path]:
     cas_root = root / "cas"
     tenant_id, cell_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "cell-a"
     store = FileSystemCAS(cas_root, tenant_id=tenant_id, cell_id=cell_id, ownership_enforced=True)
@@ -172,6 +208,13 @@ def _prepare_fixture(root: Path, *, run_id: str) -> tuple[dict[str, Any], Path]:
     )
     method_inputs, tariff_ref = _method_inputs(store, tenant_id=tenant_id, cell_id=cell_id)
     spec = method_inputs["spec"]
+    if charge_usd != _CHARGE:
+        tariff_ref = persist_local_methodjob_tariff(
+            store,
+            tariff_id="tests-s05-local-cents-per-execution",
+            method_fqn=spec.method_fqn,
+            fixed_charge_usd=charge_usd,
+        )
     work = LocalPaidMethodJobWork(
         tariff_ref=tariff_ref,
         spec=spec.model_copy(update={"input_refs": {**spec.input_refs, "data_snapshot": snapshot}}),
@@ -233,6 +276,37 @@ def _job_row(root: Path, job_id: str) -> tuple[int, str | None]:
         ).fetchone()
 
 
+def _configure_runtime(root: Path, monkeypatch: pytest.MonkeyPatch, api_key: str) -> None:
+    for key, value in {
+        "PYTHONPATH": os.pathsep.join(map(str, (_REPO / "src", _REPO, _REPO / "tests"))),
+        "POLISYOS_EXECUTION_PROFILE": "dev",
+        "POLISYOS_CONTROL_WORKER_BACKEND": "external",
+        "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
+        "POLISYOS_CONTROL_SQLITE_PATH": str(root / "jobs.sqlite3"),
+        "POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE": "1",
+        "POLISYOS_LLM_SIMULATION_MODE": "1",
+        "POLISYOS_LLM_GATEWAY_BASE_URL": "http://127.0.0.1:1/v1",
+        "POLISYOS_LLM_GATEWAY_API_KEY": api_key,
+        "POLISYOS_CACHE_HOME": str(root / "cache"),
+    }.items():
+        monkeypatch.setenv(key, value)
+
+
+def _launch(client: TestClient, config: dict[str, Any]) -> str:
+    launched = client.post(
+        "/api/v1/control/runs/nl",
+        headers={"Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "request": "Analyze a small-business liquidity support policy.",
+            "llm_model": "simulated-qwen",
+            "max_iterations": 1,
+            "data_source": {"data_snapshot_ref": config["snapshot"]},
+        },
+    )
+    assert launched.status_code == 200, launched.text
+    return launched.json()["job_id"]
+
+
 @pytest.mark.parametrize("case", ["exact", "missing", "changed"])
 def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
@@ -240,34 +314,11 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
     from polisyos.core.run import context as run_context
 
     run_id = str(uuid.uuid4())
-    for key, value in {
-        "PYTHONPATH": os.pathsep.join(map(str, (_REPO / "src", _REPO, _REPO / "tests"))),
-        "POLISYOS_EXECUTION_PROFILE": "dev",
-        "POLISYOS_CONTROL_WORKER_BACKEND": "external",
-        "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
-        "POLISYOS_CONTROL_SQLITE_PATH": str(tmp_path / "jobs.sqlite3"),
-        "POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE": "1",
-        "POLISYOS_LLM_SIMULATION_MODE": "1",
-        "POLISYOS_LLM_GATEWAY_BASE_URL": "http://127.0.0.1:1/v1",
-        "POLISYOS_LLM_GATEWAY_API_KEY": "local-simulated-only",
-        "POLISYOS_CACHE_HOME": str(tmp_path / "cache"),
-    }.items():
-        monkeypatch.setenv(key, value)
+    _configure_runtime(tmp_path, monkeypatch, "local-simulated-only")
     config, provider_dir = _prepare_fixture(tmp_path, run_id=run_id)
     with TestClient(_open_runtime(tmp_path, config)) as client, monkeypatch.context() as patch:
         patch.setattr(run_context, "new_run_id", lambda: run_id)
-        launched = client.post(
-            "/api/v1/control/runs/nl",
-            headers={"Idempotency-Key": uuid.uuid4().hex},
-            json={
-                "request": "Analyze a small-business liquidity support policy.",
-                "llm_model": "simulated-qwen",
-                "max_iterations": 1,
-                "data_source": {"data_snapshot_ref": config["snapshot"]},
-            },
-        )
-        assert launched.status_code == 200, launched.text
-        job_id = launched.json()["job_id"]
+        job_id = _launch(client, config)
 
     ledger = FileBudgetLedger(tmp_path / "runtime-ledger.json")
     with _process(tmp_path, "provider") as provider:
@@ -386,6 +437,141 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
             },
             indent=2,
             sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_concurrent_control_workers_share_one_provider_account_under_cents_tariff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the independently issued cents tariff before two Control workers compete."""
+    from polisyos.core.run import context as run_context
+
+    api_key = f"local-gateway-{uuid.uuid4().hex}"
+    credentials = {f"worker-race-{label}": f"private-{uuid.uuid4().hex}" for label in ("a", "b")}
+    _configure_runtime(tmp_path, monkeypatch, api_key)
+    run_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    # The Runtime owner's selected tariff is USD. The independent provider uses cents.
+    runtime_charge = Decimal("0.09")
+    config, provider_dir = _prepare_fixture(tmp_path, run_id=run_ids[0], charge_usd=runtime_charge)
+    config.update(
+        run_ids=run_ids,
+        provider_tariff_cents={"physical_execution_price": 9, "account_limit": 9},
+        contender_credentials=credentials,
+    )
+    (tmp_path / "fixture.json").write_text(json.dumps(config), encoding="utf-8")
+    provider_started_at = time.monotonic()
+    with _process(tmp_path, "provider") as provider:
+        with TestClient(_open_runtime(tmp_path, config)) as client:
+            job_ids = []
+            for run_id in run_ids:
+                with monkeypatch.context() as patch:
+                    patch.setattr(run_context, "new_run_id", lambda run_id=run_id: run_id)
+                    job_ids.append(_launch(client, config))
+        assert len(set(job_ids)) == 2
+        wait_for_local_provider(
+            lambda: (provider_dir / "ready").exists() or provider.poll() is not None,
+            what="independent account readiness",
+            timeout_s=180,
+        )
+        assert provider.poll() is None, (tmp_path / "provider.log").read_text()
+        provider_startup_and_queue_s = time.monotonic() - provider_started_at
+        try:
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                contenders = [
+                    workers.submit(_dispatch_worker, tmp_path, config, label)
+                    for label in credentials
+                ]
+                # The independent provider does not reply until both workers have dispatched.
+                wait_for_local_provider(
+                    lambda: len(list((provider_dir / "requests").glob("*.json"))) >= 2
+                    or any(contender.done() for contender in contenders),
+                    what="two concurrent provider dispatches",
+                    timeout_s=180,
+                )
+                assert len(list((provider_dir / "requests").glob("*.json"))) == 2, [
+                    contender.exception() for contender in contenders if contender.done()
+                ]
+                for contender in contenders:
+                    contender.result(timeout=130)
+        finally:
+            (provider_dir / "stop").touch()
+        assert provider.wait(timeout=10) == 0
+    jobs_database = tmp_path / "jobs.sqlite3"
+    with closing(sqlite3.connect(f"{jobs_database.as_uri()}?mode=ro", uri=True)) as db:
+        worker_bindings = db.execute(
+            """
+            SELECT job_id, json_extract(payload_json, '$.lease_owner')
+            FROM control_job_events
+            WHERE event_type = 'job_running' AND job_id IN (?, ?)
+            """,
+            job_ids,
+        ).fetchall()
+    assert {job for job, _worker in worker_bindings} == set(job_ids)
+    assert {worker for _job, worker in worker_bindings} == {
+        f"local-provider-{phase}" for phase in credentials
+    }
+    assert provider.pid != os.getpid()
+
+    # Read the independent book with its owner stopped, then use the normal Runtime reader.
+    book = _provider_counts(provider_dir)
+    [(charged_event, charged_amount, signed)] = book["charges"]
+    assert book["executions"] == [(charged_event,)]
+    assert Counter(row[3] for row in book["deliveries"]) == {"charged": 1, "budget_refused": 1}
+    assert {row[1] for row in book["deliveries"]} == set(credentials.values())
+    booked = SignedMethodJobProviderCharge.model_validate_json(signed)
+    booked.require_verified(_provider(tmp_path, config).profile, booked.charge.call)
+    assert booked.charge.call.event_id == charged_event
+    assert booked.charge.call.charge_usd == Decimal(charged_amount) == runtime_charge
+    with TestClient(_open_runtime(tmp_path, config)) as reader:
+        views = [reader.get(f"/api/v1/control/jobs/{job_id}") for job_id in job_ids]
+        assert all(view.status_code == 200 for view in views)
+    reports = {view.json()["state"]: view.json()["progress"] for view in views}
+    assert set(reports) == {"completed", "failed"}
+    [event] = reports["completed"]["methodjob_compute_cost_events"]
+    assert event["event_id"] == charged_event and Decimal(event["amount_usd"]) == runtime_charge
+    assert not reports["failed"].get("methodjob_compute_cost_events")
+    ledger = FileBudgetLedger(tmp_path / "runtime-ledger.json").snapshot()
+    assert set(ledger.spend_receipts) >= {charged_event}
+    assert ledger.spend_receipts[charged_event].amount == runtime_charge
+    assert Counter(item.status for item in ledger.compute_reservations.values()) == {
+        "settled": 1,
+        "unknown": 1,
+    }
+    [held] = [item for item in ledger.compute_reservations.values() if item.status == "unknown"]
+    assert held.event_id not in ledger.spend_receipts
+    assert ledger.state.reserved[held.key] == runtime_charge
+    assert [_job_row(tmp_path, job_id) for job_id in job_ids] == [(1, None), (1, None)]
+
+    traces = sorted((tmp_path / "core-runs").rglob("trace.jsonl"))
+    assert traces
+    public_observations = [
+        *(view.content for view in views),
+        *(trace.read_bytes() for trace in traces),
+    ]
+    assert all(
+        secret.encode() not in observation
+        for secret in (api_key, *credentials.values())
+        for observation in public_observations
+    )
+    (tmp_path / "v32-account-race-witness.json").write_text(
+        json.dumps(
+            {
+                "provider_pid": provider.pid,
+                "provider_startup_and_queue_s": round(provider_startup_and_queue_s, 3),
+                "worker_job_bindings": sorted(worker_bindings),
+                "simultaneous_provider_dispatches": len(book["deliveries"]),
+                "provider_tariff_cents": config["provider_tariff_cents"],
+                "physical_executions": len(book["executions"]),
+                "recorded_charge_usd": charged_amount,
+                "verified_independent_transaction": booked.charge.transaction_id,
+                "api_states": sorted(reports),
+                "api_cost_event": event,
+                "unresolved_reserved_usd": str(ledger.state.reserved[held.key]),
+                "traces_checked_for_credentials": len(traces),
+            },
+            indent=2,
         ),
         encoding="utf-8",
     )

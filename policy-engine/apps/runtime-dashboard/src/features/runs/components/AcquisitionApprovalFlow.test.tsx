@@ -768,6 +768,49 @@ describe("AcquisitionApprovalFlow", () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
+  it("withholds review when a rejected refetch still carries the old owner route", async () => {
+    const route = runRoute();
+    const retained = routeCapture(route);
+    mocks.refetchRoute.mockResolvedValue({ data: retained, isError: true });
+    const { rerender } = renderFlow(route);
+
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "Request accountable review" }),
+      );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "DS15-STALE-DECISION-REPLAY",
+    );
+    expect(mocks.requestDecision).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
+
+    mocks.useAcquisitionRoute.mockReturnValue({
+      data: retained,
+      isError: true,
+      refetch: mocks.refetchRoute,
+    });
+    rerender(flowTree(route));
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "The current acquisition route could not be verified.",
+    );
+    expect(screen.queryByTestId("acquisition-route-detail")).toBeNull();
+
+    mocks.useAcquisitionRoute.mockReturnValue({
+      data: undefined,
+      isPending: true,
+      refetch: mocks.refetchRoute,
+    });
+    rerender(flowTree(route));
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Checking the current acquisition route.",
+    );
+    expect(screen.queryByTestId("acquisition-route-detail")).toBeNull();
+  });
+
   it("does not misclassify reordered JSON object keys as a stale route", async () => {
     const original = runRoute();
     const reordered: PendingAcquisitionRouteV11 = {

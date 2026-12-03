@@ -55,6 +55,10 @@ from polisyos.pdc import (
     VOISelectionAudit,
     strip_gy_volatile_fields,
 )
+from polisyos.runtime.quality.acquisition_measurement_handoff import (
+    MeasurementAcquisitionHandoff,
+    reopen_measurement_acquisition_handoff,
+)
 from polisyos.runtime.quality.substrate_registry import (
     SubstrateRegistration,
     SubstrateRegistry,
@@ -502,6 +506,9 @@ class OrdinaryAcquisitionOffer(BaseModel):
     cost_basis_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     effective_at: datetime
     expires_at: datetime
+    measurement_handoff: MeasurementAcquisitionHandoff | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _selected_supplier_and_window(self) -> Self:
@@ -5998,6 +6005,16 @@ def verify_ordinary_acquisition_offers(
         ):
             raise ValueError("ordinary_acquisition_offer_supplier_scope_mismatch")
         require_live_catalog_constraints_within_authority_scope(source.entry, constraints)
+        if offer.measurement_handoff is not None:
+            reopen_measurement_acquisition_handoff(
+                store,
+                handoff=offer.measurement_handoff,
+                scope=scope,
+                supplier_ref=offer.supplier_ref,
+                supplier=declaration,
+                cost_basis=canonical_cost,
+                at=now,
+            )
         # Content-addressed entries and prices can differ for the same fetch.
         source_key = (registration.connector_id, registration.request_dataset_id)
         if source_key in used_sources:

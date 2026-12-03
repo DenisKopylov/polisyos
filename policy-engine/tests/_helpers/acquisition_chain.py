@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +17,8 @@ from polisyos.runtime.http.services.acquisition_surface_execution import (
     WorldBankWDIAcquisitionExecutionPort,
 )
 from polisyos.runtime.quality import semantic_epoch
+from polisyos.runtime.quality.acquisition_planner import OrdinaryAcquisitionOffer
+from polisyos.runtime.quality.acquisition_route_loop import VerifiedAcquisitionRouteClosure
 from polisyos.runtime.quality.acquisition_world_growth import (
     AcquisitionWorldGrowthBridge,
     AcquisitionWorldGrowthConfig,
@@ -567,6 +569,11 @@ def make_wdi_port_case(
     reentry_budget_usd: Decimal = Decimal("0.10"),
     fixture_epoch_id: int | None = None,
     fixture_attempt_ids: tuple[str, ...] = (_ATTEMPT_ID,),
+    select_ordinary_offer: Callable[
+        [read_api.catalog.CanonicalAcquisitionAuthority, VerifiedAcquisitionRouteClosure],
+        tuple[VerifiedAcquisitionRouteClosure, OrdinaryAcquisitionOffer],
+    ]
+    | None = None,
 ):
     """Create the real port; external policy appointment follows a terminal refusal.
 
@@ -576,6 +583,7 @@ def make_wdi_port_case(
     """
     store = control._artifact_store
     runtime_root = Path(control._cas_root)
+    ordinary_offers: tuple[OrdinaryAcquisitionOffer, ...] = ()
     if previous_case is None:
         repo = tmp_path / "repo"
         entry = _entry()
@@ -596,6 +604,17 @@ def make_wdi_port_case(
             for index, attempt_id in enumerate(fixture_attempt_ids)
         )
         authority, _ = _resolver(repo, authority_entry=entry, live_harness_receipts=provisions)
+        if select_ordinary_offer is not None:
+            legacy_route_id = closure.route_id
+            closure, offer = select_ordinary_offer(authority, closure)
+            assert closure.ordinary_offer == offer and closure.route_id != legacy_route_id
+            ordinary_offers = (offer,)
+            candidate_world_refreshes = tuple(
+                refresh.model_copy(update={"route_id": closure.route_id})
+                if refresh.route_id == legacy_route_id
+                else refresh
+                for refresh in candidate_world_refreshes
+            )
         registry = read_api.catalog.AcquisitionAuthorityRegistry.model_validate_json(
             authority.registry_path.read_bytes()
         )
@@ -638,6 +657,7 @@ def make_wdi_port_case(
         deployment = None
     else:
         authority = previous_case.authority
+        ordinary_offers = previous_case.bridge.config.ordinary_offers
         repo = authority.repo_root
         registry = read_api.catalog.AcquisitionAuthorityRegistry.model_validate_json(
             authority.registry_path.read_bytes()
@@ -664,6 +684,7 @@ def make_wdi_port_case(
         config=AcquisitionWorldGrowthConfig(
             routes=(selected,),
             candidate_world_refreshes=tuple(candidate_world_refreshes),
+            ordinary_offers=ordinary_offers,
         ),
         repo_root=bridge_repo_root,
         runtime_root=runtime_root,
@@ -780,6 +801,7 @@ def make_wdi_port_case(
         authority=authority,
         selected=selected,
         call_args=args,
+        closure=closure,
     )
 
 

@@ -97,7 +97,15 @@ it.skipIf(!liveWitness)(
     });
     renderAuthorizedCandidate(`/?${query}`);
     expect(await screen.findByText("Unverified model candidate")).toBeVisible();
-    expect(screen.getByText("12 − 10 = 2 sites")).toBeVisible();
+    const calculation = sealed.candidate.independent_calculation;
+    if (!calculation)
+      throw new Error("Native witness has no independent calculation");
+    const { left, right, unit } = calculation.specification;
+    expect(
+      screen.getByText(
+        `${left.quantity} − ${right.quantity} = ${calculation.difference} ${unit}`,
+      ),
+    ).toBeVisible();
     expect(screen.getByText(/Excluded by the context limit/)).toBeVisible();
     for (const citation of sealed.candidate.citations) {
       await userEvent.click(

@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -82,6 +84,7 @@ if TYPE_CHECKING:
         ResolvedInputBindingManifestRef,
         StateSnapshotRef,
     )
+    from polisyos.core.derivations import CompositionResolution
     from polisyos.ir import ModelSpec
     from polisyos.ir.kernel import SlotRegistry
     from polisyos.runtime.quality.intervention_atom_binding import InterventionAtomBinding
@@ -332,6 +335,22 @@ class WorldModelBuildResult:
     bound_state_snapshot_ref: StateSnapshotRef
     bound_global_state: object
     data_snapshot_ref: ArtifactRef
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedWorldModelCorrection:
+    """Exact source selections proven for a downgrade-only decision review event."""
+
+    previous_snapshot_ref: ArtifactRef
+    corrected_snapshot_ref: ArtifactRef
+    previous_certificate_ref: ArtifactRef
+    corrected_certificate_ref: ArtifactRef
+    slot_id: str
+    previous_value: Decimal
+    corrected_value: Decimal
+    valid_at: datetime
+    source_known_at: datetime
+    retained_at: datetime
 
 
 @dataclass(frozen=True)
@@ -1243,6 +1262,228 @@ def load_world_model_record(
             "world_model_record_integrity_or_lineage_invalid",
             str(exc),
         ) from exc
+
+
+def verify_observed_world_model_correction(
+    store: ArtifactStore,
+    *,
+    previous_world_ref: ArtifactRef,
+    corrected_world_ref: ArtifactRef,
+) -> VerifiedWorldModelCorrection:
+    """Reopen a correction and independently replay its selected derived source."""
+    from polisyos.fabric import resolve_world_snapshot
+
+    if any(
+        ref.manifest_profile_sha256 is None for ref in (previous_world_ref, corrected_world_ref)
+    ):
+        raise WorldModelRecordError("world_model_correction_world_profile_missing")
+    previous = load_world_model_record(store, previous_world_ref)
+    corrected = load_world_model_record(store, corrected_world_ref)
+    previous_fabric, corrected_fabric = previous.fabric_world_ref, corrected.fabric_world_ref
+    if (
+        previous.branch_mode != BranchMode.OBSERVED
+        or corrected.branch_mode != BranchMode.OBSERVED
+        or previous.region_or_jurisdiction != corrected.region_or_jurisdiction
+        or previous.population_scope != corrected.population_scope
+        or previous.policy_domain != corrected.policy_domain
+        or previous.resolution != corrected.resolution
+        or previous.valid_time_scope != corrected.valid_time_scope
+        or previous_fabric.snapshot_root != corrected_fabric.snapshot_root
+        or previous_fabric.branch != corrected_fabric.branch
+        or previous_fabric.world_query_policy != corrected_fabric.world_query_policy
+        or previous_fabric.snapshot_id == corrected_fabric.snapshot_id
+        or previous_fabric.content_query_digest == corrected_fabric.content_query_digest
+    ):
+        raise WorldModelRecordError("world_model_correction_scope_or_basis_mismatch")
+
+    valid_at = _parse_correction_time(corrected_fabric.as_of_valid_time)
+    previous_known_at = _parse_correction_time(previous_fabric.as_of_tx_time)
+    known_at = _parse_correction_time(corrected_fabric.as_of_tx_time)
+    retained_at = store.get_manifest(corrected_world_ref).created_at
+    if (
+        _parse_correction_time(previous_fabric.as_of_valid_time) != valid_at
+        or not valid_at <= previous_known_at < known_at <= retained_at
+    ):
+        raise WorldModelRecordError("world_model_correction_time_order_unestablished")
+    snapshot_root = Path(corrected_fabric.snapshot_root)
+    previous_source = resolve_world_snapshot(snapshot_root, snapshot_id=previous_fabric.snapshot_id)
+    current_source = resolve_world_snapshot(snapshot_root, branch_name=corrected_fabric.branch)
+    if (
+        _resolve_fabric_world_ref(previous_fabric) != previous_fabric
+        or _resolve_fabric_world_ref(corrected_fabric) != corrected_fabric
+        or current_source.snapshot_id != corrected_fabric.snapshot_id
+        or _parse_correction_time(previous_source.as_of_tx_time) != previous_known_at
+        or _parse_correction_time(current_source.as_of_tx_time) != known_at
+    ):
+        raise WorldModelRecordError("world_model_correction_source_head_unestablished")
+
+    previous_snapshot = world_model_artifact_views(previous).data_snapshot_ref
+    corrected_snapshot = world_model_artifact_views(corrected).data_snapshot_ref
+    previous_certificate, previous_result = _replay_world_correction_source(
+        store, previous_snapshot, previous_fabric
+    )
+    corrected_certificate, corrected_result = _replay_world_correction_source(
+        store, corrected_snapshot, corrected_fabric, predecessor_world_ref=previous_world_ref
+    )
+    old_series, new_series = previous_result.series, corrected_result.series
+    previous_value = _verify_world_correction_slot(store, previous, previous_result, valid_at)
+    corrected_value = _verify_world_correction_slot(store, corrected, corrected_result, valid_at)
+    if (
+        previous_snapshot.artifact_id == corrected_snapshot.artifact_id
+        or old_series.variable_id != new_series.variable_id
+        or old_series.basis != new_series.basis
+        or old_series.context != new_series.context
+        or previous_value == corrected_value
+    ):
+        raise WorldModelRecordError("world_model_correction_derived_basis_mismatch")
+    return VerifiedWorldModelCorrection(
+        previous_snapshot_ref=previous_snapshot,
+        corrected_snapshot_ref=corrected_snapshot,
+        previous_certificate_ref=previous_certificate,
+        corrected_certificate_ref=corrected_certificate,
+        slot_id=new_series.variable_id,
+        previous_value=previous_value,
+        corrected_value=corrected_value,
+        valid_at=valid_at,
+        source_known_at=known_at,
+        retained_at=retained_at,
+    )
+
+
+def _parse_correction_time(value: str | None) -> datetime:
+    if value is None:
+        raise WorldModelRecordError("world_model_correction_time_unestablished")
+    try:
+        instant = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise WorldModelRecordError("world_model_correction_time_unestablished") from exc
+    if instant.utcoffset() is None:
+        raise WorldModelRecordError("world_model_correction_time_unestablished")
+    return instant
+
+
+def _replay_world_correction_source(
+    store: ArtifactStore,
+    snapshot_ref: ArtifactRef,
+    fabric: FabricWorldRef,
+    *,
+    predecessor_world_ref: ArtifactRef | None = None,
+) -> tuple[ArtifactRef, CompositionResolution]:
+    from polisyos.core.contracts.fabric import data_snapshot_reference_input_roles
+    from polisyos.core.derivations import (
+        DERIVATION_CERTIFICATE_KIND,
+        resolve_certified_composition,
+    )
+
+    source = _load_data_snapshot(store, snapshot_ref).data_ref
+    source_edges = [
+        edge
+        for edge in store.get_manifest(snapshot_ref).inputs
+        if edge.role in data_snapshot_reference_input_roles("data_ref")
+    ]
+    source_id = str(source.artifact_id)
+    if (
+        snapshot_ref.manifest_profile_sha256 is None
+        or source.manifest_profile_sha256 is None
+        or len(source_edges) != 1
+        or source_edges[0] != input_ref_from_artifact_ref(source, role=source_edges[0].role)
+        or fabric.provenance_manifest_ref
+        not in {source_id, f"cas://sha256/{source.artifact_id.hex}"}
+        or not store.verify(source).ok
+    ):
+        raise WorldModelRecordError("world_model_correction_source_profile_mismatch")
+    inputs = store.get_manifest(source).inputs
+    if (
+        predecessor_world_ref is not None
+        and input_ref_from_artifact_ref(predecessor_world_ref, role="predecessor_world_model")
+        not in inputs
+    ):
+        raise WorldModelRecordError("world_model_correction_predecessor_unbound")
+    certificates = [edge for edge in inputs if edge.role == "derivation_certificate"]
+    if len(certificates) != 1 or certificates[0].manifest_profile_sha256 is None:
+        raise WorldModelRecordError("world_model_correction_derivation_unbound")
+    certificate_ref = ArtifactRef(
+        artifact_id=certificates[0].artifact_id,
+        kind=DERIVATION_CERTIFICATE_KIND,
+        media_type="application/json",
+        manifest_profile_sha256=certificates[0].manifest_profile_sha256,
+    )
+    resolution = resolve_certified_composition(
+        store,
+        certificate_ref=certificate_ref,
+        consumer_method_id="runtime.world_model_correction",
+    )
+    return certificate_ref, resolution
+
+
+def _verify_world_correction_slot(
+    store: ArtifactStore,
+    world: WorldModelRecord,
+    result: CompositionResolution,
+    valid_at: datetime,
+) -> Decimal:
+    from polisyos.fabric import SimulationDB, WorldQueryRequest, execute_world_query
+    from polisyos.foundry.execute import get_state_path, load_state_snapshot
+    from polisyos.foundry.methods.exceptions import StatePathTraversalError
+
+    series = result.series
+    slot = world.slot_binding(series.variable_id)
+    points = [point.value for point in series.points if point.year == valid_at.year]
+    if slot is None or slot.unit != series.basis.unit or len(points) != 1:
+        raise WorldModelRecordError("world_model_correction_slot_unestablished")
+    views = world_model_artifact_views(world)
+    snapshot = _load_data_snapshot(store, views.data_snapshot_ref)
+    try:
+        state = load_state_snapshot(store, snapshot_ref=views.bound_state_snapshot_ref)
+        foundry_value = get_state_path(state, slot.state_path)
+    except (StatePathTraversalError, ValueError) as exc:
+        raise WorldModelRecordError("world_model_correction_slot_unestablished") from exc
+    fabric = world.fabric_world_ref
+    with SimulationDB(db_path=":memory:") as database:
+        nodes = execute_world_query(
+            database,
+            WorldQueryRequest(
+                table="world_nodes",
+                columns=("node_id",),
+                where={"artifact_id": str(snapshot.data_ref.artifact_id)},
+                snapshot_root=fabric.snapshot_root,
+                snapshot_id=fabric.snapshot_id,
+                limit=2,
+            ),
+        )
+        if len(nodes) != 1:
+            raise WorldModelRecordError("world_model_correction_fact_unestablished")
+        facts = execute_world_query(
+            database,
+            WorldQueryRequest(
+                table="world_facts",
+                columns=("object_value",),
+                where={
+                    "predicate_id": slot.slot_id,
+                    "subject_id": str(nodes.iloc[0]["node_id"]),
+                    "valid_time": fabric.as_of_valid_time,
+                },
+                snapshot_root=fabric.snapshot_root,
+                snapshot_id=fabric.snapshot_id,
+                limit=2,
+            ),
+        )
+    if len(facts) != 1:
+        raise WorldModelRecordError("world_model_correction_fact_unestablished")
+    try:
+        observed_values = tuple(
+            Decimal(str(value))
+            for value in (
+                facts.iloc[0]["object_value"],
+                snapshot.stats.get(slot.state_path),
+                foundry_value,
+            )
+        )
+    except InvalidOperation as exc:
+        raise WorldModelRecordError("world_model_correction_value_mismatch") from exc
+    if any(not value.is_finite() or value != points[0] for value in observed_values):
+        raise WorldModelRecordError("world_model_correction_value_mismatch")
+    return points[0]
 
 
 def _world_model_record_manifest_inputs(

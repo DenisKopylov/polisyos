@@ -32,6 +32,12 @@ import polisyos.runtime.quality.acquisition_executor as acquisition_executor
 from polisyos.runtime.quality.acquisition_evidence_transition import (
     ControlledAcquisitionReplicaBinding,
 )
+from polisyos.runtime.quality.acquisition_measurement_handoff import (
+    MeasurementAcquisitionOutcome,
+    project_measurement_acquisition_request,
+    reopen_measurement_acquisition_handoff,
+    resolve_measurement_observation_signal,
+)
 from polisyos.runtime.quality.acquisition_planner import (
     AcquisitionRequirementGap,
     N7DerivationBasis,
@@ -7295,6 +7301,193 @@ class AcquisitionWorldGrowthBridge:
         """Project only owner evidence selected by a complete current ActionHead chain."""
         status, growth = self.project_growth_outcome(closure)
         return growth if status != "not_established" else None
+
+    def project_measurement_outcome(
+        self,
+        closure: VerifiedAcquisitionRouteClosure,
+        growth: AcquisitionWorldGrowthReceipt,
+    ) -> MeasurementAcquisitionOutcome | None:
+        """Read the bound advisory choice from the current activated world and N5 input."""
+        offer = closure.ordinary_offer
+        selected = self.selection(closure)
+        if offer is None or offer.measurement_handoff is None or selected is None:
+            return None
+        handoff = offer.measurement_handoff
+        rule = handoff.observation_rule
+        if rule is None:
+            return None
+        overlay_path, _ = self._paths(selected, create=False)
+        catalog = data_forge_read_api.catalog
+        with catalog.acquisition_overlay_admission_fence(overlay_path):
+            snapshot = self._current_action_outcome_snapshot(closure, selected)
+            phase = snapshot.selection_phase if snapshot is not None else None
+            if phase is None or len(phase.owner_receipt_refs) != 1:
+                return None
+            (growth_ref,) = phase.owner_receipt_refs
+            kind = self.artifact_store.get_manifest(growth_ref).kind
+            if kind == _NO_GROWTH_KIND:
+                repeat, current_growth, admitted = self._verified_no_growth(
+                    closure, growth_ref, require_route_pointer=False
+                )
+                growth_ref = repeat.growth_receipt_ref
+            elif kind == _GROWTH_KIND:
+                current_growth, admitted = self._verified_growth(closure, growth_ref)
+            else:
+                return None
+            if current_growth != growth:
+                raise ValueError("measurement_acquisition_growth_changed")
+            pointer = overlay_path.parent / (growth_ref.removeprefix("sha256:") + ".reentry.json")
+            if not pointer.is_file():
+                return None
+            reentry_manifest = self.artifact_store.get_manifest(
+                json.loads(pointer.read_text())["receipt_ref"]
+            )
+            reentry_ref = artifacts.artifact_ref_for_manifest(reentry_manifest)
+            receipt = AcquisitionOverlayReentryReceipt.model_validate(
+                self._read(reentry_ref, _REENTRY_KIND)
+            )
+            # The ordinary reader has already verified and folded this transition.
+            # Its source cycle now denotes the activated world.
+            if not closure.acquisition_basis_transitions:
+                return None
+            if (
+                closure.acquisition_basis_transitions[-1] != receipt
+                or closure.source_cycle != receipt.new_cycle
+                or closure.generation_run != receipt.continued_generation_run
+                or receipt.overlay_receipt_ref != str(admitted.receipt_ref.artifact_id)
+            ):
+                raise ValueError("measurement_acquisition_reentry_selection_mismatch")
+            passport = acquisition_executor.AdmissionPassport.model_validate(
+                contracts.epoch.load_verified_epoch_statement(
+                    store=self.artifact_store,
+                    ref=growth.activation.passport_ref,
+                    expected_kind="epoch.acquisition_passport_snapshot",
+                )
+            )
+            declaration = catalog.load_acquisition_supplier_declaration(
+                self.artifact_store, offer.supplier_ref
+            )
+            if (
+                passport.authority_entry_id != declaration.entry.entry_id
+                or passport.field_binding.canonical_unit != offer.scope.canonical_unit
+                or passport.live_source_execution is None
+            ):
+                raise ValueError("measurement_acquisition_observation_supplier_mismatch")
+            overlay = catalog.CatalogAcquisitionOverlay(self.authority.baseline_path, overlay_path)
+            projection = overlay.read_activated_semantic_epoch_observations(
+                receipt_ref=admitted.receipt_ref,
+                artifact_store=self.artifact_store,
+                passport=passport,
+                authority=self.authority,
+            )
+            if len(projection.observations) != 1:
+                raise ValueError("measurement_acquisition_observation_not_unique")
+            (row,) = projection.observations
+            comparison = reopen_measurement_acquisition_handoff(
+                self.artifact_store,
+                handoff=handoff,
+                scope=offer.scope,
+                supplier_ref=offer.supplier_ref,
+                supplier=declaration,
+                cost_basis=closure.cost_basis_record,
+                at=reentry_manifest.created_at,
+            )
+            request = project_measurement_acquisition_request(
+                offer=offer, comparison=comparison, cost_basis=closure.cost_basis_record
+            )
+            world, state_ref, previous_snapshot, world_value = self._read_measurement_world(
+                closure,
+                receipt,
+                growth,
+                variable_id=offer.scope.canonical_variable_id,
+                canonical_unit=offer.scope.canonical_unit,
+            )
+            signal, options = resolve_measurement_observation_signal(
+                rule=rule,
+                comparison=comparison,
+                scope=offer.scope,
+                observation=row.observation,
+                world_value=world_value,
+            )
+            if self._current_action_outcome_snapshot(closure, selected) != snapshot:
+                return None
+            return MeasurementAcquisitionOutcome(
+                **request.model_dump(),
+                activation_ref=admitted.receipt_ref,
+                reentry_ref=reentry_ref,
+                previous_data_snapshot_ref=previous_snapshot,
+                world_state_ref=state_ref,
+                world_model_record_hash=world.content_hash,
+                observation_id=row.observation.observation_id,
+                observation_value=Decimal(str(row.observation.value)),
+                signal=signal,
+                options_after=options,
+                world_limitations=world.limitations.admissibility_blockers,
+            )
+
+    def _read_measurement_world(
+        self,
+        closure: VerifiedAcquisitionRouteClosure,
+        receipt: AcquisitionOverlayReentryReceipt,
+        growth: AcquisitionWorldGrowthReceipt,
+        *,
+        variable_id: str,
+        canonical_unit: str,
+    ) -> tuple[WorldModelRecord, artifacts.ArtifactRef, artifacts.ArtifactRef, Decimal]:
+        import numpy as np
+
+        from polisyos.core.contracts.fabric import AcquiredObservationDataSnapshotLineage
+        from polisyos.foundry.execute import get_state_path, load_state_snapshot
+        from polisyos.runtime.quality.candidate_simulation import CandidateSimulationN5InputV5
+        from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+        from polisyos.runtime.quality.world_model_record import world_model_artifact_views
+
+        simulation = receipt.new_cycle.simulation
+        input_ref = simulation.candidate_simulation_n5_input_ref
+        if simulation.status != "joint_simulated" or input_ref is None:
+            raise ValueError("measurement_acquisition_world_readback_unavailable")
+        reader = GenerationSourceRepository(self.artifact_store)
+        record = reader.resolve_candidate_simulation_v5(
+            ref=input_ref,
+            expected_run_id=closure.run_id,
+            expected_tenant_id=closure.tenant_id,
+            expected_cell_id=closure.cell_id,
+        )
+        if not isinstance(record, CandidateSimulationN5InputV5):
+            raise ValueError("measurement_acquisition_world_readback_unverified")
+        world = record.profile.context_inputs.world_model_record
+        views = world_model_artifact_views(world)
+        snapshot = contracts.DataSnapshot.model_validate(
+            artifacts.load_core_json_artifact(self.artifact_store, views.data_snapshot_ref)
+        )
+        lineage = snapshot.source_lineage
+        if (
+            not isinstance(lineage, AcquiredObservationDataSnapshotLineage)
+            or lineage.overlay_admission_receipt_ref
+            != growth.activation.overlay_admission_receipt_ref
+            or lineage.passport_ref != growth.activation.passport_ref
+        ):
+            raise ValueError("measurement_acquisition_world_lineage_mismatch")
+        binding = world.slot_binding(variable_id)
+        state_ref = views.bound_state_snapshot_ref
+        if binding is None or binding.unit != canonical_unit:
+            raise ValueError("measurement_acquisition_world_slot_unavailable")
+        if state_ref is None:
+            raise ValueError("measurement_acquisition_world_readback_unavailable")
+        state_ref = artifacts.artifact_ref_for_manifest(self.artifact_store.get_manifest(state_ref))
+        base_snapshot = artifacts.artifact_ref_for_manifest(
+            self.artifact_store.get_manifest(lineage.base_data_snapshot_ref)
+        )
+        if not self.artifact_store.verify(base_snapshot).ok:
+            raise ValueError("measurement_acquisition_world_history_unverified")
+        value = np.asarray(
+            get_state_path(
+                load_state_snapshot(self.artifact_store, snapshot_ref=state_ref), binding.state_path
+            )
+        )
+        if value.size != 1 or value.dtype.kind not in "fiu":
+            raise ValueError("measurement_acquisition_world_observation_not_scalar")
+        return world, state_ref, base_snapshot, Decimal(str(value.item()))
 
     def _native_growth_owner_selector(
         self,

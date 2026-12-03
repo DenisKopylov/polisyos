@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -210,8 +211,8 @@ def _family_with_input_kinds(
     return TransformFamily.model_validate(payload)
 
 
-def _fixture(tmp_path: Path):
-    store = FileSystemCAS(tmp_path / "cas")
+def _fixture(tmp_path: Path, *, store: FileSystemCAS | None = None):
+    store = store if store is not None else FileSystemCAS(tmp_path / "cas")
     context_ref = _marker(store, "candidate calculation context", kind="fixture.context")
     scope_ref = _marker(store, "bounded annual fixture scope", kind="fixture.scope")
     context = DerivationContext(context_ref=context_ref, scope_ref=scope_ref, years=(2024,))
@@ -340,6 +341,35 @@ def _materialize_main(case: dict[str, object], *, limits=None):
     )
 
 
+def _fiscal_correction_nodes(
+    case: dict[str, object], *, revenue_share: str
+) -> tuple[DerivationDagNode, ...]:
+    share_ref = _candidate(
+        case["store"],
+        variable_id="fixture.revenue_share",
+        basis=case["ratio_basis"],
+        value=Decimal(revenue_share),
+        context_ref=case["context_ref"],
+        scope_ref=case["scope_ref"],
+    )
+    return (
+        *_main_nodes({**case, "revenue_share_ref": share_ref}),
+        DerivationDagNode(
+            node_id="report",
+            family_id="fixture.add_candidate_adjustment.v1",
+            method_version="1.0.0",
+            output_variable_id="government.balance",
+            inputs=(
+                DerivationDagInput(
+                    role="adjustment",
+                    selection=CandidateDerivationInput(artifact_ref=case["adjustment_ref"]),
+                ),
+                DerivationDagInput(role="prior_flow", node_id="net"),
+            ),
+        ),
+    )
+
+
 class _MissingArtifactReader:
     """Read-only CAS wrapper that simulates a missing selected artifact."""
 
@@ -372,6 +402,144 @@ class _ReadCountingStore:
         key = str(selected_id)
         self.byte_reads[key] = self.byte_reads.get(key, 0) + 1
         return self._store.get_bytes(artifact_id)
+
+
+def test_late_fiscal_correction_agrees_with_cold_rebuild_and_refuses_removed_edge(
+    tmp_path: Path,
+) -> None:
+    """Replay the changed descendants and retain only independently verified inputs."""
+    previous_share, corrected_share = "0.150000000505", "0.150000000590"
+    warm = _fixture(tmp_path / "warm")
+    cold = _fixture(tmp_path / "cold")
+
+    def run(case, nodes, counting, *, root="report"):
+        return materialize_derivation_dag(
+            counting,
+            registry=case["registry"],
+            registry_ref=case["registry_ref"],
+            nodes=nodes,
+            root_node_id=root,
+            context=case["context"],
+        )
+
+    warm_reads = _ReadCountingStore(warm["store"])
+    earlier = run(
+        warm,
+        _fiscal_correction_nodes(warm, revenue_share=previous_share)[:-1],
+        warm_reads,
+        root="net",
+    )
+    retained = dict(zip(earlier.node_ids, earlier.materializations, strict=True))
+    expenditure = retained["expenditure"]
+    revenue, _, net, report = _fiscal_correction_nodes(warm, revenue_share=corrected_share)
+    selected_net = net.model_copy(
+        update={
+            "inputs": (
+                DerivationDagInput(
+                    role="expenditure",
+                    selection=CertifiedDerivedInput(
+                        artifact_ref=expenditure.derived_artifact_ref,
+                        certificate_ref=expenditure.certificate_artifact_ref,
+                    ),
+                ),
+                net.inputs[1],
+            )
+        }
+    )
+    warm_reads.byte_reads.clear()
+    incremental = run(warm, (revenue, selected_net, report), warm_reads)
+    cold_reads = _ReadCountingStore(cold["store"])
+    rebuilt = run(cold, _fiscal_correction_nodes(cold, revenue_share=corrected_share), cold_reads)
+    cold_by_id = dict(zip(rebuilt.node_ids, rebuilt.materializations, strict=True))
+    exact_impact = {
+        key
+        for key, finding in cold_by_id.items()
+        if key not in retained
+        or finding.derived_artifact_ref.artifact_id
+        != retained[key].derived_artifact_ref.artifact_id
+    }
+    assert exact_impact == set(incremental.node_ids) == {"revenue", "net", "report"}
+    assert cold_by_id["expenditure"].certificate_artifact_ref.artifact_id == (
+        expenditure.certificate_artifact_ref.artifact_id
+    )
+    for name, finding in zip(incremental.node_ids, incremental.materializations, strict=True):
+        assert finding.series == cold_by_id[name].series
+    oracle = Decimal("200000000000") * (Decimal(corrected_share) - Decimal("0.15"))
+    assert earlier.root.series.points[0].value == Decimal(101)
+    assert incremental.root.series.points[0].value == rebuilt.root.series.points[0].value == oracle
+    assert oracle == Decimal(118)
+    assert all(not row.cache_hit for row in incremental.materializations)
+    assert all(not row.cache_hit for row in rebuilt.materializations)
+
+    fresh = FileSystemCAS(warm["store"].root)
+    verified = resolve_certified_composition(
+        fresh,
+        certificate_ref=incremental.root.certificate_artifact_ref,
+        consumer_method_id="tests.fiscal_correction_reader",
+    )
+    assert verified.series.points == incremental.root.series.points
+    done = incremental.root.certificate_artifact_ref
+    manifest = fresh.get_manifest(done)
+    net_id = cold_by_id["net"].derived_artifact_ref.artifact_id
+    stripped_inputs = [edge for edge in manifest.inputs if edge.artifact_id != net_id]
+    assert len(stripped_inputs) == len(manifest.inputs) - 1
+    stripped = fresh.put_bytes(
+        fresh.get_bytes(done),
+        PutOptions(
+            kind=manifest.kind,
+            media_type=manifest.media_type,
+            schema=manifest.artifact_schema,
+            canon=manifest.canon,
+            producer=manifest.producer,
+            inputs=stripped_inputs,
+        ),
+        return_selected_profile=True,
+    )
+    assert stripped.artifact_id == done.artifact_id
+    assert stripped.manifest_profile_sha256 != done.manifest_profile_sha256
+    with pytest.raises(DerivationRefusalError, match="manifest"):
+        resolve_certified_composition(
+            fresh,
+            certificate_ref=stripped,
+            consumer_method_id="tests.fiscal_correction_reader",
+        )
+    independent = resolve_certified_composition(
+        fresh,
+        certificate_ref=expenditure.certificate_artifact_ref,
+        consumer_method_id="tests.fiscal_correction_reader",
+    )
+    assert independent.series == expenditure.series
+
+    def source_reads(counting, case, nodes):
+        return {
+            label: counting.byte_reads[str(ref.artifact_id)]
+            for label, ref in {
+                "gdp": case["gdp_ref"],
+                "corrected_revenue_share": nodes[0].inputs[1].selection.artifact_ref,
+                "expenditure_share": case["expenditure_share_ref"],
+                "report_adjustment": case["adjustment_ref"],
+            }.items()
+        }
+
+    evidence = {
+        "full_source_payload_reads": source_reads(
+            cold_reads, cold, _fiscal_correction_nodes(cold, revenue_share=corrected_share)
+        ),
+        "incremental_source_payload_reads": source_reads(warm_reads, warm, (revenue,)),
+        "full_cache_hits": {name: finding.cache_hit for name, finding in cold_by_id.items()},
+        "incremental_cache_hits": {
+            name: finding.cache_hit
+            for name, finding in zip(
+                incremental.node_ids, incremental.materializations, strict=True
+            )
+        },
+        "changed_or_new": sorted(exact_impact),
+        "retained_exact": ["expenditure"],
+        "old_current_and_reference": [str(earlier.root.series.points[0].value), str(oracle)],
+    }
+    (tmp_path / "fiscal-recompute-evidence.json").write_text(
+        json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
 
 
 def test_two_family_dag_composes_candidate_flows_with_shared_exact_source_and_fresh_replay(

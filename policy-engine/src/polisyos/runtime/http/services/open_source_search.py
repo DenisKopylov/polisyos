@@ -80,7 +80,14 @@ _Locale = Annotated[str, StringConstraints(pattern=r"^[a-z]{2,3}(?:-[A-Z]{2})?$"
 _Token = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")]
 _Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 _SearchFamily = Literal["academic", "web", "catalog", "legal", "media", "social"]
-_PublicFamily = Literal["academic", "web", "catalog", "media", "social"]
+PublicSearchFamily = Literal["academic", "web", "catalog", "media", "social"]
+DEFAULT_PUBLIC_SEARCH_FAMILIES: tuple[PublicSearchFamily, ...] = (
+    "academic",
+    "web",
+    "catalog",
+    "media",
+    "social",
+)
 _Family = Literal["academic", "web", "catalog", "legal", "media", "social", "user_source"]
 _Formulation = Literal["primary", "synonym", "translation", "counterevidence"]
 _State = Literal["hits", "bounded_no_hit", "incomplete", "forbidden", "unavailable"]
@@ -147,7 +154,7 @@ class OpenSourceSearchRequest(_SearchWindow):
 class PublicSearchGrant(_SearchWindow):
     """Trusted deployment approval for one exact public query and fixed provider."""
 
-    family: _PublicFamily
+    family: PublicSearchFamily
     query: _Query
     locale: _Locale
     formulation: _Formulation = "primary"
@@ -283,13 +290,7 @@ class OpenSourceSearchService:
         lex_graph_path: Path | None = None,
         catalog_lookup: Callable[[str, str | None, int], CapabilityDiscoveryResponse] | None = None,
         source_lookup: Callable[[str], OpenSourceCandidate | None] | None = None,
-        enabled_external_families: tuple[_PublicFamily, ...] = (
-            "academic",
-            "web",
-            "catalog",
-            "media",
-            "social",
-        ),
+        enabled_external_families: tuple[PublicSearchFamily, ...] = DEFAULT_PUBLIC_SEARCH_FAMILIES,
     ) -> None:
         self._store = store
         self._scope = scope

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 import pytest
@@ -18,11 +19,29 @@ from polisyos.runtime.quality.acquisition_executor import (
     LiveAcquisitionExecutionError,
     LiveCatalogExecutionConstraints,
 )
+from polisyos.runtime.quality.acquisition_measurement_handoff import (
+    MeasurementAcquisitionHandoff,
+    MeasurementObservationRule,
+    reopen_measurement_acquisition_handoff,
+    resolve_measurement_observation_signal,
+)
 from polisyos.runtime.quality.acquisition_planner import (
     OrdinaryAcquisitionOffer,
     OrdinaryAcquisitionOfferScope,
     verify_ordinary_acquisition_offers,
 )
+from polisyos.scientist.methods.search.measurement_voi import (
+    MeasurementAlternative,
+    MeasurementCostBasis,
+    MeasurementDecisionBasis,
+    MeasurementExperiment,
+    MeasurementObjective,
+    MeasurementScope,
+    append_measurement_decision,
+    persist_measurement_input,
+)
+from polisyos.scientist.methods.search.voi_models import VOIRunReport
+from polisyos.scientist.methods.search.voi_scheduler import persist_voi_run_report
 from tests._helpers.acquisition_production import install_fixture_wdi_cost_basis, persist_wdi_route
 from tests._helpers.lane01_wdi_profiles import (
     CandidateWDIProfile,
@@ -39,6 +58,93 @@ if TYPE_CHECKING:
 _VARIABLE = "government.balance"
 _ORIGINAL_DATASET = "GC.BAL.CASH.GD.ZS"
 _ALTERNATE_DATASET = "GC.BAL.FIXTURE.ZS"
+
+
+def _prospective_measurement_report(
+    store: artifacts.FileSystemCAS,
+    scope: OrdinaryAcquisitionOfferScope,
+    supplier_ref: artifacts.ArtifactRef,
+    clock: datetime,
+    *,
+    population: str = "central_government",
+    case_revision: str | None = None,
+) -> artifacts.ArtifactRef:
+    """Build and seal a genuinely useful measurement for the selected N7 case."""
+    measure = MeasurementScope(
+        measure=scope.canonical_variable_id,
+        unit=scope.canonical_unit,
+        estimand="annual central government cash balance",
+        population=population,
+        horizon_days=365,
+        denominator={population: 1},
+    )
+    loss_unit = "normalized gap loss"
+    decision_id = f"{scope.scenario_id}@{case_revision or scope.design_problem_ref}"
+    basis = MeasurementDecisionBasis(
+        decision_id=decision_id,
+        decision_owner="fixture-policy-owner",
+        as_of=clock - timedelta(days=1),
+        scope=measure,
+        policy_rule="fixture-fiscal-policy/v1",
+        state_probabilities={"high": 0.5, "low": 0.5},
+        group_loss_ceilings={population: 150},
+        alternatives={
+            name: MeasurementAlternative(
+                kind=kind,
+                legal_status="permitted",
+                loss_by_state_and_group={"high": {population: high}, "low": {population: low}},
+            )
+            for name, kind, high, low in (
+                ("act", "act_now", 0, 100),
+                ("keep", "status_quo", 60, 20),
+                ("contingent", "contingent", 90, 90),
+                ("trial", "reversible_trial", 100, 100),
+                ("wait", "wait", 100, 100),
+            )
+        },
+        objectives={
+            "loss": MeasurementObjective(loss_unit=loss_unit, group_weights={population: 1})
+        },
+        current_evidence=(scope.compiled_ref,),
+    )
+    experiment_ref = persist_measurement_input(
+        store,
+        MeasurementExperiment(
+            decision_id=decision_id,
+            scope=measure,
+            source=supplier_ref,
+            source_addressee="fixture-supplier-owner",
+            access="feasible",
+            required_precision=0.25,
+            deliver_by=clock + timedelta(hours=12),
+            on_time_probability=1,
+            signal_probabilities={"high": {"+": 1, "-": 0}, "low": {"+": 0, "-": 1}},
+        ),
+    )
+    report = append_measurement_decision(
+        store,
+        VOIRunReport(
+            run_id=f"{scope.run_id}.measurement",
+            total_expected_cost=0,
+            calibration_status="fixture_qualified",
+        ),
+        basis_ref=persist_measurement_input(store, basis),
+        experiment_ref=experiment_ref,
+        cost_ref=persist_measurement_input(
+            store,
+            MeasurementCostBasis(
+                experiment_ref=experiment_ref,
+                unit=loss_unit,
+                access=1,
+                delivery_work=1,
+                delay=1,
+                opportunity=1,
+                mitigation=0,
+                cost_ceiling=4,
+            ),
+        ),
+    )
+    return persist_voi_run_report(store, report)
 
 
 def _controlled_supplier_refs(
@@ -196,7 +302,7 @@ async def test_costed_n7_offers_require_distinct_catalog_fetches_and_current_sco
                 for index, ref in enumerate(refs)
             )
 
-            def verify(*offers: OrdinaryAcquisitionOffer) -> tuple[str, ...]:
+            def verify(*offers: OrdinaryAcquisitionOffer, time: datetime = now) -> tuple[str, ...]:
                 reopened = verify_ordinary_acquisition_offers(
                     store,
                     authority=authority,
@@ -205,7 +311,7 @@ async def test_costed_n7_offers_require_distinct_catalog_fetches_and_current_sco
                     cost_basis=route.cost_basis_record,
                     constraints=constraints,
                     offers=offers,
-                    now=now,
+                    now=time,
                 )
                 assert all(result.cost_basis == route.cost_basis_record for result in reopened)
                 return tuple(result.source.registration.request_dataset_id for result in reopened)
@@ -234,5 +340,104 @@ async def test_costed_n7_offers_require_distinct_catalog_fetches_and_current_sco
                     original,
                     alternative.model_copy(update={"cost_basis_hash": "sha256:" + "0" * 64}),
                 )
+            recommendation = MeasurementAcquisitionHandoff(
+                report_ref=_prospective_measurement_report(
+                    store, scope, original.supplier_ref, now
+                ),
+                objective_id="loss",
+                maximum_connector_cost_usd=Decimal(str(route.cost_basis_record.total_amount)),
+                observation_rule=MeasurementObservationRule(
+                    threshold=Decimal("1.15"), at_or_above="+", below="-"
+                ),
+            )
+            proposal = original.model_copy(update={"measurement_handoff": recommendation})
+            assert verify(proposal) == (_ORIGINAL_DATASET,)
+            assert proposal.content_hash != original.content_hash
+            assert "measurement_handoff" not in original.model_dump(mode="json")
+            rule = recommendation.observation_rule
+            assert rule is not None
+            forged = recommendation.model_copy(
+                update={"observation_rule": rule.model_copy(update={"at_or_above": "manual"})}
+            )
+            with pytest.raises(ValueError, match="measurement_acquisition_signal_basis_mismatch"):
+                verify(proposal.model_copy(update={"measurement_handoff": forged}))
+            supplier = catalog.load_acquisition_supplier_declaration(store, original.supplier_ref)
+            measurement = reopen_measurement_acquisition_handoff(
+                store,
+                handoff=recommendation,
+                scope=scope,
+                supplier_ref=original.supplier_ref,
+                supplier=supplier,
+                cost_basis=route.cost_basis_record,
+                at=now,
+            )
+            row = catalog.CanonicalAcquisitionObservation(
+                observation_id="fiscal-ukr-2024",
+                dataset_id=supplier.entry.landing_dataset_id,
+                raw_variable=supplier.entry.catalog_raw_variable,
+                canonical_var=scope.canonical_variable_id,
+                country_code=scope.country_code,
+                year=scope.year,
+                value=1.2,
+                acquisition_method="controlled",
+                source_watermark="same-supplier-fixture",
+                dataset_version="fiscal-control-v1",
+                observation_class=catalog.ObservationProvenanceClass.OBSERVED,
+            )
+            assert measurement.current_options == ("keep",)
+            assert resolve_measurement_observation_signal(
+                rule=rule,
+                comparison=measurement,
+                scope=scope,
+                observation=row,
+                world_value=Decimal("1.2"),
+            ) == ("+", ("act",))
+            assert resolve_measurement_observation_signal(
+                rule=rule,
+                comparison=measurement,
+                scope=scope,
+                observation=row.model_copy(update={"value": 1.1}),
+                world_value=Decimal("1.1"),
+            ) == ("-", ("keep",))
+            with pytest.raises(
+                ValueError, match="measurement_acquisition_world_observation_mismatch"
+            ):
+                resolve_measurement_observation_signal(
+                    rule=rule,
+                    comparison=measurement,
+                    scope=scope,
+                    observation=row,
+                    world_value=Decimal("1.1"),
+                )
+            with pytest.raises(ValueError, match="measurement_acquisition_request_not_current"):
+                verify(proposal, time=now + timedelta(hours=13))
+            with pytest.raises(ValueError, match="measurement_acquisition_supplier_mismatch"):
+                verify(alternative.model_copy(update={"measurement_handoff": recommendation}))
+            with pytest.raises(ValueError, match="measurement_acquisition_monetary_cap_exceeded"):
+                verify(
+                    proposal.model_copy(
+                        update={
+                            "measurement_handoff": recommendation.model_copy(
+                                update={"maximum_connector_cost_usd": Decimal("4")}
+                            )
+                        }
+                    )
+                )
+            for values, explanation in (
+                ({"population": "all_residents"}, "measurement_acquisition_scope_mismatch"),
+                (
+                    {"case_revision": "sha256:" + "2" * 64},
+                    "measurement_acquisition_case_revision_mismatch",
+                ),
+            ):
+                sibling = recommendation.model_copy(
+                    update={
+                        "report_ref": _prospective_measurement_report(
+                            store, scope, original.supplier_ref, now, **values
+                        )
+                    }
+                )
+                with pytest.raises(ValueError, match=explanation):
+                    verify(proposal.model_copy(update={"measurement_handoff": sibling}))
     finally:
         control.close()

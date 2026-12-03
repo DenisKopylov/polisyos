@@ -4,6 +4,8 @@ import type {
   AcquisitionDecisionRequestResponse,
   AcquisitionExecutionResponse,
   AcquisitionGrowthPayload,
+  MeasurementAcquisitionOutcome,
+  MeasurementAcquisitionRequestProjection,
 } from "@polisyos/runtime-api-client";
 import { coreArtifactRefSchema } from "@/api/validators";
 
@@ -83,10 +85,68 @@ const nativePaidInputAdmissionSelectionSchema = z
 const acquisitionRouteV10BaseSchema = acquisitionRouteBaseSchema.extend({
   schema_version: z.literal("AcquisitionRouteProjection@1.0"),
 });
+
+const decimalString = z.string().regex(/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/u);
+const measurementRequestSchema = z
+  .object({
+    schema_version: z.literal("1.0"),
+    authority: z.literal("recommendation_only"),
+    report_ref: coreArtifactRefSchema.extend({
+      kind: z.literal("scientist.voi_run_report"),
+    }),
+    supplier_ref: coreArtifactRefSchema.extend({
+      kind: z.literal("catalog.acquisition_supplier_declaration"),
+    }),
+    objective_id: z.string().min(1),
+    canonical_variable_id: z.string().min(1),
+    canonical_unit: z.string().min(1),
+    population: z.string().min(1),
+    country_code: z.string().min(1),
+    year: z.number().int(),
+    request_deadline: z.iso.datetime({ offset: true }),
+    options_before: z.array(z.string().min(1)).min(1),
+    connector_cost_basis_usd: decimalString,
+    connector_cap_usd: decimalString,
+    loss_unit: z.string().min(1),
+    measurement_cost_ceiling: z.number().nonnegative(),
+  })
+  .strict() satisfies z.ZodType<MeasurementAcquisitionRequestProjection>;
+
+const measurementDecisionSchema = measurementRequestSchema.extend({
+  activation_ref: coreArtifactRefSchema.extend({
+    kind: z.literal("epoch.activated_overlay_admission_receipt"),
+  }),
+  reentry_ref: coreArtifactRefSchema.extend({
+    kind: z.literal("runtime_quality.acquisition_overlay_reentry_receipt"),
+  }),
+  previous_data_snapshot_ref: coreArtifactRefSchema.extend({
+    kind: z.literal("fabric.data_snapshot"),
+  }),
+  world_state_ref: coreArtifactRefSchema.extend({
+    kind: z.literal("foundry.state_snapshot"),
+  }),
+  world_model_record_hash: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+  observation_id: z.string().min(1),
+  observation_value: decimalString,
+  signal: z.string().min(1),
+  options_after: z.array(z.string().min(1)).min(1),
+  world_limitations: z.array(z.string()),
+}) satisfies z.ZodType<MeasurementAcquisitionOutcome>;
+
 const acquisitionRouteV11BaseSchema = acquisitionRouteBaseSchema.extend({
   schema_version: z.literal("AcquisitionRouteProjection@1.1"),
   route_status: z.literal("costed_actionable").nullable().optional(),
   prior_paid_input_admission: z.null().optional(),
+  measurement_request: measurementRequestSchema.nullable().optional(),
+  measurement_decision: measurementDecisionSchema.nullable().optional(),
+  measurement_decision_reason: z
+    .enum([
+      "awaiting_admitted_observation",
+      "awaiting_world_reentry",
+      "world_readback_unverified",
+    ])
+    .nullable()
+    .optional(),
 });
 
 const acquisitionRouteV12BaseSchema = acquisitionRouteBaseSchema
@@ -180,6 +240,29 @@ export const acquisitionRouteProjectionSchema = z
     acquisitionRouteV12GrowthSchema,
   ])
   .superRefine((route, context) => {
+    if (route.schema_version === "AcquisitionRouteProjection@1.1") {
+      const decision = route.measurement_decision;
+      const reason = route.measurement_decision_reason;
+      // Reparse the shared fields in request schema order before comparing.
+      const decisionRequest = decision
+        ? measurementRequestSchema.strip().safeParse(decision)
+        : undefined;
+      if (
+        ((decision || reason) && !route.measurement_request) ||
+        (decision &&
+          (route.qualification_status !== "activated" ||
+            reason ||
+            !decisionRequest?.success ||
+            JSON.stringify(decisionRequest.data) !==
+              JSON.stringify(route.measurement_request)))
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "measurement outcome does not bind to its route and request",
+          path: ["measurement_decision"],
+        });
+      }
+    }
     if (route.schema_version !== "AcquisitionRouteProjection@1.2") return;
 
     const costBasis = route.cost_basis;

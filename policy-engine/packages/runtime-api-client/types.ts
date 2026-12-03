@@ -1310,6 +1310,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fabric/holder-compute/compare-to-target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Compare Fabric Holder Aggregate To Target
+         * @description Compare one currently admitted holder result with the recipient's planning target.
+         */
+        post: operations["compare_fabric_holder_aggregate_to_target"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/fabric/holder-compute/receive": {
         parameters: {
             query?: never;
@@ -3092,6 +3112,10 @@ export interface components {
              *     ]
              */
             external_nonclosures: string[];
+            measurement_decision?: components["schemas"]["MeasurementAcquisitionOutcome"] | null;
+            /** Measurement Decision Reason */
+            measurement_decision_reason?: ("awaiting_admitted_observation" | "awaiting_world_reentry" | "world_readback_unverified") | null;
+            measurement_request?: components["schemas"]["MeasurementAcquisitionRequestProjection"] | null;
             /** Planner Record Id */
             planner_record_id: string;
             /** Planner Report Hash */
@@ -6737,6 +6761,18 @@ export interface components {
             };
         };
         /**
+         * CompareHolderAggregateToTargetRequest
+         * @description Select an admitted measurement and supply a planning target in its unit.
+         */
+        CompareHolderAggregateToTargetRequest: {
+            query: components["schemas"]["HolderComputeQuery"];
+            receipt_ref: components["schemas"]["HolderComputeReceiptRef-Input"];
+            /** Target */
+            target: number;
+            /** Unit */
+            unit: string;
+        };
+        /**
          * CompareRunResponse
          * @description Response envelope for the best-in-class policy diff endpoint.
          */
@@ -9328,6 +9364,7 @@ export interface components {
             source_ref?: string | null;
             status?: _RuntimeApiRequestView_44_65_63_69_73_69_6f_6e_56_61_6c_69_64_69_74_79_53_74_61_74_75_73 | null;
             trigger_type?: _RuntimeApiRequestView_44_65_63_69_73_69_6f_6e_54_72_69_67_67_65_72_54_79_70_65 | null;
+            world_model_correction?: components["schemas"]["WorldModelCorrectionRequest"] | null;
         };
         /**
          * DecisionValidityEventResponse
@@ -12982,6 +13019,28 @@ export interface components {
             total?: number | null;
         };
         /**
+         * HolderAggregateTargetComparison
+         * @description Project the measured difference or the holder's non-disclosing status.
+         */
+        HolderAggregateTargetComparison: {
+            /** Difference */
+            difference: number | null;
+            /** Observed Total */
+            observed_total: number | null;
+            /** Reason */
+            reason: "insufficient_protected_units" | null;
+            receipt_ref: components["schemas"]["HolderComputeReceiptRef-Output"];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "complete" | "suppressed";
+            /** Target */
+            target: number;
+            /** Unit */
+            unit: string;
+        };
+        /**
          * HolderComputeLease
          * @description Exact native worker ownership checked by the configured job owner.
          */
@@ -13040,6 +13099,48 @@ export interface components {
              * @constant
              */
             schema_version?: "1.0";
+        };
+        /**
+         * HolderComputeReceiptRef
+         * @description Identify the precise admitted manifest of a signed holder aggregate.
+         */
+        "HolderComputeReceiptRef-Input": {
+            artifact_id: components["schemas"]["ArtifactID-Input"];
+            /**
+             * Kind
+             * @default fabric.holder_compute_receipt
+             * @constant
+             */
+            kind?: "fabric.holder_compute_receipt";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @default application/json
+             * @constant
+             */
+            media_type?: "application/json";
+        };
+        /**
+         * HolderComputeReceiptRef
+         * @description Identify the precise admitted manifest of a signed holder aggregate.
+         */
+        "HolderComputeReceiptRef-Output": {
+            artifact_id: string;
+            /**
+             * Kind
+             * @default fabric.holder_compute_receipt
+             * @constant
+             */
+            kind: "fabric.holder_compute_receipt";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @default application/json
+             * @constant
+             */
+            media_type: "application/json";
         };
         /**
          * HolderComputeReceiveRequest
@@ -15325,6 +15426,116 @@ export interface components {
             lineage: components["schemas"]["LineageGraphView"];
             meta: components["schemas"]["ApiMeta"];
             temporal_scope?: components["schemas"]["TemporalScope"] | null;
+        };
+        /**
+         * MeasurementAcquisitionOutcome
+         * @description Candidate decision read from an activated observation and its selected world.
+         */
+        MeasurementAcquisitionOutcome: {
+            activation_ref: components["schemas"]["ArtifactRef-Output"];
+            /**
+             * Authority
+             * @default recommendation_only
+             * @constant
+             */
+            authority: "recommendation_only";
+            /** Canonical Unit */
+            canonical_unit: string;
+            /** Canonical Variable Id */
+            canonical_variable_id: string;
+            /** Connector Cap Usd */
+            connector_cap_usd: string;
+            /** Connector Cost Basis Usd */
+            connector_cost_basis_usd: string;
+            /** Country Code */
+            country_code: string;
+            /** Loss Unit */
+            loss_unit: string;
+            /** Measurement Cost Ceiling */
+            measurement_cost_ceiling: number;
+            /** Objective Id */
+            objective_id: string;
+            /** Observation Id */
+            observation_id: string;
+            /** Observation Value */
+            observation_value: string;
+            /** Options After */
+            options_after: string[];
+            /** Options Before */
+            options_before: string[];
+            /** Population */
+            population: string;
+            previous_data_snapshot_ref: components["schemas"]["ArtifactRef-Output"];
+            reentry_ref: components["schemas"]["ArtifactRef-Output"];
+            report_ref: components["schemas"]["ArtifactRef-Output"];
+            /**
+             * Request Deadline
+             * Format: date-time
+             */
+            request_deadline: string;
+            /**
+             * Schema Version
+             * @default 1.0
+             * @constant
+             */
+            schema_version: "1.0";
+            /** Signal */
+            signal: string;
+            supplier_ref: components["schemas"]["ArtifactRef-Output"];
+            /** World Limitations */
+            world_limitations: string[];
+            /** World Model Record Hash */
+            world_model_record_hash: string;
+            world_state_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Year */
+            year: number;
+        };
+        /**
+         * MeasurementAcquisitionRequestProjection
+         * @description Recomputed advisory request and its separately priced connector offer.
+         */
+        MeasurementAcquisitionRequestProjection: {
+            /**
+             * Authority
+             * @default recommendation_only
+             * @constant
+             */
+            authority: "recommendation_only";
+            /** Canonical Unit */
+            canonical_unit: string;
+            /** Canonical Variable Id */
+            canonical_variable_id: string;
+            /** Connector Cap Usd */
+            connector_cap_usd: string;
+            /** Connector Cost Basis Usd */
+            connector_cost_basis_usd: string;
+            /** Country Code */
+            country_code: string;
+            /** Loss Unit */
+            loss_unit: string;
+            /** Measurement Cost Ceiling */
+            measurement_cost_ceiling: number;
+            /** Objective Id */
+            objective_id: string;
+            /** Options Before */
+            options_before: string[];
+            /** Population */
+            population: string;
+            report_ref: components["schemas"]["ArtifactRef-Output"];
+            /**
+             * Request Deadline
+             * Format: date-time
+             */
+            request_deadline: string;
+            /**
+             * Schema Version
+             * @default 1.0
+             * @constant
+             */
+            schema_version: "1.0";
+            supplier_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Year */
+            year: number;
         };
         /**
          * MethodExecutionCandidateOutcome
@@ -26432,6 +26643,15 @@ export interface components {
             unit: string;
         };
         /**
+         * WorldModelCorrectionRequest
+         * @description Select the decision and the two exact worlds for an observed correction.
+         */
+        WorldModelCorrectionRequest: {
+            corrected_world_ref: components["schemas"]["ArtifactRef-Input"];
+            predecessor_packet_ref: components["schemas"]["ArtifactRef-Input"];
+            previous_world_ref: components["schemas"]["ArtifactRef-Input"];
+        };
+        /**
          * _BuildIdentityArtifactSelection
          * @description Ledger-owned wire selector decoded by the canonical Core artifact owner.
          */
@@ -33496,6 +33716,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AvailableGovernedProjectionPacket"] | components["schemas"]["ArtifactMissingGovernedProjectionPacket"] | components["schemas"]["InvalidGovernedProjectionPacket"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    compare_fabric_holder_aggregate_to_target: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompareHolderAggregateToTargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HolderAggregateTargetComparison"];
                 };
             };
             /** @description Malformed request payload or parameters. */

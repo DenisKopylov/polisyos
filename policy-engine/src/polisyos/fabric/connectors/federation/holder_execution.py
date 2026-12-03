@@ -69,6 +69,14 @@ class HolderComputeQuery(_HolderContract):
     executable_version: _ExecutionVersion = _EXECUTE
 
 
+class HolderComputeMeasure(_HolderContract):
+    """Measurement configured by the recipient for one exact holder data version."""
+
+    source_id: _Identifier
+    source_sha256: _Digest
+    unit: _Identifier
+
+
 class HolderAggregate(_HolderContract):
     """One admitted sum or a non-disclosing small-slice status."""
 
@@ -272,6 +280,7 @@ class HolderComputeReceiver:
         execution_profile: str,
         signer_public_key: bytes,
         minimum_units: int,
+        comparison_measure: HolderComputeMeasure | None = None,
     ) -> None:
         if type(minimum_units) is not int or minimum_units < 3:
             raise ValueError("holder_compute_minimum_units_invalid")
@@ -280,6 +289,7 @@ class HolderComputeReceiver:
         self._profile = execution_profile
         self._key = Ed25519PublicKey.from_public_bytes(signer_public_key)
         self._minimum = minimum_units
+        self._comparison_measure = comparison_measure
 
     @property
     def rights(self) -> SourceRightsJournal:
@@ -376,3 +386,22 @@ class HolderComputeReceiver:
             payload = load_core_json_artifact(store, ref)
             signed = SignedHolderComputeReceipt.model_validate(payload)
             return self._verify(signed, query, head)
+
+    def read_for_comparison(
+        self,
+        scope: AccessScope,
+        query: HolderComputeQuery,
+        ref: ArtifactRef,
+        *,
+        unit: str,
+        store: CoreJSONArtifactStore,
+    ) -> HolderAggregate:
+        """Reopen a current receipt only in its configured source measure and unit."""
+        measure = self._comparison_measure
+        if type(measure) is not HolderComputeMeasure or (
+            query.use.source_id,
+            query.use.source_sha256,
+            unit,
+        ) != (measure.source_id, measure.source_sha256, measure.unit):
+            raise SourceAccessRefusal("holder_compute_comparison_measure_not_admitted")
+        return self.read(scope, query, ref, store=store)

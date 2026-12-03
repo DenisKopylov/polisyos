@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, urlsplit
 
 import jwt
 import pytest
@@ -60,6 +61,7 @@ from polisyos.runtime.http.services.control.model_context import (
 )
 from polisyos.runtime.http.services.open_source_search import OpenSourceCandidate, PublicSearchGrant
 from polisyos.scholar.discover.http_fetch import capture_url_document
+from polisyos.scholar.search import providers
 from polisyos.scholar.search.models import SearchConstraints
 from polisyos.scientist.orchestration.llm.factory import GatewayLLMConfig
 from tests.unit.runtime.http.test_local_private_source_routes import _LocalPolicy
@@ -253,6 +255,93 @@ def test_source_search_checks_authenticated_scope_and_public_projection(
     store = FileSystemCAS(tmp_path / "runtime_cas").for_tenant(local.tenant, local.cell)
     assert json.loads(store.get_bytes(stored_ref)) == report
     (tmp_path / "runtime-search-witness.json").write_text(observation.text, encoding="utf-8")
+
+
+def test_source_search_distinguishes_disabled_family_from_denial_and_observed_zero(
+    authenticated_runtime: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = authenticated_runtime
+    date_end = date(2024, 8, 30)
+    public_query = "municipal insulation effectiveness"
+    counter_query = "municipal insulation measured failure 1891"
+    denied_query = "private local case note"
+    calls: list[tuple[str, str]] = []
+
+    async def read_provider(url: str, *, headers: dict[str, str], timeout_s: float) -> str:
+        del headers, timeout_s
+        parts = urlsplit(url)
+        query = parse_qs(parts.query)["search"][0]
+        calls.append((parts.hostname or "", query))
+        results = (
+            [
+                {
+                    "id": "https://openalex.org/W123",
+                    "title": "Measured insulation outcomes",
+                    "publication_date": "2024-03-02",
+                }
+            ]
+            if query == public_query
+            else []
+        )
+        return json.dumps({"results": results})
+
+    monkeypatch.setattr(providers, "_read_strict_url_text", read_provider)
+    app = create_runtime_api_app(
+        cas_root=tmp_path / "runtime",
+        source_search=SourceSearchProfile(
+            scopes=frozenset({(local.tenant, local.cell)}),
+            public_grants=(
+                PublicSearchGrant(
+                    family="academic", query=public_query, locale="en", date_end=date_end
+                ),
+                PublicSearchGrant(family="web", query=public_query, locale="en", date_end=date_end),
+                PublicSearchGrant(
+                    family="academic",
+                    query=counter_query,
+                    locale="en",
+                    formulation="counterevidence",
+                    date_end=date_end,
+                ),
+            ),
+            enabled_external_families=("academic",),
+        ),
+        **local.app_args,
+    )
+    body = {
+        "question": "What changed after insulation in the selected municipal cohort?",
+        "date_end": date_end.isoformat(),
+        "variants": [
+            {"query": public_query, "locale": "en", "families": ["academic", "web"]},
+            {
+                "query": counter_query,
+                "locale": "en",
+                "families": ["academic"],
+                "formulation": "counterevidence",
+            },
+            {"query": denied_query, "locale": "en", "families": ["academic"]},
+        ],
+    }
+    with TestClient(app) as client:
+        observation = client.post(
+            "/api/v1/evidence/source-search", json=body, headers=local.headers()
+        )
+    assert observation.status_code == 200, observation.text
+    report = observation.json()["report"]
+    assert report["coverage"] == "partial"
+    assert [(row["state"], row["reason"], row["returned_count"]) for row in report["attempts"]] == [
+        ("hits", "provider_candidates_returned", 1),
+        ("unavailable", "search_family_disabled", None),
+        ("bounded_no_hit", "provider_returned_empty_page_in_selected_scope", 0),
+        ("forbidden", "exact_public_query_grant_missing", None),
+    ]
+    assert sorted(calls) == [
+        ("api.openalex.org", public_query),
+        ("api.openalex.org", counter_query),
+    ]
+    assert denied_query not in observation.text
+    ref = ArtifactRef.model_validate(observation.json()["artifact_ref"])
+    fresh = FileSystemCAS(tmp_path / "runtime").for_tenant(local.tenant, local.cell)
+    assert json.loads(fresh.get_bytes(ref)) == report
 
 
 def test_model_candidate_reads_exact_rights_and_independent_calculation(

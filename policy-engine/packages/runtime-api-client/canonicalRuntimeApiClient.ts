@@ -474,6 +474,9 @@ export type CompareCandidatesResponse =
 export type CompareDeltaSection =
   RuntimeApiComponents["schemas"]["CompareDeltaSection"];
 
+export type CompareHolderAggregateToTargetRequest =
+  RuntimeApiComponents["schemas"]["CompareHolderAggregateToTargetRequest"];
+
 export type CompareRunResponse =
   RuntimeApiComponents["schemas"]["CompareRunResponse"];
 
@@ -1142,6 +1145,9 @@ export type HistoricalProducerAvailabilityReadReceipt =
 export type HolderAggregate =
   RuntimeApiComponents["schemas"]["HolderAggregate"];
 
+export type HolderAggregateTargetComparison =
+  RuntimeApiComponents["schemas"]["HolderAggregateTargetComparison"];
+
 export type HolderComputeLease =
   RuntimeApiComponents["schemas"]["HolderComputeLease"];
 
@@ -1150,6 +1156,12 @@ export type HolderComputeQuery =
 
 export type HolderComputeReceipt =
   RuntimeApiComponents["schemas"]["HolderComputeReceipt"];
+
+export type HolderComputeReceiptRefInput =
+  RuntimeApiComponents["schemas"]["HolderComputeReceiptRef-Input"];
+
+export type HolderComputeReceiptRefOutput =
+  RuntimeApiComponents["schemas"]["HolderComputeReceiptRef-Output"];
 
 export type HolderComputeReceiveRequest =
   RuntimeApiComponents["schemas"]["HolderComputeReceiveRequest"];
@@ -1347,6 +1359,12 @@ export type LineageRefInput =
 
 export type LineageResponse =
   RuntimeApiComponents["schemas"]["LineageResponse"];
+
+export type MeasurementAcquisitionOutcome =
+  RuntimeApiComponents["schemas"]["MeasurementAcquisitionOutcome"];
+
+export type MeasurementAcquisitionRequestProjection =
+  RuntimeApiComponents["schemas"]["MeasurementAcquisitionRequestProjection"];
 
 export type MethodExecutionCandidateOutcome =
   RuntimeApiComponents["schemas"]["MethodExecutionCandidateOutcome"];
@@ -2374,6 +2392,9 @@ export type WorkflowRunRequest =
 
 export type WorkflowStressObjectiveIntent =
   RuntimeApiComponents["schemas"]["WorkflowStressObjectiveIntent"];
+
+export type WorldModelCorrectionRequest =
+  RuntimeApiComponents["schemas"]["WorldModelCorrectionRequest"];
 
 export type _BuildIdentityArtifactSelection =
   RuntimeApiComponents["schemas"]["_BuildIdentityArtifactSelection"];

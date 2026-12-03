@@ -275,6 +275,19 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         )
         for i, (tenant, subject) in enumerate(subjects)
     ]
+    original_claims = jwt.decode(
+        tokens[0], key.public_key(), algorithms=["EdDSA"], audience=audience, issuer=issuer
+    )
+    expired_recipient_token = jwt.encode(
+        {
+            **original_claims,
+            "iat": now - timedelta(hours=2),
+            "exp": now - timedelta(hours=1),
+        },
+        key,
+        algorithm="EdDSA",
+        headers={"kid": key_id},
+    )
     role_grants = [
         ServicePrincipalGrant(
             issuer=issuer,
@@ -354,10 +367,11 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         actor: int = 0,
         purpose: str = "review",
         profile: str | None = ref.manifest_profile_sha256,
+        token: str | None = None,
     ) -> Response:
         headers = {
             "Accept": "application/json",
-            "Authorization": f"Bearer {tokens[actor]}",
+            "Authorization": f"Bearer {token or tokens[actor]}",
             "X-Tenant-ID": subjects[actor][0],
         }
         if grant_id is not None:
@@ -437,6 +451,11 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         )
         assert manifest.status_code == 403
         for surface in ("content", "download"):
+            assert journal.require_current("active").artifact_ref == ref
+            stale_session = read(surface, "active", token=expired_recipient_token)
+            assert stale_session.status_code in {401, 403}, stale_session.text
+            assert marker.encode() not in stale_session.content
+            assert "X-PolicyOS-Delivery-Id" not in stale_session.headers
             response = read(surface, "active")
             assert response.status_code == 200, response.text
             assert response.content == expected_bytes

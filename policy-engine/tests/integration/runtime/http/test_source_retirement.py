@@ -9,6 +9,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import (
+    ArtifactOwnershipError,
     ArtifactRef,
     ArtifactTenantContextInfo,
     FileSystemCAS,
@@ -57,17 +59,26 @@ from polisyos.fabric.ingestion.source_rights import (
     SourceDateWindow,
     SourceHolder,
     SourceRecipient,
+    SourceRightsHead,
     SourceRightsJournal,
     SourceUseGrant,
     SourceUseRevocation,
 )
 from polisyos.fabric.security import DataClassification, RetentionPlanner, RetentionScope
 from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.services import source_retirement
 from polisyos.runtime.http.services.control_worker import ControlWorker
 from polisyos.runtime.http.services.source_recovery import LocalSourceRecovery
 from polisyos.runtime.http.services.source_retirement import (
     SourceDeliveryRefusedError,
     SourceRetirementService,
+)
+from tests._helpers.candidate_holdout_resource import (
+    EXPECTED_2023_TO_2024_CHANGE_USD,
+    SOURCE_ENDPOINT,
+    SOURCE_QUERY,
+    SOURCE_RESPONSE_BYTES,
+    observed_annual_change_usd,
 )
 from tests._helpers.runtime_http import _finalize_fixture_run
 from tests.unit.runtime.http.test_artifact_surface_safety import _authority_payload
@@ -78,6 +89,7 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
     from httpx import Response
+    from starlette.types import Message, Receive, Scope, Send
 
     from polisyos.runtime.http.services.control.job_nl_context import _ControlNLJobContext
 
@@ -135,12 +147,11 @@ def _issue(
     )
 
 
-def _revoke(
-    journal: SourceRightsJournal,
+def _signed_revocation(
     signer: Ed25519PrivateKey,
     grant: SourceUseGrant,
     previous: str,
-) -> str:
+) -> SignedSourceUseRevocation:
     revoked = SourceUseRevocation(
         grant_id=grant.grant_id,
         grant_event_sha256=previous,
@@ -149,10 +160,8 @@ def _revoke(
         reason="local_holder_stopped_source",
         issued_at=datetime.now(UTC),
     )
-    return journal.revoke(
-        SignedSourceUseRevocation(
-            revocation=revoked, signature=signer.sign(revoked.signature_payload()).hex()
-        )
+    return SignedSourceUseRevocation(
+        revocation=revoked, signature=signer.sign(revoked.signature_payload()).hex()
     )
 
 
@@ -163,8 +172,13 @@ def _layer(
     *,
     parent: ArtifactRef | None = None,
     historical_origin: ArtifactRef | None = None,
+    fields: dict[str, object] | None = None,
 ) -> ArtifactRef:
-    document = {**_authority_payload(), "fixture": f"{label}: synthetic liquidity evidence"}
+    document = {
+        **_authority_payload(),
+        "fixture": f"{label}: synthetic liquidity evidence",
+        **(fields or {}),
+    }
     if historical_origin is not None:
         document["archived_source_identity"] = historical_origin.model_dump(mode="json")
     return store.put_json(
@@ -224,12 +238,68 @@ def _runtime(
     )
 
 
-def _read(client: TestClient, ref: ArtifactRef, *, path: str = "content") -> Response:
+def _read(
+    client: TestClient, ref: ArtifactRef, *, path: str = "content", raw: bool = False
+) -> Response:
     return client.get(
         f"/api/v1/artifacts/{ref.artifact_id}/{path}",
         params={"manifest_profile_sha256": ref.manifest_profile_sha256},
-        headers={"Accept": "application/json"},
+        headers={"Accept": "application/octet-stream" if raw else "application/json"},
     )
+
+
+def _write_egress_profile_before(
+    path: Path, app: FastAPI, *, admission: SourceRightsHead
+) -> dict[str, str]:
+    selected = {
+        "content": "get_artifact_content",
+        "download": "download_artifact_content",
+        "schema": "get_artifact_schema",
+    }
+    mounted = {
+        route.operation_id: route.path for route in app.routes if hasattr(route, "operation_id")
+    }
+    routes = {surface: mounted[operation] for surface, operation in selected.items()}
+    for surface, endpoint in routes.items():
+        assert endpoint == f"/api/v1/artifacts/{{artifact_id}}/{surface}"
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(
+            {
+                "scope": "source-retirement-registered-artifact-http",
+                "routes": routes,
+                "representations": {
+                    "content": "application/octet-stream",
+                    "download": "application/octet-stream",
+                    "schema": "application/json",
+                },
+                "recipient": admission.grant.recipient.model_dump(mode="json"),
+                "source_authority": {
+                    "holder": admission.grant.holder.model_dump(mode="json"),
+                    "source_sha256": admission.grant.source_sha256,
+                    "event_sha256": admission.current_event_sha256,
+                    "rights_revision": admission.rights_revision,
+                    "purpose": admission.grant.purpose,
+                    "audience": admission.grant.audience,
+                    "expires_at": admission.grant.expires_at.isoformat(),
+                },
+                "observer": "isolated HTTP client records exact delivered bytes and their SHA-256",
+                "related_consumers": {
+                    "lineage": {
+                        "endpoint": mounted["get_artifact_lineage"],
+                        "mode": "separate authority surface admission",
+                    },
+                    "local_worker": {
+                        "schedule_endpoint": mounted["launch_nl_run"],
+                        "status_endpoint": mounted["get_control_job_status"],
+                        "observer": "persisted SQLite job state and authorized HTTP status",
+                        "mode": "local ControlWorker with model transport simulated",
+                    },
+                },
+            },
+            stream,
+            indent=2,
+        )
+    return routes
 
 
 @pytest.mark.asyncio
@@ -337,28 +407,49 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         original=second,
         with_model=False,
     )
-    source = PrivateSourceService(
-        journal,
-        (
-            PrivateSourceLocation(
-                approved_folder=work,
-                relative_file=Path(f"{source_id}.csv"),
-                holder=holder_scope,
-                source_id=source_id,
-                storage_profile=grant.storage_profile,
-                date_column="observed",
-                value_column="value",
-            )
-            for source_id in ("closed", "second")
-        ),
+    locations = tuple(
+        PrivateSourceLocation(
+            approved_folder=work,
+            relative_file=Path(f"{source_id}.csv"),
+            holder=holder_scope,
+            source_id=source_id,
+            storage_profile=grant.storage_profile,
+            date_column="observed",
+            value_column="value",
+        )
+        for source_id in ("closed", "second")
     )
+    source = PrivateSourceService(journal, locations)
     store = FileSystemCAS(tmp_path / "original-cas")
     assert user.cell_id is not None
     tenant_store = store.for_tenant(user.tenant_id, user.cell_id)
     protected = await source.materialize(user, grant, store=tenant_store)
     second_source = await source.materialize(user, second_grant, store=tenant_store)
     snapshot = source.read_snapshot(user, grant, protected, store=tenant_store)
-    independent = _layer(tenant_store, user, "public-statistics")
+    public_capture = tenant_store.put_bytes(
+        SOURCE_RESPONSE_BYTES,
+        PutOptions(
+            kind="l03.public-observation-capture",
+            media_type="application/octet-stream",
+            tenant_context=ArtifactTenantContextInfo(
+                tenant_id=user.tenant_id, cell_id=user.cell_id
+            ),
+        ),
+        return_selected_profile=True,
+    )
+    public_delta = observed_annual_change_usd()
+    assert public_delta == EXPECTED_2023_TO_2024_CHANGE_USD
+    independent = _layer(
+        tenant_store,
+        user,
+        "public-statistics",
+        parent=public_capture,
+        fields={
+            "fixture": "public World Bank capture, annual nominal GDP, USA 2023–2024",
+            "annual_change_usd": public_delta,
+            "capture_sha256": str(public_capture.artifact_id),
+        },
+    )
     kept = _layer(tenant_store, user, "lawful-historical-summary", historical_origin=protected)
     archived_material = _layer(tenant_store, user, "archive-material-transfer", parent=protected)
     journal.bind_artifacts(user, archive_grant, (kept, archived_material))
@@ -375,6 +466,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         "research_review",
         "local_organization",
     )
+    assert access.dependencies_for(independent, scope=user) == ()
     with access.hold_current_delivery(model_refused, scope=user):
         pass
     with (
@@ -412,11 +504,75 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     before_jobs = _runtime(store, access, provider=provider, registry=registry, source=source)
     headers = {"Authorization": f"Bearer {token}"}
     target_profile = refs["search-index"]
-    with TestClient(before_jobs, headers=headers) as client:
+    routes = _write_egress_profile_before(
+        tmp_path / "egress-profile-before.json",
+        before_jobs,
+        admission=journal.current_head(grant.grant_id),
+    )
+    headers_sent = Event()
+    expire_during_delivery = Event()
+
+    # Move only the final egress clock after the normal route has emitted its headers.
+    # Grant verification, selected lineage, and the prepared body stay on the real path.
+    class DeliveryClock(datetime):
+        @classmethod
+        def now(cls, tz=None) -> datetime:
+            actual = datetime.now(tz)
+            return actual + timedelta(hours=3) if headers_sent.is_set() else actual
+
+    async def observe_egress(scope: Scope, receive: Receive, send: Send) -> None:
+        async def observe_send(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.start" and expire_during_delivery.is_set():
+                headers_sent.set()
+
+        await before_jobs(scope, receive, observe_send)
+
+    with TestClient(observe_egress, headers=headers) as client:
         for ref in (*refs.values(), independent, kept, archived_material):
             opened = _read(client, ref)
             assert opened.status_code == 200, opened.text
             assert "no-store" in opened.headers.get("Cache-Control", "")
+
+        # This consumer was not in the first indexed run. Register a new real output
+        # from the existing producer and let the native index discover its ownership.
+        new_derived = _layer(tenant_store, user, "reindexed-brief", parent=target_profile)
+        unavailable = protected.model_copy(update={"manifest_profile_sha256": "sha256:" + "f" * 64})
+        with pytest.raises(ArtifactOwnershipError, match="not owned") as unresolved_write:
+            _layer(tenant_store, user, "unresolved-brief", parent=unavailable)
+        _publish_roots(store, user, (new_derived,), run_id="R_source_reindexed_brief")
+        before_jobs.state.runtime_container.runtime_api_context.run_index.refresh(force=True)
+        assert access.dependencies_for(new_derived, scope=user) == (grant.grant_id,)
+        with pytest.raises(SourceDeliveryRefusedError, match="expected_binding_missing"):
+            missing.dependencies_for(new_derived, scope=user)
+        projections = {
+            surface: _read(client, new_derived, path=surface, raw=surface != "schema")
+            for surface in routes
+        }
+        for response in projections.values():
+            assert response.status_code == 200, response.text
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.content
+        assert projections["content"].content == tenant_store.get_bytes(new_derived)
+        assert projections["download"].content == projections["content"].content
+        schema = projections["schema"].json()["schema"]
+        assert schema["artifact_id"] == str(new_derived.artifact_id)
+        assert schema["manifest_profile_sha256"] == new_derived.manifest_profile_sha256
+        # Full lineage has its own admission decision. This scoped projection may
+        # reveal selected schema metadata while authority-bearing lineage is held.
+        full_lineage = _read(client, new_derived, path="lineage")
+        assert full_lineage.status_code == 409, full_lineage.text
+        assert full_lineage.json()["code"] == "authority_surface_admission_blocked"
+        with monkeypatch.context() as patch:
+            patch.setattr(source_retirement, "datetime", DeliveryClock)
+            expire_during_delivery.set()
+            expired = _read(client, new_derived, path="schema")
+        assert headers_sent.is_set()
+        assert expired.status_code == 200
+        assert expired.content == b""
+        expire_during_delivery.clear()
+        headers_sent.clear()
+
         queued = client.post(
             "/api/v1/control/runs/nl",
             json={
@@ -429,6 +585,20 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         )
         assert queued.status_code == 200, queued.text
         job_id = queued.json()["job_id"]
+
+    damaged_app = _runtime(
+        store,
+        missing,
+        provider=provider,
+        registry=registry,
+        source=PrivateSourceService(damaged, locations),
+    )
+    with TestClient(damaged_app, headers=headers) as damaged_reader:
+        held = _read(damaged_reader, new_derived, path="schema")
+        assert held.status_code == 403, held.text
+        assert held.json()["code"] == "artifact_source_delivery_refused"
+        assert _read(damaged_reader, independent).status_code == 200
+
     # The ordinary client has observed the index/cache before revoke. Archive the
     # exact same bytes and current selected profiles, then leave both untouched.
     backup = work / "pre-revocation"
@@ -438,6 +608,8 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
             snapshot.data_ref,
             snapshot.data_schema_ref,
             *refs.values(),
+            new_derived,
+            public_capture,
             independent,
             kept,
             archived_material,
@@ -464,7 +636,24 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     assert cache.get(request, connector_id="files.tabular") is not None
     scheduler = PrefetchScheduler(cache, get_registry())
     await scheduler.start()
-    revocation = _revoke(journal, holder, grant, grant_event)
+    signed_revocation = _signed_revocation(holder, grant, grant_event)
+    revocation = journal.revoke(signed_revocation)
+    signed_grant = SignedSourceUseGrant(
+        grant=grant, signature=holder.sign(grant.signature_payload()).hex()
+    )
+    # Idempotent replay of the exact prior event and current revocation cannot
+    # reactivate rights. A receiver that sees the revocation first refuses it
+    # until the matching grant becomes available, then converges to the same head.
+    assert journal.issue(signed_grant) == grant_event
+    assert journal.revoke(signed_revocation) == revocation
+    reordered = SourceRightsJournal(work / "reordered-rights.sqlite", holder_keys=keys)
+    with pytest.raises(SourceAccessRefusal, match="source_grant_unknown"):
+        reordered.revoke(signed_revocation)
+    assert reordered.issue(signed_grant) == grant_event
+    assert reordered.revoke(signed_revocation) == revocation
+    assert reordered.current_head(grant.grant_id) == journal.current_head(grant.grant_id)
+    assert journal.current_head(grant.grant_id).rights_revision == 2
+    assert journal.current_head(grant.grant_id).status == "revoked"
     assert tenant_store.get_bytes(target_profile) == previous_index
     with (
         pytest.raises(SourceDeliveryRefusedError, match="source_grant_revoked"),
@@ -496,7 +685,17 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     with pytest.raises(SourceAccessRefusal, match="source_grant_revoked"):
         await source.inspect(user, grant)
 
-    fresh = _runtime(store, access, provider=provider, registry=registry, source=source)
+    reopened_journal = SourceRightsJournal(journal_path, holder_keys=keys)
+    assert reopened_journal.current_head(grant.grant_id) == journal.current_head(grant.grant_id)
+    reopened_source = PrivateSourceService(reopened_journal, locations)
+    fresh = _runtime(
+        store,
+        replace(access, rights=reopened_journal),
+        provider=provider,
+        registry=registry,
+        source=reopened_source,
+    )
+    fresh.state.runtime_container.runtime_api_context.run_index.refresh(force=True)
     with TestClient(fresh, headers=headers) as reader:
         control = fresh.state._control_service
         worker = ControlWorker(
@@ -541,7 +740,9 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                 if not for_model and context.job.job_id == late_job_id and not late_revocations:
                     current = control._control_store.get_job(late_job_id)
                     assert current is not None and current.state == "running"
-                    late_revocations.append(_revoke(journal, holder, second_grant, second_event))
+                    late_revocations.append(
+                        journal.revoke(_signed_revocation(holder, second_grant, second_event))
+                    )
                 with original_guard(context, for_model=for_model) as selected:
                     yield selected
 
@@ -568,7 +769,19 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                 response = _read(reader, ref, path=path)
                 assert response.status_code == 403, response.text
                 assert b"synthetic liquidity evidence" not in response.content
-        for ref in (independent, kept, archived_material):
+        withheld = {
+            surface: _read(reader, new_derived, path=surface, raw=surface != "schema")
+            for surface in routes
+        }
+        for response in withheld.values():
+            assert response.status_code == 403, response.text
+            assert response.json()["code"] == "artifact_source_delivery_refused"
+            assert b"reindexed-brief" not in response.content
+        public_after = _read(reader, independent, raw=True)
+        assert public_after.status_code == 200, public_after.text
+        assert public_after.content == tenant_store.get_bytes(independent)
+        assert public_after.json()["annual_change_usd"] == public_delta
+        for ref in (kept, archived_material):
             assert _read(reader, ref).status_code == 200
 
     stale = SourceRightsJournal(journal_cut, holder_keys=keys)
@@ -590,8 +803,11 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         target=work / "recovered",
     )
     assert target_profile in restored.withheld
+    assert new_derived in restored.withheld
     assert archived_material in restored.withheld
     assert kept in restored.admitted and independent in restored.admitted
+    assert public_capture in restored.admitted
+    assert restored.cas.get_bytes(public_capture) == SOURCE_RESPONSE_BYTES
     _publish_roots(restored.cas, user, (independent, kept), run_id="R_source_restored")
     restored_service = replace(access, cas=restored.cas)
     restored_app = _runtime(
@@ -605,6 +821,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         response = _read(restored_reader, target_profile)
         assert response.status_code in (403, 404), response.text
         assert b"synthetic liquidity evidence" not in response.content
+        assert _read(restored_reader, independent, raw=True).content == public_after.content
         assert _read(restored_reader, kept, path="download").content == tenant_store.get_bytes(kept)
     cache.close()
     (tmp_path / "source-lifecycle-witness.json").write_text(
@@ -612,6 +829,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
             {
                 "retirement": receipt.model_dump(mode="json"),
                 "first_grant_event": grant_event,
+                "holder_public_key": keys[holder_scope].hex(),
                 "revoked_job": {
                     "job_id": job_id,
                     "state": status.json()["state"],
@@ -627,7 +845,39 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                     "revocation": late_revocations[0],
                 },
                 "stale_index_sha256": sha256(previous_index).hexdigest(),
+                "stale_index_ref": target_profile.model_dump(mode="json"),
+                "new_derived_consumer": {
+                    "artifact_ref": new_derived.model_dump(mode="json"),
+                    "selected_dependencies": list(access.dependencies_for(new_derived, scope=user)),
+                    "routes": {
+                        surface: {
+                            "before_status": projections[surface].status_code,
+                            "protected_bytes": len(projections[surface].content),
+                            "sha256": sha256(projections[surface].content).hexdigest(),
+                            "after_status": withheld[surface].status_code,
+                            "after_refusal": withheld[surface].json()["code"],
+                        }
+                        for surface in routes
+                    },
+                    "expiry_after_schema_headers": {
+                        "status": expired.status_code,
+                        "bytes": len(expired.content),
+                    },
+                    "full_lineage_scope_refusal": full_lineage.json()["code"],
+                    "unresolved_dependency_write": type(unresolved_write.value).__name__,
+                    "missing_source_enrollment_read": held.status_code,
+                    "replayed_source_revision": reopened_journal.current_head(
+                        grant.grant_id
+                    ).model_dump(mode="json"),
+                },
                 "retained_archive": kept.model_dump(mode="json"),
+                "independent_public_calculation": {
+                    "source": f"{SOURCE_ENDPOINT}?{SOURCE_QUERY}",
+                    "capture_ref": public_capture.model_dump(mode="json"),
+                    "calculation_ref": independent.model_dump(mode="json"),
+                    "annual_change_usd": public_delta,
+                    "fresh_read_sha256": sha256(public_after.content).hexdigest(),
+                },
                 "admitted": [ref.model_dump(mode="json") for ref in restored.admitted],
                 "withheld": [ref.model_dump(mode="json") for ref in restored.withheld],
             },

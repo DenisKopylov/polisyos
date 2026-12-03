@@ -22,6 +22,7 @@ from polisyos.runtime.http.dependencies import (
 from polisyos.runtime.http.errors import not_found
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.services.open_source_search import (
+    DEFAULT_PUBLIC_SEARCH_FAMILIES,
     OpenSourceSearchRequest,
     OpenSourceSearchResponse,
     OpenSourceSearchService,
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     from polisyos.core.security import AccessScope
     from polisyos.runtime.http.services.open_source_search import (
         OpenSourceCandidate,
+        PublicSearchFamily,
         PublicSearchGrant,
     )
 
@@ -48,6 +50,7 @@ class SourceSearchProfile:
     public_grants: tuple[PublicSearchGrant, ...]
     lex_graph_path: Path | None = None
     source_lookup: Callable[[AccessScope, str], OpenSourceCandidate | None] | None = None
+    enabled_external_families: tuple[PublicSearchFamily, ...] = DEFAULT_PUBLIC_SEARCH_FAMILIES
 
     def __post_init__(self) -> None:
         """Require explicit, canonical scope coordinates."""
@@ -119,5 +122,6 @@ async def search_open_evidence_sources(
         lex_graph_path=profile.lex_graph_path,
         catalog_lookup=_catalog_lookup(request),
         source_lookup=source_lookup,
+        enabled_external_families=profile.enabled_external_families,
     )
     return await service.search(body)

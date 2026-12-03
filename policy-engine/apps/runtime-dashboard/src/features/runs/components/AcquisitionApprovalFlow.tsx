@@ -158,9 +158,6 @@ export function AcquisitionApprovalFlow({
   const refreshedJob = useRef<string | null>(null);
   const timelineFocus = useRef<HTMLDivElement>(null);
   const jobQuery = useControlJobStatus(execution?.job_id);
-  const routeDetail = routeQuery.data?.packet ?? route;
-  const routePresentation = presentRunAcquisitionRoute(routeDetail);
-  const costEstablished = routePresentation.costEstablished;
 
   useLayoutEffect(() => {
     componentMounted.current = true;
@@ -312,7 +309,13 @@ export function AcquisitionApprovalFlow({
     const result = await routeQuery.refetch();
     const fresh = result.data?.packet;
     assertCurrentRun(expectedRunId);
-    if (!fresh || fresh.run_id !== expectedRunId || !sameRoute(route, fresh)) {
+    if (
+      result.isError ||
+      result.isPaused ||
+      !fresh ||
+      fresh.run_id !== expectedRunId ||
+      !sameRoute(route, fresh)
+    ) {
       throw new TypeError("DS15-STALE-DECISION-REPLAY");
     }
     return fresh;
@@ -449,6 +452,24 @@ export function AcquisitionApprovalFlow({
   useEffect(() => {
     if (execution) timelineFocus.current?.focus();
   }, [execution]);
+
+  if (routeQuery.isError || routeQuery.isPaused || !routeQuery.data) {
+    return (
+      <Card role="status">
+        <p>
+          {t(
+            routeQuery.isPending && !routeQuery.isPaused
+              ? "pages.cycleBoard.acquisition.route.currentRouteChecking"
+              : "pages.cycleBoard.acquisition.route.currentRouteUnavailable",
+          )}
+        </p>
+      </Card>
+    );
+  }
+
+  const routeDetail = routeQuery.data.packet;
+  const routePresentation = presentRunAcquisitionRoute(routeDetail);
+  const costEstablished = routePresentation.costEstablished;
 
   return (
     <section

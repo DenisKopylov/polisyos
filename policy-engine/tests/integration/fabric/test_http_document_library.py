@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import replace
@@ -207,18 +208,20 @@ def _grant(
     )
 
 
-def _span(cas: FileSystemCAS, capture: DocumentCaptureResult, *, page: int | None) -> DocumentSpan:
+def _span(
+    cas: FileSystemCAS, capture: DocumentCaptureResult, *, page: int | None, quote: str = _QUOTE
+) -> DocumentSpan:
     text = load_core_json_artifact(cas, capture.representation.normalized_ref)["text"]
-    start = text.index(_QUOTE)
+    start = text.index(quote)
     return DocumentSpan(
         locator=FragmentLocator(
             anchor_kind=AnchorKind.TABLE if page else AnchorKind.PARAGRAPH,
             page_start=page,
             page_end=page,
             offset_start=start,
-            offset_end=start + len(_QUOTE),
+            offset_end=start + len(quote),
         ),
-        quote=_QUOTE,
+        quote=quote,
     )
 
 
@@ -397,6 +400,128 @@ def test_successful_http_exposes_unusable_pdf_to_the_real_reader(
             representation_ref=capture.representation_ref,
             span=span,
         )
+
+
+@pytest.mark.integration
+def test_second_configured_document_keeps_its_history_after_a_successful_mime_swap(
+    tmp_path: Path,
+) -> None:
+    sector_quote = "7 L per 20 meters"
+    sector_body = _pdf(_cover, (("Metered loss", 72, 690), (sector_quote, 300, 690)))
+    unsupported_mime = "application/x-polisyos-fixture"
+    responses = {
+        "/original": (_HTML, "text/html", '"original"'),
+        "/metering": (sector_body, "application/pdf", '"meters-1"'),
+    }
+    cas = FileSystemCAS(tmp_path / "cas")
+    config = tmp_path / "source-catalog.json"
+
+    def capture_registered(name: str) -> DocumentCaptureResult:
+        source = SourceSpec.model_validate(json.loads(config.read_text())[name])
+        return capture_url_document(
+            source,
+            cas=cas,
+            fact_log_root=tmp_path / "facts",
+            timeout_s=6,
+            user_agent="polisyos-l04-local",
+            max_bytes=1_000_000,
+            constraints=SearchConstraints(
+                allow_private_networks=True,
+                allowed_domains=["127.0.0.1"],
+                allowed_content_types=["text/html", "application/pdf", unsupported_mime],
+            ),
+        )
+
+    def url_source(url: str) -> dict[str, str]:
+        return {
+            "kind": "url",
+            "canonical_url": url,
+            "url": url,
+            "license": "local acceptance fixture",
+        }
+
+    with _serve(responses) as url:
+        sources = {"original": url_source(url + "/original")}
+        config.write_text(json.dumps(sources))
+        first = capture_registered("original")
+        sources["metering"] = url_source(url + "/metering")
+        config.write_text(json.dumps(sources))
+        second = capture_registered("metering")
+        assert current_document_ref(cas, sources["original"]["canonical_url"]) == (
+            first.representation_ref
+        )
+        responses["/metering"] = (sector_body, unsupported_mime, '"meters-2"')
+        changed = capture_registered("metering")
+
+    assert first.status == second.status == "complete"
+    assert changed.status == "limited"
+    assert changed.representation.transport.status_code == 200
+    assert changed.representation.transport.content_type == unsupported_mime
+    assert changed.representation.format_error == "document_mime_unsupported"
+    assert changed.representation.normalized_ref is None
+    assert changed.representation.raw_ref.artifact_id == second.representation.raw_ref.artifact_id
+    assert changed.representation_ref != second.representation_ref
+    fresh = FileSystemCAS(tmp_path / "cas")
+    assert fresh.get_bytes(changed.representation.raw_ref) == sector_body
+
+    key, rights, holder, recipient, scope = _rights_fixture(tmp_path)
+    selected = (
+        (
+            first,
+            _request(first, purpose="research", audience="research-team", grant="original"),
+            _span(fresh, first, page=None),
+        ),
+        (
+            second,
+            _request(second, purpose="statistics", audience="review-team", grant="meters-1"),
+            _span(fresh, second, page=2, quote=sector_quote),
+        ),
+        (
+            changed,
+            _request(changed, purpose="statistics", audience="review-team", grant="meters-2"),
+            _span(fresh, second, page=2, quote=sector_quote),
+        ),
+    )
+    for _capture_result, request, _selection in selected:
+        _grant(request, key=key, rights=rights, holder=holder, recipient=recipient)
+    fresh_rights = SourceRightsJournal(
+        tmp_path / "rights.sqlite3", holder_keys={holder: key.public_key().public_bytes_raw()}
+    )
+    opened = [
+        read_document_span(
+            cas=fresh,
+            rights=fresh_rights,
+            scope=scope,
+            request=request,
+            representation_ref=capture_result.representation_ref,
+            span=selection,
+        )
+        for capture_result, request, selection in selected[:2]
+    ]
+    assert [value.quote for value in opened] == [_QUOTE, sector_quote]
+    assert opened[1].locator.page_start == 2
+    assert opened[1].raw_sha256 == content_hash(sector_body, prefix=True)
+    with pytest.raises(SourceAccessRefusal, match="document_mime_unsupported") as refused:
+        read_document_span(
+            cas=fresh,
+            rights=fresh_rights,
+            scope=scope,
+            request=selected[2][1],
+            representation_ref=changed.representation_ref,
+            span=selected[2][2],
+        )
+    (tmp_path / "document-receipt.json").write_text(
+        json.dumps(
+            {
+                "catalog": sources,
+                "historical_reads": [value.model_dump(mode="json") for value in opened],
+                "held_representation": changed.model_dump(mode="json"),
+                "reader_refusal": str(refused.value),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
 
 
 @pytest.mark.integration

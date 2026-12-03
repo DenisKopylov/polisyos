@@ -58,6 +58,19 @@ test_private_source_discovery_cannot_authorize_materialization if {
 	not action_permission.allow with input as runtime_action_input_at(candidate, "POST", "/api/v1/fabric/private-sources/materialize", "canonical_role_permissions")
 }
 
+test_holder_comparison_requires_its_exact_bound_use if {
+	permission := "evidence.resolve"
+	resource := "runtime.fabric.holder_compute.compare_to_target"
+	path := "/api/v1/fabric/holder-compute/compare-to-target"
+	source := "canonical_role_permissions"
+	authorized := runtime_action_input(permission, resource, "request_bound", "", [permission])
+	wrong_authority := runtime_action_input(permission, resource, "tenant_collection", "", [permission])
+	action_permission.allow with input as runtime_action_input_at(authorized, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(authorized, "GET", path, source)
+	not action_permission.allow with input as runtime_action_input_at(authorized, "POST", "/api/v1/fabric/holder-compute/receive", source)
+	not action_permission.allow with input as runtime_action_input_at(wrong_authority, "POST", path, source)
+}
+
 test_organization_appointment_preserves_deployment_only_boundary if {
 	candidate := runtime_action_input("jobs.cancel", "runtime.control_job.cancel", "ownership_verified", "tenant-a", ["jobs.cancel"])
 	path := "/api/v1/control/jobs/job-a/cancel"

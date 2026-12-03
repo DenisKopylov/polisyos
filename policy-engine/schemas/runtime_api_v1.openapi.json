@@ -1058,6 +1058,42 @@
             "title": "External Nonclosures",
             "type": "array"
           },
+          "measurement_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementAcquisitionOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "measurement_decision_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "awaiting_admitted_observation",
+                  "awaiting_world_reentry",
+                  "world_readback_unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measurement Decision Reason"
+          },
+          "measurement_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasurementAcquisitionRequestProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "planner_record_id": {
             "title": "Planner Record Id",
             "type": "string"
@@ -10420,6 +10456,37 @@
         "title": "CompareDeltaSection",
         "type": "object"
       },
+      "CompareHolderAggregateToTargetRequest": {
+        "additionalProperties": false,
+        "description": "Select an admitted measurement and supply a planning target in its unit.",
+        "properties": {
+          "query": {
+            "$ref": "#/components/schemas/HolderComputeQuery"
+          },
+          "receipt_ref": {
+            "$ref": "#/components/schemas/HolderComputeReceiptRef-Input"
+          },
+          "target": {
+            "maximum": 1000000000000000.0,
+            "minimum": -1000000000000000.0,
+            "title": "Target",
+            "type": "integer"
+          },
+          "unit": {
+            "pattern": "^[a-zA-Z0-9_.:@-]{1,128}$",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "receipt_ref",
+          "unit",
+          "target"
+        ],
+        "title": "CompareHolderAggregateToTargetRequest",
+        "type": "object"
+      },
       "CompareRunResponse": {
         "additionalProperties": false,
         "description": "Response envelope for the best-in-class policy diff endpoint.",
@@ -17518,6 +17585,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DecisionTriggerType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "world_model_correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorldModelCorrectionRequest"
               },
               {
                 "type": "null"
@@ -26637,6 +26714,77 @@
         "title": "HolderAggregate",
         "type": "object"
       },
+      "HolderAggregateTargetComparison": {
+        "additionalProperties": false,
+        "description": "Project the measured difference or the holder's non-disclosing status.",
+        "properties": {
+          "difference": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          },
+          "observed_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Total"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "const": "insufficient_protected_units",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "receipt_ref": {
+            "$ref": "#/components/schemas/HolderComputeReceiptRef-Output"
+          },
+          "state": {
+            "enum": [
+              "complete",
+              "suppressed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "integer"
+          },
+          "unit": {
+            "pattern": "^[a-zA-Z0-9_.:@-]{1,128}$",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_ref",
+          "unit",
+          "target",
+          "state",
+          "observed_total",
+          "difference",
+          "reason"
+        ],
+        "title": "HolderAggregateTargetComparison",
+        "type": "object"
+      },
       "HolderComputeLease": {
         "additionalProperties": false,
         "description": "Exact native worker ownership checked by the configured job owner.",
@@ -26755,6 +26903,70 @@
           "result"
         ],
         "title": "HolderComputeReceipt",
+        "type": "object"
+      },
+      "HolderComputeReceiptRef-Input": {
+        "additionalProperties": false,
+        "description": "Identify the precise admitted manifest of a signed holder aggregate.",
+        "properties": {
+          "artifact_id": {
+            "$ref": "#/components/schemas/ArtifactID-Input"
+          },
+          "kind": {
+            "const": "fabric.holder_compute_receipt",
+            "default": "fabric.holder_compute_receipt",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "manifest_profile_sha256"
+        ],
+        "title": "HolderComputeReceiptRef",
+        "type": "object"
+      },
+      "HolderComputeReceiptRef-Output": {
+        "additionalProperties": false,
+        "description": "Identify the precise admitted manifest of a signed holder aggregate.",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "fabric.holder_compute_receipt",
+            "default": "fabric.holder_compute_receipt",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "manifest_profile_sha256"
+        ],
+        "title": "HolderComputeReceiptRef",
         "type": "object"
       },
       "HolderComputeReceiveRequest": {
@@ -32191,6 +32403,252 @@
           "lineage"
         ],
         "title": "LineageResponse",
+        "type": "object"
+      },
+      "MeasurementAcquisitionOutcome": {
+        "additionalProperties": false,
+        "description": "Candidate decision read from an activated observation and its selected world.",
+        "properties": {
+          "activation_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "authority": {
+            "const": "recommendation_only",
+            "default": "recommendation_only",
+            "title": "Authority",
+            "type": "string"
+          },
+          "canonical_unit": {
+            "title": "Canonical Unit",
+            "type": "string"
+          },
+          "canonical_variable_id": {
+            "title": "Canonical Variable Id",
+            "type": "string"
+          },
+          "connector_cap_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Connector Cap Usd",
+            "type": "string"
+          },
+          "connector_cost_basis_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Connector Cost Basis Usd",
+            "type": "string"
+          },
+          "country_code": {
+            "title": "Country Code",
+            "type": "string"
+          },
+          "loss_unit": {
+            "title": "Loss Unit",
+            "type": "string"
+          },
+          "measurement_cost_ceiling": {
+            "title": "Measurement Cost Ceiling",
+            "type": "number"
+          },
+          "objective_id": {
+            "title": "Objective Id",
+            "type": "string"
+          },
+          "observation_id": {
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "observation_value": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Observation Value",
+            "type": "string"
+          },
+          "options_after": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Options After",
+            "type": "array"
+          },
+          "options_before": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Options Before",
+            "type": "array"
+          },
+          "population": {
+            "title": "Population",
+            "type": "string"
+          },
+          "previous_data_snapshot_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "reentry_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "report_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "request_deadline": {
+            "format": "date-time",
+            "title": "Request Deadline",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "1.0",
+            "default": "1.0",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "signal": {
+            "title": "Signal",
+            "type": "string"
+          },
+          "supplier_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "world_limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "World Limitations",
+            "type": "array"
+          },
+          "world_model_record_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "World Model Record Hash",
+            "type": "string"
+          },
+          "world_state_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "report_ref",
+          "supplier_ref",
+          "objective_id",
+          "canonical_variable_id",
+          "canonical_unit",
+          "population",
+          "country_code",
+          "year",
+          "request_deadline",
+          "options_before",
+          "connector_cost_basis_usd",
+          "connector_cap_usd",
+          "loss_unit",
+          "measurement_cost_ceiling",
+          "activation_ref",
+          "reentry_ref",
+          "previous_data_snapshot_ref",
+          "world_state_ref",
+          "world_model_record_hash",
+          "observation_id",
+          "observation_value",
+          "signal",
+          "options_after",
+          "world_limitations"
+        ],
+        "title": "MeasurementAcquisitionOutcome",
+        "type": "object"
+      },
+      "MeasurementAcquisitionRequestProjection": {
+        "additionalProperties": false,
+        "description": "Recomputed advisory request and its separately priced connector offer.",
+        "properties": {
+          "authority": {
+            "const": "recommendation_only",
+            "default": "recommendation_only",
+            "title": "Authority",
+            "type": "string"
+          },
+          "canonical_unit": {
+            "title": "Canonical Unit",
+            "type": "string"
+          },
+          "canonical_variable_id": {
+            "title": "Canonical Variable Id",
+            "type": "string"
+          },
+          "connector_cap_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Connector Cap Usd",
+            "type": "string"
+          },
+          "connector_cost_basis_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Connector Cost Basis Usd",
+            "type": "string"
+          },
+          "country_code": {
+            "title": "Country Code",
+            "type": "string"
+          },
+          "loss_unit": {
+            "title": "Loss Unit",
+            "type": "string"
+          },
+          "measurement_cost_ceiling": {
+            "title": "Measurement Cost Ceiling",
+            "type": "number"
+          },
+          "objective_id": {
+            "title": "Objective Id",
+            "type": "string"
+          },
+          "options_before": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Options Before",
+            "type": "array"
+          },
+          "population": {
+            "title": "Population",
+            "type": "string"
+          },
+          "report_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "request_deadline": {
+            "format": "date-time",
+            "title": "Request Deadline",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "1.0",
+            "default": "1.0",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "supplier_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "report_ref",
+          "supplier_ref",
+          "objective_id",
+          "canonical_variable_id",
+          "canonical_unit",
+          "population",
+          "country_code",
+          "year",
+          "request_deadline",
+          "options_before",
+          "connector_cost_basis_usd",
+          "connector_cap_usd",
+          "loss_unit",
+          "measurement_cost_ceiling"
+        ],
+        "title": "MeasurementAcquisitionRequestProjection",
         "type": "object"
       },
       "MethodExecutionCandidateOutcome": {
@@ -60367,6 +60825,28 @@
         "title": "WorkflowStressObjectiveIntent",
         "type": "object"
       },
+      "WorldModelCorrectionRequest": {
+        "additionalProperties": false,
+        "description": "Select the decision and the two exact worlds for an observed correction.",
+        "properties": {
+          "corrected_world_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          },
+          "predecessor_packet_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          },
+          "previous_world_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          }
+        },
+        "required": [
+          "predecessor_packet_ref",
+          "previous_world_ref",
+          "corrected_world_ref"
+        ],
+        "title": "WorldModelCorrectionRequest",
+        "type": "object"
+      },
       "_BuildIdentityArtifactSelection": {
         "additionalProperties": false,
         "description": "Ledger-owned wire selector decoded by the canonical Core artifact owner.",
@@ -87861,6 +88341,261 @@
         "tags": [
           "runtime-exports"
         ]
+      }
+    },
+    "/api/v1/fabric/holder-compute/compare-to-target": {
+      "post": {
+        "description": "Compare one currently admitted holder result with the recipient's planning target.",
+        "operationId": "compare_fabric_holder_aggregate_to_target",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompareHolderAggregateToTargetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "default": {
+                    "summary": "compare_fabric_holder_aggregate_to_target response example",
+                    "value": {
+                      "difference": 10,
+                      "observed_total": 60,
+                      "reason": null,
+                      "receipt_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "fabric.holder_compute_receipt",
+                        "manifest_profile_sha256": "sha256:e823430756f9bab004490a705c8baa7b2e0f441d82d5703239b2cfff3bf264e4",
+                        "media_type": "application/json"
+                      },
+                      "state": "complete",
+                      "target": 50,
+                      "unit": "service-hours"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/HolderAggregateTargetComparison"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/fabric/holder-compute/compare-to-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/fabric/holder-compute/compare-to-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/fabric/holder-compute/compare-to-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/fabric/holder-compute/compare-to-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/fabric/holder-compute/compare-to-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/fabric/holder-compute/compare-to-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/fabric/holder-compute/compare-to-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Compare Fabric Holder Aggregate To Target",
+        "tags": [
+          "runtime-fabric"
+        ],
+        "x-polisyos-action-permission": "evidence.resolve",
+        "x-polisyos-resource-binding": {
+          "required_selector_fields": [
+            "query",
+            "receipt_ref",
+            "unit",
+            "target"
+          ],
+          "resource_kind": "runtime.fabric.holder_compute.compare_to_target",
+          "selector_fields": [
+            "query",
+            "receipt_ref",
+            "unit",
+            "target"
+          ],
+          "source": "request_composite"
+        }
       }
     },
     "/api/v1/fabric/holder-compute/receive": {

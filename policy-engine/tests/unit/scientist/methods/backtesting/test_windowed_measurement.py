@@ -253,6 +253,107 @@ def test_registered_rise_does_not_establish_a_rise_for_eligible_population(tmp_p
         )
 
 
+def test_backtest_refuses_unchanged_title_after_cohort_boundary_changes(tmp_path):
+    store = FileSystemCAS(tmp_path / "cas")
+    title = "Timely completion"
+    original = _define_rate(
+        store,
+        cohort_event="eligible",
+        start_event="first_contact",
+        title=title,
+        revision="1",
+    )
+    revised = _define_rate(
+        store,
+        cohort_event="registered",
+        start_event="first_contact",
+        title=title,
+        revision="2",
+    )
+
+    # The Jan 16 local cohort starts the previous evening in UTC.
+    opens_at = datetime(2025, 1, 15, 22, tzinfo=UTC)
+    closes_at = opens_at + timedelta(days=1)
+    historical_start = datetime(2025, 1, 2, 9, tzinfo=UTC)
+    issued_at = datetime(2025, 1, 12, tzinfo=UTC)
+    events = []
+    for subject, eligible_at, registered_at in (
+        ("prior", historical_start, historical_start),
+        ("before", opens_at - timedelta(seconds=1), opens_at - timedelta(seconds=1)),
+        ("at-opening", opens_at, opens_at),
+        ("inside", opens_at + timedelta(hours=1), opens_at + timedelta(hours=1)),
+        ("at-closing", closes_at - timedelta(seconds=1), closes_at),
+    ):
+        events.extend(
+            (
+                _event(subject, "eligible", eligible_at),
+                _event(subject, "first_contact", eligible_at),
+                _event(subject, "registered", registered_at),
+            )
+        )
+    events.extend(
+        (
+            _event("prior", "completed", historical_start + timedelta(days=1)),
+            _event("at-opening", "completed", opens_at + timedelta(days=1)),
+            _event("at-closing", "completed", closes_at + timedelta(days=1)),
+        )
+    )
+    prior_panel = _persist_panel(
+        store,
+        [event for event in events if event.occurred_at <= issued_at],
+        observed_through=issued_at,
+    )
+    baseline_ref = _calculate(store, original, prior_panel, as_of=issued_at)
+    forecast_ref = materialize_windowed_rate_forecast(
+        store,
+        baseline_ref,
+        cohort_start=date(2025, 1, 16),
+        cohort_end=date(2025, 1, 17),
+        issued_at=issued_at,
+    )
+    current_panel = _persist_panel(store, events)
+    original_outcome = _calculate(store, original, current_panel, day=16)
+    revised_outcome = _calculate(store, revised, current_panel, day=16)
+    independent_membership = {
+        kind: {
+            event.subject_id
+            for event in events
+            if event.event == kind and opens_at <= event.occurred_at < closes_at
+        }
+        for kind in ("eligible", "registered")
+    }
+    assert independent_membership == {
+        "eligible": {"at-opening", "inside", "at-closing"},
+        "registered": {"at-opening", "inside"},
+    }
+
+    original_view = _read_backtest_cli(
+        tmp_path,
+        store,
+        baseline_ref=baseline_ref,
+        current_ref=original_outcome,
+        forecast_ref=forecast_ref,
+    )
+    revised_view = _read_backtest_cli(
+        tmp_path,
+        store,
+        baseline_ref=baseline_ref,
+        current_ref=revised_outcome,
+        forecast_ref=forecast_ref,
+    )
+    assert original_view["current"]["title"] == revised_view["current"]["title"] == title
+    assert original_view["current"]["denominator"] == len(independent_membership["eligible"])
+    assert revised_view["current"]["denominator"] == len(independent_membership["registered"])
+    assert original_view["current"]["numerator"] == 2
+    assert revised_view["current"]["numerator"] == 1
+    assert original_view["evaluation"]["status"] == "observed"
+    assert revised_view["evaluation"]["status"] == "definition_changed"
+    assert revised_view["evaluation"]["observed_minus_forecast"] is None
+    assert revised_view["comparison"]["changed_axes"] == ["denominator_ref", "cohort_event"]
+    assert revised_view["forecast"] == original_view["forecast"]
+    assert revised_view["baseline"] == original_view["baseline"]
+
+
 def test_same_title_and_new_clock_preserve_historical_rate_and_censoring(tmp_path):
     store = FileSystemCAS(tmp_path / "cas")
     t = datetime(2025, 1, 2, 9, tzinfo=UTC)

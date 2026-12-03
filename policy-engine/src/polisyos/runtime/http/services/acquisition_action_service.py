@@ -22,6 +22,12 @@ from polisyos.core import artifacts
 from polisyos.core.artifacts import read_core_json_artifact
 from polisyos.core.contracts import RunCandidateSimulationN5ResultBody
 from polisyos.pdc import OperationClass, OperationContract, OperationInvocationRecord
+from polisyos.runtime.quality.acquisition_measurement_handoff import (
+    MeasurementAcquisitionOutcome,
+    MeasurementAcquisitionRequestProjection,
+    project_measurement_acquisition_request,
+    reopen_measurement_acquisition_handoff,
+)
 from polisyos.runtime.quality.acquisition_planner import OrdinaryAcquisitionOffer
 from polisyos.runtime.quality.acquisition_route_loop import (
     AcquisitionCandidateExperimentPhaseReceipt,
@@ -902,6 +908,15 @@ class AcquisitionRouteProjection(BaseModel):
     custody_recovery: AcquisitionCustodyRecoveryProjection | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    measurement_request: MeasurementAcquisitionRequestProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    measurement_decision: MeasurementAcquisitionOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    measurement_decision_reason: Literal[
+        "awaiting_admitted_observation", "awaiting_world_reentry", "world_readback_unverified"
+    ] | None = Field(default=None, exclude_if=lambda value: value is None)
     authority_capability: Literal["ready", "producer_missing"]
     execution_capability: Literal["ready", "producer_missing"]
     qualification_status: Literal["pending_epoch_activation", "activated"] = (
@@ -927,6 +942,17 @@ class AcquisitionRouteProjection(BaseModel):
 
     @model_validator(mode="after")
     def _growth_outcome_matches_evidence(self) -> AcquisitionRouteProjection:
+        if self.measurement_decision is not None and (
+            self.measurement_request is None
+            or self.measurement_decision_reason is not None
+            or self.world_growth == "not_established"
+            or self.measurement_decision.model_dump(
+                include=set(MeasurementAcquisitionRequestProjection.model_fields)
+            ) != self.measurement_request.model_dump()
+        ):
+            raise ValueError("measurement_acquisition_projection_binding_mismatch")
+        if self.measurement_decision_reason is not None and self.measurement_request is None:
+            raise ValueError("measurement_acquisition_projection_binding_mismatch")
         paid = self.prior_paid_input_admission
         if (self.schema_version == "AcquisitionRouteProjection@1.2") != (paid is not None) or (
             self.route_status == "paid_input_admission_only"
@@ -1218,6 +1244,12 @@ class AcquisitionExecutionPort(Protocol):
         Literal["not_established", "no_growth", "admitted_delta"],
         AcquisitionWorldGrowthReceipt | None,
     ]: ...
+
+    def project_measurement_outcome(
+        self,
+        closure: VerifiedAcquisitionRouteClosure,
+        growth: AcquisitionWorldGrowthReceipt,
+    ) -> MeasurementAcquisitionOutcome | None: ...
 
     def reenter(
         self,
@@ -6723,6 +6755,7 @@ class AcquisitionActionService:
         )
 
     def _projection(self, closure: VerifiedAcquisitionRouteClosure) -> AcquisitionRouteProjection:
+        from polisyos.data_forge.read_api import catalog
         from polisyos.runtime.quality.acquisition_executor import (
             SemanticEpochAdmissionResolutionError,
         )
@@ -6738,6 +6771,46 @@ class AcquisitionActionService:
                 )
         except (SemanticEpochAdmissionResolutionError, ValueError, OSError) as exc:
             raise AcquisitionActionServiceError("acquisition_native_admission_unverified") from exc
+        measurement = None
+        measurement_request = None
+        measurement_reason: Literal[
+            "awaiting_admitted_observation", "awaiting_world_reentry", "world_readback_unverified"
+        ] | None = None
+        offer = closure.ordinary_offer
+        handoff = offer.measurement_handoff if offer is not None else None
+        if offer is not None and handoff is not None and handoff.observation_rule is not None:
+            store = self.control_service._artifact_store
+            try:
+                supplier = catalog.load_acquisition_supplier_declaration(store, offer.supplier_ref)
+                comparison = reopen_measurement_acquisition_handoff(
+                    store,
+                    handoff=handoff,
+                    scope=offer.scope,
+                    supplier_ref=offer.supplier_ref,
+                    supplier=supplier,
+                    cost_basis=closure.cost_basis_record,
+                    at=datetime.now(UTC),
+                )
+                measurement_request = project_measurement_acquisition_request(
+                    offer=offer, comparison=comparison, cost_basis=closure.cost_basis_record
+                )
+            except (ValueError, OSError) as exc:
+                code = str(exc)
+                if not code.isidentifier() or not code.startswith("measurement_acquisition_"):
+                    code = "measurement_acquisition_request_unverified"
+                raise AcquisitionActionServiceError(code) from exc
+            if growth is None or self._production_execution_port is None:
+                measurement_reason = "awaiting_admitted_observation"
+            else:
+                try:
+                    measurement = self._production_execution_port.project_measurement_outcome(
+                        closure, growth
+                    )
+                except (SemanticEpochAdmissionResolutionError, ValueError, OSError):
+                    measurement_reason = "world_readback_unverified"
+                else:
+                    if measurement is None:
+                        measurement_reason = "awaiting_world_reentry"
         authority_nonclosures = getattr(
             self._authority_provider,
             "external_nonclosures",
@@ -6745,6 +6818,9 @@ class AcquisitionActionService:
                 "current_mandate_owner:producer_missing",
                 "deterministic_admission_bundle:producer_missing",
             ),
+        )
+        authority_ready = execution_ready and getattr(
+            self._authority_provider, "authority_available", False
         )
         return AcquisitionRouteProjection(
             schema_version=(
@@ -6765,16 +6841,18 @@ class AcquisitionActionService:
             route_status=(
                 "paid_input_admission_only"
                 if closure.prior_paid_input_admission is not None
-                else None
+                else (
+                    "costed_actionable"
+                    if measurement_request is not None and authority_ready and growth is None
+                    else None
+                )
             ),
             prior_paid_input_admission=closure.prior_paid_input_admission,
             custody_recovery=self._native_custody_recovery_descriptor(closure),
-            authority_capability=(
-                "ready"
-                if execution_ready
-                and getattr(self._authority_provider, "authority_available", False)
-                else "producer_missing"
-            ),
+            measurement_request=measurement_request,
+            measurement_decision=measurement,
+            measurement_decision_reason=measurement_reason,
+            authority_capability="ready" if authority_ready else "producer_missing",
             execution_capability=("ready" if execution_ready else "producer_missing"),
             qualification_status="activated" if growth is not None else "pending_epoch_activation",
             qualification_predicate="independently_reconciled"

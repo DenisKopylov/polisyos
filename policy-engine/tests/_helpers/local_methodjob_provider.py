@@ -40,9 +40,11 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
     os.replace(temporary, path)
 
 
-def wait_for_local_provider(predicate: Callable[[], bool], *, what: str) -> None:
+def wait_for_local_provider(
+    predicate: Callable[[], bool], *, what: str, timeout_s: float = _WAIT_SECONDS
+) -> None:
     """Wait for a bounded fixture handshake using real filesystem/process state."""
-    until = time.monotonic() + _WAIT_SECONDS
+    until = time.monotonic() + timeout_s
     while not predicate():
         if time.monotonic() >= until:
             raise TimeoutError(f"local MethodJob fixture did not reach {what}")
@@ -116,6 +118,9 @@ def serve_fixture_compute_account(
     key: Ed25519PrivateKey,
     account_limit: Decimal,
     hold_first_ack: bool,
+    expected_charge: Decimal | None = None,
+    credentials: frozenset[str] = frozenset({"test-key-1", "test-key-2"}),
+    initial_delivery_count: int = 1,
 ) -> None:
     """Own physical work, exact account cap, and signed journal commits in one process."""
     (root / "requests").mkdir()
@@ -148,8 +153,14 @@ def serve_fixture_compute_account(
         conn.execute("INSERT INTO account VALUES (?, ?)", (profile.account_id, str(account_limit)))
         conn.commit()
         (root / "ready").touch()
+        initial_deliveries_seen = False
         while not (root / "stop").exists():
-            for file in sorted((root / "requests").glob("*.json")):
+            pending = sorted((root / "requests").glob("*.json"))
+            if not initial_deliveries_seen and len(pending) < initial_delivery_count:
+                time.sleep(0.025)
+                continue
+            initial_deliveries_seen = True
+            for file in pending:
                 with conn:
                     if conn.execute(
                         "SELECT 1 FROM deliveries WHERE delivery = ?", (file.stem,)
@@ -165,7 +176,8 @@ def serve_fixture_compute_account(
                     if (
                         call.profile_sha256 != profile.sha256
                         or call.method_job_key != JobKey.from_spec(spec).value
-                        or row["credential"] not in {"test-key-1", "test-key-2"}
+                        or row["credential"] not in credentials
+                        or (expected_charge is not None and call.charge_usd != expected_charge)
                     ):
                         reply = {"error": "provider_request_not_admitted"}
                         outcome = "refused"

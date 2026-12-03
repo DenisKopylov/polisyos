@@ -20,6 +20,144 @@ type AcquisitionRouteDetailProps =
       route: AcquisitionRouteProjection;
     }>;
 
+function MeasurementRecommendation({
+  route,
+}: {
+  route: Extract<
+    AcquisitionRouteProjection,
+    { schema_version: "AcquisitionRouteProjection@1.1" }
+  >;
+}) {
+  const { t } = useI18n();
+  const label = (key: string) =>
+    t(`pages.cycleBoard.acquisition.route.measurement.${key}`);
+  const outcome = route.measurement_decision;
+  const basis = outcome ?? route.measurement_request;
+  const reason = route.measurement_decision_reason;
+  if (!basis && !reason) return null;
+
+  const reasonMessage = {
+    awaiting_admitted_observation: label("awaitingAdmittedObservation"),
+    awaiting_world_reentry: label("awaitingWorldReentry"),
+    world_readback_unverified: label("worldReadbackUnverified"),
+  };
+  const explanation = reason ? reasonMessage[reason] : null;
+
+  return (
+    <section
+      aria-label={label("title")}
+      className="space-y-2"
+      data-testid="acquisition-measurement-recommendation"
+    >
+      <h3 className="font-semibold">{label("title")}</h3>
+      {explanation ? <p role="status">{explanation}</p> : null}
+      {basis ? (
+        <>
+          <Badge kind="outline">{label("recommendationOnly")}</Badge>
+          <dl className="grid gap-2 text-sm md:grid-cols-2">
+            <div>
+              <dt className="font-semibold">{label("measurement")}</dt>
+              <dd>
+                {basis.canonical_variable_id} · {basis.canonical_unit}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{label("currentOptions")}</dt>
+              <dd>{basis.options_before.join(", ")}</dd>
+            </div>
+            {outcome ? (
+              <>
+                <div>
+                  <dt className="font-semibold">{label("observedOptions")}</dt>
+                  <dd>{outcome.options_after.join(", ")}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold">{label("observation")}</dt>
+                  <dd>
+                    {outcome.observation_value} {outcome.canonical_unit} ·{" "}
+                    {outcome.signal}
+                  </dd>
+                </div>
+              </>
+            ) : null}
+            <div>
+              <dt className="font-semibold">{label("scope")}</dt>
+              <dd>
+                {basis.population} · {basis.country_code} · {basis.year}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{label("requestDeadline")}</dt>
+              <dd>
+                <time dateTime={basis.request_deadline}>
+                  {basis.request_deadline}
+                </time>
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{label("connectorCost")}</dt>
+              <dd>USD {basis.connector_cost_basis_usd}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{label("connectorCap")}</dt>
+              <dd>USD {basis.connector_cap_usd}</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{label("lossCeiling")}</dt>
+              <dd>
+                {basis.measurement_cost_ceiling} {basis.loss_unit}
+              </dd>
+            </div>
+          </dl>
+          {outcome && outcome.world_limitations.length > 0 ? (
+            <div className="text-sm">
+              <h4 className="font-semibold">{label("worldLimitations")}</h4>
+              <ul className="list-inside list-disc">
+                {outcome.world_limitations.map((limitation) => (
+                  <li key={limitation}>{limitation}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <details className="text-sm">
+            <summary>{label("references")}</summary>
+            <dl className="grid gap-2 md:grid-cols-2">
+              <div>
+                <dt>{label("reportRef")}</dt>
+                <dd className="font-mono break-all">
+                  {basis.report_ref.artifact_id}
+                </dd>
+              </div>
+              <div>
+                <dt>{label("supplierRef")}</dt>
+                <dd className="font-mono break-all">
+                  {basis.supplier_ref.artifact_id}
+                </dd>
+              </div>
+              {outcome ? (
+                <>
+                  <div>
+                    <dt>{label("previousSnapshot")}</dt>
+                    <dd className="font-mono break-all">
+                      {outcome.previous_data_snapshot_ref.artifact_id}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{label("currentState")}</dt>
+                    <dd className="font-mono break-all">
+                      {outcome.world_state_ref.artifact_id}
+                    </dd>
+                  </div>
+                </>
+              ) : null}
+            </dl>
+          </details>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 export function AcquisitionRouteDetail(props: AcquisitionRouteDetailProps) {
   const { t } = useI18n();
   if (props.kind === "structural") {
@@ -76,6 +214,10 @@ export function AcquisitionRouteDetail(props: AcquisitionRouteDetailProps) {
   }
 
   const visible = presentRunAcquisitionRoute(props.route);
+  const measurementRoute =
+    props.route.schema_version === "AcquisitionRouteProjection@1.1"
+      ? props.route
+      : null;
   const worldGrowthLabel = {
     not_established: t(
       "pages.cycleBoard.acquisition.route.growthStatus.notEstablished",
@@ -157,13 +299,18 @@ export function AcquisitionRouteDetail(props: AcquisitionRouteDetailProps) {
             {worldGrowthLabel}
           </dd>
         </div>
-        <div>
-          <dt className="font-semibold">
-            {t("pages.cycleBoard.acquisition.route.voi")}
-          </dt>
-          <dd>{visible.voiAvailability}</dd>
-        </div>
+        {measurementRoute?.measurement_request ? null : (
+          <div>
+            <dt className="font-semibold">
+              {t("pages.cycleBoard.acquisition.route.voi")}
+            </dt>
+            <dd>{visible.voiAvailability}</dd>
+          </div>
+        )}
       </dl>
+      {measurementRoute ? (
+        <MeasurementRecommendation route={measurementRoute} />
+      ) : null}
       {priorPaidInput ? (
         <section
           aria-label={t(

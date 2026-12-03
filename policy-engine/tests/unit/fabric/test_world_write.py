@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import builtins
 import json
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from polisyos.fabric.world.store import (
     WorldValidationError,
     create_world_branch,
     export_world_branch_governance,
+    get_world_branch,
     resolve_world_snapshot,
 )
 
@@ -563,3 +566,128 @@ def test_world_writer_stages_from_exact_base_without_changing_branches(tmp_path:
     schema_file = Path(__file__).resolve().parents[3] / "schemas/fabric/world_branch.schema.json"
     payload = json.loads(json.dumps(export_world_branch_governance(request.snapshot_root, scenario.branch_name)))
     jsonschema.Draft202012Validator(json.loads(schema_file.read_text())).validate(payload)
+
+
+_INTERRUPT_HEAD_PUBLICATION = """
+import os
+import sys
+from pathlib import Path
+
+from polisyos.fabric.world.store import snapshots
+
+root = Path(sys.argv[1])
+branch_name, before_or_after, candidate_id = sys.argv[2:]
+previous = snapshots.get_world_branch(root, branch_name)
+publish = snapshots.atomic_write_json
+
+def interrupt_at_head_commit(path, payload):
+    if payload.get("head_snapshot_id") != candidate_id:
+        raise RuntimeError("unexpected world head publication")
+    if before_or_after == "after":
+        publish(path, payload)
+    os._exit(77)
+
+def verify_head(branch, candidate, actor):
+    if (
+        branch == previous
+        and candidate.base_snapshot_id == previous.head_snapshot_id
+        and candidate.provenance == {"producer": "test"}
+        and actor == "controlled-reviewer"
+    ):
+        return "controlled-proof:scoped-fact"
+    return None
+
+snapshots.atomic_write_json = interrupt_at_head_commit
+snapshots.update_world_branch_head(
+    root,
+    branch_name=branch_name,
+    head_snapshot_id=candidate_id,
+    actor="controlled-reviewer",
+    reason="activate the verified controlled fact",
+    expected_head_revision=previous.head_revision,
+    expected_head_snapshot_id=previous.head_snapshot_id,
+    verify_head=verify_head,
+)
+"""
+
+
+@pytest.mark.parametrize("interruption", ["before", "after"])
+def test_interrupted_world_head_publication_reopens_one_complete_version(
+    tmp_path: Path, interruption: str
+) -> None:
+    request = _request(tmp_path)
+    base = write_world_snapshot(tmp_path / "base.duckdb", request)
+    branch = create_world_branch(
+        request.snapshot_root,
+        branch_name="controlled-observed",
+        base_snapshot_id=base.snapshot_id,
+        verified_head_required=True,
+    )
+    staged_request = request.model_copy(
+        update={
+            "snapshot_id": "scoped-fact",
+            "branch_name": branch.branch_name,
+            "facts": (request.facts[0].model_copy(update={"object_value": "new-fact"}),),
+        }
+    )
+    staged = write_world_snapshot(
+        tmp_path / "stage.duckdb", staged_request, stage_from_snapshot_id=base.snapshot_id
+    )
+
+    exited = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            _INTERRUPT_HEAD_PUBLICATION,
+            str(request.snapshot_root),
+            branch.branch_name,
+            interruption,
+            staged.snapshot_id,
+        ],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert exited.returncode == 77, exited.stderr.decode(errors="replace")
+
+    # This reader is outside the interrupted process and reopens the retained state.
+    current = get_world_branch(request.snapshot_root, branch.branch_name)
+    expected_head = staged if interruption == "after" else base
+    assert resolve_world_snapshot(request.snapshot_root, branch_name=branch.branch_name) == (
+        expected_head
+    )
+    assert resolve_world_snapshot(request.snapshot_root, snapshot_id=base.snapshot_id) == base
+    assert resolve_world_snapshot(request.snapshot_root, snapshot_id=staged.snapshot_id) == staged
+    assert staged.base_snapshot_id == base.snapshot_id
+
+    def _query(reader: SimulationDB, **selector: str) -> list[tuple[str, str]]:
+        rows = execute_world_query(
+            reader,
+            WorldQueryRequest(
+                table="world_facts",
+                columns=("fact_id", "object_value"),
+                snapshot_root=request.snapshot_root,
+                **selector,
+            ),
+        )
+        return list(rows.itertuples(index=False, name=None))
+
+    with SimulationDB(db_path=":memory:") as reader:
+        previous_facts = _query(reader, snapshot_id=base.snapshot_id)
+        staged_facts = _query(reader, snapshot_id=staged.snapshot_id)
+        assert previous_facts == [("fact-1", request.facts[0].object_value)]
+        assert staged_facts == [("fact-1", "new-fact")]
+        assert _query(reader, branch=branch.branch_name) == (
+            staged_facts if interruption == "after" else previous_facts
+        )
+    if interruption == "before":
+        assert current == branch
+    else:
+        assert current.head_revision == branch.head_revision + 1
+        assert current.governance_events[:-1] == branch.governance_events
+        accepted = current.governance_events[-1]
+        assert accepted.event_kind == "branch_head_updated"
+        assert accepted.source_snapshot_id == base.snapshot_id
+        assert accepted.target_snapshot_id == staged.snapshot_id
+        assert accepted.retained_audit_ref == "controlled-proof:scoped-fact"

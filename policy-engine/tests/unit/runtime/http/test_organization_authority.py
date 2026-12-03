@@ -18,7 +18,16 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from polisyos.core.artifacts import FileSystemCAS
+from polisyos.core.artifacts import FileSystemCAS, PutOptions, SchemaInfo
+from polisyos.core.contracts import DataSnapshot
+from polisyos.core.contracts.decision_validity import (
+    DecisionBasisSection,
+    DecisionDependencyKind,
+    DecisionDependencyRef,
+    DecisionValidityEnvelope,
+    DecisionValidityEvaluation,
+    DecisionValidityStatus,
+)
 from polisyos.core.run.context import RunContext
 from polisyos.core.security import (
     CellRegistry,
@@ -34,6 +43,10 @@ from polisyos.runtime.http.deployment_security import (
     IdentityVerifierConfig,
 )
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.resource_binding import (
+    BindingAuthority,
+    authorization_resource_digest_inputs,
+)
 from polisyos.runtime.http.services.control_worker import ControlWorker
 from polisyos.runtime.http.services.organization_appointments import (
     OrganizationAppointment,
@@ -50,7 +63,22 @@ from polisyos.runtime.http.services.organization_authority import (
     OrganizationPrincipal,
     SignedOrganizationMembership,
 )
-from tests._helpers.runtime_http import _finalize_fixture_run
+from polisyos.runtime.http.step_up import StepUpClass, StepUpVerificationContext
+from polisyos.scientist.feedback.core import (
+    DecisionFeedbackService,
+    build_monitoring_contract_from_packet,
+)
+from polisyos.scientist.validation.decision_validity import DecisionValidityService
+from tests._helpers.runtime_http import (
+    _finalize_fixture_run,
+    _put_json,
+    build_runtime_api_env,
+    close_runtime_api_env,
+)
+from tests.unit.runtime.http.test_runtime_step_up_authz import (
+    _jwt_step_up_verifier,
+    _signed_step_up_token,
+)
 from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
 
 if TYPE_CHECKING:
@@ -59,6 +87,10 @@ if TYPE_CHECKING:
 
 _AUDIENCE = "polisyos-web"
 _GROUP = "groups/immutable-local-analysts"
+_PUBLICATION_PATH = "/api/v1/control/decision-validity/events"
+_PUBLICATION_KIND = "runtime.decision_validity.event"
+_REISSUE_PATH = "/api/v1/control/runs/{run_id}/reissue"
+_REISSUE_KIND = "runtime.run.reissue"
 
 
 @contextmanager
@@ -101,7 +133,12 @@ def _loopback_jwks(keys: tuple[Ed25519PrivateKey, ...]) -> Iterator[tuple[str, .
 
 
 def _token(
-    who: OrganizationPrincipal, key: Ed25519PrivateKey, key_index: int, *, now: datetime
+    who: OrganizationPrincipal,
+    key: Ed25519PrivateKey,
+    key_index: int,
+    *,
+    now: datetime,
+    display_group: str = "Analysts",
 ) -> dict[str, str]:
     token = jwt.encode(
         {
@@ -114,6 +151,7 @@ def _token(
             "exp": now + timedelta(hours=1),
             "jti": uuid4().hex,
             "amr": ["mfa"],
+            "groups": [display_group],
         },
         key,
         algorithm="EdDSA",
@@ -148,9 +186,85 @@ def _public_key(key: Ed25519PrivateKey) -> str:
     return key.public_key().public_bytes_raw().hex()
 
 
+def _canonical_json(value: object) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+
+
+def _sign_action(
+    principal: OrganizationPrincipal,
+    *,
+    now: datetime,
+    permission: RuntimePermission,
+    resource_kind: str,
+    authority: BindingAuthority,
+    path: str,
+    step_up_class: StepUpClass,
+    body: bytes,
+    selectors: tuple[tuple[str, object], ...],
+) -> str:
+    def digest(value: bytes) -> str:
+        return "sha256:" + hashlib.sha256(value).hexdigest()
+
+    body_digest = digest(body)
+    resource_digest = digest(
+        _canonical_json(
+            authorization_resource_digest_inputs(
+                permission=permission.value,
+                resource_kind=resource_kind,
+                authority=authority.value,
+                tenant_id=(
+                    principal.tenant_id
+                    if authority is BindingAuthority.OWNERSHIP_VERIFIED
+                    else None
+                ),
+                body_sha256=body_digest,
+                query_sha256=digest(b""),
+                selectors=tuple(
+                    (field, _canonical_json(value).decode()) for field, value in selectors
+                ),
+                resolved_context=None,
+            )
+        )
+    )
+    context = StepUpVerificationContext(
+        subject=principal.effective_subject,
+        tenant_id=principal.tenant_id,
+        method="POST",
+        route_path=path,
+        permission=permission.value,
+        resource_id=f"urn:polisyos:runtime-authorization-resource:v1:{resource_digest}",
+        resource_digest=resource_digest,
+        resource_kind=f"{resource_kind}.{authority.value}",
+        binding_authority=authority.value,
+        body_sha256=body_digest,
+        step_up_class=step_up_class,
+        scorecard_ref=None,
+        scorecard_sha256=None,
+    )
+    return _signed_step_up_token(
+        context,
+        issued_at=int(now.timestamp()) - 1,
+        expires_at=int(now.timestamp()) + 120,
+        assertion_id=uuid4().hex,
+    )
+
+
+@pytest.fixture
+def organization_runtime_env(tmp_path: Path, pytestconfig: pytest.Config):
+    """Use persisted training CAS inputs and skip unrelated catalog harvest at setup."""
+    env = build_runtime_api_env(tmp_path, app_kwargs={"repo_root": pytestconfig.rootpath})
+    try:
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
-    runtime_api_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    organization_runtime_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    runtime_api_env = organization_runtime_env
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     monkeypatch.setenv("POLISYOS_ENABLE_DEV_FIXTURE_IDENTITY", "0")
@@ -159,14 +273,19 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
     monkeypatch.setenv("POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE", "1")
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     tenant_id = runtime_api_env["tenant_a"]
+    manual_tenant_id = runtime_api_env["tenant_b"]
     cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=5)
     registry = CellRegistry()
     registry.register_cell(cell)
     registry.register_tenant(
         TenantSpec(tenant_id=tenant_id, name="org-test", region=cell.region), cell.cell_id
     )
-    oidc_keys = (Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate())
-    feeds = (Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate())
+    registry.register_tenant(
+        TenantSpec(tenant_id=manual_tenant_id, name="manual-org-test", region=cell.region),
+        cell.cell_id,
+    )
+    oidc_keys = tuple(Ed25519PrivateKey.generate() for _ in range(4))
+    feeds = tuple(Ed25519PrivateKey.generate() for _ in range(3))
     signer = Ed25519PrivateKey.generate()
     verifier = Ed25519PrivateKey.generate()
     now = datetime.now(UTC)
@@ -175,6 +294,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
     reissue = RuntimePermission.RUNS_REISSUE
     edit = RuntimePermission.SCENARIOS_CREATE
     render = RuntimePermission.ARTIFACTS_RENDER
+    publish = RuntimePermission.DECISIONS_VALIDITY_PUBLISH
     trust = OrganizationMandateTrust(
         tenant_id=tenant_id,
         cell_id=cell.cell_id,
@@ -182,10 +302,10 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
         issuer_key=_public_key(signer),
         independent_verifier="independent-training-clerk",
         verifier_key=_public_key(verifier),
-        competent_actions=frozenset({launch, review, reissue, edit, render}),
+        competent_actions=frozenset({launch, review, reissue, edit, render, publish}),
     )
     with _loopback_jwks(oidc_keys) as issuers:
-        first, second = (
+        first, second, third = (
             OrganizationPrincipal(
                 issuer=issuer,
                 audience=_AUDIENCE,
@@ -193,7 +313,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 tenant_id=tenant_id,
                 cell_id=cell.cell_id,
             )
-            for issuer in issuers
+            for issuer in issuers[:3]
         )
         sources = tuple(
             OrganizationMembershipSource(
@@ -209,7 +329,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                     ),
                 ),
             )
-            for who, key in zip((first, second), feeds, strict=True)
+            for who, key in zip((first, second), feeds[:2], strict=True)
         )
         ledger_path = tmp_path / "organizations.sqlite3"
         directory = OrganizationAuthorityLedger(
@@ -232,19 +352,26 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             revision: int = 1,
             future: bool = False,
             cancelled: bool = False,
+            expired: bool = False,
+            source_fragment: str | None = None,
         ) -> tuple[SignedOrganizationAppointment, str]:
-            document = (
-                f"Training resolution {name}\nExternal actor {who.subject} in {who.tenant_id}.\n"
-            )
+            if source_fragment is None:
+                fragment = f"External actor {who.subject} in {who.tenant_id}."
+                document = f"Training resolution {name}\n{fragment}\n"
+                line = 2
+            else:
+                fragment = source_fragment
+                document = f"# Розпорядження {name}\n\n| Дія та область | Субʼєкт |\n{fragment}\n"
+                line = 4
             order = OrganizationAppointment(
                 appointment_id=name,
                 revision=revision,
                 institutional_issuer=trust.institutional_issuer,
                 principal=who,
                 source_document_sha256=hashlib.sha256(document.encode()).hexdigest(),
-                first_line=2,
-                last_line=2,
-                selected_fragment=document.splitlines()[1],
+                first_line=line,
+                last_line=line,
+                selected_fragment=fragment,
                 delegation_ref="training-delegation-doc-v1" if verified else None,
                 actions=tuple(
                     OrganizationMandateAction.model_validate(
@@ -254,7 +381,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 ),
                 issued_at=now - timedelta(minutes=2),
                 effective_at=now + timedelta(minutes=4) if future else now - timedelta(minutes=1),
-                expires_at=now + timedelta(hours=1),
+                expires_at=(now - timedelta(seconds=30) if expired else now + timedelta(hours=1)),
                 cancelled=cancelled,
             )
             proof = (
@@ -317,6 +444,46 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             runtime_api_env["cas_root"], tenant_id=tenant_id, cell_id=cell.cell_id
         )
         with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
+            actuals = _put_json(store, {"policy_cost": 180}, kind="fabric.training_actuals")
+            snapshot = store.put_json(
+                DataSnapshot(data_ref=actuals, stats={"row_count": 1}).model_dump(mode="json"),
+                PutOptions(
+                    kind=DataSnapshot.ARTIFACT_KIND,
+                    media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+                    schema=SchemaInfo(
+                        name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
+                        version=DataSnapshot.ARTIFACT_SCHEMA_VERSION,
+                    ),
+                ),
+            )
+            previous_packet = {
+                "schema_version": "3.4",
+                "run_id": baseline_run_id,
+                "inputs": {"data_snapshot_ref": str(snapshot.artifact_id)},
+                "simulation_results": {"policy_cost": 100},
+            }
+            monitoring = build_monitoring_contract_from_packet(
+                run_id=baseline_run_id,
+                decision_lineage_key="mandate-training-source",
+                anchor_at=now - timedelta(days=1),
+                packet_payload=previous_packet,
+            )
+            assert monitoring is not None
+            monitoring_ref = DecisionFeedbackService(store).persist_monitoring_contract(monitoring)
+            previous_packet["feedback_loop"] = {"monitoring_contract_ref": monitoring_ref}
+            reissue_packet = _put_json(store, previous_packet, kind="scientist.decision_packet")
+            experiment = _put_json(
+                store,
+                {
+                    "schema_version": "1.1",
+                    "run_id": baseline_run_id,
+                    "inputs": {"data_snapshot_ref": snapshot.model_dump(mode="json")},
+                    "params": {},
+                    "budgets": {},
+                    "execution_profile": "dev",
+                },
+                kind="scientist.experiment_state",
+            )
             baseline = RunContext.start(
                 store=store,
                 registry_bundle=runtime_api_env["registry_bundle_ref"],
@@ -324,6 +491,9 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 tenant_id=tenant_id,
                 cell_id=cell.cell_id,
             )
+            baseline.add_output(reissue_packet)
+            baseline.add_output(experiment)
+            baseline.run_manifest.execution_profile = "dev"
             baseline_ref = _finalize_fixture_run(
                 baseline, tenant_id=tenant_id, cell_id=cell.cell_id, status="completed"
             )
@@ -336,16 +506,18 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             if item["metric_id"] == "policy_cost"
         )
 
-        def runtime(current: OrganizationAuthorityLedger):
+        def runtime(current: OrganizationAuthorityLedger, *, expanded: bool = False):
             return create_runtime_api_app(
                 cas_root=runtime_api_env["cas_root"],
                 core_runs_root=runtime_api_env["cas_root"] / "runs",
                 enable_security_middlewares=True,
                 identity_provider=DeploymentIdentityProvider(
-                    verifier_configs[0], additional=verifier_configs[1:]
+                    verifier_configs[0],
+                    additional=verifier_configs[1:] if expanded else verifier_configs[1:2],
                 ),
                 cell_registry=registry,
                 opa_client=_LocalPolicy(),
+                step_up_verifier=_jwt_step_up_verifier(now=int(now.timestamp())),
                 repo_root=saved.repo_root,
                 catalog_source_selection=saved.catalog_source_selection,
                 organization_authority=current,
@@ -353,7 +525,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
 
         headers_a, headers_b = (
             _token(who, key, i, now=now)
-            for i, (who, key) in enumerate(zip((first, second), oidc_keys, strict=True))
+            for i, (who, key) in enumerate(zip((first, second), oidc_keys[:2], strict=True))
         )
         with TestClient(runtime(directory)) as client:
             a = client.get("/api/v1/auth/me", headers=headers_a)
@@ -371,6 +543,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 reissue.value: "organization_appointment_conflict",
                 edit.value: "organization_appointment_verified",
                 render.value: "organization_appointment_not_current",
+                publish.value: "organization_appointment_not_current",
             }
             assert (
                 b.json()["organization_authority"]["action_status"][launch.value]
@@ -466,13 +639,13 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             path = "/api/v1/review/live?channel=review.presence&review_id=training-case"
             with client.websocket_connect(path, headers=headers_a) as old_socket:
                 assert old_socket.receive_json()["review_id"] == "training-case"
-                revoked_started = perf_counter()
                 removed = directory.apply_membership(
                     _member(first, feeds[0], revision=3, state="removed", groups=frozenset())
                 )
+                revoked_committed = perf_counter()
                 assert directory.apply_membership(original) == removed
                 stopped = client.get("/api/v1/auth/me", headers=headers_a)
-                seconds_to_denial = perf_counter() - revoked_started
+                seconds_to_denial = perf_counter() - revoked_committed
                 assert (
                     stopped.status_code == 403
                     and stopped.json()["code"] == "organization_membership_inactive"
@@ -484,7 +657,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                     with pytest.raises(WebSocketDisconnect) as closed:
                         old_socket.receive_json()
                     assert closed.value.code == 4403
-                    seconds_to_socket_close = perf_counter() - revoked_started
+                    seconds_to_socket_close = perf_counter() - revoked_committed
 
         reopened = OrganizationAuthorityLedger(
             ledger_path, membership_sources=sources, mandate_trust=(trust,)
@@ -499,6 +672,7 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             )
             try:
                 assert worker.dispatch_once()
+                seconds_to_worker_denial = perf_counter() - revoked_committed
             finally:
                 assert worker.stop()
             record = service._control_store.get_job(job_id)
@@ -508,6 +682,288 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             ), record
             event = service._control_store.get_job_created_event_payload(job_id)
             assert event["execution_scope"]["actor_subject"] == first.effective_subject
+
+        third_group = "groups/third-issuer-analysts"
+        third_source = OrganizationMembershipSource(
+            tenant_id=tenant_id,
+            cell_id=cell.cell_id,
+            issuer=third.issuer,
+            audience=third.audience,
+            verification_key=_public_key(feeds[2]),
+            group_bindings=(
+                MembershipGroupBinding(group_id=third_group, role=PolicyOSRole.ANALYST),
+            ),
+        )
+        expanded = OrganizationAuthorityLedger(
+            ledger_path, membership_sources=(*sources, third_source), mandate_trust=(trust,)
+        )
+        unmapped_group = _member(third, feeds[2], revision=1)
+        wrong_group = expanded.apply_membership(unmapped_group)
+        assert PolicyOSRole.ANALYST not in wrong_group.roles
+        right_group = _member(third, feeds[2], revision=2, groups=frozenset({third_group}))
+        assert expanded.apply_membership(right_group).roles == frozenset({PolicyOSRole.ANALYST})
+        assert expanded.apply_membership(unmapped_group).source_revision == 2
+
+        manual = first.model_copy(
+            update={
+                "issuer": issuers[3],
+                "tenant_id": manual_tenant_id,
+                "subject": "manually-admitted-workspace-owner",
+            }
+        )
+        expanded.create_organization(manual)
+        first_fragment = (
+            "| Рецензія, чернетка, перегляд та оприлюднення події чинності рішення дозволені. "
+            "| same-external-sub |"
+        )
+        second_fragment = "| Рецензія дозволена. Перегляд підлягає утриманню. | same-external-sub |"
+        localized_optional, source = appointment(
+            third,
+            "localized-order-unproved-delegation",
+            {render: "allow"},
+            verified=False,
+            source_fragment=first_fragment,
+        )
+        signed_bad_delegation = localized_optional.model_copy(
+            update={"verification_signature": approved.verification_signature}
+        )
+        assert (
+            expanded.appointments.record(signed_bad_delegation, source_document=source).outcome
+            == "review_required"
+        )
+        third_headers = _token(third, oidc_keys[2], 2, now=now)
+        render_path = f"/api/v1/artifacts/{reissue_packet.artifact_id}/render"
+        render_body = {"genre": "analitichna_zapyska", "jurisdiction": "ua"}
+        dependency = "norm::v32-appointment-sandbox"
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key="localized-sandbox-mandate",
+            policy_fingerprint="localized-sandbox-mandate-v1",
+            normative_basis=DecisionBasisSection(
+                dependencies=[
+                    DecisionDependencyRef(kind=DecisionDependencyKind.NORM_PACK, key=dependency)
+                ]
+            ),
+        )
+        evaluation = DecisionValidityEvaluation(
+            decision_lineage_key=envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+            dependency_keys=envelope.dependency_keys(),
+        )
+        validity_packet = _put_json(
+            store,
+            {
+                "schema_version": "3.4",
+                "decision_validity_envelope": envelope.model_dump(mode="json"),
+                "decision_validity_baseline": evaluation.model_dump(mode="json"),
+            },
+            kind="scientist.decision_packet",
+        )
+        store.record_artifact_owner(
+            validity_packet.artifact_id,
+            tenant_id=tenant_id,
+            cell_id=cell.cell_id,
+            writer="tests.runtime_http.organization_authority",
+        )
+        validity = DecisionValidityService(store)
+        validity.register_decision_packet(
+            packet_ref=str(validity_packet.artifact_id), envelope=envelope, baseline=evaluation
+        )
+        publication_body: dict[str, object] = {
+            "trigger_type": "law_change",
+            "status": "requires_human_review",
+            "reason": "sandbox_mandate_reopens_registered_decision",
+            "dependency_keys": [dependency],
+            "source_ref": "law://sandbox/v32-appointment",
+            "occurred_at": now.isoformat(),
+            "dedupe_key": "v32-local-mandate-publication",
+        }
+        with TestClient(runtime(expanded, expanded=True)) as client:
+            third_me = client.get("/api/v1/auth/me", headers=third_headers)
+            assert third_me.status_code == 200, third_me.text
+            assert third_me.json()["user_id"] == third.effective_subject
+            assert (
+                len({first.effective_subject, second.effective_subject, third.effective_subject})
+                == 3
+            )
+            assert third_me.json()["roles"] == ["analyst"]
+            assert third_me.json()["organization_authority"]["source_revision"] == 2
+
+            manual_me = client.get(
+                "/api/v1/auth/me", headers=_token(manual, oidc_keys[3], 3, now=now)
+            )
+            assert manual_me.status_code == 200, manual_me.text
+            assert manual_me.json()["user_id"] == manual.effective_subject
+            assert manual_me.json()["roles"] == ["admin"]
+            assert manual_me.json()["organization_authority"]["source_revision"] == 0
+            assert client.get("/api/v1/auth/me", headers=headers_a).status_code == 403
+
+            pending_render = client.post(render_path, headers=third_headers, json=render_body)
+            assert pending_render.status_code == 403, pending_render.text
+            assert pending_render.json()["code"] == "organization_appointment_review_required"
+            primary, primary_doc = appointment(
+                third,
+                "localized-order-primary",
+                {review: "allow", reissue: "allow", render: "allow", publish: "allow"},
+                source_fragment=first_fragment,
+            )
+            wrong_issuer = primary.model_copy(
+                update={
+                    "issuer_signature": feeds[2].sign(primary.appointment.signature_payload()).hex()
+                }
+            )
+            with pytest.raises(OrganizationAuthorityDenied, match="issuer_untrusted"):
+                expanded.appointments.record(wrong_issuer, source_document=primary_doc)
+            assert (
+                expanded.appointments.record(primary, source_document=primary_doc).outcome
+                == "verified"
+            )
+
+            def request_reissue():
+                assertion = _sign_action(
+                    third,
+                    now=now,
+                    permission=reissue,
+                    resource_kind=_REISSUE_KIND,
+                    authority=BindingAuthority.OWNERSHIP_VERIFIED,
+                    path=_REISSUE_PATH,
+                    step_up_class=StepUpClass.REVOCATION,
+                    body=b"",
+                    selectors=(("run_id", baseline_run_id),),
+                )
+                return client.post(
+                    _REISSUE_PATH.format(run_id=baseline_run_id),
+                    headers={**third_headers, "X-PolicyOS-Step-Up": assertion},
+                )
+
+            reissued = request_reissue()
+            assert reissued.status_code == 200, reissued.text
+            reissue_result = reissued.json()
+            assert reissue_result["status"] == "accepted"
+            assert reissue_result["reissue_plan_ref"]["kind"] == "scientist.decision_reissue_plan"
+            control_store = client.app.state._control_service._control_store
+            reissue_job = control_store.get_latest_job_by_run(reissue_result["reissued_run_id"])
+            assert reissue_job is not None and reissue_job.state == "pending"
+            scope = control_store.get_job_created_event_payload(reissue_job.job_id)[
+                "execution_scope"
+            ]
+            assert scope["actor_subject"] == third.effective_subject
+            overlap, overlap_doc = appointment(
+                third,
+                "localized-order-overlap",
+                {review: "allow", reissue: "deny"},
+                source_fragment=second_fragment,
+            )
+            assert (
+                expanded.appointments.record(overlap, source_document=overlap_doc).outcome
+                == "verified"
+            )
+            approved_read = client.get("/api/v1/auth/me", headers=third_headers)
+            assert approved_read.status_code == 200, approved_read.text
+            applicable = approved_read.json()["organization_authority"]
+            primary_read = next(
+                row
+                for row in applicable["appointments"]
+                if row["appointment_id"] == primary.appointment.appointment_id
+            )
+            assert primary_read["selected_fragment"] == first_fragment
+            assert (
+                primary_read["document_sha256"] == hashlib.sha256(primary_doc.encode()).hexdigest()
+            )
+            assert primary_read["expires_at"]
+            assert applicable["action_status"][review.value] == "organization_appointment_verified"
+            assert applicable["action_status"][reissue.value] == "organization_appointment_conflict"
+            with client.websocket_connect(path, headers=third_headers) as localized_review:
+                assert localized_review.receive_json()["review_id"] == "training-case"
+            disputed = request_reissue()
+            assert disputed.status_code == 403, disputed.text
+            assert disputed.json()["code"] == "organization_appointment_conflict"
+            rendered = client.post(render_path, headers=third_headers, json=render_body)
+            assert rendered.status_code == 200, rendered.text
+            rendered_document = rendered.json()["document"]
+            assert rendered_document["status"] == "draft"
+            assert rendered_document["packet_id"] == str(reissue_packet.artifact_id)
+
+            def publish_correction():
+                payload = _canonical_json(publication_body)
+                assertion = _sign_action(
+                    third,
+                    now=now,
+                    permission=publish,
+                    resource_kind=_PUBLICATION_KIND,
+                    authority=BindingAuthority.REQUEST_BOUND,
+                    path=_PUBLICATION_PATH,
+                    step_up_class=StepUpClass.PUBLICATION,
+                    body=payload,
+                    selectors=tuple(
+                        (field, publication_body[field])
+                        for field in ("source_ref", "dependency_keys", "dedupe_key")
+                    ),
+                )
+                return client.post(
+                    _PUBLICATION_PATH,
+                    content=payload,
+                    headers={
+                        **third_headers,
+                        "X-PolicyOS-Step-Up": assertion,
+                        "Content-Type": "application/json",
+                    },
+                )
+
+            published = publish_correction()
+            assert published.status_code == 200, published.text
+            assert published.json()["affected_packets"] == [str(validity_packet.artifact_id)]
+            publish_readback = DecisionValidityService(store).get_summary(
+                str(validity_packet.artifact_id), force=True
+            )
+            assert publish_readback["status"] == "requires_human_review"
+
+            expired, expired_doc = appointment(
+                third,
+                "localized-order-primary",
+                {review: "allow", reissue: "allow", render: "allow", publish: "allow"},
+                revision=2,
+                expired=True,
+                source_fragment=first_fragment,
+            )
+            assert (
+                expanded.appointments.record(expired, source_document=expired_doc).outcome
+                == "verified"
+            )
+            withdrawn, withdrawn_doc = appointment(
+                third,
+                "localized-order-unproved-delegation",
+                {render: "allow"},
+                revision=2,
+                verified=False,
+                cancelled=True,
+                source_fragment=first_fragment,
+            )
+            assert (
+                expanded.appointments.record(withdrawn, source_document=withdrawn_doc).outcome
+                == "review_required"
+            )
+            old_order = client.post(render_path, headers=third_headers, json=render_body)
+            assert old_order.status_code == 403, old_order.text
+            assert old_order.json()["code"] == "organization_appointment_not_current"
+            held_publish = publish_correction()
+            assert held_publish.status_code == 403, held_publish.text
+            assert held_publish.json()["code"] == "organization_appointment_not_current"
+            assert client.get("/api/v1/auth/me", headers=third_headers).status_code == 200
+            third_disabled = expanded.apply_membership(
+                _member(third, feeds[2], revision=3, state="inactive", groups=frozenset())
+            )
+            third_committed = perf_counter()
+            assert expanded.apply_membership(right_group) == third_disabled
+            third_held = client.get("/api/v1/auth/me", headers=third_headers)
+            third_denial_seconds = perf_counter() - third_committed
+            assert third_held.status_code == 403, third_held.text
+            assert third_held.json()["code"] == "organization_membership_inactive"
+            third_removed = expanded.apply_membership(
+                _member(third, feeds[2], revision=4, state="removed", groups=frozenset())
+            )
+            assert expanded.apply_membership(right_group) == third_removed
+            assert client.get("/api/v1/auth/me", headers=third_headers).status_code == 403
+            assert client.get("/api/v1/auth/me", headers=headers_b).status_code == 200
 
         rotated = OrganizationAuthorityLedger(ledger_path, membership_sources=sources)
         assert launch in rotated.appointments.governed_actions(tenant_id, cell.cell_id)
@@ -521,13 +977,16 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                     "issuer_qualified_subjects": [
                         first.effective_subject,
                         second.effective_subject,
+                        third.effective_subject,
                     ],
                     "same_tenant": tenant_id,
                     "cell_id": cell.cell_id,
                     "group_revision": changed.source_revision,
                     "revoked_revision": removed.source_revision,
+                    "revocation_recorded_at": removed.recorded_at.isoformat(),
                     "api_revocation_seconds": seconds_to_denial,
                     "websocket_revocation_seconds": seconds_to_socket_close,
+                    "worker_revocation_seconds": seconds_to_worker_denial,
                     "websocket_close_code": closed.value.code,
                     "editorial_draft": edited.json()["scenario"]["id"],
                     "outward_render_denial": outward_denied.json()["code"],
@@ -535,6 +994,39 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                     "job_state": record.state,
                     "worker_revocation_reason": record.progress["failure_code"],
                     "appointment_decisions": a.json()["organization_authority"]["action_status"],
+                    "third_issuer": {
+                        "issuer": third.issuer,
+                        "source_revision": 2,
+                        "unmapped_display_group_roles": sorted(wrong_group.roles),
+                        "admitted_group_id": third_group,
+                        "inactive_revision": third_disabled.source_revision,
+                        "removed_revision": third_removed.source_revision,
+                        "same_session_denial_seconds": third_denial_seconds,
+                        "same_session_refusal": third_held.json()["code"],
+                    },
+                    "manual_channel": {
+                        "tenant": manual_tenant_id,
+                        "issuer": manual.issuer,
+                        "identity": manual_me.json()["user_id"],
+                        "source_revision": 0,
+                        "roles": manual_me.json()["roles"],
+                    },
+                    "changed_order": {
+                        "source_sha256": primary_read["document_sha256"],
+                        "line": primary.appointment.first_line,
+                        "fragment": primary_read["selected_fragment"],
+                        "review_presence": "training-case",
+                        "reissued_run_id": reissue_result["reissued_run_id"],
+                        "reissue_plan": reissue_result["reissue_plan_ref"],
+                        "reissue_job_id": reissue_job.job_id,
+                        "reissue_job_state": reissue_job.state,
+                        "reissue_conflict": disputed.json()["code"],
+                        "rendered_draft_packet": rendered_document["packet_id"],
+                        "expired_order_hold": old_order.json()["code"],
+                        "publication_affected_packets": published.json()["affected_packets"],
+                        "publication_readback_status": publish_readback["status"],
+                        "expired_publication_hold": held_publish.json()["code"],
+                    },
                 },
                 indent=2,
             ),

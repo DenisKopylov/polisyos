@@ -2335,6 +2335,61 @@ class DecisionValidityService:
         return self.record_dependency_event(event=event)
 
     @_owner_transactional
+    def record_world_model_correction_event(
+        self,
+        *,
+        event: DecisionDependencyEvent,
+        predecessor_packet_ref: ArtifactRef,
+        previous_snapshot_ref: ArtifactRef,
+    ) -> list[DecisionValidityEvaluation]:
+        """Apply verified source invalidation to the selected current decision lineage."""
+        packet_ref = str(predecessor_packet_ref.artifact_id)
+        snapshot_id = str(previous_snapshot_ref.artifact_id)
+        dependency_key = f"data_snapshot:{snapshot_id}"
+        if (
+            event.dependency_keys != [dependency_key]
+            or event.trigger_type != DecisionTriggerType.DATA_INVALIDATION
+            or event.status != DecisionValidityStatus.STALE
+            or previous_snapshot_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("world_model_correction_event_mismatch")
+        state = self._state.load_packet(packet_ref)
+        if (
+            state is None
+            or state.owner is None
+            or state.owner.selected_packet_ref != predecessor_packet_ref
+        ):
+            raise ValueError("world_model_correction_predecessor_unestablished")
+        head = self._state.load_lineage(state.decision_lineage_key, owner_scope=state.owner.scope)
+        if head is None or head.selected_head_packet_ref != predecessor_packet_ref:
+            raise ValueError("world_model_correction_predecessor_changed")
+        dependency = self._state.load_dependency_index(
+            dependency_key, owner_scope=state.owner.scope
+        )
+        packet_manifest = self._store.get_manifest(predecessor_packet_ref)
+        snapshot_edges = [
+            edge for edge in packet_manifest.inputs if edge.role == "input.data_snapshot_ref"
+        ]
+        if (
+            dependency is None
+            or dependency.dependency_kind != DecisionDependencyKind.DATA_SNAPSHOT
+            or dependency.artifact_id != snapshot_id
+            or packet_ref not in dependency.packet_refs
+            or len(snapshot_edges) != 1
+            or snapshot_edges[0].artifact_id != previous_snapshot_ref.artifact_id
+            or snapshot_edges[0].manifest_profile_sha256
+            != previous_snapshot_ref.manifest_profile_sha256
+        ):
+            raise ValueError("world_model_correction_snapshot_not_bound")
+        retained_event_id = self._state.load_dedupe_event_id(event.dedupe_key)
+        if retained_event_id is not None and (
+            retained_event_id != event.event_id
+            or not any(row.event_id == retained_event_id for row in state.lifecycle_events)
+        ):
+            raise ValueError("world_model_correction_event_identity_conflict")
+        return self._record_dependency_event_for_packets(event=event, packet_refs=[packet_ref])
+
+    @_owner_transactional
     def record_dependency_event(
         self,
         *,
@@ -2354,6 +2409,14 @@ class DecisionValidityService:
                 for packet_ref in dependency.packet_refs
             )
         )
+        return self._record_dependency_event_for_packets(event=event, packet_refs=packet_refs)
+
+    def _record_dependency_event_for_packets(
+        self,
+        *,
+        event: DecisionDependencyEvent,
+        packet_refs: list[str],
+    ) -> list[DecisionValidityEvaluation]:
         completed: set[str] = set()
         for packet_ref in packet_refs:
             packet = self._state.load_packet(packet_ref)

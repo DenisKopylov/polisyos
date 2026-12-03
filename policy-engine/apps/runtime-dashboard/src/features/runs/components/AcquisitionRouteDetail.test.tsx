@@ -7,6 +7,7 @@ import type {
   PaidInputAdmissionAcquisitionRouteV12,
   PendingAcquisitionRouteV11,
 } from "@/features/runs/api/acquisitionRouteValidators";
+import { narrowAcquisitionRouteDetail } from "@/features/runs/api/useAcquisitionRoutes";
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
 import { Button } from "@polisyos/atlas-ui";
 
@@ -74,6 +75,63 @@ function admittedDeltaRoute(): AdmittedDeltaAcquisitionRouteV11 {
     qualification_status: "activated",
     world_growth: "admitted_delta",
   };
+}
+
+const selectedRef = (suffix: string, kind: string) => ({
+  artifact_id: digest(suffix),
+  kind,
+  media_type: "application/json",
+  manifest_profile_sha256: digest("f"),
+});
+
+function measurementBasis() {
+  return {
+    schema_version: "1.0",
+    authority: "recommendation_only",
+    report_ref: selectedRef("a", "scientist.voi_run_report"),
+    supplier_ref: selectedRef("b", "catalog.acquisition_supplier_declaration"),
+    objective_id: "service_loss",
+    canonical_variable_id: "global.gdp",
+    canonical_unit: "usd",
+    population: "national_economy",
+    country_code: "USA",
+    year: 2024,
+    request_deadline: "2026-12-08T13:01:05Z",
+    options_before: ["continue_current_policy"],
+    connector_cost_basis_usd: "125.0",
+    connector_cap_usd: "125",
+    loss_unit: "normalized service loss",
+    measurement_cost_ceiling: 16,
+  };
+}
+
+function measurementOutcome() {
+  return {
+    ...measurementBasis(),
+    activation_ref: selectedRef(
+      "c",
+      "epoch.activated_overlay_admission_receipt",
+    ),
+    reentry_ref: selectedRef(
+      "d",
+      "runtime_quality.acquisition_overlay_reentry_receipt",
+    ),
+    previous_data_snapshot_ref: selectedRef("e", "fabric.data_snapshot"),
+    world_state_ref: selectedRef("f", "foundry.state_snapshot"),
+    world_model_record_hash: digest("1"),
+    observation_id: "native-observation",
+    observation_value: "29298013000000.0",
+    signal: "gdp_at_least_29_trillion",
+    options_after: ["activate_targeted_option"],
+    world_limitations: ["candidate_simulation_input_only"],
+  };
+}
+
+function readRoute(packet: Record<string, unknown>) {
+  return narrowAcquisitionRouteDetail("run-1", "sha256:route", {
+    packet,
+    rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+  }).packet;
 }
 
 function paidInputAdmissionRoute(): PaidInputAdmissionAcquisitionRouteV12 {
@@ -298,5 +356,112 @@ describe("AcquisitionRouteDetail", () => {
     expect(
       screen.queryByRole("button", { name: "Review acquisition" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows a verified choice change with separate monetary and loss units", () => {
+    const route = readRoute({
+      ...admittedDeltaRoute(),
+      authority_capability: "producer_missing",
+      measurement_request: measurementBasis(),
+      measurement_decision: measurementOutcome(),
+    });
+
+    render(
+      <LocaleProvider>
+        <AcquisitionRouteDetail
+          action={<Button>Review acquisition</Button>}
+          kind="run"
+          route={route}
+        />
+      </LocaleProvider>,
+    );
+
+    const result = within(
+      screen.getByRole("region", { name: "Measurement recommendation" }),
+    );
+    expect(result.getByText("continue_current_policy")).toBeVisible();
+    expect(result.getByText("activate_targeted_option")).toBeVisible();
+    expect(result.getByText("USD 125.0")).toBeVisible();
+    expect(result.getByText("16 normalized service loss")).toBeVisible();
+    expect(
+      result.getByText("29298013000000.0 usd · gdp_at_least_29_trillion"),
+    ).toBeVisible();
+    expect(result.getByText("national_economy · USA · 2024")).toBeVisible();
+    expect(result.getByText("2026-12-08T13:01:05Z")).toHaveAttribute(
+      "datetime",
+      "2026-12-08T13:01:05Z",
+    );
+    expect(result.getByText("Recommendation only")).toBeVisible();
+    expect(result.getByText("candidate_simulation_input_only")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Review acquisition" }),
+    ).toBeNull();
+  });
+
+  it("retains the current option and lawful review when a decision is held", () => {
+    const route = readRoute({
+      ...runRoute(),
+      measurement_request: measurementBasis(),
+      measurement_decision_reason: "awaiting_admitted_observation",
+    });
+
+    render(
+      <LocaleProvider>
+        <AcquisitionRouteDetail
+          action={<Button>Review acquisition</Button>}
+          kind="run"
+          route={route}
+        />
+      </LocaleProvider>,
+    );
+
+    const result = within(
+      screen.getByRole("region", { name: "Measurement recommendation" }),
+    );
+    expect(result.getByRole("status")).toHaveTextContent(
+      "Waiting for an admitted observation.",
+    );
+    expect(result.getByText("continue_current_policy")).toBeVisible();
+    expect(result.queryByText("Options after the observation")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Review acquisition" }),
+    ).toBeVisible();
+  });
+
+  it("rejects a successful-looking measurement when a deciding property is missing", () => {
+    expect(() =>
+      readRoute({
+        ...admittedDeltaRoute(),
+        measurement_request: measurementBasis(),
+        measurement_decision: {
+          ...measurementOutcome(),
+          activation_ref: undefined,
+        },
+      }),
+    ).toThrow();
+    expect(() =>
+      readRoute({
+        ...runRoute(),
+        measurement_request: measurementBasis(),
+        measurement_decision: measurementOutcome(),
+      }),
+    ).toThrow();
+    expect(() =>
+      readRoute({
+        ...admittedDeltaRoute(),
+        measurement_request: measurementBasis(),
+        measurement_decision: {
+          ...measurementOutcome(),
+          authority: "implementable",
+        },
+      }),
+    ).toThrow();
+    expect(() =>
+      readRoute({
+        ...admittedDeltaRoute(),
+        measurement_request: measurementBasis(),
+        measurement_decision: { ...measurementOutcome(), population: "region" },
+      }),
+    ).toThrow();
   });
 });

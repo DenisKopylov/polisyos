@@ -3147,6 +3147,20 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
         "media_type": "application/json",
         "manifest_profile_sha256": _SHA_BINDINGS,
     },
+    "compare_fabric_holder_aggregate_to_target": {
+        "receipt_ref": {
+            "artifact_id": _ARTIFACT_ID_SAMPLE,
+            "kind": "fabric.holder_compute_receipt",
+            "media_type": "application/json",
+            "manifest_profile_sha256": _SHA_BINDINGS,
+        },
+        "unit": "service-hours",
+        "target": 50,
+        "state": "complete",
+        "observed_total": 60,
+        "difference": 10,
+        "reason": None,
+    },
     "admit_epoch_validity_batch": _epoch_validity_batch_example(),
     "list_run_acquisition_routes": {
         "run_id": "run-ds15",

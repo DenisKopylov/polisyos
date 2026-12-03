@@ -19179,11 +19179,75 @@ class ControlPlaneService(
                 request.monitor_event_ref,
                 request_id=request_id,
             )
+        world_correction = request.world_model_correction
+        world_basis = None
+        if world_correction is None and "world_model_correction" in request.payload:
+            raise unprocessable_entity(
+                "Verified world correction evidence requires the exact correction intake.",
+                code="world_model_correction_intake_required",
+            )
+        if world_correction is not None:
+            from polisyos.core.derivations import DerivationRefusalError
+            from polisyos.fabric import WorldQueryError
+            from polisyos.runtime.quality.world_model_record import (
+                WorldModelRecordError,
+                verify_observed_world_model_correction,
+            )
+
+            if event_id is not None or completed_hte_delivery:
+                raise ValueError("world_model_correction_event_id_not_supported")
+            try:
+                world_basis = verify_observed_world_model_correction(
+                    self._artifact_store,
+                    previous_world_ref=world_correction.previous_world_ref,
+                    corrected_world_ref=world_correction.corrected_world_ref,
+                )
+            except (
+                artifacts.ArtifactIntegrityError,
+                DerivationRefusalError,
+                OSError,
+                WorldModelRecordError,
+                WorldQueryError,
+            ) as exc:
+                raise unprocessable_entity(
+                    "The selected world correction could not be verified.",
+                    code="world_model_correction_unverified",
+                ) from exc
+            request = DecisionValidityEventRequest(
+                trigger_type=DecisionTriggerType.DATA_INVALIDATION,
+                status=DecisionValidityStatus.STALE,
+                reason="An exact observed world correction changes the decision basis.",
+                dependency_keys=[f"data_snapshot:{world_basis.previous_snapshot_ref.artifact_id}"],
+                source_ref=str(world_correction.corrected_world_ref.artifact_id),
+                occurred_at=world_basis.valid_at,
+                payload={
+                    "world_model_correction": world_correction.model_dump(mode="json"),
+                    "previous_snapshot_ref": world_basis.previous_snapshot_ref.model_dump(
+                        mode="json"
+                    ),
+                    "corrected_snapshot_ref": world_basis.corrected_snapshot_ref.model_dump(
+                        mode="json"
+                    ),
+                    "previous_certificate_ref": world_basis.previous_certificate_ref.model_dump(
+                        mode="json"
+                    ),
+                    "corrected_certificate_ref": world_basis.corrected_certificate_ref.model_dump(
+                        mode="json"
+                    ),
+                    "slot_id": world_basis.slot_id,
+                    "previous_value": str(world_basis.previous_value),
+                    "corrected_value": str(world_basis.corrected_value),
+                    "source_known_at": world_basis.source_known_at.isoformat(),
+                    "world_retained_at": world_basis.retained_at.isoformat(),
+                },
+            )
         dependency_keys = [item.strip() for item in request.dependency_keys if str(item).strip()]
         dedupe_key = request.dedupe_key or self._derive_decision_validity_dedupe_key(
             request,
             dependency_keys=dependency_keys,
         )
+        if world_correction is not None:
+            event_id = f"decision_world_correction_{dedupe_key}"
         trigger_type = request.trigger_type
         status = request.status
         reason = request.reason
@@ -19202,13 +19266,31 @@ class ControlPlaneService(
         )
         decision_validity = self._decision_validity_service
         try:
-            if completed_hte_delivery:
+            if world_correction is not None and world_basis is not None:
+                evaluations = decision_validity.record_world_model_correction_event(
+                    event=event,
+                    predecessor_packet_ref=world_correction.predecessor_packet_ref,
+                    previous_snapshot_ref=world_basis.previous_snapshot_ref,
+                )
+            elif completed_hte_delivery:
                 evaluations = decision_validity.apply_completed_hte_source_validity_event(
                     event=event
                 )
             else:
                 evaluations = decision_validity.record_dependency_event(event=event)
         except ValueError as exc:
+            if world_correction is not None:
+                if str(exc) == "world_model_correction_predecessor_changed":
+                    raise conflict(
+                        "The exact predecessor is no longer the current decision.",
+                        code="world_model_correction_predecessor_changed",
+                    ) from exc
+                if not str(exc).startswith("world_model_correction_"):
+                    raise
+                raise unprocessable_entity(
+                    "The selected world basis is not bound to this decision.",
+                    code="world_model_correction_decision_basis_unverified",
+                ) from exc
             if str(exc) != "semantic_epoch_dependency_requires_owner_batch":
                 raise
             raise unprocessable_entity(

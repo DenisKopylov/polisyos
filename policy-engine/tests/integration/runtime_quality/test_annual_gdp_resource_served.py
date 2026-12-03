@@ -47,6 +47,7 @@ def _assert_fresh_annual_gdp_n5_consumer(
 
     from polisyos.core import canon
     from polisyos.core.artifacts import (
+        ArtifactOwnershipError,
         CanonInfo,
         SchemaInfo,
         artifact_ref_for_manifest,
@@ -266,8 +267,12 @@ def _assert_fresh_annual_gdp_n5_consumer(
     foreign_state_view = bound_state_ref.model_copy(
         update={"manifest_profile_sha256": foreign_profile}
     )
-    with pytest.raises((FileNotFoundError, ValueError)):
-        load_state_snapshot(store, snapshot_ref=foreign_state_view)
+    if store.has_scoped_read_owner(tenant_id=tenant_id, cell_id=cell_id):
+        with pytest.raises(ArtifactOwnershipError, match=f"Manifest view {foreign_profile}"):
+            load_state_snapshot(store, snapshot_ref=foreign_state_view)
+    else:
+        with pytest.raises((FileNotFoundError, ValueError)):
+            load_state_snapshot(store, snapshot_ref=foreign_state_view)
     physical_baseline: dict[str, float] = {}
     for slot_id in sorted(input_record.n5.baseline_state):
         binding = acquired_world.slot_binding(slot_id)
@@ -776,10 +781,14 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
     """Route captured annual GDP through observed admission, WMR refresh, and selected N5."""
     import asyncio
     import contextvars
+    import os
+    import runpy
+    import shutil
     import sys
     import traceback
     from dataclasses import replace
     from decimal import Decimal
+    from functools import partial
     from uuid import uuid4
 
     import numpy as np
@@ -790,7 +799,10 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
         load_core_json_artifact,
     )
     from polisyos.core.security.tenant_context import tenant_scope
-    from polisyos.data_forge.read_api.catalog import DatasetCatalogGraph
+    from polisyos.data_forge.read_api.catalog import (
+        CanonicalAcquisitionAuthority,
+        DatasetCatalogGraph,
+    )
     from polisyos.foundry.execute.executor import get_state_path, load_state_snapshot
     from polisyos.ir.model_layer.model_spec import ModelSpec
     from polisyos.ir.model_layer.types import TimeFrequency
@@ -807,7 +819,10 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
     from polisyos.runtime.quality.data_state_substrate import (
         L1VariableAvailability,
     )
-    from polisyos.runtime.quality.generation_cycle import ValuePortObservation
+    from polisyos.runtime.quality.generation_cycle import (
+        AcquisitionOverlayReentryReceipt,
+        ValuePortObservation,
+    )
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
     from polisyos.runtime.quality.substrate_registry import (
         DEFAULT_L1_DCAT_PATH,
@@ -851,6 +866,14 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
     from tests.unit.runtime.quality.test_substrate_registry import (
         _write_substrate_catalog_fixture,
     )
+
+    controlled_source = os.environ.get("POLISYOS_CONTROLLED_GDP_SOURCE_RECEIPT")
+    if controlled_source:
+        receipt_path = Path(controlled_source).resolve(strict=True)
+        workflow_path = Path(os.environ["POLISYOS_CONTROLLED_GDP_WORKFLOW"]).resolve(strict=True)
+        controlled_stand = runpy.run_path(str(workflow_path))
+        controlled_statement, controlled_body = controlled_stand["reopen_stand"](receipt_path)
+        controlled_transport_reads: list[bytes] = []
 
     observations = {row.year: row for row in load_wdi_observations()}
     row_2024 = observations[2024]
@@ -1029,6 +1052,14 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
     def build_gdp_authority(repo_root: Path, **_kwargs: object):
         selected_root = Path(repo_root).resolve(strict=True)
         assert selected_root == fixture_repo_root
+        if controlled_source:
+            source = controlled_statement["resource"]
+            shutil.copytree(source["owner_directory"], selected_root, dirs_exist_ok=True)
+            authority = CanonicalAcquisitionAuthority.from_provision(
+                repo_root=selected_root,
+                baseline_path=selected_root / "catalog/catalog.duckdb",
+            )
+            return authority, authority.resolve(source["entry_id"]).entry
         authority, entry = build_fixture_wdi_authority(
             selected_root,
             source_profile,
@@ -1126,9 +1157,17 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
 
     tenant_id = observed_chain._SERVED_WDI_FIXTURE_TENANT_ID
     cell_id = "cell-a"
+    if controlled_source:
+        tenant_id = controlled_statement["resource"]["tenant"]
+        cell_id = controlled_statement["resource"]["cell"]
     run_id = "run-annual-gdp-" + uuid4().hex
     source_job_id = "job-annual-gdp-" + uuid4().hex
-    store = FileSystemCAS(tmp_path / "control" / ".polisyos")
+    store_root = tmp_path / "control" / ".polisyos"
+    if controlled_source:
+        shutil.copytree(receipt_path.parent / "cas", store_root)
+        store = FileSystemCAS(store_root, tenant_id=tenant_id, cell_id=cell_id)
+    else:
+        store = FileSystemCAS(store_root)
     with catalog_serving_source_scope(selected_catalog_source):
         profile, declaration = build_annual_gdp_candidate_profile(
             tmp_path=tmp_path / "configured-gdp-profile",
@@ -1217,10 +1256,24 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
     served_recorded_candidate_gateway.set_fixture(
         controlled_recording, problem=problem, provider_profile=provider_profile
     )
+
+    def serve_controlled_response(method, url, query):
+        assert method == "GET" and url.endswith("/country/USA/indicator/NY.GDP.MKTP.CD")
+        assert query["date"] == "2024:2024" and query["page"] == "1"
+        controlled_stand["require_active_journal"](receipt_path)
+        live_statement, live_body = controlled_stand["reopen_stand"](receipt_path)
+        assert live_statement == controlled_statement and live_body == controlled_body
+        controlled_transport_reads.append(live_body)
+        return live_body
+
     monkeypatch.setattr(
         acquisition_chain,
         "intercepted_wdi_transport",
-        lambda patch: acquisition_production.intercepted_wdi_transport(patch, allow_loopback=True),
+        lambda patch: acquisition_production.intercepted_wdi_transport(
+            patch,
+            allow_loopback=True,
+            response_factory=serve_controlled_response if controlled_source else None,
+        ),
     )
     # Select the canonical typed L1 source-gap route before N7 compiles the
     # requirement; the legacy scenario-family route is not an executable WDI
@@ -1266,8 +1319,65 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
         # additional room for synthetic provider settlement. This test-only
         # ceiling is not a measured bill or a guarantee of future cost.
         reentry_budget_usd=Decimal("2.00"),
+        select_ordinary_offer=(
+            partial(controlled_stand["select_stand_offer"], control, statement=controlled_statement)
+            if controlled_source
+            else None
+        ),
         **epoch_inputs,
     )
+    if controlled_source:
+        closure = case.closure
+        prepare_only = os.environ.get("POLISYOS_CONTROLLED_GDP_PREPARE_ONLY") == "1"
+        action_request = action_request.model_copy(
+            update={"route_projection_hash": closure.route_id}
+        )
+        completed = await asyncio.to_thread(
+            under_catalog_source,
+            controlled_stand["run_signed_stand"],
+            case=case,
+            request=action_request,
+            control=control,
+            profile=profile,
+            declaration=declaration,
+            catalog_selection=catalog_selection,
+            gateway=served_recorded_candidate_gateway,
+            tmp_path=tmp_path,
+            monkeypatch=monkeypatch,
+            statement=controlled_statement,
+            receipt_path=receipt_path,
+            transport_reads=controlled_transport_reads,
+            prepare_only=prepare_only,
+        )
+        if prepare_only:
+            assert completed is None and not controlled_transport_reads
+            return
+        assert completed is not None
+        job_id, measurement = completed
+        retained = AcquisitionOverlayReentryReceipt.model_validate(
+            load_core_json_artifact(store, ArtifactRef.model_validate(measurement["reentry_ref"]))
+        )
+        simulation = retained.new_cycle.simulation
+        assert simulation.candidate_simulation_n5_input_ref is not None
+        fresh_execution_ref = ArtifactRef.model_validate(
+            simulation.diagnostics["candidate_simulation_execution_selected_ref"]
+        )
+        _assert_fresh_annual_gdp_n5_consumer(
+            store,
+            input_ref=simulation.candidate_simulation_n5_input_ref,
+            execution_ref=fresh_execution_ref,
+            run_id=run_id,
+            job_id=job_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            observed_value_usd=row_2024.value_usd,
+            action_value=tax_rate_action_value,
+        )
+        reopened_base = load_state_snapshot(store, snapshot_ref=base_profile_state_ref)
+        base_gdp = base_profile_world.slot_binding("global.gdp")
+        assert base_gdp is not None
+        assert float(get_state_path(reopened_base, base_gdp.state_path).item()) == 0
+        return
     assert json.loads(case.selected.epoch_scope_identity.identity_bytes) == gdp_epoch_scope
     assert case.selected.authority_purpose == "candidate_simulation"
     assert case.selected.reentry_budget_usd == Decimal("2.00")
@@ -1481,7 +1591,6 @@ async def test_annual_gdp_observation_reaches_fresh_configured_n5_consumer(
     reentry_ref = reentry_refs[0]
 
     from polisyos.core import canon
-    from polisyos.runtime.quality.generation_cycle import AcquisitionOverlayReentryReceipt
 
     receipt = AcquisitionOverlayReentryReceipt.model_validate(
         canon.from_canonical_bytes(store.get_bytes(reentry_ref))

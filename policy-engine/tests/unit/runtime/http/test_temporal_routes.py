@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1092,8 +1094,11 @@ def test_epoch_staleness_route_replay_pin_excludes_server_observation_time(
     assert stale_pin.json()["code"] == "export_replay_pin_mismatch"
 
 
-def test_epoch_staleness_uses_correction_arrival_for_historical_replay(runtime_api_env) -> None:
-    """A newly retained correction changes the current route but keeps prior knowledge intact."""
+@pytest.mark.parametrize("event_class", ["correction", "retraction"])
+def test_epoch_staleness_uses_correction_arrival_for_historical_replay(
+    runtime_api_env, event_class, tmp_path: Path
+) -> None:
+    """A late validity event changes the current route and preserves prior knowledge."""
     run_id = runtime_api_env["core_run_id"]
     path = f"/api/v1/temporal/runs/{run_id}/epoch-staleness"
     client, bearer, cell = _review_client(
@@ -1124,29 +1129,38 @@ def test_epoch_staleness_uses_correction_arrival_for_historical_replay(runtime_a
             canon_spec=CanonSpec(forbid_floats=False),
         )
 
-    replacement = input_artifact("scientist.evidence_line", "corrected observation: 8")
-    correction = persist_evidence_validity_event(
+    # CAS manifests retain whole seconds. Record the source event on a later tick.
+    next_tick = tx_cutoff.replace(microsecond=0) + timedelta(seconds=1)
+    remaining = (next_tick - datetime.now(UTC)).total_seconds()
+    if remaining > 0:
+        time.sleep(remaining)
+    replacements = (
+        (input_artifact("scientist.evidence_line", "corrected observation: 8"),)
+        if event_class == "correction"
+        else ()
+    )
+    validity_event = persist_evidence_validity_event(
         store,
         EvidenceValidityEvent(
-            event_id="late-reported-correction",
-            event_class="correction",
-            source_event_ref=input_artifact("fabric.source_event", "source issued correction"),
+            event_id=f"late-reported-{event_class}",
+            event_class=event_class,
+            source_event_ref=input_artifact("fabric.source_event", f"source issued {event_class}"),
             evidence_line_ref=input_artifact("scientist.evidence_line", "original observation: 10"),
             claim_ref=input_artifact("scientist.claim_record", "supported value: 10"),
             claim_id="claim-late-correction",
             publication_ref=packet_ref,
-            reason="Corrected observation changes the deciding evidence.",
-            replacement_refs=(replacement,),
+            reason=f"Source {event_class} changes the deciding evidence.",
+            replacement_refs=replacements,
             logic_relation="changed",
             occurred_at=occurred_at,
         ),
     )
     monitor = persist_governance_monitor_event(
-        store, governance_event_from_evidence_validity(persisted=correction)
+        store, governance_event_from_evidence_validity(persisted=validity_event)
     )
     retained_at = store.get_manifest(monitor.event_ref).created_at
     assert occurred_at < retained_at
-    assert tx_cutoff.replace(microsecond=0) <= retained_at
+    assert tx_cutoff < retained_at
     _record_fixture_owner(
         store,
         monitor.event_ref,
@@ -1177,10 +1191,29 @@ def test_epoch_staleness_uses_correction_arrival_for_historical_replay(runtime_a
     assert current_projection["status"] == "not_established"
     assert current_projection["open_world_risk"]["promotion_frozen"] is True
     (event,) = current_projection["perturbations"]
-    assert event["source_class"] == "correction"
+    assert event["source_class"] == event_class
     assert event["event_ref"]["artifact_id"] == str(monitor.event_ref.artifact_id)
     assert event["advisory_posture"] == "review_required"
     assert (stale.status_code, stale.json()["code"]) == (409, "export_replay_pin_mismatch")
+    (tmp_path / f"temporal-{event_class}-replay.json").write_text(
+        json.dumps(
+            {
+                "validity_event_ref": validity_event.event_ref.model_dump(mode="json"),
+                "monitor_event_ref": monitor.event_ref.model_dump(mode="json"),
+                "occurred_at": occurred_at.isoformat(),
+                "retained_at": retained_at.isoformat(),
+                "historical_cutoff": tx_cutoff.isoformat(),
+                "historical_response": history.json(),
+                "current_response": current.json(),
+                "stale_pin_status": stale.status_code,
+                "stale_pin_code": stale.json()["code"],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def test_epoch_staleness_semantics_do_not_substitute_server_read_time(

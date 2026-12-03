@@ -125,6 +125,7 @@ action_contracts := {
 	"evidence.promotions.reject": {"runtime.evidence.promotion.reject": {"content_resolved_unscoped"}},
 	"evidence.resolve": {
 		"runtime.evidence.resolve": {"request_bound"},
+		"runtime.fabric.holder_compute.compare_to_target": {"request_bound"},
 		"runtime.fabric.holder_compute.receive": {"request_bound"},
 		"runtime.run.normative_evidence": {"ownership_verified"},
 	},
@@ -260,6 +261,10 @@ protected_resource_paths := {
 	"runtime.evidence.source_claim.read": {
 		"method": "GET",
 		"patterns": {"^/api/v1/evidence/source-claims/[^/]+$"},
+	},
+	"runtime.fabric.holder_compute.compare_to_target": {
+		"method": "POST",
+		"patterns": {"^/api/v1/fabric/holder-compute/compare-to-target$"},
 	},
 	"runtime.fabric.holder_compute.receive": {
 		"method": "POST",

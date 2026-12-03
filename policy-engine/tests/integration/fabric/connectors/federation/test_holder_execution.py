@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import os
 import selectors
@@ -16,12 +17,11 @@ from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
 from polisyos.core.security import (
@@ -36,6 +36,7 @@ from polisyos.core.security import (
 )
 from polisyos.fabric.connectors.federation.holder_execution import (
     HolderComputeLease,
+    HolderComputeMeasure,
     HolderComputeQuery,
     HolderComputeReceiver,
     HolderComputeService,
@@ -55,11 +56,13 @@ from polisyos.fabric.ingestion.source_rights import (
     SourceUseRequest,
     SourceUseRevocation,
 )
-from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.services.control_plane_store import ControlJobRecord, ControlPlaneStore
 from polisyos.runtime.http.services.control_worker import ControlWorker
-from polisyos.runtime.http.services.source_retirement import SourceRetirementService
-from tests.unit.runtime.http.test_local_private_source_routes import _LocalPolicy
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from fastapi.testclient import TestClient
 
 pytest_plugins = ("tests._helpers.runtime_http",)
 
@@ -84,6 +87,9 @@ _SCOPE = AccessScope(
     mfa_verified=True,
 )
 _PROFILE = "one-approved-integer-aggregate"
+_UNIT = "service-hours"
+_RECEIVE = "/api/v1/fabric/holder-compute/receive"
+_COMPARE = "/api/v1/fabric/holder-compute/compare-to-target"
 _CANARY = b"raw-secret-not-authorized-for-egress"
 _INPUT = (
     b"period,measure,protected_unit,restricted\n"
@@ -240,6 +246,7 @@ def test_native_holder_worker_and_verified_recipient(
     approved.mkdir(parents=True)
     (approved / "approved.csv").write_bytes(_INPUT)
     holder_key = Ed25519PrivateKey.generate()
+    holder_public = holder_key.public_key().public_bytes_raw()
     authority_key = Ed25519PrivateKey.generate()
     public = authority_key.public_key().public_bytes_raw()
     secret = holder_root / "private-signing-key"
@@ -251,6 +258,9 @@ def test_native_holder_worker_and_verified_recipient(
         "origin": _request("admitted-january", 1),
         "new-edition": _request("admitted-february", 2),
         "small": _request("admitted-small", 3),
+        "below-threshold": _request("admitted-shrunken-january", 1).model_copy(
+            update={"window": SourceDateWindow(start=date(2024, 1, 1), end=date(2024, 1, 2))}
+        ),
         "bad-lease": _request("denied-invalid-lease", 1),
         "unknown": _request("indeterminate", 1, digest="sha256:" + "0" * 64),
     }
@@ -301,7 +311,13 @@ def test_native_holder_worker_and_verified_recipient(
         rows = db.execute(
             "SELECT request_key,receipt IS NOT NULL FROM holder_queries ORDER BY request_key"
         ).fetchall()
-    assert rows == [("new-edition", 1), ("origin", 1), ("small", 1), ("unknown", 0)]
+    assert rows == [
+        ("below-threshold", 1),
+        ("new-edition", 1),
+        ("origin", 1),
+        ("small", 1),
+        ("unknown", 0),
+    ]
     audit = [
         json.loads(line) for line in (holder_root / "rights.access.jsonl").read_text().splitlines()
     ]
@@ -313,37 +329,153 @@ def test_native_holder_worker_and_verified_recipient(
     ]
     assert len(origin_reads) == 1
 
-    consumer = HolderComputeReceiver(
-        rights=SourceRightsJournal(holder_root / "rights.sqlite3", holder_keys={_HOLDER: public}),
-        holder=_HOLDER,
-        execution_profile=_PROFILE,
-        signer_public_key=holder_key.public_key().public_bytes_raw(),
-        minimum_units=3,
-    )
     root = tmp_path / "recipient-cas"
     cas = FileSystemCAS(root, tenant_id=_TENANT, cell_id=_SCOPE.cell_id, ownership_enforced=True)
-    refs = {}
-    receipts = {}
-    for name in ("origin", "new-edition", "small"):
-        signed = SignedHolderComputeReceipt.model_validate_json(json.dumps(received[name]))
-        receipts[name] = signed
-        refs[name] = (
-            _receive_through_runtime(
-                runtime_api_env,
-                monkeypatch,
-                root,
-                consumer,
-                queries[name],
-                signed,
-            )
-            if name == "origin"
-            else consumer.admit(_SCOPE, queries[name], signed, store=cas)
+
+    def reopen_consumer() -> HolderComputeReceiver:
+        return HolderComputeReceiver(
+            rights=SourceRightsJournal(
+                holder_root / "rights.sqlite3", holder_keys={_HOLDER: public}
+            ),
+            holder=_HOLDER,
+            execution_profile=_PROFILE,
+            signer_public_key=holder_public,
+            minimum_units=3,
+            comparison_measure=HolderComputeMeasure(
+                source_id=requests["origin"].source_id,
+                source_sha256=requests["origin"].source_sha256,
+                unit=_UNIT,
+            ),
         )
-        assert signed.receipt.originating_lease.job_id == name
+
+    consumer = reopen_consumer()
+    refs = {}
+    admitted = ("origin", "new-edition", "small", "below-threshold")
+    receipts = {
+        name: SignedHolderComputeReceipt.model_validate_json(json.dumps(received[name]))
+        for name in admitted
+    }
+    http, headers = _runtime_receiver(
+        runtime_api_env, monkeypatch, root, consumer, requests["origin"]
+    )
+    observations = {}
+    refusals = {}
+
+    def compare_body(name: str) -> dict[str, Any]:
+        return {
+            "query": queries[name].model_dump(mode="json"),
+            "receipt_ref": refs[name].model_dump(mode="json"),
+            "unit": _UNIT,
+            "target": 50,
+        }
+
+    with http as client:
+        for name in admitted:
+            signed = receipts[name]
+            assert signed.receipt.originating_lease.job_id == name
+            body = {
+                "query": queries[name].model_dump(mode="json"),
+                "receipt": signed.model_dump(mode="json"),
+            }
+            if name == "origin":
+                denied = client.post(
+                    _RECEIVE, headers=headers("different-recipient", "denied"), json=body
+                )
+                assert denied.status_code == 403, denied.text
+                refusals["different-recipient"] = denied.status_code
+            received_ref = client.post(
+                _RECEIVE, headers=headers(_RECIPIENT.subject, f"receive-{name}"), json=body
+            )
+            assert received_ref.status_code == 200, received_ref.text
+            refs[name] = ArtifactRef.model_validate(received_ref.json())
+            result = client.post(
+                _COMPARE,
+                headers=headers(_RECIPIENT.subject, f"calculate-{name}"),
+                json=compare_body(name),
+            )
+            assert result.status_code == 200, result.text
+            observations[name] = result.json()
+            assert _CANARY not in result.content
+        origin_body = compare_body("origin")
+        origin_query = origin_body["query"]
+        origin_use = origin_query["use"]
+        later_query = queries["new-edition"].model_dump(mode="json")
+        for label, changed_body in (
+            ("measurement-unit", {**origin_body, "unit": "days"}),
+            (
+                "window",
+                {
+                    **origin_body,
+                    "query": {
+                        **origin_query,
+                        "use": {**origin_use, "window": later_query["use"]["window"]},
+                    },
+                },
+            ),
+            (
+                "window-receipt",
+                {**origin_body, "query": later_query},
+            ),
+            (
+                "missing-profile",
+                {
+                    **origin_body,
+                    "receipt_ref": {
+                        **origin_body["receipt_ref"],
+                        "manifest_profile_sha256": "sha256:" + "f" * 64,
+                    },
+                },
+            ),
+            (
+                "purpose",
+                {
+                    **origin_body,
+                    "query": {
+                        **origin_query,
+                        "use": {**origin_use, "purpose": "publication"},
+                    },
+                },
+            ),
+        ):
+            refusal = client.post(
+                _COMPARE, headers=headers(_RECIPIENT.subject, label), json=changed_body
+            )
+            assert refusal.status_code == 403, refusal.text
+            assert "observed_total" not in refusal.text
+            refusals[label] = refusal.status_code
+
+    # Independent control reads the fixture only at its holder site.
+    with (approved / "approved.csv").open() as fixture:
+        holder_values = tuple(
+            (date.fromisoformat(row["period"]), int(row["measure"]))
+            for row in csv.DictReader(fixture)
+        )
+    for name in ("origin", "new-edition"):
+        window = queries[name].use.window
+        assert window is not None
+        expected = sum(
+            value for period, value in holder_values if window.start <= period <= window.end
+        )
+        assert observations[name] == {
+            "receipt_ref": refs[name].model_dump(mode="json"),
+            "unit": _UNIT,
+            "target": 50,
+            "state": "complete",
+            "observed_total": expected,
+            "difference": expected - 50,
+            "reason": None,
+        }
+    assert [observations[name]["difference"] for name in ("origin", "new-edition")] == [10, -26]
+    for name in ("below-threshold", "small"):
+        result = observations[name]
+        assert (
+            result["state"] == "suppressed" and result["reason"] == "insufficient_protected_units"
+        )
+        assert result["observed_total"] is result["difference"] is None
+
     first = consumer.read(_SCOPE, queries["origin"], refs["origin"], store=cas)
     second = consumer.read(_SCOPE, queries["new-edition"], refs["new-edition"], store=cas)
     assert first.total == 60 and second.total == 24
-    assert (100 + first.total, 100 + second.total) == (160, 124)
     assert refs["origin"] != refs["new-edition"]
     small = consumer.read(_SCOPE, queries["small"], refs["small"], store=cas)
     assert small.state == "suppressed" and small.total is None and small.row_count is None
@@ -389,18 +521,40 @@ def test_native_holder_worker_and_verified_recipient(
     with pytest.raises(SourceAccessRefusal, match="source_grant_revoked"):
         consumer.read(_SCOPE, queries["origin"], refs["origin"], store=cas)
     assert consumer.read(_SCOPE, queries["new-edition"], refs["new-edition"], store=cas) == second
+    fresh_http, fresh_headers = _runtime_receiver(
+        runtime_api_env, monkeypatch, root, reopen_consumer(), requests["origin"]
+    )
+    with fresh_http as fresh:
+        revoked = fresh.post(
+            _COMPARE,
+            headers=fresh_headers(_RECIPIENT.subject, "calculate-origin"),
+            json=compare_body("origin"),
+        )
+        assert revoked.status_code == 403 and "observed_total" not in revoked.text
+        unaffected = fresh.post(
+            _COMPARE,
+            headers=fresh_headers(_RECIPIENT.subject, "unaffected"),
+            json=compare_body("new-edition"),
+        )
+        assert unaffected.status_code == 200 and unaffected.json() == observations["new-edition"]
     (tmp_path / "witness.json").write_text(
         json.dumps(
             {
                 "holder_pid": wire["pid"],
                 "recipient_pid": os.getpid(),
+                "holder_receipt_public_key": holder_public.hex(),
+                "holder_grant_public_key": public.hex(),
                 "transport_timeout_s": 0.05,
                 "holder_query_effects": rows,
                 "origin_connector_reads": len(origin_reads),
                 "holder_readback": received,
                 "recipient_artifact_refs": {k: v.model_dump(mode="json") for k, v in refs.items()},
-                "recipient_calculations": [100 + first.total, 100 + second.total],
-                "first_intake": "/api/v1/fabric/holder-compute/receive",
+                "recipient_calculations": observations,
+                "recipient_refusals": refusals,
+                "intake_route": _RECEIVE,
+                "calculation_route": _COMPARE,
+                "new_runtime_old_grant_status": revoked.status_code,
+                "new_runtime_other_grant_status": unaffected.status_code,
                 "raw_canary_in_recipient_cas_or_wire": False,
             },
             indent=2,
@@ -408,14 +562,19 @@ def test_native_holder_worker_and_verified_recipient(
     )
 
 
-def _receive_through_runtime(
+def _runtime_receiver(
     environment: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     cas_root: Path,
     consumer: HolderComputeReceiver,
-    query: HolderComputeQuery,
-    signed: SignedHolderComputeReceipt,
-) -> ArtifactRef:
+    profile_use: SourceUseRequest,
+) -> tuple[TestClient, Callable[[str, str], dict[str, str]]]:
+    from fastapi.testclient import TestClient
+
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.services.source_retirement import SourceRetirementService
+    from tests.unit.runtime.http.test_local_private_source_routes import _LocalPolicy
+
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     monkeypatch.setenv("POLISYOS_ENABLE_DEV_FIXTURE_IDENTITY", "0")
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
@@ -460,8 +619,8 @@ def _receive_through_runtime(
             cas=FileSystemCAS(cas_root),
             rights=consumer.rights,
             served_scopes=frozenset({(_TENANT, cell.cell_id)}),
-            use_purpose=query.use.purpose,
-            use_audience=query.use.audience,
+            use_purpose=profile_use.purpose,
+            use_audience=profile_use.audience,
         ),
         repo_root=config.repo_root,
         catalog_source_selection=config.catalog_source_selection,
@@ -484,14 +643,7 @@ def _receive_through_runtime(
         token = jwt.encode(claims, key, algorithm="EdDSA", headers={"kid": kid})
         return {"Authorization": f"Bearer {token}", "Idempotency-Key": f"holder-receipt-{intent}"}
 
-    body = {"query": query.model_dump(mode="json"), "receipt": signed.model_dump(mode="json")}
-    route = "/api/v1/fabric/holder-compute/receive"
-    with TestClient(app) as client:
-        denied = client.post(route, headers=headers("different-recipient", "denied"), json=body)
-        assert denied.status_code == 403, denied.text
-        ok = client.post(route, headers=headers(_RECIPIENT.subject, "accepted"), json=body)
-        assert ok.status_code == 200, ok.text
-    return ArtifactRef.model_validate(ok.json())
+    return TestClient(app), headers
 
 
 if __name__ == "__main__":

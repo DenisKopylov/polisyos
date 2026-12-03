@@ -9,9 +9,12 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
+
+import pytest
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -54,6 +57,7 @@ from polisyos.scientist.nodes.builtins.decide.build_decision_packet import Build
 from polisyos.scientist.nodes.builtins.governance.run_governance import RunGovernanceNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DECISION_PACKET_REF,
+    INPUT_DATA_SNAPSHOT_REF,
     INPUT_DECISION_CUSTODY_ASSIGNMENT_REF,
     INPUT_REGISTRY_BUNDLE_REF,
     INPUT_TRINITY_BUNDLE_REF,
@@ -77,6 +81,7 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
     _build_secure_client,
     _claims,
     _fixture_bearer,
+    _install_bound_test_step_up,
 )
 from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
 from tests.unit.scientist.nodes.builtins.decide.test_phase5_decision_packet_preflight import (
@@ -84,7 +89,6 @@ from tests.unit.scientist.nodes.builtins.decide.test_phase5_decision_packet_pref
 )
 
 if TYPE_CHECKING:
-    import pytest
     from fastapi.testclient import TestClient
     from httpx import Response
 
@@ -106,6 +110,7 @@ def _produce(
     *,
     counter: float,
     execution_profile: str = "dev",
+    data_snapshot_ref: ArtifactRef | None = None,
 ) -> tuple[WorkflowExecutionResult, ArtifactRef]:
     """Issue one assignment and run the native governance and packet workflow nodes."""
     tenant, cell = assignment.tenant_id, assignment.cell_id
@@ -126,9 +131,21 @@ def _produce(
                 return_selected_profile=True,
             )
             store.sign_artifact(signed_ref, signer, signer_identity=_ISSUER)
+            bundle = _policy_bundle()
+            inputs = {INPUT_DECISION_CUSTODY_ASSIGNMENT_REF: signed_ref}
+            if data_snapshot_ref is not None:
+                assert store.verify(data_snapshot_ref).ok
+                inputs[INPUT_DATA_SNAPSHOT_REF] = data_snapshot_ref
+                bundle = bundle.model_copy(
+                    update={
+                        "model_spec": bundle.model_spec.model_copy(
+                            update={"data_snapshot_ref": str(data_snapshot_ref.artifact_id)}
+                        )
+                    }
+                )
             trinity = persist_trinity_bundle_artifact(
                 ensure_ir_artifact_store(store),
-                _policy_bundle(),
+                bundle,
                 tenant_context=ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell),
             )
             registry_bundle = build_default_registry_bundle(
@@ -166,11 +183,11 @@ def _produce(
             state = ExperimentState(
                 run_id=assignment.run_id,
                 inputs={
+                    **inputs,
                     INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
                     INPUT_TRINITY_BUNDLE_REF: ArtifactRef.model_validate(
                         trinity.model_dump(mode="json")
                     ),
-                    INPUT_DECISION_CUSTODY_ASSIGNMENT_REF: signed_ref,
                 },
                 params={
                     "judge_verdict": judge,
@@ -197,6 +214,172 @@ def _policy_bundle() -> TrinityBundle:
             data_snapshot_ref="sha256:" + "0" * 64,
         ),
     )
+
+
+def _write_review_world(
+    owner_root: Path,
+    store: FileSystemCAS,
+    *,
+    snapshot_id: str,
+    valid_at: datetime,
+    recorded_at: datetime,
+    revenue_share: str,
+    predecessor: ArtifactRef | None = None,
+    injected_amount: int | None = None,
+) -> tuple[ArtifactRef, ArtifactRef]:
+    from polisyos.core.canon import CanonSpec
+    from polisyos.core.contracts import DataSnapshot
+    from polisyos.core.derivations import materialize_derivation_dag
+    from polisyos.fabric.world import (
+        WorldSnapshotFactWrite,
+        WorldSnapshotNodeWrite,
+        WorldSnapshotWriteRequest,
+        write_world_snapshot,
+    )
+    from polisyos.runtime.quality.world_model_record import (
+        BranchMode,
+        FabricWorldRef,
+        WorldModelLimitations,
+        build_world_model_record,
+    )
+    from tests._helpers.world_model_record import (
+        FABRIC_PAYLOAD,
+        _model_spec,
+        _skg_ref,
+        _substrate_registry,
+        _write_data_forge_binding,
+    )
+    from tests.unit.core.test_derivation_composition_oracles import (
+        _fiscal_correction_nodes,
+    )
+    from tests.unit.core.test_derivation_composition_oracles import (
+        _fixture as _fiscal_case,
+    )
+
+    fiscal = _fiscal_case(owner_root, store=store)
+    balance = materialize_derivation_dag(
+        store,
+        registry=fiscal["registry"],
+        registry_ref=fiscal["registry_ref"],
+        nodes=_fiscal_correction_nodes(fiscal, revenue_share=revenue_share),
+        root_node_id="report",
+        context=fiscal["context"],
+    ).root
+    amount = int(balance.series.points[0].value) if injected_amount is None else injected_amount
+    source = store.put_json(
+        {
+            **FABRIC_PAYLOAD,
+            "government_balance": amount,
+            "balance_certificate_ref": balance.certificate_artifact_ref.model_dump(mode="json"),
+        },
+        PutOptions(
+            kind="fabric.world_payload",
+            media_type="application/json",
+            inputs=[
+                input_ref_from_artifact_ref(
+                    balance.certificate_artifact_ref, role="derivation_certificate"
+                ),
+                *(
+                    [input_ref_from_artifact_ref(predecessor, role="predecessor_world_model")]
+                    if predecessor is not None
+                    else []
+                ),
+            ],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    snapshot = store.put_json(
+        DataSnapshot(
+            data_ref=source,
+            stats={"snapshot_id": snapshot_id, "government_balance": amount},
+            notes=[f"snapshot_id:{snapshot_id}"],
+        ),
+        PutOptions(
+            kind=DataSnapshot.ARTIFACT_KIND,
+            media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=DataSnapshot.ARTIFACT_SCHEMA_NAME, version=DataSnapshot.ARTIFACT_SCHEMA_VERSION
+            ),
+            inputs=[input_ref_from_artifact_ref(source, role="data_ref")],
+        ),
+        return_selected_profile=True,
+    )
+    root = owner_root / "fabric-world"
+    owner_root.mkdir(parents=True, exist_ok=True)
+    node_id = "observation:reviewed-fiscal-balance"
+    effective = valid_at.isoformat()
+    tx_time = recorded_at.isoformat()
+    write_world_snapshot(
+        owner_root / "fabric-world.duckdb",
+        WorldSnapshotWriteRequest(
+            snapshot_root=root,
+            snapshot_id=snapshot_id,
+            branch_name="main",
+            as_of_valid_time=effective,
+            as_of_tx_time=tx_time,
+            provenance={"source": str(source.artifact_id)},
+            nodes=(
+                WorldSnapshotNodeWrite(
+                    node_id=node_id,
+                    kind="derived_observation",
+                    label="reviewed fiscal balance",
+                    artifact_id=str(source.artifact_id),
+                    props_ref=None,
+                ),
+            ),
+            facts=(
+                WorldSnapshotFactWrite(
+                    fact_id=f"fact:{node_id}",
+                    schema_version="1.0",
+                    subject_id=node_id,
+                    predicate_id=balance.series.variable_id,
+                    object_value=str(amount),
+                    target_id=None,
+                    valid_time=effective,
+                    tx_time=tx_time,
+                    provenance_json={"source": str(source.artifact_id)},
+                    trust_json=None,
+                    legal_json=None,
+                    segment_id=None,
+                ),
+            ),
+        ),
+    )
+    registry = build_default_registry_bundle(store)
+    world = build_world_model_record(
+        store,
+        fabric_world_ref=FabricWorldRef(
+            snapshot_root=str(root),
+            snapshot_id=snapshot_id,
+            branch="main",
+            as_of_valid_time=effective,
+            as_of_tx_time=tx_time,
+            world_query_policy="default_allow_public",
+            provenance_manifest_ref=str(source.artifact_id),
+        ),
+        data_forge_snapshot_binding_path=_write_data_forge_binding(
+            owner_root, snapshot_id=snapshot_id
+        ),
+        data_snapshot_ref=snapshot,
+        model_spec=_model_spec(snapshot, registry.bundle_ref),
+        skg_causal_prior_ref=_skg_ref(owner_root / snapshot_id, snapshot_id=snapshot_id),
+        substrate_registry=_substrate_registry(),
+        region_or_jurisdiction="UA-30",
+        population_scope="local-fixture-programme",
+        policy_domain="fiscal_credit",
+        valid_time_scope=effective,
+        tx_time_scope=tx_time,
+        resolution="firm_month",
+        branch_mode=BranchMode.OBSERVED,
+        policy_slot_ids=("agents.income", "government.balance"),
+        producer_ref="tests.local_decision_world_correction",
+        required_substrate_families=("firm_fundamentals",),
+        limitations=WorldModelLimitations(admissibility_blockers=("local_evidence_only",)),
+        candidate_only=True,
+        return_selected_profile=True,
+    )
+    return world.record_ref, balance.certificate_artifact_ref
 
 
 def _selected_packet(result: WorkflowExecutionResult) -> ArtifactRef:
@@ -275,6 +458,63 @@ def _read_fresh(config_path: Path, output_path: Path) -> None:
     with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
         reader = FileSystemCAS(cas_root, tenant_id=tenant_a, cell_id=cell.cell_id)
         results["old_packet_sha256"] = hashlib.sha256(reader.get_bytes(ref)).hexdigest()
+        if "world_ref_pairs" in config:
+            from polisyos.core.derivations import resolve_certified_composition
+            from polisyos.runtime.quality.world_model_record import (
+                load_world_model_record,
+                read_world_model_record_owner_values,
+                world_model_artifact_views,
+            )
+            from tests._helpers.world_model_record import _substrate_registry
+
+            results["world_ref_pairs"] = []
+            for row in config["world_ref_pairs"]:
+                world_ref = ArtifactRef.model_validate(row["world"])
+                packet_ref = ArtifactRef.model_validate(row["packet"])
+                world = load_world_model_record(reader, world_ref)
+                views = world_model_artifact_views(world)
+                snapshot_ref = views.data_snapshot_ref
+                read_world_model_record_owner_values(
+                    reader,
+                    world_model_record=world,
+                    registry_bundle_ref=views.registry_bundle_ref,
+                    substrate_registry=_substrate_registry(),
+                )
+                packet = read_core_json_artifact(reader, packet_ref).value
+                data_basis = packet["decision_validity_envelope"]["data_basis"]
+                assert data_basis["summary"]["data_snapshot_ref"] == str(snapshot_ref.artifact_id)
+                assert any(
+                    entry.artifact_id == snapshot_ref.artifact_id
+                    and entry.manifest_profile_sha256 == snapshot_ref.manifest_profile_sha256
+                    for entry in reader.get_manifest(packet_ref).inputs
+                )
+                snapshot = read_core_json_artifact(reader, snapshot_ref).value
+                amount = snapshot["stats"]["government_balance"]
+                assert data_basis["summary"]["stats"]["government_balance"] == amount
+                source_ref = ArtifactRef.model_validate(snapshot["data_ref"])
+                source = read_core_json_artifact(reader, source_ref).value
+                certificate_ref = ArtifactRef.model_validate(source["balance_certificate_ref"])
+                assert (
+                    input_ref_from_artifact_ref(certificate_ref, role="derivation_certificate")
+                    in reader.get_manifest(source_ref).inputs
+                )
+                balance = resolve_certified_composition(
+                    reader,
+                    certificate_ref=certificate_ref,
+                    consumer_method_id="tests.local_decision_world_readback",
+                )
+                assert balance.series.points[0].value == amount == source["government_balance"]
+                assert balance.series.evidence_status == "not_established"
+                results["world_ref_pairs"].append(
+                    {
+                        "world_model_ref": str(world_ref.artifact_id),
+                        "snapshot_ref": str(snapshot_ref.artifact_id),
+                        "observation": amount,
+                        "balance_certificate_ref": str(certificate_ref.artifact_id),
+                        "transaction_time": world.tx_time_scope,
+                        "valid_time": world.valid_time_scope,
+                    }
+                )
     output_path.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -440,6 +680,14 @@ def test_local_decision_history_reopens_verified_revisions(
     tmp_path: Path, runtime_api_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A signed revision links exact packets across runs without extending authority."""
+    from polisyos.runtime.quality import world_model_record as world_owner
+    from polisyos.runtime.quality.world_model_record import (
+        WorldModelRecordError,
+        load_world_model_record,
+        verify_observed_world_model_correction,
+        world_model_artifact_views,
+    )
+
     owner_key = KeyPair.generate()
     signer = Ed25519Signer.from_pem(owner_key.private_pem())
     client, cell, provider = _build_secure_client(
@@ -476,24 +724,41 @@ def test_local_decision_history_reopens_verified_revisions(
         effective_at=now - timedelta(minutes=3),
         reason="initial",
     )
-    first, first_assignment = _produce(cas_root, initial, signer, counter=1.0)
+    valid_at = datetime(2024, 12, 31, tzinfo=UTC)
+    owner_root = tmp_path / "corrected-world"
+    with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
+        world_store = FileSystemCAS(cas_root, tenant_id=tenant_a, cell_id=cell.cell_id)
+        old_world, old_certificate = _write_review_world(
+            owner_root,
+            world_store,
+            snapshot_id="review-initial",
+            valid_at=valid_at,
+            recorded_at=now - timedelta(minutes=6),
+            revenue_share="0.150000000505",
+        )
+        old_snapshot = world_model_artifact_views(
+            load_world_model_record(world_store, old_world)
+        ).data_snapshot_ref
+    first, first_assignment = _produce(
+        cas_root, initial, signer, counter=1.0, data_snapshot_ref=old_snapshot
+    )
     old_ref = _selected_packet(first)
     with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
         store = FileSystemCAS(cas_root, tenant_id=tenant_a, cell_id=cell.cell_id)
         old_bytes = store.get_bytes(old_ref)
         old_packet = read_core_json_artifact(store, old_ref).value
+        (snapshot_dependency,) = [
+            dependency
+            for dependency in old_packet["decision_validity_envelope"]["data_basis"]["dependencies"]
+            if dependency["kind"] == "data_snapshot"
+        ]
+        assert snapshot_dependency["artifact_id"] == str(old_snapshot.artifact_id)
         assert (
             ArtifactRef.model_validate(
                 old_packet["decision_validity_envelope"]["custody_assignment_ref"]
             )
             == first_assignment
         )
-    with client:
-        previous = _history_get(client, initial.run_id, _history_headers(tenant_a))
-    assert previous["status_code"] == 200, previous
-    assert previous["payload"]["superseded_by_ref"] is None
-    assert previous["projection_hash"]
-
     revised = initial.model_copy(
         update={
             "run_id": "R_local_custody_revised",
@@ -504,7 +769,175 @@ def test_local_decision_history_reopens_verified_revisions(
             "reason": "effective date corrected by the assigning system",
         }
     )
-    second, second_assignment = _produce(cas_root, revised, signer, counter=2.0)
+    with client:
+        headers = _history_headers(tenant_a)
+        previous = _history_get(client, initial.run_id, headers)
+        assert previous["status_code"] == 200, previous
+        assert previous["payload"]["superseded_by_ref"] is None
+        assert previous["projection_hash"]
+        control_store = client.app.state._control_service._control_store
+        notices_before = control_store.list_outbox_events(state=None, limit=500)
+        assertion = _install_bound_test_step_up(client)
+        world_change = {
+            "predecessor_packet_ref": old_ref.model_dump(mode="json"),
+            "previous_world_ref": old_world.model_dump(mode="json"),
+        }
+
+        def publish(selection: ArtifactRef, *, attempt: str) -> Response:
+            return client.post(
+                "/api/v1/control/decision-validity/events",
+                headers={**headers, "X-PolicyOS-Step-Up": f"{assertion}-{attempt}"},
+                json={
+                    "world_model_correction": {
+                        **world_change,
+                        "corrected_world_ref": selection.model_dump(mode="json"),
+                    }
+                },
+            )
+
+        with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
+            mismatched_world, mismatched_certificate = _write_review_world(
+                owner_root,
+                world_store,
+                snapshot_id="review-unsupported-value",
+                valid_at=valid_at,
+                recorded_at=now - timedelta(minutes=3),
+                revenue_share="0.150000000590",
+                predecessor=old_world,
+                injected_amount=119,
+            )
+            with pytest.raises(
+                WorldModelRecordError, match="world_model_correction_value_mismatch"
+            ):
+                verify_observed_world_model_correction(
+                    world_store,
+                    previous_world_ref=old_world,
+                    corrected_world_ref=mismatched_world,
+                )
+        wrong_value = publish(mismatched_world, attempt="different-value-same-certificate")
+        assert (wrong_value.status_code, wrong_value.json()["code"]) == (
+            422,
+            "world_model_correction_unverified",
+        )
+
+        with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
+            corrected_world, corrected_certificate = _write_review_world(
+                owner_root,
+                world_store,
+                snapshot_id="review-corrected",
+                valid_at=valid_at,
+                recorded_at=now - timedelta(minutes=2),
+                revenue_share="0.150000000590",
+                predecessor=old_world,
+            )
+            corrected_snapshot = world_model_artifact_views(
+                load_world_model_record(world_store, corrected_world)
+            ).data_snapshot_ref
+            manifest = world_store.get_manifest(corrected_world)
+            incomplete_inputs = [
+                edge
+                for edge in manifest.inputs
+                if edge.artifact_id != corrected_snapshot.artifact_id
+            ]
+            assert len(incomplete_inputs) == len(manifest.inputs) - 1
+            unsupported = world_store.put_bytes(
+                world_store.get_bytes(corrected_world),
+                PutOptions(
+                    kind=manifest.kind,
+                    media_type=manifest.media_type,
+                    schema=manifest.artifact_schema,
+                    canon=manifest.canon,
+                    inputs=incomplete_inputs,
+                ),
+                return_selected_profile=True,
+            )
+        assert old_snapshot != corrected_snapshot
+        assert mismatched_certificate == corrected_certificate
+        assert unsupported.artifact_id == corrected_world.artifact_id
+        assert unsupported.manifest_profile_sha256 != corrected_world.manifest_profile_sha256
+
+        forged = client.post(
+            "/api/v1/control/decision-validity/events",
+            headers={**headers, "X-PolicyOS-Step-Up": f"{assertion}-legacy-assertion"},
+            json={
+                "trigger_type": "data_invalidation",
+                "status": "stale",
+                "reason": "Caller-supplied correction proof",
+                "dependency_keys": [snapshot_dependency["key"]],
+                "payload": {
+                    "world_model_correction": {
+                        **world_change,
+                        "corrected_world_ref": corrected_world.model_dump(mode="json"),
+                    }
+                },
+            },
+        )
+        assert (forged.status_code, forged.json()["code"]) == (
+            422,
+            "world_model_correction_intake_required",
+        )
+        denied = publish(unsupported, attempt="remove-edge")
+        assert (denied.status_code, denied.json()["code"]) == (
+            422,
+            "world_model_correction_unverified",
+        )
+
+        def broken_verifier(*args, **kwargs):
+            raise RuntimeError("unexpected world verifier defect")
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(world_owner, "verify_observed_world_model_correction", broken_verifier)
+            with pytest.raises(RuntimeError, match="unexpected world verifier defect"):
+                publish(corrected_world, attempt="unexpected-defect")
+
+        warm_after_denial = _history_get(client, initial.run_id, headers)
+        assert warm_after_denial["projection_hash"] == previous["projection_hash"]
+
+        intake = publish(corrected_world, attempt="accept")
+        assert intake.status_code == 200, intake.text
+        repeated = publish(corrected_world, attempt="retry")
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["event_id"] == intake.json()["event_id"]
+        during_review = _history_get(client, initial.run_id, headers)
+        notices_after = control_store.list_outbox_events(state=None, limit=500)
+        second, second_assignment = _produce(
+            cas_root, revised, signer, counter=2.0, data_snapshot_ref=corrected_snapshot
+        )
+        stale_predecessor = publish(corrected_world, attempt="stale-predecessor")
+        assert (stale_predecessor.status_code, stale_predecessor.json()["code"]) == (
+            409,
+            "world_model_correction_predecessor_changed",
+        )
+    correction = intake.json()
+    assert correction["affected_packets"] == [str(old_ref.artifact_id)]
+    assert correction["affected_statuses"] == {"stale": 1}
+    recorded = [
+        row
+        for row in notices_after
+        if row.topic == "control.decision_validity.event_published"
+        and row.event_key == correction["dedupe_key"]
+    ]
+    assert len(recorded) == 1
+    assert all(row.event_key != correction["dedupe_key"] for row in notices_before)
+    assert recorded[0].payload["affected_packets"] == correction["affected_packets"]
+    assert during_review["payload"]["status"] == "stale"
+    assert during_review["projection_hash"] != previous["projection_hash"]
+    during_lifecycle = during_review["payload"]["lifecycle"]
+    (job,) = [
+        row
+        for row in during_lifecycle["scheduled_jobs"]
+        if row["trigger_event_id"] == correction["event_id"]
+    ]
+    assert job["state"] == "completed"
+    assert datetime.fromisoformat(job["completed_at"]) >= now
+    (transition,) = [
+        row
+        for row in during_lifecycle["transitions"]
+        if row["triggered_by_event_id"] == correction["event_id"]
+    ]
+    assert transition["current_status"] == "stale"
+    assert transition["evaluation_ref"] == during_review["payload"]["evaluation_ref"]["artifact_id"]
+    assert datetime.fromisoformat(transition["occurred_at"]) >= now
     new_ref = _selected_packet(second)
     with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
         store = FileSystemCAS(cas_root, tenant_id=tenant_a, cell_id=cell.cell_id)
@@ -572,6 +1005,16 @@ def test_local_decision_history_reopens_verified_revisions(
                 "other_run": other.run_id,
                 "old_projection": previous["projection_hash"],
                 "old_packet_ref": old_ref.model_dump(mode="json"),
+                "world_ref_pairs": [
+                    {
+                        "world": world_ref.model_dump(mode="json"),
+                        "packet": packet_ref.model_dump(mode="json"),
+                    }
+                    for world_ref, packet_ref in (
+                        (old_world, old_ref),
+                        (corrected_world, new_ref),
+                    )
+                ],
             }
         ),
         encoding="utf-8",
@@ -603,10 +1046,53 @@ def test_local_decision_history_reopens_verified_revisions(
     assert old_history["decision_lineage_key"] == initial.lineage_key()
     assert new_history["decision_lineage_key"] == initial.lineage_key()
     assert old_history["decision_lineage_key"] != fresh["other"]["payload"]["decision_lineage_key"]
+    assert [row["observation"] for row in fresh["world_ref_pairs"]] == [101, 118]
+    assert [row["world_model_ref"] for row in fresh["world_ref_pairs"]] == [
+        str(old_world.artifact_id),
+        str(corrected_world.artifact_id),
+    ]
+    assert {row["valid_time"] for row in fresh["world_ref_pairs"]} == {valid_at.isoformat()}
+    assert (
+        fresh["world_ref_pairs"][0]["transaction_time"]
+        < fresh["world_ref_pairs"][1]["transaction_time"]
+    )
     other_history = fresh["other"]["payload"]
     assert other_history["status"] == "withdrawn" and other_history["review_required"]
     assert other_history["superseded_by_ref"]["artifact_id"] == str(other_new_ref.artifact_id)
-    [restriction] = old_history["lifecycle"]["events"]
+    correction_event, restriction = old_history["lifecycle"]["events"]
+    assert correction_event["event_id"] == correction["event_id"]
+    assert correction_event["source_ref"] == str(corrected_world.artifact_id)
+    assert correction_event["dependency_keys"] == [snapshot_dependency["key"]]
+    assert correction_event["payload"]["slot_id"] == "government.balance"
+    assert Decimal(correction_event["payload"]["previous_value"]) == 101
+    assert Decimal(correction_event["payload"]["corrected_value"]) == 118
+    assert (
+        ArtifactRef.model_validate(correction_event["payload"]["previous_certificate_ref"])
+        == old_certificate
+    )
+    assert (
+        ArtifactRef.model_validate(correction_event["payload"]["corrected_certificate_ref"])
+        == corrected_certificate
+    )
+    assert (
+        ArtifactRef.model_validate(correction_event["payload"]["previous_snapshot_ref"])
+        == old_snapshot
+    )
+    assert (
+        ArtifactRef.model_validate(correction_event["payload"]["corrected_snapshot_ref"])
+        == corrected_snapshot
+    )
+    assert datetime.fromisoformat(correction_event["occurred_at"]) == valid_at
+    assert (
+        valid_at
+        < datetime.fromisoformat(correction_event["payload"]["source_known_at"])
+        <= datetime.fromisoformat(correction_event["payload"]["world_retained_at"])
+        <= datetime.fromisoformat(correction_event["recorded_at"])
+    )
+    assert any(
+        row["job_id"] == job["job_id"] and row["completed_at"] == job["completed_at"]
+        for row in old_history["lifecycle"]["scheduled_jobs"]
+    )
     assert restriction["reason"] == revised.reason
     assert datetime.fromisoformat(restriction["occurred_at"]) == revised.effective_at
     assert datetime.fromisoformat(restriction["recorded_at"]) > revised.effective_at
@@ -615,8 +1101,31 @@ def test_local_decision_history_reopens_verified_revisions(
     assert ArtifactRef.model_validate(restriction["payload"]["assignment_ref"]) == second_assignment
     assert ArtifactRef.model_validate(restriction["payload"]["predecessor_packet_ref"]) == old_ref
     assert ArtifactRef.model_validate(restriction["payload"]["successor_packet_ref"]) == new_ref
-    [transition] = old_history["lifecycle"]["transitions"]
-    assert transition["triggered_by_event_id"] == restriction["event_id"]
+    (tmp_path / "correction-n12-intake.json").write_text(
+        json.dumps(
+            {
+                "before": previous["payload"],
+                "after_correction": during_review["payload"],
+                "affected_packets": correction["affected_packets"],
+                "durable_notifications_before": 0,
+                "durable_notifications_after": len(recorded),
+                "notification_attempts_at_read": recorded[0].attempt,
+                "wrong_value_with_same_certificate_status": wrong_value.status_code,
+                "removed_manifest_edge_status": denied.status_code,
+                "stale_predecessor_status": stale_predecessor.status_code,
+                "fresh_reader": fresh,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (transition,) = [
+        row
+        for row in old_history["lifecycle"]["transitions"]
+        if row["triggered_by_event_id"] == restriction["event_id"]
+    ]
     assert datetime.fromisoformat(transition["occurred_at"]) == datetime.fromisoformat(
         restriction["recorded_at"]
     )

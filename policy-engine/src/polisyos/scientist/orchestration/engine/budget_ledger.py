@@ -434,6 +434,15 @@ class BudgetLedgerInvocationQuotaExhaustedError(ValueError):
     """The selected physical-invocation allocation has no unit for this purpose."""
 
 
+class BudgetLedgerComputeProviderDispatch(BaseModel):
+    """Durable selection of the provider account profile and originating attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    profile_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    control_job_attempt: int = Field(ge=1)
+
+
 class BudgetLedgerComputeReservation(BaseModel):
     """One durable, identified compute reservation and its eventual actual charge."""
 
@@ -447,6 +456,12 @@ class BudgetLedgerComputeReservation(BaseModel):
     settlement_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     selected_receipt_ref: SelectedArtifactRef | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    provider_dispatch: BudgetLedgerComputeProviderDispatch | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    reconciled_control_job_attempt: int | None = Field(
+        default=None, strict=True, ge=1, exclude_if=lambda value: value is None
     )
     revision: int = Field(ge=0)
 
@@ -467,6 +482,18 @@ class BudgetLedgerComputeReservation(BaseModel):
             or self.settlement_digest is None
         ):
             raise ValueError("compute_reservation_settlement_incomplete")
+        if self.reconciled_control_job_attempt is not None and (
+            self.status != "settled"
+            or self.provider_dispatch is None
+            or self.reconciled_control_job_attempt <= self.provider_dispatch.control_job_attempt
+        ):
+            raise ValueError("compute_reservation_reconciliation_attempt_invalid")
+        if (
+            self.provider_dispatch is not None
+            and self.status == "settled"
+            and self.selected_receipt_ref is None
+        ):
+            raise ValueError("compute_reservation_provider_receipt_missing")
         return self
 
 
@@ -1172,7 +1199,13 @@ class BudgetLedger(Protocol):
     ) -> BudgetLedgerComputeReservation: ...
 
     def reserve_compute_once(
-        self, event_id: str, request_digest: str, key: str, amount: Decimal
+        self,
+        event_id: str,
+        request_digest: str,
+        key: str,
+        amount: Decimal,
+        *,
+        provider_dispatch: BudgetLedgerComputeProviderDispatch | None = None,
     ) -> tuple[BudgetLedgerComputeReservation, bool]: ...
 
     def settle_compute(
@@ -1183,6 +1216,7 @@ class BudgetLedger(Protocol):
         amount: Decimal,
         *,
         selected_receipt_ref: SelectedArtifactRef | None = None,
+        reconciled_control_job_attempt: int | None = None,
     ) -> BudgetLedgerComputeReservation: ...
 
     def mark_compute_unknown(
@@ -1676,13 +1710,23 @@ class FileBudgetLedger:
         return reservation
 
     def reserve_compute_once(
-        self, event_id: str, request_digest: str, key: str, amount: Decimal
+        self,
+        event_id: str,
+        request_digest: str,
+        key: str,
+        amount: Decimal,
+        *,
+        provider_dispatch: BudgetLedgerComputeProviderDispatch | None = None,
     ) -> tuple[BudgetLedgerComputeReservation, bool]:
         """Return the exact reservation and whether this call durably created it.
 
         Only the creator may dispatch physical work. Reopening an existing
         reservation, including one with an uncertain outcome, yields no grant.
         """
+        if provider_dispatch is not None and type(provider_dispatch) is not (
+            BudgetLedgerComputeProviderDispatch
+        ):
+            raise TypeError("compute_reservation_requires_typed_provider_dispatch")
         event_id = _normalize_public_event_id(event_id)
         candidate = BudgetLedgerComputeReservation(
             event_id=event_id,
@@ -1690,6 +1734,7 @@ class FileBudgetLedger:
             key=key,
             reserved_amount=amount,
             status="reserved",
+            provider_dispatch=provider_dispatch,
             revision=0,
         )
         with (
@@ -1705,6 +1750,7 @@ class FileBudgetLedger:
                     existing.request_digest != request_digest
                     or existing.key != key
                     or existing.reserved_amount != amount
+                    or existing.provider_dispatch != provider_dispatch
                 ):
                     raise ValueError("compute_reservation_event_conflict")
                 self._confirm_snapshot_durability(event_id, snapshot)
@@ -1758,6 +1804,7 @@ class FileBudgetLedger:
         amount: Decimal,
         *,
         selected_receipt_ref: SelectedArtifactRef | None = None,
+        reconciled_control_job_attempt: int | None = None,
     ) -> BudgetLedgerComputeReservation:
         """Charge once and retain the exact selected receipt in the same write."""
         event_id = _normalize_public_event_id(event_id)
@@ -1780,11 +1827,20 @@ class FileBudgetLedger:
             existing = snapshot.compute_reservations.get(event_id)
             if existing is None or existing.request_digest != request_digest:
                 raise ValueError("compute_reservation_missing_or_conflicting")
+            if reconciled_control_job_attempt is not None and (
+                type(reconciled_control_job_attempt) is not int
+                or existing.provider_dispatch is None
+                or reconciled_control_job_attempt <= existing.provider_dispatch.control_job_attempt
+            ):
+                raise ValueError("compute_reservation_reconciliation_attempt_invalid")
+            if existing.provider_dispatch is not None and selected_receipt_ref is None:
+                raise ValueError("compute_reservation_provider_receipt_missing")
             if existing.status == "settled":
                 if (
                     existing.actual_amount != amount
                     or existing.settlement_digest != settlement_digest
                     or existing.selected_receipt_ref != selected_receipt_ref
+                    or existing.reconciled_control_job_attempt != reconciled_control_job_attempt
                 ):
                     raise ValueError("compute_settlement_event_conflict")
                 self._confirm_snapshot_durability(event_id, snapshot)
@@ -1802,6 +1858,7 @@ class FileBudgetLedger:
                     "actual_amount": amount,
                     "settlement_digest": settlement_digest,
                     "selected_receipt_ref": selected_receipt_ref,
+                    "reconciled_control_job_attempt": reconciled_control_job_attempt,
                     "revision": revision,
                 }
             )

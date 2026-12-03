@@ -2082,9 +2082,6 @@ if TYPE_CHECKING:
         RootedArtifactStore,
     )
     from polisyos.core.contracts import ProtectedPromotionPurpose
-    from polisyos.runtime.http.services.control_job_support_status import (
-        ControlJobSupportStatusResponse,
-    )
     from polisyos.core.contracts.foundry import (
         CompileRequest,
         CompileResult,
@@ -2167,11 +2164,17 @@ if TYPE_CHECKING:
         _NLCandidateN5PauseCallback,
         _NLCandidateN5Resume,
     )
+    from polisyos.runtime.http.services.control.local_paid_methodjob import (
+        LocalPaidMethodJobProfile,
+    )
     from polisyos.runtime.http.services.control.nl_pipeline import (
         _DesignProblemGatewayClient,
     )
     from polisyos.runtime.http.services.control.owned_attempt_anchor import (
         _OwnedAttemptAnchorArtifactStore,
+    )
+    from polisyos.runtime.http.services.control_job_support_status import (
+        ControlJobSupportStatusResponse,
     )
     from polisyos.runtime.http.services.control_plane_store import AcquisitionEvaluationFrontierCAS
     from polisyos.runtime.quality.acquisition_evaluation import (
@@ -8565,6 +8568,7 @@ class ControlPlaneService(
         | None = None,
         llm_cache_reuse_authorizer: CacheReuseAuthorizer | None = None,
         llm_prompt_cache: PromptCacheProtocol | None = None,
+        local_paid_methodjob_profile: LocalPaidMethodJobProfile | None = None,
         cycle_substrate_context_admission_owner: _CycleSubstrateContextAdmissionOwner | None = None,
         generic_cycle_simulation_admission_owner: GenericCycleSimulationAdmissionOwner
         | None = None,
@@ -8684,6 +8688,15 @@ class ControlPlaneService(
         if type(enable_contract_testing_credal_source_attempts) is not bool:
             raise TypeError("contract_testing_credal_source_attempts_flag_must_be_bool")
         resolved_policy_resolver = policy_resolver or RuntimeExecutionPolicyResolver.from_env()
+        if local_paid_methodjob_profile is not None:
+            from .local_paid_methodjob import LocalPaidMethodJobProfile
+
+            if (
+                type(local_paid_methodjob_profile) is not LocalPaidMethodJobProfile
+                or resolved_policy_resolver.default_profile != "dev"
+            ):
+                raise ValueError("local_paid_methodjob_requires_typed_dev_profile")
+        self._local_paid_methodjob_profile = local_paid_methodjob_profile
         if (
             enable_contract_testing_credal_source_attempts
             and resolved_policy_resolver.default_profile != "dev"
@@ -15726,7 +15739,7 @@ class ControlPlaneService(
         record: ControlJobRecord,
         run_binding: BudgetLedgerProducerRunBinding,
     ) -> dict[str, Any]:
-        """Reconcile selected compute receipts to one exact completed Control attempt."""
+        """Reconcile compute accounting under the exact completed Control job."""
         from polisyos.core.artifacts import FileSystemCAS
         from polisyos.scientist.methods.autotune.paid_methodjob import (
             PaidMethodJobExecutor,
@@ -15786,6 +15799,7 @@ class ControlPlaneService(
 
         events: list[dict[str, Any]] = []
         total = Decimal(0)
+        local_profile = self._local_paid_methodjob_profile
         try:
             for item in matching:
                 if item.status != "settled" or item.actual_amount is None:
@@ -15797,6 +15811,9 @@ class ControlPlaneService(
                     producer_settlement_store=owner,
                     run_binding=run_binding,
                     control_job_attempt=record.attempt,
+                    provider_profile=(
+                        local_profile.provider.profile if local_profile is not None else None
+                    ),
                 )
                 if item.selected_receipt_ref is None:
                     raise PaidMethodJobUnresolvedError(
@@ -15810,6 +15827,15 @@ class ControlPlaneService(
                         "request_digest": item.request_digest,
                         "settlement_digest": item.settlement_digest,
                         "control_job_attempt": receipt.control_job_attempt,
+                        **(
+                            {
+                                "reconciled_control_job_attempt": (
+                                    item.reconciled_control_job_attempt
+                                ),
+                            }
+                            if item.reconciled_control_job_attempt is not None
+                            else {}
+                        ),
                         "run_id": run_binding.run_id,
                         "control_job_id": run_binding.control_job_id,
                         "reservation_revision": item.revision,

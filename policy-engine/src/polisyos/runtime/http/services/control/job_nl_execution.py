@@ -354,6 +354,49 @@ class ControlNLJobExecutionMixin:
         ):
             raise ControlJobLeaseLostError("control_job_terminal_owner_binding_not_current")
 
+    def _run_local_paid_methodjob_before_generation(self, context: _ControlNLJobContext) -> None:
+        """Recover candidate paid work before publishing an NL generation owner."""
+        from polisyos.core.contracts.control import DataSourceBinding
+        from polisyos.runtime.http.resilience import run_guarded_dependency_operation
+        from polisyos.runtime.http.services.control_plane_store import ControlJobLeaseLostError
+
+        profile = getattr(self, "_local_paid_methodjob_profile", None)
+        binding = context.producer_run_binding
+        if (
+            profile is None
+            or binding is None
+            or "execution_owner_binding" in context.admission.job.progress
+        ):
+            return
+        owner = self._llm_producer_settlement_store
+        if owner is None:
+            raise ValueError("methodjob_provider_settlement_store_unavailable")
+
+        def verify_admission() -> None:
+            current = run_guarded_dependency_operation(
+                self._control_store,
+                lambda: self._control_store.verify_llm_producer_admission(
+                    expected=context.admission
+                ),
+            )
+            if "execution_owner_binding" in current.job.progress:
+                raise ControlJobLeaseLostError("methodjob_provider_generation_owner_already_bound")
+
+        raw_source = context.payload.get("data_source")
+        data_source = (
+            DataSourceBinding.model_validate(raw_source) if raw_source is not None else None
+        )
+        with owner.producer_run_binding_scope(
+            binding, control_job_attempt=context.admission.attempt
+        ):
+            profile.run_for_admitted_source(
+                run_binding=binding,
+                data_source=data_source,
+                owner=owner,
+                cas_root=self._cas_root,
+                verify_admission=verify_admission,
+            )
+
     def _execute_control_nl_job(
         self, context: _ControlNLJobContext
     ) -> CompiledRecursiveGenerationCycleRun | None:
@@ -381,7 +424,11 @@ class ControlNLJobExecutionMixin:
                 )
                 del selected
                 self._control_store.claim_nl_job_resume(selection)
-        self._persist_current_nl_owner_projection(context)
+        try:
+            if resume is None:
+                self._run_local_paid_methodjob_before_generation(context)
+        finally:
+            self._persist_current_nl_owner_projection(context)
         try:
             compiled = (
                 self._compile_control_nl_job(context, candidate_n5_resume=resume)

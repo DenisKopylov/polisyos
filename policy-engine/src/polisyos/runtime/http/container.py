@@ -70,6 +70,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.control.evaluation_safety import (
         EvaluationSafetyAuthoritiesSource,
     )
+    from polisyos.runtime.http.services.control.local_paid_methodjob import (
+        LocalPaidMethodJobProfile,
+    )
     from polisyos.runtime.http.services.human_decisions import HumanDecisionService
     from polisyos.runtime.http.services.public_decision_verification import (
         PublicDecisionVerificationService,
@@ -217,6 +220,9 @@ class RuntimeContainerOverrides:
     llm_producer_settlement_store: BudgetMiddleware | None = None
     llm_cache_reuse_authorizer: Any | None = None
     llm_prompt_cache: Any | None = None
+    local_paid_methodjob_profile: LocalPaidMethodJobProfile | None = field(
+        default=None, kw_only=True
+    )
     blueprint_hte_profile: BlueprintHTEProfile | None = field(default=None, kw_only=True)
 
 
@@ -412,6 +418,10 @@ class RuntimeServiceContainer:
         runtime_metrics = overrides.runtime_metrics or (config.metrics_factory or get_metrics)()
         runtime_tracer = overrides.runtime_tracer or (config.tracer_factory or get_tracer)()
         producer_settlement_store = overrides.llm_producer_settlement_store
+        if overrides.local_paid_methodjob_profile is not None and (
+            deployment_policy.default_profile != "dev" or overrides.control_service is not None
+        ):
+            raise ValueError("local_paid_methodjob_requires_runtime_owned_dev_profile")
         if producer_settlement_store is None:
             producer_settlement_store = BudgetMiddleware(
                 BudgetState(),
@@ -836,6 +846,7 @@ class RuntimeServiceContainer:
                     llm_producer_settlement_store=self.llm_producer_settlement_store,
                     llm_cache_reuse_authorizer=self.llm_cache_reuse_authorizer,
                     llm_prompt_cache=self.llm_prompt_cache,
+                    local_paid_methodjob_profile=self.config.overrides.local_paid_methodjob_profile,
                     blueprint_hte_profile=self.config.overrides.blueprint_hte_profile,
                 )
                 self.control_service = control_service

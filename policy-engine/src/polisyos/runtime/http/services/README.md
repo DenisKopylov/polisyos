@@ -533,3 +533,19 @@ consumer gate. This authorizes only technical inspection; it does not confer
 closeout, publication, claim, or raw-download authority. Requests without the
 selector retain the existing authority path. Responses using the selector require
 cache revalidation so a previously admitted scope is not treated as current.
+
+## Local MethodJob charge recovery
+
+A runtime embedding can supply `RuntimeContainerOverrides.local_paid_methodjob_profile`
+to a runtime-owned `dev` Control service. Pin the tenant, cell and selected
+`DataSnapshot` profile together with a `LocalPaidMethodJobWork` CAS profile containing
+the method spec and the selected tariff. The provider supplies a dispatch port,
+a read-only receipt port, and the public verification key for the same account.
+Use the same profile and durable producer ledger when restarting the worker.
+
+The normal NL worker records the original attempt and reservation before
+dispatch. A successor verifies the receipt and selected result references
+through readback. An unavailable or mismatched receipt keeps the reservation
+pending and suppresses redispatch. The normal job API exposes the charge and
+the original and reconciling attempt numbers after successful settlement.
+The provider owns the account allowance and physical execution records.

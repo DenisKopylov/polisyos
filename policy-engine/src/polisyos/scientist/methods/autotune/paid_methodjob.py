@@ -38,6 +38,7 @@ from polisyos.scientist.methods.autotune.execution_work import (
 )
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit
 from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerComputeProviderDispatch,
     BudgetLedgerComputeReservation,
     BudgetLedgerProducerRunBinding,
     BudgetLedgerSettlementOutcomeUnknownError,
@@ -45,11 +46,19 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
 )
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
+from .methodjob_provider import (
+    LocalMethodJobProvider,
+    LocalMethodJobProviderProfile,
+    MethodJobProviderCall,
+    SignedMethodJobProviderCharge,
+)
+
 _PROFILE_KIND = "scientist.autotune.local_methodjob_tariff"
 _PROFILE_SCHEMA = "polisyos.scientist.methods.autotune.LocalMethodJobTariff"
 _RECEIPT_KIND = "scientist.autotune.methodjob_compute_receipt"
 _RECEIPT_SCHEMA = "polisyos.scientist.methods.autotune.MethodJobComputeReceipt"
 _RECEIPT_ARTIFACT_VERSION = "2.0"
+_PROVIDER_RECEIPT_ARTIFACT_VERSION = "3.0"
 _CANON_SPEC = CanonSpec(forbid_floats=False, forbid_nan_inf=False)
 _SAFE_CANON_SPEC = CanonSpec(forbid_floats=False, forbid_nan_inf=True)
 
@@ -186,6 +195,16 @@ class MethodJobComputeReceiptV2(MethodJobComputeReceipt):
     control_job_attempt: int | None = Field(default=None, ge=1)
 
 
+class MethodJobComputeReceiptV3(MethodJobComputeReceiptV2):
+    """Preserve the original attempt and the independently signed charge receipt."""
+
+    schema_version: Literal["scientist.autotune.methodjob_compute_receipt.v3"] = (
+        "scientist.autotune.methodjob_compute_receipt.v3"
+    )
+    control_job_attempt: int = Field(ge=1)
+    provider_charge: SignedMethodJobProviderCharge
+
+
 _MethodJobComputeReceipt = MethodJobComputeReceipt | MethodJobComputeReceiptV2
 
 
@@ -260,6 +279,9 @@ class PaidMethodJobExecutor:
         producer_settlement_store: BudgetMiddleware,
         run_binding: BudgetLedgerProducerRunBinding,
         tariff_ref: SelectedArtifactRef,
+        provider: LocalMethodJobProvider | None = None,
+        provider_profile: LocalMethodJobProviderProfile | None = None,
+        verify_live_control_admission: Callable[[], None] | None = None,
     ) -> None:
         if type(ledger) is not FileBudgetLedger:
             raise TypeError("methodjob_compute_requires_file_budget_ledger")
@@ -271,12 +293,25 @@ class PaidMethodJobExecutor:
             raise TypeError("methodjob_compute_requires_selected_tariff_ref")
         if not callable(fresh_store_factory):
             raise TypeError("methodjob_compute_requires_fresh_store_factory")
+        if provider is not None and (
+            type(provider) is not LocalMethodJobProvider
+            or provider_profile is not None
+            or not callable(verify_live_control_admission)
+        ):
+            raise TypeError("methodjob_provider_requires_live_control_admission")
+        if provider_profile is not None and type(provider_profile) is not (
+            LocalMethodJobProviderProfile
+        ):
+            raise TypeError("methodjob_provider_profile_must_be_typed")
         self._store = store
         self._fresh_store_factory = fresh_store_factory
         self._ledger = ledger
         self._budget_owner = producer_settlement_store
         self._run_binding = run_binding
         self._tariff_ref = tariff_ref
+        self._provider = provider
+        self._provider_profile = provider.profile if provider is not None else provider_profile
+        self._verify_live_control_admission = verify_live_control_admission
 
     @property
     def budget_key(self) -> str:
@@ -342,6 +377,19 @@ class PaidMethodJobExecutor:
             raise PaidMethodJobUnresolvedError("methodjob_compute_live_budget_cap_unavailable")
 
         existing = self._ledger.resolve_compute(event_id)
+        if self._provider is not None:
+            return self._run_provider_once(
+                provider=self._provider,
+                spec=spec,
+                method_state=method_state,
+                tariff=tariff,
+                identity=identity,
+                event_id=event_id,
+                request_digest=request_digest,
+                subject_refs=subject_refs,
+                dispatch_binding=dispatch_binding,
+                reservation=existing,
+            )
         if existing is not None:
             if (
                 existing.request_digest != request_digest
@@ -501,6 +549,145 @@ class PaidMethodJobExecutor:
             raise PaidMethodJobUnresolvedError(
                 "methodjob_compute_settlement_or_receipt_unresolved"
             ) from exc
+
+    def _run_provider_once(
+        self,
+        *,
+        provider: LocalMethodJobProvider,
+        spec: JobSpec,
+        method_state: Mapping[str, Any],
+        tariff: LocalMethodJobTariff,
+        identity: Mapping[str, Any],
+        event_id: str,
+        request_digest: str,
+        subject_refs: Mapping[str, SelectedArtifactRef],
+        dispatch_binding: MethodDispatchBinding,
+        reservation: BudgetLedgerComputeReservation | None,
+    ) -> PaidMethodJobOutcome:
+        """Dispatch only on new admission and recover solely by independent readback."""
+        verify_admission = self._verify_live_control_admission
+        if verify_admission is None:
+            raise PaidMethodJobUnresolvedError("methodjob_provider_control_admission_missing")
+        self._require_live_dispatch_capability()
+        verify_admission()
+        attempt = self._budget_owner.current_control_job_attempt_for(self._run_binding)
+        if attempt is None:
+            raise PaidMethodJobUnresolvedError("methodjob_provider_control_attempt_missing")
+
+        created = False
+        if reservation is None:
+            reservation, created = self._ledger.reserve_compute_once(
+                event_id,
+                request_digest,
+                self.budget_key,
+                tariff.fixed_charge_usd,
+                provider_dispatch=BudgetLedgerComputeProviderDispatch(
+                    profile_sha256=provider.profile.sha256,
+                    control_job_attempt=attempt,
+                ),
+            )
+        dispatch = reservation.provider_dispatch
+        if (
+            dispatch is None
+            or dispatch.profile_sha256 != provider.profile.sha256
+            or dispatch.control_job_attempt > attempt
+            or reservation.request_digest != request_digest
+            or reservation.key != self.budget_key
+            or reservation.reserved_amount != tariff.fixed_charge_usd
+        ):
+            raise PaidMethodJobUnresolvedError("methodjob_provider_reservation_mismatch")
+        if reservation.status == "settled":
+            return self._replay_settled(
+                reservation,
+                tariff=tariff,
+                identity=identity,
+                spec=spec,
+                request_digest=request_digest,
+            )
+
+        call = MethodJobProviderCall(
+            profile_sha256=dispatch.profile_sha256,
+            event_id=event_id,
+            request_digest=request_digest,
+            method_job_key=JobKey.from_spec(spec).value,
+            control_job_attempt=dispatch.control_job_attempt,
+            charge_usd=tariff.fixed_charge_usd,
+        )
+        receipt_ref: SelectedArtifactRef | None = None
+        try:
+            verify_admission()
+            charge = (
+                provider.execute(call, spec, method_state)
+                if created
+                else provider.receipt_for(call)
+            )
+            if type(charge) is not SignedMethodJobProviderCharge:
+                raise PaidMethodJobUnresolvedError("methodjob_provider_receipt_unavailable")
+            charge.require_verified(provider.profile, call)
+            result = JobResult(
+                job_key=JobKey(value=call.method_job_key),
+                method_result_ref=charge.charge.method_result_ref,
+                method_evidence_ref=charge.charge.method_evidence_ref,
+                warnings=list(charge.charge.warnings),
+            )
+            receipt_ref, receipt = self._persist_receipt(
+                job_result=result,
+                tariff=tariff,
+                identity=identity,
+                spec=spec,
+                request_digest=request_digest,
+                event_id=event_id,
+                subject_refs=subject_refs,
+                dispatch_binding=dispatch_binding,
+                control_job_attempt=call.control_job_attempt,
+                provider_charge=charge,
+            )
+            reader = self._fresh_reader()
+            self._verify_receipt_links(
+                reader,
+                receipt_manifest=self._require_selected_ref(reader, receipt_ref),
+                receipt_ref=receipt_ref,
+                receipt=receipt,
+                tariff=tariff,
+                record=reservation,
+                require_settled=False,
+            )
+            with self._budget_owner._hold_live_producer_run_binding(self._run_binding):
+                verify_admission()
+                settled = self._ledger.settle_compute(
+                    event_id,
+                    request_digest,
+                    _receipt_digest(receipt),
+                    tariff.fixed_charge_usd,
+                    selected_receipt_ref=receipt_ref,
+                    reconciled_control_job_attempt=(
+                        attempt if attempt > call.control_job_attempt else None
+                    ),
+                )
+        except Exception as exc:
+            observed = self._resolve_after_settlement_error(
+                event_id=event_id,
+                request_digest=request_digest,
+                receipt_ref=receipt_ref,
+            )
+            if observed is None:
+                self._mark_unknown(event_id, request_digest)
+                raise PaidMethodJobUnresolvedError("methodjob_provider_outcome_unresolved") from exc
+            settled = observed
+        replay = self._replay_settled(
+            settled,
+            tariff=tariff,
+            identity=identity,
+            spec=spec,
+            request_digest=request_digest,
+        )
+        return PaidMethodJobOutcome(
+            job_result=replay.job_result,
+            receipt_ref=replay.receipt_ref,
+            reservation=replay.reservation,
+            replayed=not created,
+            newly_charged_usd=tariff.fixed_charge_usd if created else Decimal(0),
+        )
 
     def read_settled(
         self,
@@ -667,6 +854,7 @@ class PaidMethodJobExecutor:
         subject_refs: Mapping[str, SelectedArtifactRef],
         dispatch_binding: MethodDispatchBinding,
         control_job_attempt: int | None,
+        provider_charge: SignedMethodJobProviderCharge | None = None,
     ) -> tuple[SelectedArtifactRef, MethodJobComputeReceiptV2]:
         job_key = JobKey.from_spec(spec)
         if job_result.job_key != job_key:
@@ -677,7 +865,7 @@ class PaidMethodJobExecutor:
             raise ValueError("methodjob_compute_result_refs_unavailable")
         result_ref = _selected_ref(job_result.method_result_ref)
         evidence_ref = _selected_ref(job_result.method_evidence_ref)
-        receipt = MethodJobComputeReceiptV2(
+        receipt: MethodJobComputeReceiptV2 = MethodJobComputeReceiptV2(
             event_id=event_id,
             request_digest=request_digest,
             budget_key=self.budget_key,
@@ -699,6 +887,14 @@ class PaidMethodJobExecutor:
             warnings=tuple(job_result.warnings),
             issues=tuple(job_result.issues),
         )
+        if provider_charge is not None:
+            receipt = MethodJobComputeReceiptV3.model_validate(
+                {
+                    **receipt.model_dump(mode="python", exclude={"schema_version"}),
+                    "provider_charge": provider_charge,
+                }
+            )
+        version = _receipt_artifact_version(receipt)
         inputs = [input_ref_from_artifact_ref(self._tariff_ref, role="tariff")]
         inputs.extend(
             input_ref_from_artifact_ref(ref, role=f"subject_{name}")
@@ -715,10 +911,10 @@ class PaidMethodJobExecutor:
             ArtifactWriteOptions(
                 kind=_RECEIPT_KIND,
                 media_type="application/json",
-                schema=SchemaInfo(name=_RECEIPT_SCHEMA, version=_RECEIPT_ARTIFACT_VERSION),
+                schema=SchemaInfo(name=_RECEIPT_SCHEMA, version=version),
                 producer=ProducerInfo(
                     component="polisyos.scientist.methods.autotune.paid_methodjob",
-                    version="2.0",
+                    version=version,
                 ),
                 inputs=inputs,
             ),
@@ -795,18 +991,8 @@ class PaidMethodJobExecutor:
         try:
             tariff = self._load_tariff(reader)
             receipt_manifest = self._require_selected_ref(reader, receipt_ref)
-            schema = getattr(receipt_manifest, "artifact_schema", None)
-            receipt_type: type[MethodJobComputeReceipt] | type[MethodJobComputeReceiptV2]
-            if schema is None or schema.name != _RECEIPT_SCHEMA:
-                raise ValueError("methodjob_compute_selected_receipt_schema_invalid")
-            if schema.version == "1.0":
-                receipt_type = MethodJobComputeReceipt
-            elif schema.version == _RECEIPT_ARTIFACT_VERSION:
-                receipt_type = MethodJobComputeReceiptV2
-            else:
-                raise ValueError("methodjob_compute_selected_receipt_version_unsupported")
             receipt = validate_core_model_json_artifact(
-                receipt_type,
+                _receipt_model(receipt_manifest),
                 reader,
                 receipt_ref,
             )
@@ -844,6 +1030,7 @@ class PaidMethodJobExecutor:
         producer_settlement_store: BudgetMiddleware,
         run_binding: BudgetLedgerProducerRunBinding,
         control_job_attempt: int,
+        provider_profile: LocalMethodJobProviderProfile | None = None,
     ) -> MethodJobComputeReceiptV2:
         """Fresh-read one settled receipt bound to the exact admitted Control attempt."""
         if type(record) is not BudgetLedgerComputeReservation:
@@ -861,18 +1048,8 @@ class PaidMethodJobExecutor:
         reader = fresh_store_factory()
         try:
             receipt_manifest = cls._require_selected_ref(reader, record.selected_receipt_ref)
-            schema = getattr(receipt_manifest, "artifact_schema", None)
-            if schema is None or schema.name != _RECEIPT_SCHEMA:
-                raise ValueError("methodjob_compute_selected_receipt_schema_invalid")
-            if schema.version == "1.0":
-                receipt_type: type[MethodJobComputeReceipt] | type[MethodJobComputeReceiptV2]
-                receipt_type = MethodJobComputeReceipt
-            elif schema.version == _RECEIPT_ARTIFACT_VERSION:
-                receipt_type = MethodJobComputeReceiptV2
-            else:
-                raise ValueError("methodjob_compute_selected_receipt_version_unsupported")
             selected_receipt = validate_core_model_json_artifact(
-                receipt_type,
+                _receipt_model(receipt_manifest),
                 reader,
                 record.selected_receipt_ref,
             )
@@ -880,12 +1057,21 @@ class PaidMethodJobExecutor:
             raise PaidMethodJobUnresolvedError(
                 "methodjob_compute_selected_evidence_unavailable"
             ) from exc
-        if type(selected_receipt) is not MethodJobComputeReceiptV2:
+        if not isinstance(selected_receipt, MethodJobComputeReceiptV2):
             raise PaidMethodJobUnresolvedError(
                 "methodjob_compute_control_attempt_binding_unavailable"
             )
+        origin_attempt = selected_receipt.control_job_attempt
+        # A verified provider charge belongs to its historical physical attempt.
+        # A successor of the same admitted job can include that spend in its run accounting.
+        provider_history = (
+            type(selected_receipt) is MethodJobComputeReceiptV3
+            and origin_attempt is not None
+            and origin_attempt <= control_job_attempt
+            and (record.reconciled_control_job_attempt or origin_attempt) <= control_job_attempt
+        )
         if (
-            selected_receipt.control_job_attempt != control_job_attempt
+            (origin_attempt != control_job_attempt and not provider_history)
             or selected_receipt.run_binding != run_binding
             or selected_receipt.budget_key != record.key
         ):
@@ -902,9 +1088,10 @@ class PaidMethodJobExecutor:
             producer_settlement_store=producer_settlement_store,
             run_binding=run_binding,
             tariff_ref=selected_receipt.tariff_ref,
+            provider_profile=provider_profile,
         )
         verified = executor.read_settled_receipt(record)
-        if type(verified) is not MethodJobComputeReceiptV2 or verified != selected_receipt:
+        if not isinstance(verified, MethodJobComputeReceiptV2) or verified != selected_receipt:
             raise PaidMethodJobUnresolvedError("methodjob_compute_selected_receipt_changed")
         return verified
 
@@ -929,7 +1116,10 @@ class PaidMethodJobExecutor:
             if record.status != "settled" or record.selected_receipt_ref != receipt_ref:
                 raise PaidMethodJobUnresolvedError("methodjob_compute_receipt_not_settled")
         elif (
-            record.status != "reserved"
+            (
+                record.status != "reserved"
+                and not (record.status == "unknown" and record.provider_dispatch is not None)
+            )
             or record.selected_receipt_ref is not None
             or record.actual_amount is not None
             or record.settlement_digest is not None
@@ -985,6 +1175,7 @@ class PaidMethodJobExecutor:
             or "benchmark_suite" not in receipt.subject_refs
         ):
             raise PaidMethodJobUnresolvedError("methodjob_compute_receipt_ledger_mismatch")
+        self._require_provider_receipt(receipt, record)
         result_manifest = self._require_selected_ref(reader, receipt.method_result_ref)
         evidence_manifest = self._require_selected_ref(reader, receipt.method_evidence_ref)
         dispatch_binding = receipt.method_dispatch_binding
@@ -1061,6 +1252,37 @@ class PaidMethodJobExecutor:
             != receipt.method_result_ref.model_dump(mode="json")
         ):
             raise PaidMethodJobUnresolvedError("methodjob_compute_output_payload_mismatch")
+
+    def _require_provider_receipt(
+        self, receipt: _MethodJobComputeReceipt, record: BudgetLedgerComputeReservation
+    ) -> None:
+        dispatch = record.provider_dispatch
+        if dispatch is None:
+            if type(receipt) is MethodJobComputeReceiptV3:
+                raise PaidMethodJobUnresolvedError("methodjob_provider_reservation_missing")
+            return
+        profile = self._provider_profile
+        if not isinstance(receipt, MethodJobComputeReceiptV3) or profile is None:
+            raise PaidMethodJobUnresolvedError("methodjob_provider_receipt_not_established")
+        charge = receipt.provider_charge
+        if (
+            receipt.control_job_attempt != dispatch.control_job_attempt
+            or charge.charge.method_result_ref != receipt.method_result_ref
+            or charge.charge.method_evidence_ref != receipt.method_evidence_ref
+            or charge.charge.warnings != receipt.warnings
+        ):
+            raise PaidMethodJobUnresolvedError("methodjob_provider_charge_output_mismatch")
+        charge.require_verified(
+            profile,
+            MethodJobProviderCall(
+                profile_sha256=dispatch.profile_sha256,
+                event_id=record.event_id,
+                request_digest=record.request_digest,
+                method_job_key=receipt.method_job_key,
+                control_job_attempt=dispatch.control_job_attempt,
+                charge_usd=record.reserved_amount,
+            ),
+        )
 
     def _job_result_from_receipt(self, receipt: _MethodJobComputeReceipt) -> JobResult:
         return JobResult(
@@ -1201,11 +1423,7 @@ def _receipt_manifest_matches(
     """Bind receipt bytes to their tariff, subject, output and producer edges."""
     schema = getattr(manifest, "artifact_schema", None)
     producer = getattr(manifest, "producer", None)
-    receipt_version = (
-        _RECEIPT_ARTIFACT_VERSION
-        if type(receipt) is MethodJobComputeReceiptV2
-        else "1.0"
-    )
+    receipt_version = _receipt_artifact_version(receipt)
     expected = {
         ("tariff", str(receipt.tariff_ref.artifact_id), receipt.tariff_ref.manifest_profile_sha256),
         *(
@@ -1240,6 +1458,28 @@ def _receipt_manifest_matches(
     )
 
 
+def _receipt_artifact_version(receipt: _MethodJobComputeReceipt) -> str:
+    if type(receipt) is MethodJobComputeReceiptV3:
+        return _PROVIDER_RECEIPT_ARTIFACT_VERSION
+    if type(receipt) is MethodJobComputeReceiptV2:
+        return _RECEIPT_ARTIFACT_VERSION
+    return "1.0"
+
+
+def _receipt_model(manifest: Any) -> type[MethodJobComputeReceipt]:
+    schema = getattr(manifest, "artifact_schema", None)
+    if schema is None or schema.name != _RECEIPT_SCHEMA:
+        raise ValueError("methodjob_compute_selected_receipt_schema_invalid")
+    receipt_type = {
+        "1.0": MethodJobComputeReceipt,
+        _RECEIPT_ARTIFACT_VERSION: MethodJobComputeReceiptV2,
+        _PROVIDER_RECEIPT_ARTIFACT_VERSION: MethodJobComputeReceiptV3,
+    }.get(schema.version)
+    if receipt_type is None:
+        raise ValueError("methodjob_compute_selected_receipt_version_unsupported")
+    return receipt_type
+
+
 def _manifest_has_edge(
     manifest: Any,
     *,
@@ -1271,6 +1511,7 @@ __all__ = [
     "LocalMethodJobTariff",
     "MethodJobComputeReceipt",
     "MethodJobComputeReceiptV2",
+    "MethodJobComputeReceiptV3",
     "PaidMethodJobExecutor",
     "PaidMethodJobOutcome",
     "PaidMethodJobUnresolvedError",

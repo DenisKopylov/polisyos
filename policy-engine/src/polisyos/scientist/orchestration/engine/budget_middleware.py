@@ -127,6 +127,16 @@ class BudgetMiddleware:
                 raise RuntimeError("durable budget settlement requires a configured ledger")
             return self._ledger.settlement_owner_identity
 
+    def require_file_ledger_for_compute(
+        self, run_binding: BudgetLedgerProducerRunBinding
+    ) -> FileBudgetLedger:
+        """Return the existing durable ledger for this live compute producer."""
+        self.require_live_producer_run_binding(run_binding)
+        ledger = self._ledger
+        if type(ledger) is not FileBudgetLedger:
+            raise TypeError("methodjob_compute_requires_file_budget_ledger")
+        return ledger
+
     def continuation_binding(
         self,
     ) -> tuple[tuple[str, str, str], tuple[int, int, str, int, int], tuple[int, str]]:

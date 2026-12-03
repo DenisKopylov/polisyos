@@ -422,6 +422,18 @@ export class RuntimeApiClient {
     return this.request("POST", path, query, params?.body, undefined);
   }
 
+  async getNlProblemFraming(params) {
+    const path = `/api/v1/control/runs/nl/framing/${encodeURIComponent(String(this.readWireParam(params, "revision_id", true)))}`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async getRunDecisionValidity(params) {
     const path = `/api/v1/control/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/decision-validity`;
     const query = this.buildQuery({

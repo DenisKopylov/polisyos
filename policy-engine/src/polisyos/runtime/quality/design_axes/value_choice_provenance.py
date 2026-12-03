@@ -857,6 +857,7 @@ class NormativeValueScheduleOwner:
         evaluated_at: datetime,
         admitted_at: datetime,
         generation_binding: NormativeGenerationBinding | None = None,
+        read_contested: bool = False,
     ) -> tuple[_NormativeScheduleAdmission, AuthorizedValueSchedule, ParetoArchive, str]:
         from polisyos.runtime.quality.design_axes.mandate_bounded_delegation import (
             build_decision_rights_matrix,
@@ -908,7 +909,10 @@ class NormativeValueScheduleOwner:
             or authorization.decision_role != role
             or role not in authorizer.decision_roles
             or authorization.frontier_ref != frontier_ref
-            or authorization.status != "authorized"
+            or (
+                authorization.status != "authorized"
+                and not (read_contested and authorization.status == "contested")
+            )
             or authorization.rule_version_ref != LAYER2_S8_VALUE_CHOICE_RULE_VERSION
             or authorization.authoritative_for != (_NORMATIVE_PURPOSE,)
             or not {"legal_competence", "democratic_legitimacy", "claim_evidence"}.issubset(
@@ -1143,6 +1147,37 @@ class NormativeValueScheduleOwner:
             schema=LAYER2_S8_VALUE_CHOICE_SCHEMA_VERSION,
         )
         return _admit_normative_emission(payload, owner=self, evaluated_at=evaluated_at)
+
+    def read_signed_comparison_preference(
+        self,
+        authorization_ref: str,
+        *,
+        expected_store: artifacts.ArtifactStore,
+        case_id: str,
+        scope_ref: str,
+        evaluated_at: datetime,
+    ) -> tuple[NormativeAuthorizationRecord, AuthorizedValueSchedule, ParetoArchive]:
+        """Read scoped signed preference inputs, including a current contested record."""
+
+        if expected_store is not self._store:
+            raise P20NormativeChoiceError("p20_normative_comparison_store_mismatch")
+        authorization = NormativeAuthorizationRecord.model_validate(
+            self._read(
+                authorization_ref,
+                kind=NORMATIVE_AUTHORIZATION_KIND,
+                schema=NORMATIVE_AUTHORIZATION_SCHEMA_VERSION,
+            )
+        )
+        _, schedule, frontier, _ = self._resolve_authorization(
+            authorization_ref=authorization_ref,
+            frontier_ref=authorization.frontier_ref,
+            case_id=case_id,
+            scope_ref=scope_ref,
+            evaluated_at=evaluated_at,
+            admitted_at=evaluated_at,
+            read_contested=True,
+        )
+        return authorization, schedule, frontier
 
     def produce_generation_disposition(
         self,

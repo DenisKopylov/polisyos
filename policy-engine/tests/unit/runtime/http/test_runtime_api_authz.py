@@ -382,6 +382,7 @@ _EXPECTED_MUTATING_OPERATIONS = (
     ("POST", "/api/v1/control/registered-sql/withdrawals"),
     ("POST", "/api/v1/control/runs"),
     ("POST", "/api/v1/control/runs/nl"),
+    ("POST", "/api/v1/control/runs/nl/framing"),
     ("POST", "/api/v1/control/runs/{run_id}/feedback/evaluate"),
     ("POST", "/api/v1/control/runs/{run_id}/normative-evidence"),
     ("POST", "/api/v1/control/runs/{run_id}/reissue"),
@@ -459,6 +460,7 @@ _EXPECTED_MUTATING_PERMISSIONS = {
     ): RuntimePermission.REGISTERED_SQL_WITHDRAW,
     ("POST", "/api/v1/control/runs"): RuntimePermission.RUNS_LAUNCH,
     ("POST", "/api/v1/control/runs/nl"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/control/runs/nl/framing"): RuntimePermission.RUNS_LAUNCH,
     (
         "POST",
         "/api/v1/control/runs/{run_id}/feedback/evaluate",
@@ -542,6 +544,7 @@ _MUTATING_OPERATION_CASE_IDS = {
     ): "withdraw-registered-sql-materialization",
     ("POST", "/api/v1/control/runs"): "launch-run",
     ("POST", "/api/v1/control/runs/nl"): "launch-nl-run",
+    ("POST", "/api/v1/control/runs/nl/framing"): "submit-nl-problem-framing",
     ("POST", "/api/v1/control/runs/{run_id}/feedback/evaluate"): ("evaluate-run-feedback"),
     ("POST", "/api/v1/control/runs/{run_id}/reissue"): "reissue-run",
     ("POST", "/api/v1/control/runs/{run_id}/normative-evidence"): "submit-normative-evidence",
@@ -1143,6 +1146,10 @@ def _authorized_mutation_request(
             "request": "Study healthcare policy effects",
             "llm_model": "claude-sonnet-4-5-20250929",
         }
+    if case_id == "submit-nl-problem-framing":
+        from polisyos.runtime.http.openapi_contract import _nl_problem_framing_documentation_payload
+
+        return default_path, _nl_problem_framing_documentation_payload()["revision"]["submission"]
     if case_id == "submit-normative-evidence":
         owned_run_id = _create_authorized_matrix_run(
             runtime_api_env, cell_id=cell_id, run_id="R_normative_authz_matrix"
@@ -1728,9 +1735,7 @@ def _build_secure_client(
     cell_spec: CellSpec | None = None,
 ):
     runtime_app = runtime_api_env.get("app")
-    runtime_container = getattr(
-        getattr(runtime_app, "state", None), "runtime_container", None
-    )
+    runtime_container = getattr(getattr(runtime_app, "state", None), "runtime_container", None)
     runtime_config = getattr(runtime_container, "config", None)
     selected_repo_root = (
         repo_root if repo_root is not None else getattr(runtime_config, "repo_root", None)
@@ -3662,6 +3667,56 @@ def test_production_approval_never_executes_persisted_scorecard_output_path(
     assert response.json()["code"] == "DS9-DECISION-PRODUCER-MISSING"
     assert not attacker_path.exists()
     assert len(opa.inputs) == 1
+
+
+def test_nl_problem_framing_returns_only_the_exact_tenant_revision(runtime_api_env) -> None:
+    from polisyos.runtime.http.openapi_contract import _nl_problem_framing_documentation_payload
+
+    client, cell, provider = _build_secure_client(
+        runtime_api_env, opa_client=_CaptureOPA(), claims_by_token={}, raise_server_exceptions=False
+    )
+    owner_tenant = runtime_api_env["tenant_a"]
+    other_tenant = runtime_api_env["tenant_b"]
+    owner_claim = _claims(tenant_id=owner_tenant, cell_id=cell.cell_id, jti="framing-author")
+    peer_claim = owner_claim.model_copy(update={"sub": "framing-peer", "jti": "framing-peer"})
+    other_claim = _claims(tenant_id=other_tenant, cell_id=cell.cell_id, jti="framing-other")
+    provider.put_claim("frame-author", owner_claim)
+    provider.put_claim("frame-peer", peer_claim)
+    provider.put_claim("frame-other", other_claim)
+    author = {"Authorization": "Bearer frame-author", "X-Tenant-ID": owner_tenant}
+    peer = {"Authorization": "Bearer frame-peer", "X-Tenant-ID": owner_tenant}
+    outsider = {"Authorization": "Bearer frame-other", "X-Tenant-ID": other_tenant}
+    path = "/api/v1/control/runs/nl/framing"
+    submission = _nl_problem_framing_documentation_payload()["revision"]["submission"]
+
+    with client:
+        submitted = client.post(path, headers=author, json=submission)
+        assert submitted.status_code == 200, submitted.text
+        original = submitted.json()
+        assert original["revision"]["actor_subject"] == owner_claim.sub
+        ref = original["revision_ref"]
+        revision_path = f"{path}/{ref['artifact_id']}"
+        selection = {"manifest_profile_sha256": ref["manifest_profile_sha256"]}
+        assert client.get(revision_path, headers=peer, params=selection).json() == original
+
+        other_tenant_result = client.get(revision_path, headers=outsider, params=selection)
+        wrong_profile_result = client.get(
+            revision_path, headers=author, params={"manifest_profile_sha256": "sha256:" + "0" * 64}
+        )
+        for refused in (other_tenant_result, wrong_profile_result):
+            assert refused.status_code == 404, refused.text
+            assert refused.json()["code"] == "nl_framing_unavailable"
+
+        revision = {**submission, "previous_revision_ref": ref}
+        peer_write = client.post(path, headers=peer, json=revision)
+        assert peer_write.status_code == 422, peer_write.text
+        assert peer_write.json()["code"] == "pdc_framing_revision_actor_mismatch"
+        authored = client.post(path, headers=author, json=revision)
+        assert authored.status_code == 200, authored.text
+        assert authored.json()["revision"]["change"] == "same_scope"
+        assert authored.json()["revision"]["revision_number"] == 2
+        assert authored.json()["frame_scope_refs"] == original["frame_scope_refs"]
+        assert client.get(revision_path, headers=author, params=selection).json() == original
 
 
 def test_scenario_id_collision_across_runs_denies_before_opa(runtime_api_env) -> None:

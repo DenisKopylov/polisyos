@@ -951,6 +951,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/control/runs/nl/framing": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Retain candidate interpretations of a policy question
+     * @description Use the authenticated reviewer scope when retaining a candidate revision.
+     */
+    post: operations["submit_nl_problem_framing"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/control/runs/nl/framing/{revision_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read an exact candidate policy framing revision
+     * @description Read an exact selected CAS view within the current principal's tenant and cell.
+     */
+    get: operations["get_nl_problem_framing"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/control/runs/{run_id}/decision-validity": {
     parameters: {
       query?: never;
@@ -13477,6 +13517,51 @@ export interface components {
       schema_version: string;
     };
     /**
+     * FramingEvidenceLead
+     * @description Carry a discovery clue with no status upgrade from its label or presence.
+     */
+    FramingEvidenceLead: {
+      /** Detail */
+      detail: string;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "url" | "source_family" | "search_no_hits";
+      /**
+       * Status
+       * @default candidate_unverified
+       * @constant
+       */
+      status: "candidate_unverified";
+    };
+    /**
+     * FramingPopulation
+     * @description Pin population membership separately from a translated display name.
+     */
+    FramingPopulation: {
+      /** Eligibility */
+      eligibility: string;
+      /** Name */
+      name: string;
+      /** Population Id */
+      population_id: string;
+      /** Population Ref */
+      population_ref?: string | null;
+    };
+    /**
+     * FramingUnknown
+     * @description Name an unresolved question and the work that could resolve it.
+     */
+    FramingUnknown: {
+      /** Next Work */
+      next_work: string;
+      /** Question */
+      question: string;
+      /** Unknown Id */
+      unknown_id: string;
+    };
+    /**
      * GapClass
      * @description Classify a route only from reconciled owner evidence.
      * @enum {string}
@@ -20228,6 +20313,163 @@ export interface components {
       source_version_status: "appointed";
       /** Storage Profile */
       storage_profile: string;
+    };
+    /**
+     * ProblemFramingDraft
+     * @description One candidate interpretation authored against a literal question span.
+     */
+    "ProblemFramingDraft-Input": {
+      /**
+       * Admission State
+       * @default candidate_unverified
+       * @constant
+       */
+      admission_state?: "candidate_unverified";
+      candidate_lever_space: _RuntimeApiRequestView_43_61_6e_64_69_64_61_74_65_4c_65_76_65_72_53_70_61_63_65;
+      /** Domain */
+      domain: string;
+      /**
+       * Evidence Leads
+       * @default []
+       */
+      evidence_leads?: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_45_76_69_64_65_6e_63_65_4c_65_61_64[];
+      /** Evidence Needs */
+      evidence_needs: _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_4e_65_65_64[];
+      /** Frame Id */
+      frame_id: string;
+      jurisdiction_time: _RuntimeApiRequestView_4a_75_72_69_73_64_69_63_74_69_6f_6e_54_69_6d_65_53_65_6d_61_6e_74_69_63_73;
+      /** Measurement Version */
+      measurement_version: string;
+      /** Objectives */
+      objectives: _RuntimeApiRequestView_44_65_73_69_67_6e_4f_62_6a_65_63_74_69_76_65[];
+      outcome: _RuntimeApiRequestView_4f_75_74_63_6f_6d_65_4f_66_49_6e_74_65_72_65_73_74;
+      /** Problem Statement */
+      problem_statement: string;
+      /** Source Excerpt */
+      source_excerpt: string;
+      /** Target Population */
+      target_population: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_50_6f_70_75_6c_61_74_69_6f_6e[];
+      /** Unknowns */
+      unknowns: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_55_6e_6b_6e_6f_77_6e[];
+    };
+    /**
+     * ProblemFramingDraft
+     * @description One candidate interpretation authored against a literal question span.
+     */
+    "ProblemFramingDraft-Output": {
+      /**
+       * Admission State
+       * @default candidate_unverified
+       * @constant
+       */
+      admission_state: "candidate_unverified";
+      candidate_lever_space: components["schemas"]["CandidateLeverSpace"];
+      /** Domain */
+      domain: string;
+      /**
+       * Evidence Leads
+       * @default []
+       */
+      evidence_leads: components["schemas"]["FramingEvidenceLead"][];
+      /** Evidence Needs */
+      evidence_needs: components["schemas"]["EvidenceNeed"][];
+      /** Frame Id */
+      frame_id: string;
+      jurisdiction_time: components["schemas"]["JurisdictionTimeSemantics"];
+      /** Measurement Version */
+      measurement_version: string;
+      /** Objectives */
+      objectives: components["schemas"]["DesignObjective"][];
+      outcome: components["schemas"]["OutcomeOfInterest"];
+      /** Problem Statement */
+      problem_statement: string;
+      /** Source Excerpt */
+      source_excerpt: string;
+      /** Target Population */
+      target_population: components["schemas"]["FramingPopulation"][];
+      /** Unknowns */
+      unknowns: components["schemas"]["FramingUnknown"][];
+    };
+    /**
+     * ProblemFramingReadback
+     * @description Provide exact selection coordinates with the readable candidate revision.
+     */
+    ProblemFramingReadback: {
+      /** Frame Scope Refs */
+      frame_scope_refs: {
+        [key: string]: string;
+      };
+      revision: components["schemas"]["ProblemFramingRevision"];
+      revision_ref: components["schemas"]["ArtifactRef-Output"];
+    };
+    /**
+     * ProblemFramingRevision
+     * @description Retain original words, candidate frames, author and the exact predecessor.
+     */
+    ProblemFramingRevision: {
+      /** Actor Subject */
+      actor_subject: string;
+      /** Cell Id */
+      cell_id: string;
+      /**
+       * Change
+       * @enum {string}
+       */
+      change: "initial" | "same_scope" | "changed_scope";
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Original Language */
+      original_language: string;
+      /** Original Question */
+      original_question: string;
+      /** Revision Number */
+      revision_number: number;
+      /**
+       * Rule Version
+       * @default polisyos.problem_framing.explicit_scope.v1
+       * @constant
+       */
+      rule_version: "polisyos.problem_framing.explicit_scope.v1";
+      /**
+       * Schema Version
+       * @default polisyos.problem_framing.revision.v1
+       * @constant
+       */
+      schema_version: "polisyos.problem_framing.revision.v1";
+      submission: components["schemas"]["ProblemFramingSubmission-Output"];
+      /** Tenant Id */
+      tenant_id: string;
+    };
+    /**
+     * ProblemFramingSubmission
+     * @description Submit competing working interpretations of a free policy question.
+     */
+    "ProblemFramingSubmission-Input": {
+      /** Frames */
+      frames: components["schemas"]["ProblemFramingDraft-Input"][];
+      /** Language */
+      language: string;
+      previous_revision_ref?: components["schemas"]["ArtifactRef-Input"] | null;
+      /** Question */
+      question: string;
+    };
+    /**
+     * ProblemFramingSubmission
+     * @description Submit competing working interpretations of a free policy question.
+     */
+    "ProblemFramingSubmission-Output": {
+      /** Frames */
+      frames: components["schemas"]["ProblemFramingDraft-Output"][];
+      /** Language */
+      language: string;
+      previous_revision_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
+      /** Question */
+      question: string;
     };
     /**
      * ProducerInfo
@@ -34154,6 +34396,182 @@ export interface operations {
       };
     };
   };
+  submit_nl_problem_framing: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ProblemFramingSubmission-Input"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProblemFramingReadback"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  get_nl_problem_framing: {
+    parameters: {
+      query: {
+        manifest_profile_sha256: string;
+      };
+      header?: never;
+      path: {
+        revision_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProblemFramingReadback"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
   get_run_decision_validity: {
     parameters: {
       query?: {
@@ -43815,6 +44233,23 @@ type _RuntimeApiRequestView_42_69_66_75_72_63_61_74_69_6f_6e_45_76_65_6e_74 = {
     [key: string]: number;
   };
 };
+type _RuntimeApiRequestView_43_61_6e_64_69_64_61_74_65_4c_65_76_65_72 = {
+  /** Instrument */
+  instrument: string;
+  /** Lever Id */
+  lever_id: string;
+  /** Operator Kind */
+  operator_kind: string;
+  /** Target Slot */
+  target_slot: string;
+};
+type _RuntimeApiRequestView_43_61_6e_64_69_64_61_74_65_4c_65_76_65_72_53_70_61_63_65 =
+  {
+    /** Allowed Operator Kinds */
+    allowed_operator_kinds?: string[];
+    /** Candidate Levers */
+    candidate_levers?: _RuntimeApiRequestView_43_61_6e_64_69_64_61_74_65_4c_65_76_65_72[];
+  };
 type _RuntimeApiRequestView_43_61_70_61_62_69_6c_69_74_79_44_69_73_63_6f_76_65_72_79_52_65_71_75_65_73_74 =
   {
     /**
@@ -43863,6 +44298,38 @@ type _RuntimeApiRequestView_44_65_63_69_73_69_6f_6e_56_61_6c_69_64_69_74_79_53_7
     | "withdrawn"
     | "revoked"
     | "requires_human_review";
+type _RuntimeApiRequestView_44_65_73_69_67_6e_4f_62_6a_65_63_74_69_76_65 = {
+  /** Description */
+  description: string;
+  /**
+   * Direction
+   * @default maximize
+   * @enum {string}
+   */
+  direction?: "maximize" | "minimize" | "maintain_range";
+  /** Metric Id */
+  metric_id: string;
+  /** Objective Id */
+  objective_id: string;
+};
+type _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_4e_65_65_64 = {
+  /** Artifact Ref */
+  artifact_ref?: string | null;
+  /** Need Id */
+  need_id: string;
+  /** Question */
+  question: string;
+  /** Required For */
+  required_for: string;
+  /** Source Hint */
+  source_hint?: string | null;
+  /**
+   * Status
+   * @default required
+   * @enum {string}
+   */
+  status?: "required" | "satisfied" | "blocked";
+};
 type _RuntimeApiRequestView_46_65_74_63_68_50_6c_61_6e = {
   /** Connector Id */
   connector_id: string;
@@ -43931,6 +44398,55 @@ type _RuntimeApiRequestView_46_65_74_63_68_50_6c_61_6e_46_61_6c_6c_62_61_63_6b =
     /** Profile Id */
     profile_id?: string | null;
   };
+type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_45_76_69_64_65_6e_63_65_4c_65_61_64 =
+  {
+    /** Detail */
+    detail: string;
+    /**
+     * Kind
+     * @enum {string}
+     */
+    kind: "url" | "source_family" | "search_no_hits";
+    /**
+     * Status
+     * @default candidate_unverified
+     * @constant
+     */
+    status?: "candidate_unverified";
+  };
+type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_50_6f_70_75_6c_61_74_69_6f_6e =
+  {
+    /** Eligibility */
+    eligibility: string;
+    /** Name */
+    name: string;
+    /** Population Id */
+    population_id: string;
+    /** Population Ref */
+    population_ref?: string | null;
+  };
+type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_55_6e_6b_6e_6f_77_6e = {
+  /** Next Work */
+  next_work: string;
+  /** Question */
+  question: string;
+  /** Unknown Id */
+  unknown_id: string;
+};
+type _RuntimeApiRequestView_4a_75_72_69_73_64_69_63_74_69_6f_6e_54_69_6d_65_53_65_6d_61_6e_74_69_63_73 =
+  {
+    /** As Of */
+    as_of: string;
+    /** Data Time */
+    data_time: string;
+    /** Policy Time */
+    policy_time: string;
+    /** Region */
+    region: string;
+    time_semantics?: _RuntimeApiRequestView_54_69_6d_65_53_65_6d_61_6e_74_69_63_73 | null;
+    /** Valid Time */
+    valid_time: string;
+  };
 type _RuntimeApiRequestView_4c_65_67_61_6c_51_75_65_72_79_47_65_6e_65_72_61_74_69_6f_6e_49_6e_74_65_6e_74_56_31 =
   {
     /**
@@ -43993,6 +44509,36 @@ type _RuntimeApiRequestView_4d_6f_64_65_6c_49_6e_70_75_74_53_63_6f_70_65 = {
    */
   time_role: "observation_time" | "valid_time";
 };
+type _RuntimeApiRequestView_4f_75_74_63_6f_6d_65_4f_66_49_6e_74_65_72_65_73_74 =
+  {
+    /**
+     * Conditioning Variables
+     * @description Explicit candidate query conditioning, not an identified adjustment set.
+     */
+    conditioning_variables?: string[];
+    /**
+     * Direction
+     * @default maximize
+     * @enum {string}
+     */
+    direction?: "maximize" | "minimize" | "maintain_range";
+    /** Estimand */
+    estimand: string;
+    /**
+     * Measurement Unit
+     * @description Declared outcome unit; an atom binds it only to the exact world-slot owner.
+     */
+    measurement_unit?: string | null;
+    /** Metric Id */
+    metric_id: string;
+    /**
+     * Query Coordinate Status
+     * @description Proposed query coordinates do not establish agreement with user intent.
+     */
+    query_coordinate_status?: "candidate_proposed_unverified" | null;
+    /** Target Variable */
+    target_variable: string;
+  };
 type _RuntimeApiRequestView_50_72_6f_6a_65_63_74_69_6f_6e_49_64 =
   | "depth-n-cycle-board"
   | "value-gate"
@@ -44114,6 +44660,21 @@ type _RuntimeApiRequestView_54_65_6d_70_6f_72_61_6c_53_63_6f_70_65 = {
   tx_at?: string | null;
   /** Valid At */
   valid_at?: string | null;
+};
+type _RuntimeApiRequestView_54_69_6d_65_46_72_65_71_75_65_6e_63_79 =
+  | "M"
+  | "Q"
+  | "Y";
+type _RuntimeApiRequestView_54_69_6d_65_53_65_6d_61_6e_74_69_63_73 = {
+  /** End Date */
+  end_date?: string | null;
+  frequency: _RuntimeApiRequestView_54_69_6d_65_46_72_65_71_75_65_6e_63_79;
+  /** Notes */
+  notes?: string[];
+  /** Start Date */
+  start_date: string;
+  /** Step Count */
+  step_count?: number | null;
 };
 type _RuntimeApiRequestView_56_65_72_69_66_69_63_61_74_69_6f_6e_4d_65_74_61_64_61_74_61 =
   {

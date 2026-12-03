@@ -251,7 +251,12 @@ def _substrate_registry(
     )
 
 
-def _write_data_forge_binding(tmp_path: Path, *, snapshot_id: str = SNAPSHOT_ID) -> Path:
+def _write_data_forge_binding(
+    tmp_path: Path,
+    *,
+    snapshot_id: str = SNAPSHOT_ID,
+    published_at: str = "2026-05-24T08:30:00+00:00",
+) -> Path:
     snapshot_root = tmp_path / snapshot_id
     artifact = snapshot_root / "academic" / "academic.jsonl"
     artifact.parent.mkdir(parents=True, exist_ok=True)
@@ -260,7 +265,7 @@ def _write_data_forge_binding(tmp_path: Path, *, snapshot_id: str = SNAPSHOT_ID)
         manifest_path=snapshot_root / "academic" / "publish" / "manifest.json",
         pipeline="academic",
         artifacts=(artifact,),
-        published_at="2026-05-24T08:30:00+00:00",
+        published_at=published_at,
         extra={
             "corpus_id": "corpus-academic",
             "builder_revision": "git:policyos-world-model-test",

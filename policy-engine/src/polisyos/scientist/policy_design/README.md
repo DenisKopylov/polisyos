@@ -15,6 +15,25 @@ views and binds them to the actual prepared plain-completion request; the indepe
 authorizer still decides current access. A missing or mismatched view leaves the call
 physical-only. Materialization is neither permission nor authority for the brief.
 
+## Local policy comparisons
+
+Use the installed `polisyos scientist` commands with a selected `--cas-root`.
+Requests and readback references use JSON files. An exact artifact reference
+from a result can be saved separately for replay.
+
+| Command | Result |
+|---|---|
+| `search-measured-policy --request` or `--read` | Cohort measurements, hard constraint results and conditional alternatives from the selected search scope. |
+| `compare-current-policy --request` or `--read`, with `--trust` | Verified local rule and journal basis, execution differences, coverage limits and candidate amendments. |
+| `compare-policy-history --request` or `--read`, with `--trust` | Replayed observation cut and paired prospective comparisons across selected periods. |
+| `compare-policy-values --request` or `--basis-ref`, with `--case-id` and `--scope-ref` | Feasible frontier, group outcomes, sensitivity and the current scope of any separately authorized preference. |
+| `n5-compare-models --conditional-request` or `--read-conditional` | Conditional outcomes, surviving evidence branches and the costs of a distinguishing observation. |
+
+The issuer trust for policy comparisons comes from the operator's `--trust`
+configuration. Authorized value preferences require separate `--trust-config`
+and an exact `--authorization-ref`. These local outputs carry their own
+candidate, authorization and evidence limits.
+
 ## Persisted Frontier Artifacts
 
 `PolicyFrontierReport` and `RejectedAlternativesSummary` support schema v1 and
@@ -71,3 +90,19 @@ from a historical empty context; a removal test records this bounded residual.
 A present malformed selector remains invalid through the funnel
 and cannot fall back to a default score. The concrete Runtime owner and protected
 read surface are still required for the composed capability.
+
+## Current policy diagnosis and candidate edits
+
+`polisyos scientist compare-current-policy --request REQUEST.json --cas-root CAS --trust TRUST.json`
+compares a pinned policy edition, independent population roster, delivery journal, and
+measurement definition. The local operator appoints the legal catalog's signing key in
+`TRUST.json`. Enactment, effective date, and availability at the knowledge cutoff are
+checked independently. The result identifies queue stages, affected cases, denominator
+coverage, and the roles responsible for reviewing each proposed change.
+
+Pass the returned `comparison_ref` to
+`polisyos scientist compare-current-policy --read REF.json --cas-root CAS --trust TRUST.json`
+to recompute the report from its exact sources. Pass `--selected-rule-ref RULE.json` to
+check its applicability to another selected view. An incomplete or incomparable journal
+limits the affected estimates. Scenarios retain their candidate status and their explicit
+process assumptions. Normative proposals require review by the competent legal owner.

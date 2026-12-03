@@ -42,6 +42,8 @@ logger = common_logger.get_logger(
     "polisyos.scientist.nodes.builtins.governance.run_normative_arbitration"
 )
 
+TERM_WEIGHTED_WELFARE_RULE = "scientist.normative.term_weighted_welfare.v2"
+
 _NORMATIVE_ARTIFACT_ERRORS = (
     AttributeError,
     KeyError,
@@ -62,7 +64,7 @@ class _ResolvedBindingValue:
 
 @dataclass(frozen=True)
 class _BindingValueContext:
-    ctx: ExecutionContext
+    ctx: ExecutionContext | None
     metrics: Metrics | None
     simulation_result_ref: ArtifactRef | None
     distributional_report: DistributionalReport | None
@@ -81,7 +83,7 @@ def _stakeholder_outcome_key(stakeholder: StakeholderSpec) -> str:
 
 def _resolve_binding_values(
     *,
-    ctx: ExecutionContext,
+    ctx: ExecutionContext | None,
     frame: NormativeFrame,
     problem_frame: ProblemFrame,
     metrics: Metrics | None,
@@ -174,6 +176,8 @@ def _resolve_uncertainty_ratio_binding(
     binding: StakeholderOutcomeBinding,
     context: _BindingValueContext,
 ) -> tuple[float | None, list[str]]:
+    if context.ctx is None:
+        return None, [f"uncertainty_admission_unavailable:{binding.binding_id}"]
     value, limitations = _uncertainty_ratio(
         context.ctx,
         context.simulation_result_ref,
@@ -297,10 +301,6 @@ def _compute_stakeholder_utilities(
     utilities: list[StakeholderUtilitySummary] = []
     for stakeholder_id in sorted(stakeholder_ids):
         terms = [term for term in frame.utility_terms if term.stakeholder_id == stakeholder_id]
-        baseline_utility = 0.0
-        proposal_utility = 0.0
-        welfare_weight = 1.0
-
         if not terms:
             warnings.append(f"missing_utility_terms:{stakeholder_id}")
             utilities.append(
@@ -310,39 +310,51 @@ def _compute_stakeholder_utilities(
                     proposal_utility=0.0,
                     delta_utility=0.0,
                     welfare_weight=1.0,
+                    weighted_welfare_delta=0.0,
                     notes=["no_utility_terms"],
                 )
             )
             continue
 
-        weight_accumulator = 0.0
-        for term in terms:
-            term_binding_refs = term.binding_refs or [
+        baseline_terms: list[float] = []
+        proposal_terms: list[float] = []
+        term_weights: list[float] = []
+        weighted_deltas: list[float] = []
+        for term in sorted(terms, key=lambda value: value.term_id):
+            if term.coefficient == 0:
+                continue
+            binding_refs = term.binding_refs or [
                 binding.binding_id
                 for binding in frame.stakeholder_bindings
                 if binding.stakeholder_id == stakeholder_id
             ]
             sign = 1.0 if term.direction == UtilityDirection.MAXIMIZE else -1.0
-            coefficient = float(term.coefficient)
+            scale = sign * float(term.coefficient)
             term_weight = float(term.welfare_weight)
-            weight_accumulator += term_weight
-            for binding_ref in term_binding_refs:
+            term_weights.append(term_weight)
+            baseline_values: list[float] = []
+            proposal_values: list[float] = []
+            for binding_ref in sorted(binding_refs):
                 binding = binding_values.get(binding_ref)
                 if binding is None:
                     warnings.append(f"missing_utility_binding:{term.term_id}:{binding_ref}")
                     continue
-                baseline_utility += sign * coefficient * binding.baseline_value
-                proposal_utility += sign * coefficient * binding.proposal_value
-        if weight_accumulator > 0:
-            welfare_weight = weight_accumulator
+                baseline_values.append(binding.baseline_value)
+                proposal_values.append(binding.proposal_value)
+            baseline = scale * math.fsum(baseline_values)
+            proposal = scale * math.fsum(proposal_values)
+            baseline_terms.append(baseline)
+            proposal_terms.append(proposal)
+            weighted_deltas.append(term_weight * (proposal - baseline))
 
         utilities.append(
             StakeholderUtilitySummary(
                 stakeholder_id=stakeholder_id,
-                baseline_utility=baseline_utility,
-                proposal_utility=proposal_utility,
-                delta_utility=proposal_utility - baseline_utility,
-                welfare_weight=welfare_weight,
+                baseline_utility=math.fsum(baseline_terms),
+                proposal_utility=math.fsum(proposal_terms),
+                delta_utility=math.fsum(proposal_terms) - math.fsum(baseline_terms),
+                welfare_weight=math.fsum(term_weights),
+                weighted_welfare_delta=math.fsum(weighted_deltas),
             )
         )
 
@@ -513,7 +525,12 @@ def _policy_evaluation_summary(
         hard_constraint_violations=sum(
             1 for item in hard_constraint_audit if item.status == NormativeAuditStatus.VIOLATED
         ),
-        weighted_delta=sum(item.delta_utility * item.welfare_weight for item in utility_summaries),
+        weighted_delta=math.fsum(
+            item.weighted_welfare_delta
+            if item.weighted_welfare_delta is not None
+            else item.delta_utility * item.welfare_weight
+            for item in utility_summaries
+        ),
         proposal_worst=min((item.proposal_utility for item in utility_summaries), default=0.0),
         baseline_worst=min((item.baseline_utility for item in utility_summaries), default=0.0),
         losers_count=sum(1 for item in utility_summaries if item.delta_utility < -1e-9),

@@ -220,6 +220,24 @@ def read_promotion_selection(
             ) from exc
         if selection.scope != request.scope or selection.candidate_ref != request.candidate_ref:
             raise ProtectedPromotionRefusalError("protected_promotion_source_binding_invalid")
+        if request.candidate_ref.kind == "ir.normative_arbitration_result":
+            from polisyos.scientist.policy_design import verify_selected_normative_decision
+
+            try:
+                verify_selected_normative_decision(
+                    store, request.candidate_ref, case_id=request.scope.subject_id
+                )
+            except (
+                ArithmeticError,
+                RuntimeDependencyError,
+                OSError,
+                KeyError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                raise ProtectedPromotionRefusalError(
+                    "protected_promotion_normative_decision_unverified"
+                ) from exc
     return payload
 
 

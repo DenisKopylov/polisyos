@@ -51,6 +51,11 @@ if TYPE_CHECKING:
         produce_legal_subject_spine,
         recognize_legal_correspondence,
     )
+    from polisyos.foundry.welfare.social_weight_provenance import (
+        SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION,
+        SocialWeightProvenance,
+        assert_social_weight_provenance_usable_for_value_choice,
+    )
 
 __all__ = [
     "DependencyProfileResolutionFailure",
@@ -64,10 +69,13 @@ __all__ = [
     "MethodCatalogDependencyAuthorityRequest",
     "MethodRouteConstraint",
     "InputContractMethodSelection",
+    "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION",
     "select_method_for_input_contract",
     "SentenceTransformerEmbedder",
+    "SocialWeightProvenance",
     "TFIDFEmbedder",
     "bind_legal_subject_annotations",
+    "assert_social_weight_provenance_usable_for_value_choice",
     "build_method_catalog_provenance_manifest",
     "build_method_catalog_runtime_identity",
     "causal_worker_execution_context",
@@ -87,6 +95,18 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION": (
+        "polisyos.foundry.welfare.social_weight_provenance",
+        "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION",
+    ),
+    "SocialWeightProvenance": (
+        "polisyos.foundry.welfare.social_weight_provenance",
+        "SocialWeightProvenance",
+    ),
+    "assert_social_weight_provenance_usable_for_value_choice": (
+        "polisyos.foundry.welfare.social_weight_provenance",
+        "assert_social_weight_provenance_usable_for_value_choice",
+    ),
     "causal_worker_execution_context": (
         "polisyos.foundry.methods.catalog.causal._dowhy_worker",
         "worker_execution_context",

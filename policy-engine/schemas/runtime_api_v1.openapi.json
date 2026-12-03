@@ -25713,6 +25713,117 @@
         "title": "FragmentLocator",
         "type": "object"
       },
+      "FramingEvidenceLead": {
+        "additionalProperties": false,
+        "description": "Carry a discovery clue with no status upgrade from its label or presence.",
+        "properties": {
+          "detail": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Detail",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "url",
+              "source_family",
+              "search_no_hits"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "const": "candidate_unverified",
+            "default": "candidate_unverified",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "title": "FramingEvidenceLead",
+        "type": "object"
+      },
+      "FramingPopulation": {
+        "additionalProperties": false,
+        "description": "Pin population membership separately from a translated display name.",
+        "properties": {
+          "eligibility": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Eligibility",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name",
+            "type": "string"
+          },
+          "population_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Population Id",
+            "type": "string"
+          },
+          "population_ref": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Population Ref"
+          }
+        },
+        "required": [
+          "population_id",
+          "name",
+          "eligibility"
+        ],
+        "title": "FramingPopulation",
+        "type": "object"
+      },
+      "FramingUnknown": {
+        "additionalProperties": false,
+        "description": "Name an unresolved question and the work that could resolve it.",
+        "properties": {
+          "next_work": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Next Work",
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Question",
+            "type": "string"
+          },
+          "unknown_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Unknown Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unknown_id",
+          "question",
+          "next_work"
+        ],
+        "title": "FramingUnknown",
+        "type": "object"
+      },
       "GapClass": {
         "description": "Classify a route only from reconciled owner evidence.",
         "enum": [
@@ -40718,6 +40829,432 @@
           "expires_at"
         ],
         "title": "PrivateSourceDescription",
+        "type": "object"
+      },
+      "ProblemFramingDraft-Input": {
+        "additionalProperties": false,
+        "description": "One candidate interpretation authored against a literal question span.",
+        "properties": {
+          "admission_state": {
+            "const": "candidate_unverified",
+            "default": "candidate_unverified",
+            "title": "Admission State",
+            "type": "string"
+          },
+          "candidate_lever_space": {
+            "$ref": "#/components/schemas/CandidateLeverSpace"
+          },
+          "domain": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Domain",
+            "type": "string"
+          },
+          "evidence_leads": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FramingEvidenceLead"
+            },
+            "maxItems": 30,
+            "title": "Evidence Leads",
+            "type": "array"
+          },
+          "evidence_needs": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceNeed"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Evidence Needs",
+            "type": "array"
+          },
+          "frame_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "jurisdiction_time": {
+            "$ref": "#/components/schemas/JurisdictionTimeSemantics"
+          },
+          "measurement_version": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Measurement Version",
+            "type": "string"
+          },
+          "objectives": {
+            "items": {
+              "$ref": "#/components/schemas/DesignObjective"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Objectives",
+            "type": "array"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/OutcomeOfInterest"
+          },
+          "problem_statement": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Problem Statement",
+            "type": "string"
+          },
+          "source_excerpt": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Source Excerpt",
+            "type": "string"
+          },
+          "target_population": {
+            "items": {
+              "$ref": "#/components/schemas/FramingPopulation"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Target Population",
+            "type": "array"
+          },
+          "unknowns": {
+            "items": {
+              "$ref": "#/components/schemas/FramingUnknown"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Unknowns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "frame_id",
+          "source_excerpt",
+          "problem_statement",
+          "domain",
+          "objectives",
+          "target_population",
+          "jurisdiction_time",
+          "outcome",
+          "measurement_version",
+          "candidate_lever_space",
+          "evidence_needs",
+          "unknowns"
+        ],
+        "title": "ProblemFramingDraft",
+        "type": "object"
+      },
+      "ProblemFramingDraft-Output": {
+        "additionalProperties": false,
+        "description": "One candidate interpretation authored against a literal question span.",
+        "properties": {
+          "admission_state": {
+            "const": "candidate_unverified",
+            "default": "candidate_unverified",
+            "title": "Admission State",
+            "type": "string"
+          },
+          "candidate_lever_space": {
+            "$ref": "#/components/schemas/CandidateLeverSpace"
+          },
+          "domain": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Domain",
+            "type": "string"
+          },
+          "evidence_leads": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FramingEvidenceLead"
+            },
+            "maxItems": 30,
+            "title": "Evidence Leads",
+            "type": "array"
+          },
+          "evidence_needs": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceNeed"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Evidence Needs",
+            "type": "array"
+          },
+          "frame_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "jurisdiction_time": {
+            "$ref": "#/components/schemas/JurisdictionTimeSemantics"
+          },
+          "measurement_version": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Measurement Version",
+            "type": "string"
+          },
+          "objectives": {
+            "items": {
+              "$ref": "#/components/schemas/DesignObjective"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Objectives",
+            "type": "array"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/OutcomeOfInterest"
+          },
+          "problem_statement": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Problem Statement",
+            "type": "string"
+          },
+          "source_excerpt": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Source Excerpt",
+            "type": "string"
+          },
+          "target_population": {
+            "items": {
+              "$ref": "#/components/schemas/FramingPopulation"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Target Population",
+            "type": "array"
+          },
+          "unknowns": {
+            "items": {
+              "$ref": "#/components/schemas/FramingUnknown"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Unknowns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "frame_id",
+          "source_excerpt",
+          "problem_statement",
+          "domain",
+          "objectives",
+          "target_population",
+          "jurisdiction_time",
+          "outcome",
+          "measurement_version",
+          "candidate_lever_space",
+          "evidence_needs",
+          "unknowns"
+        ],
+        "title": "ProblemFramingDraft",
+        "type": "object"
+      },
+      "ProblemFramingReadback": {
+        "additionalProperties": false,
+        "description": "Provide exact selection coordinates with the readable candidate revision.",
+        "properties": {
+          "frame_scope_refs": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,127}$": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              }
+            },
+            "title": "Frame Scope Refs",
+            "type": "object"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/ProblemFramingRevision"
+          },
+          "revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          }
+        },
+        "required": [
+          "revision_ref",
+          "revision",
+          "frame_scope_refs"
+        ],
+        "title": "ProblemFramingReadback",
+        "type": "object"
+      },
+      "ProblemFramingRevision": {
+        "additionalProperties": false,
+        "description": "Retain original words, candidate frames, author and the exact predecessor.",
+        "properties": {
+          "actor_subject": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Actor Subject",
+            "type": "string"
+          },
+          "cell_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Cell Id",
+            "type": "string"
+          },
+          "change": {
+            "enum": [
+              "initial",
+              "same_scope",
+              "changed_scope"
+            ],
+            "title": "Change",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "original_language": {
+            "pattern": "^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$",
+            "title": "Original Language",
+            "type": "string"
+          },
+          "original_question": {
+            "maxLength": 10000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Original Question",
+            "type": "string"
+          },
+          "revision_number": {
+            "minimum": 1.0,
+            "title": "Revision Number",
+            "type": "integer"
+          },
+          "rule_version": {
+            "const": "polisyos.problem_framing.explicit_scope.v1",
+            "default": "polisyos.problem_framing.explicit_scope.v1",
+            "title": "Rule Version",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "polisyos.problem_framing.revision.v1",
+            "default": "polisyos.problem_framing.revision.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "submission": {
+            "$ref": "#/components/schemas/ProblemFramingSubmission-Output"
+          },
+          "tenant_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "cell_id",
+          "actor_subject",
+          "created_at",
+          "revision_number",
+          "change",
+          "original_question",
+          "original_language",
+          "submission"
+        ],
+        "title": "ProblemFramingRevision",
+        "type": "object"
+      },
+      "ProblemFramingSubmission-Input": {
+        "additionalProperties": false,
+        "description": "Submit competing working interpretations of a free policy question.",
+        "properties": {
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/ProblemFramingDraft-Input"
+            },
+            "maxItems": 8,
+            "minItems": 2,
+            "title": "Frames",
+            "type": "array"
+          },
+          "language": {
+            "pattern": "^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$",
+            "title": "Language",
+            "type": "string"
+          },
+          "previous_revision_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "question": {
+            "maxLength": 10000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "language",
+          "frames"
+        ],
+        "title": "ProblemFramingSubmission",
+        "type": "object"
+      },
+      "ProblemFramingSubmission-Output": {
+        "additionalProperties": false,
+        "description": "Submit competing working interpretations of a free policy question.",
+        "properties": {
+          "frames": {
+            "items": {
+              "$ref": "#/components/schemas/ProblemFramingDraft-Output"
+            },
+            "maxItems": 8,
+            "minItems": 2,
+            "title": "Frames",
+            "type": "array"
+          },
+          "language": {
+            "pattern": "^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$",
+            "title": "Language",
+            "type": "string"
+          },
+          "previous_revision_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "question": {
+            "maxLength": 10000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "language",
+          "frames"
+        ],
+        "title": "ProblemFramingSubmission",
         "type": "object"
       },
       "ProducerInfo": {
@@ -77972,6 +78509,816 @@
         "x-polisyos-action-permission": "runs.launch",
         "x-polisyos-resource-binding": {
           "resource_kind": "runtime.run_collection.nl",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/control/runs/nl/framing": {
+      "post": {
+        "description": "Use the authenticated reviewer scope when retaining a candidate revision.",
+        "operationId": "submit_nl_problem_framing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProblemFramingSubmission-Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Two candidate interpretations",
+                    "value": {
+                      "frame_scope_refs": {
+                        "access_coverage": "sha256:a00c337554c8af40d9f886f3008b91d30529b7106333964a8c4c2d25bdd9dcef",
+                        "waiting_time": "sha256:43357c5df9ed0ec08c7a26c4cf405c7ba5a2ca6151777463a7f3ac290ac8f68a"
+                      },
+                      "revision": {
+                        "actor_subject": "fixture-analyst",
+                        "cell_id": "fixture-cell",
+                        "change": "initial",
+                        "created_at": "2026-02-11T12:00:00Z",
+                        "original_language": "en",
+                        "original_question": "How could the district improve access to appointment services?",
+                        "revision_number": 1,
+                        "rule_version": "polisyos.problem_framing.explicit_scope.v1",
+                        "schema_version": "polisyos.problem_framing.revision.v1",
+                        "submission": {
+                          "frames": [
+                            {
+                              "admission_state": "candidate_unverified",
+                              "candidate_lever_space": {
+                                "allowed_operator_kinds": [
+                                  "set"
+                                ],
+                                "candidate_levers": [
+                                  {
+                                    "instrument": "Appointment capacity",
+                                    "lever_id": "appointments",
+                                    "operator_kind": "set",
+                                    "target_slot": "service.appointments"
+                                  }
+                                ]
+                              },
+                              "domain": "appointments",
+                              "evidence_leads": [],
+                              "evidence_needs": [
+                                {
+                                  "artifact_ref": null,
+                                  "need_id": "denominator",
+                                  "question": "Count registered?",
+                                  "required_for": "wait_days",
+                                  "source_hint": null,
+                                  "status": "required"
+                                }
+                              ],
+                              "frame_id": "waiting_time",
+                              "jurisdiction_time": {
+                                "as_of": "2026-02-11T12:00:00Z",
+                                "data_time": "2026",
+                                "policy_time": "2027",
+                                "region": "Example district",
+                                "time_semantics": null,
+                                "valid_time": "2026"
+                              },
+                              "measurement_version": "district-measurements.v1",
+                              "objectives": [
+                                {
+                                  "description": "waiting time",
+                                  "direction": "minimize",
+                                  "metric_id": "wait_days",
+                                  "objective_id": "waiting_time"
+                                }
+                              ],
+                              "outcome": {
+                                "direction": "minimize",
+                                "estimand": "Change in wait_days in the selected group",
+                                "metric_id": "wait_days",
+                                "target_variable": "wait_days"
+                              },
+                              "problem_statement": "Improve waiting time for registered.",
+                              "source_excerpt": "improve access",
+                              "target_population": [
+                                {
+                                  "eligibility": "Registered applicants",
+                                  "name": "registered",
+                                  "population_id": "registered",
+                                  "population_ref": null
+                                }
+                              ],
+                              "unknowns": [
+                                {
+                                  "next_work": "Compare registers with the household sample.",
+                                  "question": "Which requests are never logged?",
+                                  "unknown_id": "unrecorded"
+                                }
+                              ]
+                            },
+                            {
+                              "admission_state": "candidate_unverified",
+                              "candidate_lever_space": {
+                                "allowed_operator_kinds": [
+                                  "set"
+                                ],
+                                "candidate_levers": [
+                                  {
+                                    "instrument": "Appointment capacity",
+                                    "lever_id": "appointments",
+                                    "operator_kind": "set",
+                                    "target_slot": "service.appointments"
+                                  }
+                                ]
+                              },
+                              "domain": "appointments",
+                              "evidence_leads": [],
+                              "evidence_needs": [
+                                {
+                                  "artifact_ref": null,
+                                  "need_id": "denominator",
+                                  "question": "Count residents?",
+                                  "required_for": "completed_share",
+                                  "source_hint": null,
+                                  "status": "required"
+                                }
+                              ],
+                              "frame_id": "access_coverage",
+                              "jurisdiction_time": {
+                                "as_of": "2026-02-11T12:00:00Z",
+                                "data_time": "2026",
+                                "policy_time": "2027",
+                                "region": "Example district",
+                                "time_semantics": null,
+                                "valid_time": "2026"
+                              },
+                              "measurement_version": "district-measurements.v1",
+                              "objectives": [
+                                {
+                                  "description": "access coverage",
+                                  "direction": "maximize",
+                                  "metric_id": "completed_share",
+                                  "objective_id": "access_coverage"
+                                }
+                              ],
+                              "outcome": {
+                                "direction": "maximize",
+                                "estimand": "Change in completed_share in the selected group",
+                                "metric_id": "completed_share",
+                                "target_variable": "completed_share"
+                              },
+                              "problem_statement": "Improve access coverage for residents.",
+                              "source_excerpt": "improve access",
+                              "target_population": [
+                                {
+                                  "eligibility": "All eligible residents",
+                                  "name": "residents",
+                                  "population_id": "residents",
+                                  "population_ref": null
+                                }
+                              ],
+                              "unknowns": [
+                                {
+                                  "next_work": "Compare registers with the household sample.",
+                                  "question": "Which requests are never logged?",
+                                  "unknown_id": "unrecorded"
+                                }
+                              ]
+                            }
+                          ],
+                          "language": "en",
+                          "previous_revision_ref": null,
+                          "question": "How could the district improve access to appointment services?"
+                        },
+                        "tenant_id": "fixture-tenant"
+                      },
+                      "revision_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "runtime.quality.problem_framing_revision",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemFramingReadback"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/runs/nl/framing",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/runs/nl/framing",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/runs/nl/framing",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/runs/nl/framing",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/runs/nl/framing",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/runs/nl/framing",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/runs/nl/framing",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Retain candidate interpretations of a policy question",
+        "tags": [
+          "control-plane"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "resource_kind": "runtime.run_collection.nl_framing",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/control/runs/nl/framing/{revision_id}": {
+      "get": {
+        "description": "Read an exact selected CAS view within the current principal's tenant and cell.",
+        "operationId": "get_nl_problem_framing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "revision_id",
+            "required": true,
+            "schema": {
+              "title": "Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manifest_profile_sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Manifest Profile Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Two candidate interpretations",
+                    "value": {
+                      "frame_scope_refs": {
+                        "access_coverage": "sha256:a00c337554c8af40d9f886f3008b91d30529b7106333964a8c4c2d25bdd9dcef",
+                        "waiting_time": "sha256:43357c5df9ed0ec08c7a26c4cf405c7ba5a2ca6151777463a7f3ac290ac8f68a"
+                      },
+                      "revision": {
+                        "actor_subject": "fixture-analyst",
+                        "cell_id": "fixture-cell",
+                        "change": "initial",
+                        "created_at": "2026-02-11T12:00:00Z",
+                        "original_language": "en",
+                        "original_question": "How could the district improve access to appointment services?",
+                        "revision_number": 1,
+                        "rule_version": "polisyos.problem_framing.explicit_scope.v1",
+                        "schema_version": "polisyos.problem_framing.revision.v1",
+                        "submission": {
+                          "frames": [
+                            {
+                              "admission_state": "candidate_unverified",
+                              "candidate_lever_space": {
+                                "allowed_operator_kinds": [
+                                  "set"
+                                ],
+                                "candidate_levers": [
+                                  {
+                                    "instrument": "Appointment capacity",
+                                    "lever_id": "appointments",
+                                    "operator_kind": "set",
+                                    "target_slot": "service.appointments"
+                                  }
+                                ]
+                              },
+                              "domain": "appointments",
+                              "evidence_leads": [],
+                              "evidence_needs": [
+                                {
+                                  "artifact_ref": null,
+                                  "need_id": "denominator",
+                                  "question": "Count registered?",
+                                  "required_for": "wait_days",
+                                  "source_hint": null,
+                                  "status": "required"
+                                }
+                              ],
+                              "frame_id": "waiting_time",
+                              "jurisdiction_time": {
+                                "as_of": "2026-02-11T12:00:00Z",
+                                "data_time": "2026",
+                                "policy_time": "2027",
+                                "region": "Example district",
+                                "time_semantics": null,
+                                "valid_time": "2026"
+                              },
+                              "measurement_version": "district-measurements.v1",
+                              "objectives": [
+                                {
+                                  "description": "waiting time",
+                                  "direction": "minimize",
+                                  "metric_id": "wait_days",
+                                  "objective_id": "waiting_time"
+                                }
+                              ],
+                              "outcome": {
+                                "direction": "minimize",
+                                "estimand": "Change in wait_days in the selected group",
+                                "metric_id": "wait_days",
+                                "target_variable": "wait_days"
+                              },
+                              "problem_statement": "Improve waiting time for registered.",
+                              "source_excerpt": "improve access",
+                              "target_population": [
+                                {
+                                  "eligibility": "Registered applicants",
+                                  "name": "registered",
+                                  "population_id": "registered",
+                                  "population_ref": null
+                                }
+                              ],
+                              "unknowns": [
+                                {
+                                  "next_work": "Compare registers with the household sample.",
+                                  "question": "Which requests are never logged?",
+                                  "unknown_id": "unrecorded"
+                                }
+                              ]
+                            },
+                            {
+                              "admission_state": "candidate_unverified",
+                              "candidate_lever_space": {
+                                "allowed_operator_kinds": [
+                                  "set"
+                                ],
+                                "candidate_levers": [
+                                  {
+                                    "instrument": "Appointment capacity",
+                                    "lever_id": "appointments",
+                                    "operator_kind": "set",
+                                    "target_slot": "service.appointments"
+                                  }
+                                ]
+                              },
+                              "domain": "appointments",
+                              "evidence_leads": [],
+                              "evidence_needs": [
+                                {
+                                  "artifact_ref": null,
+                                  "need_id": "denominator",
+                                  "question": "Count residents?",
+                                  "required_for": "completed_share",
+                                  "source_hint": null,
+                                  "status": "required"
+                                }
+                              ],
+                              "frame_id": "access_coverage",
+                              "jurisdiction_time": {
+                                "as_of": "2026-02-11T12:00:00Z",
+                                "data_time": "2026",
+                                "policy_time": "2027",
+                                "region": "Example district",
+                                "time_semantics": null,
+                                "valid_time": "2026"
+                              },
+                              "measurement_version": "district-measurements.v1",
+                              "objectives": [
+                                {
+                                  "description": "access coverage",
+                                  "direction": "maximize",
+                                  "metric_id": "completed_share",
+                                  "objective_id": "access_coverage"
+                                }
+                              ],
+                              "outcome": {
+                                "direction": "maximize",
+                                "estimand": "Change in completed_share in the selected group",
+                                "metric_id": "completed_share",
+                                "target_variable": "completed_share"
+                              },
+                              "problem_statement": "Improve access coverage for residents.",
+                              "source_excerpt": "improve access",
+                              "target_population": [
+                                {
+                                  "eligibility": "All eligible residents",
+                                  "name": "residents",
+                                  "population_id": "residents",
+                                  "population_ref": null
+                                }
+                              ],
+                              "unknowns": [
+                                {
+                                  "next_work": "Compare registers with the household sample.",
+                                  "question": "Which requests are never logged?",
+                                  "unknown_id": "unrecorded"
+                                }
+                              ]
+                            }
+                          ],
+                          "language": "en",
+                          "previous_revision_ref": null,
+                          "question": "How could the district improve access to appointment services?"
+                        },
+                        "tenant_id": "fixture-tenant"
+                      },
+                      "revision_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "runtime.quality.problem_framing_revision",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemFramingReadback"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/runs/nl/framing/{revision_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/runs/nl/framing/{revision_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/runs/nl/framing/{revision_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/runs/nl/framing/{revision_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/runs/nl/framing/{revision_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/runs/nl/framing/{revision_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/runs/nl/framing/{revision_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Read an exact candidate policy framing revision",
+        "tags": [
+          "control-plane"
+        ],
+        "x-polisyos-action-permission": "runs.view",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.run_collection.nl_framing",
           "source": "tenant_collection"
         }
       }

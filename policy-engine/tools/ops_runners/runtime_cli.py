@@ -29,6 +29,9 @@ from polisyos.core.components._cli_store import build_cli_filesystem_cas
 from polisyos.core.security.rotation import DEFAULT_JWT_TRUST_ANCHORS_PATH
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+    from polisyos.core.artifacts import FileSystemCAS
     from polisyos.ir.analytics.metric_validation_report import MetricValidationReport
 
 CommandHandler = Callable[[argparse.Namespace], int]
@@ -222,6 +225,16 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_scientist_backtest(args)
     if args.command == "scientist" and args.scientist_command == "n5-compare-models":
         return _cmd_scientist_compare_models(args)
+    if args.command == "scientist" and args.scientist_command == "compare-current-policy":
+        if args.selected_rule_ref is not None and args.read is None:
+            parser.error("--selected-rule-ref requires --read")
+        return _cmd_scientist_compare_current_policy(args)
+    if args.command == "scientist" and args.scientist_command == "compare-policy-history":
+        return _cmd_scientist_compare_policy_history(args)
+    if args.command == "scientist" and args.scientist_command == "search-measured-policy":
+        return _cmd_scientist_search_measured_policy(args)
+    if args.command == "scientist" and args.scientist_command == "compare-policy-values":
+        return _cmd_scientist_compare_policy_values(args)
     if args.command == "replay":
         return _dispatch_core("._cli_replay", "_cmd_replay", args)
     if args.command == "resume":
@@ -834,20 +847,209 @@ def _cmd_scientist_compare_models(args: argparse.Namespace) -> int:
     from contextlib import redirect_stdout
 
     with redirect_stdout(sys.stderr):
-        from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
-        from polisyos.runtime.quality.n5_modelwise_program_comparison import (
-            ModelwiseProgramRequest,
-            execute_modelwise_program,
-            read_modelwise_program,
+        from polisyos.core.artifacts import ArtifactRef
+
+        if args.conditional_request is not None or args.read_conditional is not None:
+            from polisyos.runtime.quality.conditional_model_decision import (
+                ConditionalModelDecisionRequest,
+                execute_conditional_model_decision,
+                read_conditional_model_decision,
+            )
+
+            comparison = _selected_scientist_comparison(
+                args.cas_root,
+                args.conditional_request,
+                args.read_conditional,
+                ConditionalModelDecisionRequest,
+                ArtifactRef,
+                execute_conditional_model_decision,
+                read_conditional_model_decision,
+            )
+        else:
+            from polisyos.runtime.quality.n5_modelwise_program_comparison import (
+                ModelwiseProgramRequest,
+                execute_modelwise_program,
+                read_modelwise_program,
+            )
+
+            comparison = _selected_scientist_comparison(
+                args.cas_root,
+                args.request,
+                args.read,
+                ModelwiseProgramRequest,
+                ArtifactRef,
+                execute_modelwise_program,
+                read_modelwise_program,
+            )
+    print(comparison.model_dump_json(indent=2))
+    return 0
+
+
+def _selected_scientist_comparison[Request: BaseModel, Ref: BaseModel, Readback: BaseModel](
+    cas_root: Path,
+    request_path: Path | None,
+    read_path: Path | None,
+    request_type: type[Request],
+    ref_type: type[Ref],
+    execute: Callable[[FileSystemCAS, Request], Ref],
+    read: Callable[[FileSystemCAS, Ref], Readback],
+) -> Readback:
+    from polisyos.core.artifacts import FileSystemCAS
+
+    store = FileSystemCAS(cas_root)
+    if request_path is not None:
+        request = request_type.model_validate_json(request_path.read_bytes())
+        ref = execute(store, request)
+    elif read_path is not None:
+        ref = ref_type.model_validate_json(read_path.read_bytes())
+    else:
+        raise ValueError("A request or selected artifact ref is required.")
+    return read(store, ref)
+
+
+def _cmd_scientist_compare_current_policy(args: argparse.Namespace) -> int:
+    from contextlib import redirect_stdout
+    from functools import partial
+
+    with redirect_stdout(sys.stderr):
+        from polisyos.core.artifacts import ArtifactRef
+        from polisyos.scientist.policy_design import (
+            CurrentPolicyComparisonRequest,
+            CurrentPolicyTrust,
+            compare_current_policy,
+            read_current_policy_comparison,
+        )
+
+        trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+        selected_rule_ref = (
+            ArtifactRef.model_validate_json(args.selected_rule_ref.read_bytes())
+            if args.selected_rule_ref is not None
+            else None
+        )
+        comparison = _selected_scientist_comparison(
+            args.cas_root,
+            args.request,
+            args.read,
+            CurrentPolicyComparisonRequest,
+            ArtifactRef,
+            partial(compare_current_policy, trust=trust),
+            partial(
+                read_current_policy_comparison,
+                trust=trust,
+                selected_rule_ref=selected_rule_ref,
+            ),
+        )
+    print(comparison.model_dump_json(indent=2))
+    return 0
+
+
+def _cmd_scientist_compare_policy_history(args: argparse.Namespace) -> int:
+    from contextlib import redirect_stdout
+    from functools import partial
+
+    with redirect_stdout(sys.stderr):
+        from polisyos.core.artifacts import ArtifactRef
+        from polisyos.runtime.quality.temporal_policy_baseline import (
+            TemporalPolicyBaselineRequest,
+            execute_temporal_policy_baseline,
+            read_temporal_policy_baseline,
+        )
+        from polisyos.scientist.policy_design import CurrentPolicyTrust
+
+        trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+        comparison = _selected_scientist_comparison(
+            args.cas_root,
+            args.request,
+            args.read,
+            TemporalPolicyBaselineRequest,
+            ArtifactRef,
+            partial(execute_temporal_policy_baseline, trust=trust),
+            partial(read_temporal_policy_baseline, trust=trust),
+        )
+    print(comparison.model_dump_json(indent=2))
+    return 0
+
+
+def _cmd_scientist_search_measured_policy(args: argparse.Namespace) -> int:
+    from contextlib import redirect_stdout
+    from functools import partial
+
+    with redirect_stdout(sys.stderr):
+        from polisyos.core.artifacts import FileSystemCAS
+        from polisyos.runtime.quality.measured_decision_framing import (
+            verify_measured_decision_framing,
+        )
+        from polisyos.scientist.policy_design import (
+            MeasuredDecisionResultRef,
+            MeasuredDecisionSelection,
+            materialize_measured_decision,
+            read_measured_decision,
         )
 
         store = FileSystemCAS(args.cas_root)
+        verify_framing = partial(verify_measured_decision_framing, store)
         if args.request is not None:
-            request = ModelwiseProgramRequest.model_validate_json(args.request.read_bytes())
-            ref = execute_modelwise_program(store, request)
+            request = MeasuredDecisionSelection.model_validate_json(args.request.read_bytes())
+            ref = materialize_measured_decision(store, request, verify_framing=verify_framing)
         else:
-            ref = ArtifactRef.model_validate_json(args.read.read_bytes())
-        comparison = read_modelwise_program(store, ref)
+            ref = MeasuredDecisionResultRef.model_validate_json(args.read.read_bytes())
+        comparison = read_measured_decision(store, ref, verify_framing=verify_framing)
+    print(comparison.model_dump_json(indent=2))
+    return 0
+
+
+def _cmd_scientist_compare_policy_values(args: argparse.Namespace) -> int:
+    from contextlib import redirect_stdout
+    from functools import partial
+
+    with redirect_stdout(sys.stderr):
+        from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+        from polisyos.runtime.http.resilience import build_guarded_signature_verifier
+        from polisyos.runtime.quality.design_axes.value_choice_provenance import (
+            NormativeAuthorityTrust,
+            NormativeValueScheduleOwner,
+        )
+        from polisyos.runtime.quality.design_axes.value_comparison import (
+            ValueComparisonBasis,
+            produce_value_comparison_basis,
+            read_value_comparison,
+        )
+        from polisyos.runtime.quality.measured_decision_framing import (
+            verify_measured_decision_framing,
+        )
+
+        store = FileSystemCAS(args.cas_root)
+        verify_framing = partial(verify_measured_decision_framing, store)
+        trust = (
+            NormativeAuthorityTrust.model_validate_json(args.trust_config.read_bytes())
+            if args.trust_config is not None
+            else NormativeAuthorityTrust()
+        )
+        owner = NormativeValueScheduleOwner(
+            store=store,
+            trust=trust,
+            signature_verifier=build_guarded_signature_verifier(
+                backend="filesystem", guarded_store=store
+            ),
+        )
+        if args.request is not None:
+            basis = ValueComparisonBasis.model_validate_json(args.request.read_bytes())
+            if (basis.case_id, basis.scope_ref) != (args.case_id, args.scope_ref):
+                raise ValueError("The requested value basis belongs to a different scope.")
+            ref = produce_value_comparison_basis(store, basis=basis, verify_framing=verify_framing)
+        else:
+            ref = ArtifactRef.model_validate_json(args.basis_ref.read_bytes())
+        comparison = read_value_comparison(
+            store,
+            owner=owner,
+            basis_ref=ref,
+            case_id=args.case_id,
+            scope_ref=args.scope_ref,
+            evaluated_at=datetime.now(UTC),
+            scenario_weight=args.scenario_weight,
+            authorization_ref=args.authorization_ref,
+            verify_framing=verify_framing,
+        )
     print(comparison.model_dump_json(indent=2))
     return 0
 
@@ -1173,7 +1375,48 @@ def _build_parser() -> argparse.ArgumentParser:
     compare_models.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
     comparison_source = compare_models.add_mutually_exclusive_group(required=True)
     comparison_source.add_argument("--request", type=Path, help="Exact compiled comparison JSON")
-    comparison_source.add_argument("--read", type=Path, help="Selected comparison artifact ref JSON")
+    comparison_source.add_argument(
+        "--read", type=Path, help="Selected comparison artifact ref JSON"
+    )
+    comparison_source.add_argument(
+        "--conditional-request", type=Path, help="Selected comparison and conditional evidence JSON"
+    )
+    comparison_source.add_argument(
+        "--read-conditional", type=Path, help="Selected conditional decision artifact ref JSON"
+    )
+
+    compare_current_policy = scientist_sub.add_parser(
+        "compare-current-policy",
+        help="Reconstruct and compare the current policy and candidate edits",
+    )
+    compare_policy_history = scientist_sub.add_parser(
+        "compare-policy-history", help="Compare selected policy programs over time"
+    )
+    search_measured_policy = scientist_sub.add_parser(
+        "search-measured-policy", help="Evaluate measured alternatives against hard policy limits"
+    )
+    for comparison in (compare_current_policy, compare_policy_history, search_measured_policy):
+        comparison.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
+        source = comparison.add_mutually_exclusive_group(required=True)
+        source.add_argument("--request", type=Path, help="Exact comparison request JSON")
+        source.add_argument("--read", type=Path, help="Selected comparison artifact ref JSON")
+    for comparison in (compare_current_policy, compare_policy_history):
+        comparison.add_argument("--trust", type=Path, required=True, help="Local issuer trust JSON")
+    compare_current_policy.add_argument(
+        "--selected-rule-ref", type=Path, help="Exact current rule artifact ref JSON for readback"
+    )
+    compare_values = scientist_sub.add_parser(
+        "compare-policy-values", help="Read a policy value comparison under selected search limits"
+    )
+    values_source = compare_values.add_mutually_exclusive_group(required=True)
+    values_source.add_argument("--request", type=Path, help="Exact value comparison basis JSON")
+    values_source.add_argument("--basis-ref", type=Path, help="Selected basis artifact ref JSON")
+    compare_values.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
+    compare_values.add_argument("--case-id", required=True)
+    compare_values.add_argument("--scope-ref", required=True)
+    compare_values.add_argument("--scenario-weight", type=float)
+    compare_values.add_argument("--authorization-ref")
+    compare_values.add_argument("--trust-config", type=Path)
 
     burn_in = scientist_sub.add_parser("burn-in")
     burn_in.add_argument("--config", required=True, help="JSON config path")

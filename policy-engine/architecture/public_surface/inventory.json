@@ -12109,8 +12109,8 @@
         "polisyos.foundry.validation"
       ],
       "major_subsystem": true,
-      "export_count": 31,
-      "known_export_count": 31,
+      "export_count": 34,
+      "known_export_count": 34,
       "exports": [
         "DependencyProfileResolutionFailure",
         "EmbedderProtocol",
@@ -12123,10 +12123,13 @@
         "MethodCatalogDependencyAuthorityRequest",
         "MethodRouteConstraint",
         "InputContractMethodSelection",
+        "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION",
         "select_method_for_input_contract",
         "SentenceTransformerEmbedder",
+        "SocialWeightProvenance",
         "TFIDFEmbedder",
         "bind_legal_subject_annotations",
+        "assert_social_weight_provenance_usable_for_value_choice",
         "build_method_catalog_provenance_manifest",
         "build_method_catalog_runtime_identity",
         "causal_worker_execution_context",
@@ -12153,8 +12156,8 @@
         {
           "module": "polisyos.foundry",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 31,
-          "known_export_count": 31,
+          "export_count": 34,
+          "known_export_count": 34,
           "exports": [
             "DependencyProfileResolutionFailure",
             "EmbedderProtocol",
@@ -12167,10 +12170,13 @@
             "MethodCatalogDependencyAuthorityRequest",
             "MethodRouteConstraint",
             "InputContractMethodSelection",
+            "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION",
             "select_method_for_input_contract",
             "SentenceTransformerEmbedder",
+            "SocialWeightProvenance",
             "TFIDFEmbedder",
             "bind_legal_subject_annotations",
+            "assert_social_weight_provenance_usable_for_value_choice",
             "build_method_catalog_provenance_manifest",
             "build_method_catalog_runtime_identity",
             "causal_worker_execution_context",
@@ -12212,8 +12218,8 @@
                 "path": "src/polisyos/foundry/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 9976,
-                "sha256": "f933ca06130c42b8f626a7d7d7cd0b4f6049164fc0565ca9443812e50c5c739a"
+                "bytes": 10838,
+                "sha256": "215b344e5ad364fb4a23fa03ec30c774c151ee97ba60d6ab89e49390bc630865"
               },
               {
                 "path": "src/polisyos/foundry",
@@ -17731,8 +17737,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 110,
-          "known_export_count": 110,
+          "export_count": 138,
+          "known_export_count": 138,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -17760,6 +17766,9 @@
             "CriticEnsembleReport",
             "CriticEnvelope",
             "CriticVerdict",
+            "CurrentPolicyComparisonRead",
+            "CurrentPolicyComparisonRequest",
+            "CurrentPolicyTrust",
             "DeterministicPolicyTranslator",
             "FallbackVariant",
             "FormulatorCandidate",
@@ -17774,6 +17783,13 @@
             "LLMFormulator",
             "LLMFormulatorInput",
             "LLMFormulatorOutput",
+            "MeasuredBoundReading",
+            "MeasuredDecisionFramingVerifier",
+            "MeasuredDecisionReadback",
+            "MeasuredDecisionResult",
+            "MeasuredDecisionResultRef",
+            "MeasuredDecisionSelection",
+            "MeasurementScope",
             "MethodMetricObservation",
             "MethodMetricPredicateEvidence",
             "MethodMetricSourceUnit",
@@ -17792,12 +17808,18 @@
             "PolicyAssumptionSpec",
             "PolicyBrief",
             "PolicyCandidateSchema",
+            "PolicyComparisonError",
+            "PolicyDeliveryJournal",
             "PolicyEvaluationBundle",
             "PolicyEvaluationVector",
             "PolicyFrontierReport",
+            "PolicyMeasurement",
             "PolicyParameterCodec",
+            "PolicyPopulation",
             "PolicyRiskNote",
+            "PolicyRuleEdition",
             "PolicySearchLevel",
+            "PolicySlice",
             "PolicyTranslatorConfig",
             "PolicyTranslatorWorker",
             "RecommendedAction",
@@ -17809,6 +17831,7 @@
             "ScenarioAttackSurface",
             "SelectedFiniteStressScenarios",
             "SelectedMethodMetricArtifactRef",
+            "SignalDecision",
             "StructureCandidate",
             "SubgroupImpactReport",
             "TargetPopulationSpec",
@@ -17823,6 +17846,8 @@
             "UncertaintyReport",
             "baseline_comparison_audit_surface",
             "build_critic_candidate",
+            "check_measured_hard_bound",
+            "compare_current_policy",
             "compile_baseline_comparisons",
             "compile_claim_decomposition",
             "compile_participation_requirements_from_claim_ledger",
@@ -17833,17 +17858,26 @@
             "derive_phase2_parameter_bounds",
             "evaluate_runtime_stress_refutation",
             "load_adversarial_scenario_bundle",
+            "load_current_policy_catalog",
+            "load_current_policy_rule",
             "load_policy_artifact_bundle",
             "load_policy_brief",
             "load_policy_candidate_schema",
+            "load_policy_input",
+            "materialize_measured_decision",
             "materialize_translator_inputs",
             "persist_adversarial_scenario_bundle",
             "persist_policy_artifact_bundle",
             "persist_policy_brief",
             "persist_policy_candidate_schema",
             "project_critic_consensus",
+            "read_current_policy_comparison",
+            "read_measured_decision",
+            "resolve_measurement_source_ancestry",
+            "select_current_policy_rule",
             "trace_to_mutation_hints",
-            "validate_selected_workflow_stress_intent"
+            "validate_selected_workflow_stress_intent",
+            "verify_selected_normative_decision"
           ],
           "has___getattr__": true,
           "has___dir__": true,
@@ -17869,8 +17903,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 9370,
-                "sha256": "2897d5c4dfecddf0663131d3396d53eea4f3ab77be7fa0c31408d689f2d6ee84"
+                "bytes": 11817,
+                "sha256": "bd339915b1599ba982e0669ffd12869a138f107b81d3cda2fa7fe02a354a551b"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",
@@ -17935,6 +17969,18 @@
               {
                 "path": "src/polisyos/scientist/policy_design/critics",
                 "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/policy_design/current_policy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/policy_design/current_policy_inputs.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
@@ -20364,6 +20410,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/acquisition_measurement_handoff.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/acquisition_model_transition.py",
                 "operation": "is_file",
                 "status": "present",
@@ -20641,6 +20693,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/concept_spine.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/conditional_model_decision.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21096,6 +21154,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/measured_decision_framing.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/memory_influence.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21151,6 +21215,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/n5_execution_profile.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/n5_modelwise_program_comparison.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21289,6 +21359,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/policy_design_jurisdiction_spine.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/problem_framing.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21510,6 +21586,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/temporal_policy_baseline.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/tenant_cas_approval_governance.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21524,6 +21606,12 @@
               {
                 "path": "src/polisyos/runtime/quality/workspace",
                 "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/world_branch_comparison.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },

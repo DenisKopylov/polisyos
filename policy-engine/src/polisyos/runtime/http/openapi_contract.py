@@ -2556,8 +2556,11 @@ def _success_example_response_models() -> dict[str, Any]:
         RegisteredSQLRegistrationResponse,
         RegisteredSQLWithdrawalResponse,
     )
+    from polisyos.runtime.quality.problem_framing import ProblemFramingReadback
 
     return {
+        "submit_nl_problem_framing": ProblemFramingReadback,
+        "get_nl_problem_framing": ProblemFramingReadback,
         "get_lineage": LineageResponse,
         "get_lineage_batch": LineageBatchResponse,
         "export_lineage_openlineage": LineageExportResponse,
@@ -2761,6 +2764,105 @@ def _source_documentation_ref(kind: str, digit: str) -> dict[str, str]:
         "media_type": "application/json",
         "manifest_profile_sha256": "sha256:" + "e" * 64,
     }
+
+
+def _nl_problem_framing_documentation_payload() -> dict[str, Any]:
+    """Build a sample with two policy interpretations and independent scope identities."""
+    from polisyos.runtime.quality.problem_framing import (
+        FRAMING_REVISION_KIND,
+        ProblemFramingSubmission,
+    )
+
+    question = "How could the district improve access to appointment services?"
+    drafts: list[dict[str, Any]] = []
+    for name, target, group, eligibility, direction in (
+        ("waiting_time", "wait_days", "registered", "Registered applicants", "minimize"),
+        ("access_coverage", "completed_share", "residents", "All eligible residents", "maximize"),
+    ):
+        drafts.append(
+            {
+                "frame_id": name,
+                "source_excerpt": "improve access",
+                "problem_statement": f"Improve {name.replace('_', ' ')} for {group}.",
+                "domain": "appointments",
+                "objectives": [
+                    {
+                        "objective_id": name,
+                        "description": name.replace("_", " "),
+                        "metric_id": target,
+                        "direction": direction,
+                    }
+                ],
+                "target_population": [
+                    {"population_id": group, "name": group, "eligibility": eligibility}
+                ],
+                "jurisdiction_time": {
+                    "region": "Example district",
+                    "valid_time": "2026",
+                    "as_of": _TS_SAMPLE,
+                    "policy_time": "2027",
+                    "data_time": "2026",
+                },
+                "outcome": {
+                    "target_variable": target,
+                    "metric_id": target,
+                    "estimand": f"Change in {target} in the selected group",
+                    "direction": direction,
+                },
+                "measurement_version": "district-measurements.v1",
+                "candidate_lever_space": {
+                    "allowed_operator_kinds": ["set"],
+                    "candidate_levers": [
+                        {
+                            "lever_id": "appointments",
+                            "operator_kind": "set",
+                            "instrument": "Appointment capacity",
+                            "target_slot": "service.appointments",
+                        }
+                    ],
+                },
+                "evidence_needs": [
+                    {
+                        "need_id": "denominator",
+                        "question": f"Count {group}?",
+                        "required_for": target,
+                    }
+                ],
+                "unknowns": [
+                    {
+                        "unknown_id": "unrecorded",
+                        "question": "Which requests are never logged?",
+                        "next_work": "Compare registers with the household sample.",
+                    }
+                ],
+            }
+        )
+    submission = ProblemFramingSubmission.model_validate(
+        {"question": question, "language": "en", "frames": drafts}
+    )
+    return {
+        "revision_ref": _source_documentation_ref(FRAMING_REVISION_KIND, "a"),
+        "revision": {
+            "tenant_id": "fixture-tenant",
+            "cell_id": "fixture-cell",
+            "actor_subject": "fixture-analyst",
+            "created_at": _TS_SAMPLE,
+            "revision_number": 1,
+            "change": "initial",
+            "original_question": question,
+            "original_language": "en",
+            "submission": submission.model_dump(mode="json"),
+        },
+        "frame_scope_refs": {draft.frame_id: draft.scope_ref() for draft in submission.frames},
+    }
+
+
+for _framing_operation in ("submit_nl_problem_framing", "get_nl_problem_framing"):
+    _SUCCESS_EXAMPLE_SETS_BY_OPERATION[_framing_operation] = lambda operation=_framing_operation: (
+        _synthetic_documentation_example(
+            operation, _nl_problem_framing_documentation_payload(), "Two candidate interpretations"
+        )
+    )
 
 
 def _source_documentation_carrier() -> dict[str, Any]:

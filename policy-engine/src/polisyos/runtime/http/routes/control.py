@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
+from polisyos.core.artifacts import ArtifactOwnershipError
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.contracts import (
@@ -103,6 +104,13 @@ from polisyos.runtime.http.services.control_plane_store import (
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
 from polisyos.runtime.http.services.sae_spatial_service import SAESpatialService
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
+from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
+from polisyos.runtime.quality.problem_framing import (
+    FRAMING_REVISION_KIND,
+    ProblemFramingReadback,
+    ProblemFramingRepository,
+    ProblemFramingSubmission,
+)
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -148,6 +156,21 @@ _LAUNCH_NL_RUN_AUTHZ = require_action_permission(
     ResourceBindingSpec(
         source=ResourceBindingSource.TENANT_COLLECTION,
         resource_kind="runtime.run_collection.nl",
+    ),
+)
+_SUBMIT_NL_FRAMING_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_LAUNCH,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.run_collection.nl_framing",
+    ),
+)
+_READ_NL_FRAMING_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_VIEW,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.run_collection.nl_framing",
+        allow_empty_body=True,
     ),
 )
 _REISSUE_RUN_AUTHZ = require_action_permission(
@@ -342,6 +365,18 @@ def _get_principal(request: Request) -> RuntimePrincipal:
             fixture_identity=is_fixture_identity_claims(claims),
         )
     return RuntimePrincipal.from_user_claims(claims)
+
+
+def _framing_principal(request: Request) -> tuple[str, str, str]:
+    principal = _get_principal(request)
+    if not principal.authenticated or not principal.tenant_id or not principal.cell_id:
+        raise forbidden("Policy framing requires a scoped principal.", code="nl_framing_scope")
+    set_authz_resource(
+        request,
+        tenant_id=principal.tenant_id,
+        kind="runtime.run_collection.nl_framing",
+    )
+    return principal.tenant_id, principal.cell_id, principal.subject
 
 
 def _require_memory_use_user(
@@ -623,6 +658,65 @@ async def launch_nl_run(
     if attempt_id is not None:
         response.headers["X-Control-Admission-Attempt-ID"] = attempt_id
     return result
+
+
+@router.post(
+    "/runs/nl/framing",
+    response_model=ProblemFramingReadback,
+    operation_id="submit_nl_problem_framing",
+    summary="Retain candidate interpretations of a policy question",
+    dependencies=[Depends(_SUBMIT_NL_FRAMING_AUTHZ)],
+)
+def submit_nl_problem_framing(
+    body: ProblemFramingSubmission,
+    request: Request,
+    ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+) -> ProblemFramingReadback:
+    """Use the authenticated reviewer scope when retaining a candidate revision."""
+    tenant_id, cell_id, subject = _framing_principal(request)
+    try:
+        return ProblemFramingRepository(ctx.store).submit(
+            body, tenant_id=tenant_id, cell_id=cell_id, actor_subject=subject
+        )
+    except (ArtifactOwnershipError, FileNotFoundError) as exc:
+        raise not_found(
+            "Policy framing revision is unavailable.", code="nl_framing_unavailable"
+        ) from exc
+    except DesignProblemAuthorityError as exc:
+        raise unprocessable_entity(
+            "The policy framing revision was refused.", code=exc.code
+        ) from exc
+
+
+@router.get(
+    "/runs/nl/framing/{revision_id}",
+    response_model=ProblemFramingReadback,
+    operation_id="get_nl_problem_framing",
+    summary="Read an exact candidate policy framing revision",
+    dependencies=[Depends(_READ_NL_FRAMING_AUTHZ)],
+)
+def get_nl_problem_framing(
+    revision_id: str,
+    request: Request,
+    manifest_profile_sha256: str = Query(..., pattern=r"^sha256:[0-9a-f]{64}$"),
+    ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+) -> ProblemFramingReadback:
+    """Read an exact selected CAS view within the current principal's tenant and cell."""
+    tenant_id, cell_id, _ = _framing_principal(request)
+    try:
+        revision_ref = ArtifactRef(
+            artifact_id=ArtifactID.model_validate(revision_id),
+            kind=FRAMING_REVISION_KIND,
+            media_type="application/json",
+            manifest_profile_sha256=manifest_profile_sha256,
+        )
+        return ProblemFramingRepository(ctx.store).read(
+            revision_ref, tenant_id=tenant_id, cell_id=cell_id
+        )
+    except (ValueError, ArtifactOwnershipError, FileNotFoundError) as exc:
+        raise not_found(
+            "Policy framing revision is unavailable.", code="nl_framing_unavailable"
+        ) from exc
 
 
 @router.post(

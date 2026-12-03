@@ -1093,6 +1093,14 @@ export type FoundryInputBindingsRef =
 export type FragmentLocator =
   RuntimeApiComponents["schemas"]["FragmentLocator"];
 
+export type FramingEvidenceLead =
+  RuntimeApiComponents["schemas"]["FramingEvidenceLead"];
+
+export type FramingPopulation =
+  RuntimeApiComponents["schemas"]["FramingPopulation"];
+
+export type FramingUnknown = RuntimeApiComponents["schemas"]["FramingUnknown"];
+
 export type GapClass = RuntimeApiComponents["schemas"]["GapClass"];
 
 export type GenerationCycleDispositionPayload =
@@ -1689,6 +1697,24 @@ export type PreflightReportView =
 
 export type PrivateSourceDescription =
   RuntimeApiComponents["schemas"]["PrivateSourceDescription"];
+
+export type ProblemFramingDraftInput =
+  RuntimeApiComponents["schemas"]["ProblemFramingDraft-Input"];
+
+export type ProblemFramingDraftOutput =
+  RuntimeApiComponents["schemas"]["ProblemFramingDraft-Output"];
+
+export type ProblemFramingReadback =
+  RuntimeApiComponents["schemas"]["ProblemFramingReadback"];
+
+export type ProblemFramingRevision =
+  RuntimeApiComponents["schemas"]["ProblemFramingRevision"];
+
+export type ProblemFramingSubmissionInput =
+  RuntimeApiComponents["schemas"]["ProblemFramingSubmission-Input"];
+
+export type ProblemFramingSubmissionOutput =
+  RuntimeApiComponents["schemas"]["ProblemFramingSubmission-Output"];
 
 export type ProducerInfo = RuntimeApiComponents["schemas"]["ProducerInfo"];
 
@@ -3156,6 +3182,27 @@ export class RuntimeApiClient {
       path,
       query,
       params.body,
+      undefined,
+    );
+  }
+
+  async getNlProblemFraming(params: {
+    revision_id: string;
+    manifest_profile_sha256: string;
+  }): Promise<ProblemFramingReadback> {
+    const path = `/api/v1/control/runs/nl/framing/${encodeURIComponent(String(this.readWireParam(params, "revision_id", true)))}`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request<ProblemFramingReadback>(
+      "GET",
+      path,
+      query,
+      undefined,
       undefined,
     );
   }

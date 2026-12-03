@@ -84,6 +84,12 @@ class StakeholderUtilitySummary(BaseModel):
     proposal_utility: float = 0.0
     delta_utility: float = 0.0
     welfare_weight: float = Field(default=1.0, ge=0.0)
+    weighted_welfare_delta: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        exclude_if=lambda value: value is None,
+        description="Sum of the separately weighted utility term deltas.",
+    )
     notes: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")

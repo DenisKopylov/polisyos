@@ -50,6 +50,10 @@ from polisyos.runtime.quality.cycle_substrate import (
     revalidate_cycle_substrate_context,
 )
 from polisyos.runtime.quality.design_problem import DesignProblem
+from polisyos.runtime.quality.problem_framing import (
+    ProblemFramingRepository,
+    problem_framing_selection_ref,
+)
 
 if TYPE_CHECKING:
     from polisyos.common.canonical_profile import CanonicalProfileRead, CanonicalProfileStatus
@@ -357,11 +361,17 @@ def _n4_candidate_proposal_v2_write_options() -> artifacts.ArtifactWriteOptions:
 def _n4_candidate_proposal_v3_write_options(
     record: N4CandidateProposalRecordV3,
 ) -> artifacts.ArtifactWriteOptions:
+    selection_ref = problem_framing_selection_ref(record.problem)
     return artifacts.ArtifactWriteOptions(
         kind=N4_CANDIDATE_PROPOSAL_KIND,
         media_type="application/json",
         schema=artifacts.SchemaInfo(name=N4_CANDIDATE_PROPOSAL_V3_SCHEMA, version="3.0"),
         producer=artifacts.ProducerInfo(component=__name__, version="1.0"),
+        inputs=(
+            [artifacts.input_ref_from_artifact_ref(selection_ref, role="selected_problem_framing")]
+            if selection_ref is not None
+            else None
+        ),
         canon=artifacts.CanonInfo.from_spec(_SOURCE_CANON),
         tenant_context=ArtifactTenantContextInfo(
             tenant_id=record.tenant_id,
@@ -374,6 +384,7 @@ def _n4_candidate_proposal_v3_write_options(
             job_id=record.job_id,
             tenant_id=record.tenant_id,
             cell_id=record.cell_id,
+            evidence_input_refs=(str(selection_ref.artifact_id),) if selection_ref else (),
         ),
     )
 
@@ -4916,6 +4927,13 @@ class GenerationSourceRepository:
             if getattr(artifact, field_name) != value:
                 label = "tenant" if field_name == "tenant_id" else field_name.removesuffix("_id")
                 raise ValueError(f"n4_candidate_proposal_{label}_binding_mismatch")
+        selection_ref = problem_framing_selection_ref(artifact.problem)
+        if selection_ref is not None:
+            reopened = ProblemFramingRepository(self.store).read_selected_problem(
+                selection_ref, tenant_id=tenant_id, cell_id=cell_id, job_id=job_id, run_id=run_id
+            )
+            if reopened != artifact.problem:
+                raise ValueError("n4_candidate_proposal_framing_binding_mismatch")
         return artifact
 
     def load_candidate_proposal_for_served_job(

@@ -74,6 +74,7 @@ from polisyos.scientist import BudgetState
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from polisyos.core.artifacts import ArtifactStore
     from polisyos.core.contracts import CapabilityResolverPort, CatalogRunProfile
     from polisyos.fabric import FastLaneResolutionPolicy
     from polisyos.runtime.http.services.control.nl_pipeline import (
@@ -2197,6 +2198,7 @@ async def compile_and_run_recursive_generation_cycle(
     capability_resolver: CapabilityResolverPort | None = None,
     promotion_runtime: PromotionRuntime | None = None,
     measurement_root_execution_binding: MeasurementRootExecutionBinding | None = None,
+    problem_framing_store: ArtifactStore | None = None,
     n4_advisory_preparer_for_domain: Callable[
         [str], Callable[[], _N4FirstDraftAdvisory | None] | None
     ]
@@ -2429,17 +2431,56 @@ async def compile_and_run_recursive_generation_cycle(
         projected = _project_call_event_cost(event)
         n4_generation_cost_events.append(AgentPipelineCostEvent.model_validate(projected))
 
-    problem = await build_design_problem_from_nl_request(
-        nl_request=raw_request,
-        context=context,
-        trusted_source_context=trusted_source_context,
-        model_name=model_name,
-        run_id=producer_run_id,
-        producer_settlement_store=producer_settlement_store,
-        call_observer=_observe_preflight_call,
-        gateway_client=compiler_gateway,
-        span_support_client=span_support_client,
+    from polisyos.runtime.quality.problem_framing import (
+        FRAMING_CONTEXT_KEY,
+        ProblemFramingRepository,
+        ProblemFramingSelectionRequest,
     )
+
+    if FRAMING_CONTEXT_KEY in context:
+        if (
+            execution_intent != "candidate_only"
+            or root_n4_generation_port is not None
+            or problem_framing_store is None
+            or physical_n5_budget_scope is None
+            or not physical_n5_budget_scope._was_issued_by_verified_nl_budget_owner
+            or physical_n5_budget_scope.run_id != producer_run_id
+        ):
+            raise DesignProblemAuthorityError(
+                "pdc_framing_n4_owner_required",
+                "Select the frame through an authenticated candidate-only NL run.",
+            )
+        physical_n5_budget_scope.require_current_physical_budget_scope()
+        try:
+            selection = ProblemFramingSelectionRequest.model_validate(context[FRAMING_CONTEXT_KEY])
+            problem = ProblemFramingRepository(problem_framing_store).resolve_for_n4(
+                selection,
+                question=raw_request,
+                tenant_id=physical_n5_budget_scope.tenant_id,
+                cell_id=physical_n5_budget_scope.cell_id,
+                actor_subject=physical_n5_budget_scope.actor_subject,
+                job_id=physical_n5_budget_scope.job_id,
+                run_id=physical_n5_budget_scope.run_id,
+            )
+        except DesignProblemAuthorityError:
+            raise
+        except (artifacts.ArtifactUnavailableError, ValueError) as exc:
+            raise DesignProblemAuthorityError(
+                "pdc_framing_selection_unavailable",
+                "Open the exact framing revision and resubmit its selected scope.",
+            ) from exc
+    else:
+        problem = await build_design_problem_from_nl_request(
+            nl_request=raw_request,
+            context=context,
+            trusted_source_context=trusted_source_context,
+            model_name=model_name,
+            run_id=producer_run_id,
+            producer_settlement_store=producer_settlement_store,
+            call_observer=_observe_preflight_call,
+            gateway_client=compiler_gateway,
+            span_support_client=span_support_client,
+        )
     if problem.nl_provenance.raw_request != raw_request:
         raise DesignProblemAuthorityError(
             "cycle_plain_language_content_mismatch",

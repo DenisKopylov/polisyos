@@ -56,6 +56,33 @@ keeps its ask/tell interface while forwarding to that same owner.
 compatibility controller. The owner is internal and is not added to package
 exports; `SearchService` and all existing public exports stay unchanged.
 
+## Measured policy search
+
+The measured search reads an exact Trinity problem revision and the selected
+cohort observations through their measurement owner. The comparison uses the
+declared cohort period, as-of time, definition revision and unit. A changed or
+immature measurement stays unavailable. The controlling rule fixes which hard
+conditions and definitions govern each measured alternative. Weight and target
+edits affect the candidate score and target checks. A violated hard condition
+excludes the alternative. An unattached condition leaves its satisfaction
+unknown and can retain a conditional calculation.
+
+`polisyos scientist search-measured-policy` submits or reopens the selected
+artifact. The read recomputes the comparison from the same inputs and displays
+the alternative set, deciding conditions, source definitions and exact result
+reference. An authenticated Runtime framing verifier checks a declared
+selected-framing source. The search produces a local candidate comparison.
+
+The metric-backed normative rule `scientist.normative.term_weighted_welfare.v2`
+multiplies each term's directional utility change by its own welfare weight
+and sums the contributions. Omitting the weight selects the declared default
+of one. An explicit zero contributes zero. A zero coefficient contributes
+neither utility nor welfare weight. Splitting a coefficient across identical
+terms with the same welfare weight preserves the summed comparison. Weights
+apply on the declared metric scale. The Runtime sandbox promotion consumer
+replays the entire exact Scientist result, checks the non-compensable audits,
+and verifies the current N9 appointment before committing a selected effect.
+
 ## Policy-runtime VOI packet qualification
 
 New qualified VOI observations retain the exact packet manifest view returned by the

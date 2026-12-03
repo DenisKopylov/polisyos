@@ -1264,6 +1264,12 @@ def load_world_model_record(
         ) from exc
 
 
+def verify_world_model_fabric_snapshot(record: WorldModelRecord) -> None:
+    """Replay a world record's exact Fabric read and its original branch cutoff."""
+    if _resolve_fabric_world_ref(record.fabric_world_ref) != record.fabric_world_ref:
+        raise WorldModelRecordError("world_model_record_fabric_readback_mismatch")
+
+
 def verify_observed_world_model_correction(
     store: ArtifactStore,
     *,

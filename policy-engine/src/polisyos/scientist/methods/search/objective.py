@@ -2319,13 +2319,21 @@ class RawMetricObjective(BaseObjective):
         *,
         direction: OptimizationDirection,
         expected_unit: str,
+        weight: float = 1.0,
+        threshold: float | None = None,
     ) -> None:
         if type(direction) is not OptimizationDirection or any(
             type(value) is not str or not value or value != value.strip()
             for value in (metric_name, expected_unit)
         ):
             raise ValueError("raw_metric_objective_definition_invalid")
-        super().__init__(expected_unit=expected_unit)
+        if (
+            not math.isfinite(weight)
+            or weight < 0
+            or (threshold is not None and not math.isfinite(threshold))
+        ):
+            raise ValueError("raw_metric_objective_preference_invalid")
+        super().__init__(weight, threshold, expected_unit=expected_unit)
         self._metric_name = metric_name
         self._direction = direction
 
@@ -2769,13 +2777,20 @@ def evaluate_objective_detailed_with_owner_context(
 def _objective_rule_spec(objective: SearchObjective) -> dict[str, Any] | None:
     """Describe built-in objective rules without relying on a consumer marker."""
     if type(objective) is RawMetricObjective:
-        return {
+        rule: dict[str, Any] = {
             "kind": "raw_metric",
             "rule_version": "1.0",
             "metric_name": objective.name,
             "direction": objective.direction.value,
             "expected_unit": objective.expected_unit,
         }
+        if objective._weight != 1.0 or objective._threshold is not None:
+            rule.update(
+                rule_version="2.0",
+                weight=objective._weight,
+                threshold=objective._threshold,
+            )
+        return rule
     if type(objective) is _ConfiguredSearchMetricObjective:
         rule_spec = _configured_search_metric_rule_spec(
             objective.name,
@@ -3438,13 +3453,28 @@ def _assessment_for_rule_spec(
         derived_values[input_name] = score
     elif kind == "raw_metric":
         metric_name = spec.get("metric_name")
+        version = spec.get("rule_version")
         if (
             not isinstance(metric_name, str)
             or not metric_name
-            or spec.get("rule_version") != "1.0"
+            or version not in {"1.0", "2.0"}
             or spec.get("direction") not in {"minimize", "maximize"}
         ):
             return _unestablished_score_assessment("raw_metric_objective_definition_invalid")
+        if version == "2.0":
+            weight, threshold = spec.get("weight"), spec.get("threshold")
+            if (
+                type(weight) not in (float, int)
+                or not math.isfinite(weight)
+                or weight < 0
+                or (
+                    threshold is not None
+                    and (type(threshold) not in (float, int) or not math.isfinite(threshold))
+                )
+            ):
+                return _unestablished_score_assessment("raw_metric_objective_preference_invalid")
+        elif "weight" in spec or "threshold" in spec:
+            return _unestablished_score_assessment("raw_metric_objective_preference_unversioned")
         score, status = _read_finite_numeric_metric(results, metric_name)
         derived_values[metric_name] = score
     elif kind == "search_metric":

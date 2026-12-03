@@ -18,6 +18,7 @@ from polisyos.core.artifacts import (
     InputRef,
     PutOptions,
     SchemaInfo,
+    artifact_ref_for_manifest,
     input_ref_from_artifact_ref,
     read_core_manifest_profile,
     validate_core_model_json_artifact,
@@ -485,13 +486,13 @@ def _experiment_limits(
     elif not _valid_signal_law(basis, experiment):
         reasons.append("expected_signal_effect_unestablished")
     if basis.current_evidence:
-        source_ancestry = _resolved_ancestry(store, (experiment.source,))
-        admitted_ancestry = _resolved_ancestry(store, basis.current_evidence)
+        source_ancestry = resolve_measurement_source_ancestry(store, (experiment.source,))
+        admitted_ancestry = resolve_measurement_source_ancestry(store, basis.current_evidence)
         if source_ancestry is None or admitted_ancestry is None:
             reasons.append("measurement_source_independence_unestablished")
         elif source_ancestry & admitted_ancestry:
             reasons.append("measurement_source_already_counted")
-    elif _resolved_ancestry(store, (experiment.source,)) is None:
+    elif resolve_measurement_source_ancestry(store, (experiment.source,)) is None:
         reasons.append("measurement_source_unresolved")
     return reasons
 
@@ -507,26 +508,41 @@ def _valid_signal_law(basis: MeasurementDecisionBasis, experiment: MeasurementEx
     )
 
 
-def _resolved_ancestry(store: ArtifactReader, refs: Iterable[ArtifactRef]) -> set[str] | None:
-    selected: set[tuple[str, str | None]] = set()
-    found: set[str] = set()
-    stack: list[tuple[ArtifactID | ArtifactRef, str | None]] = [
-        (ref, ref.manifest_profile_sha256) for ref in refs
+def resolve_measurement_source_ancestry(
+    store: ArtifactReader, refs: Iterable[ArtifactRef]
+) -> set[str] | None:
+    """Resolve and verify a complete acyclic selection of measurement source bytes."""
+    completed: set[tuple[str, str | None]] = set()
+    active: set[str] = set()
+    stack: list[tuple[ArtifactID | ArtifactRef, str | None, bool]] = [
+        (ref, ref.manifest_profile_sha256, False) for ref in refs
     ]
     while stack:
-        ref, profile = stack.pop()
+        ref, profile, leaving = stack.pop()
         artifact_id = str(ref.artifact_id if isinstance(ref, ArtifactRef) else ref)
         key = (artifact_id, profile)
-        if key in selected:
-            continue
-        try:
-            manifest, _ = read_core_manifest_profile(store, ref, manifest_profile_sha256=profile)
-        except (KeyError, ValueError, FileNotFoundError, core_errors.PolicyOSError):
+        if leaving:
+            active.remove(artifact_id)
+            completed.add(key)
+        elif artifact_id in active:
             return None
-        selected.add(key)
-        found.add(artifact_id)
-        stack.extend((edge.artifact_id, edge.manifest_profile_sha256) for edge in manifest.inputs)
-    return found
+        elif key in completed:
+            continue
+        else:
+            try:
+                manifest, _ = read_core_manifest_profile(
+                    store, ref, manifest_profile_sha256=profile
+                )
+                if not store.verify(artifact_ref_for_manifest(manifest)).ok:
+                    return None
+            except (KeyError, ValueError, FileNotFoundError, core_errors.PolicyOSError):
+                return None
+            active.add(artifact_id)
+            stack.append((ref, profile, True))
+            stack.extend(
+                (edge.artifact_id, edge.manifest_profile_sha256, False) for edge in manifest.inputs
+            )
+    return {artifact_id for artifact_id, _ in completed}
 
 
 def _exclusion(option: MeasurementAlternative, ceilings: dict[str, float]) -> str | None:

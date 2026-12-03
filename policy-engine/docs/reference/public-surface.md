@@ -94,7 +94,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 68 | `team-polisyos` | `src/polisyos/fabric/README.md` |
-| `polisyos.foundry` | `public_stable` | `lazy_facade` | 31 | `team-polisyos` | `src/polisyos/foundry/README.md` |
+| `polisyos.foundry` | `public_stable` | `lazy_facade` | 34 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 64 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
@@ -5927,7 +5927,7 @@ world
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.foundry` | `src/polisyos/foundry/__init__.py` | `lazy_facade` | 31 |
+| `polisyos.foundry` | `src/polisyos/foundry/__init__.py` | `lazy_facade` | 34 |
 | `polisyos.foundry.api` | `src/polisyos/foundry/api.py` | `eager_exports` | 3 |
 | `polisyos.foundry.compile` | `src/polisyos/foundry/compile/__init__.py` | `lazy_facade` | 7 |
 | `polisyos.foundry.coupling` | `src/polisyos/foundry/coupling/__init__.py` | `lazy_facade` | 20 |
@@ -5949,7 +5949,7 @@ world
 - Facade: `lazy_facade`
 - Summary: Expose the stable Foundry compile/execute entrypoints behind lazy imports.
 
-<details><summary>Entrypoint exports (31)</summary>
+<details><summary>Entrypoint exports (34)</summary>
 
 ```text
 DependencyProfileResolutionFailure
@@ -5963,10 +5963,13 @@ LegalSubjectMembershipSource
 MethodCatalogDependencyAuthorityRequest
 MethodRouteConstraint
 InputContractMethodSelection
+SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION
 select_method_for_input_contract
 SentenceTransformerEmbedder
+SocialWeightProvenance
 TFIDFEmbedder
 bind_legal_subject_annotations
+assert_social_weight_provenance_usable_for_value_choice
 build_method_catalog_provenance_manifest
 build_method_catalog_runtime_identity
 causal_worker_execution_context
@@ -7029,7 +7032,7 @@ recognize_legal_correspondence
 
 </details>
 
-<details><summary>Supported exports (31)</summary>
+<details><summary>Supported exports (34)</summary>
 
 ```text
 DependencyProfileResolutionFailure
@@ -7043,10 +7046,13 @@ LegalSubjectMembershipSource
 MethodCatalogDependencyAuthorityRequest
 MethodRouteConstraint
 InputContractMethodSelection
+SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION
 select_method_for_input_contract
 SentenceTransformerEmbedder
+SocialWeightProvenance
 TFIDFEmbedder
 bind_legal_subject_annotations
+assert_social_weight_provenance_usable_for_value_choice
 build_method_catalog_provenance_manifest
 build_method_catalog_runtime_identity
 causal_worker_execution_context
@@ -7094,7 +7100,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 110 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 138 |
 
 #### `polisyos.scientist`
 
@@ -7917,7 +7923,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (110)</summary>
+<details><summary>Entrypoint exports (138)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -7946,6 +7952,9 @@ CriticDiversityWarning
 CriticEnsembleReport
 CriticEnvelope
 CriticVerdict
+CurrentPolicyComparisonRead
+CurrentPolicyComparisonRequest
+CurrentPolicyTrust
 DeterministicPolicyTranslator
 FallbackVariant
 FormulatorCandidate
@@ -7960,6 +7969,13 @@ InMemoryHypothesisLedger
 LLMFormulator
 LLMFormulatorInput
 LLMFormulatorOutput
+MeasuredBoundReading
+MeasuredDecisionFramingVerifier
+MeasuredDecisionReadback
+MeasuredDecisionResult
+MeasuredDecisionResultRef
+MeasuredDecisionSelection
+MeasurementScope
 MethodMetricObservation
 MethodMetricPredicateEvidence
 MethodMetricSourceUnit
@@ -7978,12 +7994,18 @@ PolicyArtifactBundle
 PolicyAssumptionSpec
 PolicyBrief
 PolicyCandidateSchema
+PolicyComparisonError
+PolicyDeliveryJournal
 PolicyEvaluationBundle
 PolicyEvaluationVector
 PolicyFrontierReport
+PolicyMeasurement
 PolicyParameterCodec
+PolicyPopulation
 PolicyRiskNote
+PolicyRuleEdition
 PolicySearchLevel
+PolicySlice
 PolicyTranslatorConfig
 PolicyTranslatorWorker
 RecommendedAction
@@ -7995,6 +8017,7 @@ ScenarioAdversaryWorker
 ScenarioAttackSurface
 SelectedFiniteStressScenarios
 SelectedMethodMetricArtifactRef
+SignalDecision
 StructureCandidate
 SubgroupImpactReport
 TargetPopulationSpec
@@ -8009,6 +8032,8 @@ TransportabilityReport
 UncertaintyReport
 baseline_comparison_audit_surface
 build_critic_candidate
+check_measured_hard_bound
+compare_current_policy
 compile_baseline_comparisons
 compile_claim_decomposition
 compile_participation_requirements_from_claim_ledger
@@ -8019,17 +8044,26 @@ critique_to_lesson_cards
 derive_phase2_parameter_bounds
 evaluate_runtime_stress_refutation
 load_adversarial_scenario_bundle
+load_current_policy_catalog
+load_current_policy_rule
 load_policy_artifact_bundle
 load_policy_brief
 load_policy_candidate_schema
+load_policy_input
+materialize_measured_decision
 materialize_translator_inputs
 persist_adversarial_scenario_bundle
 persist_policy_artifact_bundle
 persist_policy_brief
 persist_policy_candidate_schema
 project_critic_consensus
+read_current_policy_comparison
+read_measured_decision
+resolve_measurement_source_ancestry
+select_current_policy_rule
 trace_to_mutation_hints
 validate_selected_workflow_stress_intent
+verify_selected_normative_decision
 ```
 
 </details>

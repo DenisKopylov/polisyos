@@ -75,6 +75,7 @@ from polisyos.scientist.orchestration.engine.state_branching import branch_state
 from .normative_arbitration_calculations import (
     _NORMATIVE_ARTIFACT_ERRORS as _NORMATIVE_ARTIFACT_ERRORS,
 )
+from .normative_arbitration_calculations import TERM_WEIGHTED_WELFARE_RULE
 from .normative_arbitration_calculations import (
     _audit_hard_constraints as _audit_hard_constraints,
 )
@@ -245,127 +246,13 @@ class RunNormativeArbitrationNode:
                 ),
             )
 
-        resolved_model = _resolve_normative_model(
+        result = calculate_normative_arbitration(
             problem_frame=trinity.problem_frame,
-            distributional_report=distributional_report,
-        )
-        binding_values, binding_warnings = _resolve_binding_values(
             ctx=ctx,
-            frame=resolved_model.frame,
-            problem_frame=trinity.problem_frame,
             metrics=metrics,
             simulation_result=simulation_result,
             simulation_result_ref=state.artifacts_index.get(ARTIFACT_SIMULATION_RESULT_REF),
             distributional_report=distributional_report,
-        )
-        utility_summaries, utility_warnings = _compute_stakeholder_utilities(
-            problem_frame=trinity.problem_frame,
-            frame=resolved_model.frame,
-            binding_values=binding_values,
-        )
-        rights_audit, rights_warnings = _audit_rights(
-            problem_frame=trinity.problem_frame,
-            frame=resolved_model.frame,
-            binding_values=binding_values,
-            utility_summaries=utility_summaries,
-        )
-        hard_constraint_audit, constraint_warnings = _audit_hard_constraints(
-            problem_frame=trinity.problem_frame,
-            frame=resolved_model.frame,
-            metrics=metrics,
-        )
-
-        policy_outcomes = _evaluate_policies(
-            frame=resolved_model.frame,
-            utility_summaries=utility_summaries,
-            rights_audit=rights_audit,
-            hard_constraint_audit=hard_constraint_audit,
-        )
-        selected_policy = resolved_model.frame.default_policy
-        selected_outcome = next(
-            outcome for outcome in policy_outcomes if outcome.policy == selected_policy
-        )
-
-        winners = sorted(
-            item.stakeholder_id for item in utility_summaries if item.delta_utility > 1e-9
-        )
-        losers = sorted(
-            item.stakeholder_id for item in utility_summaries if item.delta_utility < -1e-9
-        )
-        residual_dissent = [
-            ResidualDissent(
-                policy=item.policy,
-                preferred_option=item.selected_option,
-                rationale=item.rationale,
-            )
-            for item in policy_outcomes
-            if item.policy != selected_policy
-            and item.selected_option != selected_outcome.selected_option
-        ]
-
-        warnings = _dedupe_strings(
-            [
-                *resolved_model.warnings,
-                *binding_warnings,
-                *utility_warnings,
-                *rights_warnings,
-                *constraint_warnings,
-            ]
-        )
-        model_completeness = _resolve_model_completeness(
-            source=resolved_model.source,
-            warnings=warnings,
-            rights_audit=rights_audit,
-            hard_constraint_audit=hard_constraint_audit,
-        )
-
-        rights_violations = [
-            item.right_id for item in rights_audit if item.status == NormativeAuditStatus.VIOLATED
-        ]
-        hard_constraint_violations = [
-            item.constraint_id
-            for item in hard_constraint_audit
-            if item.status == NormativeAuditStatus.VIOLATED
-        ]
-        result = NormativeArbitrationResult(
-            comparison_mode=resolved_model.frame.comparison_mode.value,
-            model_completeness=model_completeness,
-            option_matrix=[
-                OptionOutcomeMatrix(
-                    option=ArbitrationOption.BASELINE,
-                    binding_values={
-                        item.binding.binding_id: item.baseline_value
-                        for item in binding_values.values()
-                    },
-                ),
-                OptionOutcomeMatrix(
-                    option=ArbitrationOption.PROPOSAL,
-                    binding_values={
-                        item.binding.binding_id: item.proposal_value
-                        for item in binding_values.values()
-                    },
-                ),
-            ],
-            per_stakeholder_utility=utility_summaries,
-            rights_audit=rights_audit,
-            hard_constraint_audit=hard_constraint_audit,
-            policy_outcomes=policy_outcomes,
-            selected_policy=selected_policy,
-            selected_option=selected_outcome.selected_option,
-            winners=winners,
-            losers=losers,
-            residual_dissent=residual_dissent,
-            warnings=warnings,
-            tradeoff_certificate=TradeoffCertificate(
-                selected_policy=selected_policy,
-                selected_option=selected_outcome.selected_option,
-                winners=winners,
-                losers=losers,
-                residual_dissent=residual_dissent,
-                rights_violations=rights_violations,
-                hard_constraint_violations=hard_constraint_violations,
-                notes=_dedupe_strings(warnings),
-            ),
             provenance=NormativeProvenance(
                 trinity_bundle_ref=str(trinity_ref.artifact_id),
                 distributional_report_ref=_ref_id(distributional_ref),
@@ -382,15 +269,6 @@ class RunNormativeArbitrationNode:
                 and simulation_result.uncertainty_envelopes is not None
                 else [],
             ),
-            metadata={
-                "model_source": resolved_model.source,
-                "default_policy": selected_policy.value,
-                "enabled_policies": [
-                    policy.value for policy in resolved_model.frame.enabled_policies
-                ],
-                "rights_violation_count": len(rights_violations),
-                "hard_constraint_violation_count": len(hard_constraint_violations),
-            },
         )
 
         inputs = _build_inputs(
@@ -404,7 +282,7 @@ class RunNormativeArbitrationNode:
 
         new_state = branch_state(state, write_paths=_SPEC.state_writes).state
         new_state.artifacts_index[ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF] = result_ref
-        event_level = "warn" if warnings else "info"
+        event_level = "warn" if result.warnings else "info"
         outcome = NodeOutcome(
             status="ok",
             state=new_state,
@@ -414,7 +292,7 @@ class RunNormativeArbitrationNode:
                     level=event_level,
                     message=(
                         "Normative arbitration completed "
-                        f"(policy={selected_policy.value}, option={selected_outcome.selected_option.value})"
+                        f"(policy={result.selected_policy.value}, option={result.selected_option.value})"
                     ),
                 )
             ],
@@ -426,6 +304,145 @@ class RunNormativeArbitrationNode:
             kind="ir.normative_arbitration_result",
             binding_ref=state.artifacts_index.get(NORMATIVE_JUDGE_BINDING),
         )
+
+
+def calculate_normative_arbitration(
+    *,
+    problem_frame: ProblemFrame,
+    provenance: NormativeProvenance,
+    ctx: ExecutionContext | None,
+    metrics: Metrics | None,
+    simulation_result: SimulationResult | None,
+    simulation_result_ref: ArtifactRef | None,
+    distributional_report: DistributionalReport | None,
+) -> NormativeArbitrationResult:
+    """Calculate the result from already selected source values without persisting it."""
+
+    resolved_model = _resolve_normative_model(
+        problem_frame=problem_frame,
+        distributional_report=distributional_report,
+    )
+    binding_values, binding_warnings = _resolve_binding_values(
+        ctx=ctx,
+        frame=resolved_model.frame,
+        problem_frame=problem_frame,
+        metrics=metrics,
+        simulation_result=simulation_result,
+        simulation_result_ref=simulation_result_ref,
+        distributional_report=distributional_report,
+    )
+    utility_summaries, utility_warnings = _compute_stakeholder_utilities(
+        problem_frame=problem_frame,
+        frame=resolved_model.frame,
+        binding_values=binding_values,
+    )
+    rights_audit, rights_warnings = _audit_rights(
+        problem_frame=problem_frame,
+        frame=resolved_model.frame,
+        binding_values=binding_values,
+        utility_summaries=utility_summaries,
+    )
+    hard_constraint_audit, constraint_warnings = _audit_hard_constraints(
+        problem_frame=problem_frame,
+        frame=resolved_model.frame,
+        metrics=metrics,
+    )
+
+    policy_outcomes = _evaluate_policies(
+        frame=resolved_model.frame,
+        utility_summaries=utility_summaries,
+        rights_audit=rights_audit,
+        hard_constraint_audit=hard_constraint_audit,
+    )
+    selected_policy = resolved_model.frame.default_policy
+    selected_outcome = next(
+        outcome for outcome in policy_outcomes if outcome.policy == selected_policy
+    )
+
+    winners = sorted(item.stakeholder_id for item in utility_summaries if item.delta_utility > 1e-9)
+    losers = sorted(item.stakeholder_id for item in utility_summaries if item.delta_utility < -1e-9)
+    residual_dissent = [
+        ResidualDissent(
+            policy=item.policy,
+            preferred_option=item.selected_option,
+            rationale=item.rationale,
+        )
+        for item in policy_outcomes
+        if item.policy != selected_policy
+        and item.selected_option != selected_outcome.selected_option
+    ]
+
+    warnings = _dedupe_strings(
+        [
+            *resolved_model.warnings,
+            *binding_warnings,
+            *utility_warnings,
+            *rights_warnings,
+            *constraint_warnings,
+        ]
+    )
+    model_completeness = _resolve_model_completeness(
+        source=resolved_model.source,
+        warnings=warnings,
+        rights_audit=rights_audit,
+        hard_constraint_audit=hard_constraint_audit,
+    )
+
+    rights_violations = [
+        item.right_id for item in rights_audit if item.status == NormativeAuditStatus.VIOLATED
+    ]
+    hard_constraint_violations = [
+        item.constraint_id
+        for item in hard_constraint_audit
+        if item.status == NormativeAuditStatus.VIOLATED
+    ]
+    return NormativeArbitrationResult(
+        comparison_mode=resolved_model.frame.comparison_mode.value,
+        model_completeness=model_completeness,
+        option_matrix=[
+            OptionOutcomeMatrix(
+                option=ArbitrationOption.BASELINE,
+                binding_values={
+                    item.binding.binding_id: item.baseline_value for item in binding_values.values()
+                },
+            ),
+            OptionOutcomeMatrix(
+                option=ArbitrationOption.PROPOSAL,
+                binding_values={
+                    item.binding.binding_id: item.proposal_value for item in binding_values.values()
+                },
+            ),
+        ],
+        per_stakeholder_utility=utility_summaries,
+        rights_audit=rights_audit,
+        hard_constraint_audit=hard_constraint_audit,
+        policy_outcomes=policy_outcomes,
+        selected_policy=selected_policy,
+        selected_option=selected_outcome.selected_option,
+        winners=winners,
+        losers=losers,
+        residual_dissent=residual_dissent,
+        warnings=warnings,
+        tradeoff_certificate=TradeoffCertificate(
+            selected_policy=selected_policy,
+            selected_option=selected_outcome.selected_option,
+            winners=winners,
+            losers=losers,
+            residual_dissent=residual_dissent,
+            rights_violations=rights_violations,
+            hard_constraint_violations=hard_constraint_violations,
+            notes=_dedupe_strings(warnings),
+        ),
+        provenance=provenance,
+        metadata={
+            "model_source": resolved_model.source,
+            "utility_rule_version": TERM_WEIGHTED_WELFARE_RULE,
+            "default_policy": selected_policy.value,
+            "enabled_policies": [policy.value for policy in resolved_model.frame.enabled_policies],
+            "rights_violation_count": len(rights_violations),
+            "hard_constraint_violation_count": len(hard_constraint_violations),
+        },
+    )
 
 
 def _load_metrics(ctx: ExecutionContext, state: ExperimentState) -> Metrics | None:
@@ -634,7 +651,7 @@ def _build_inputs(
                     role=role,
                     manifest_profile_sha256=(
                         ref.manifest_profile_sha256
-                        if role in {"trinity_bundle", "distributional_report"}
+                        if role in {"trinity_bundle", "distributional_report", "metrics"}
                         else None
                     ),
                 )

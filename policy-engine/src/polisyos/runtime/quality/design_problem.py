@@ -201,6 +201,10 @@ class AuthorityProfile(_StrictModel):
 class JurisdictionTimeSemantics(_StrictModel):
     """Bind jurisdiction and time-role semantics for the design problem."""
 
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, json_schema_mode_override="serialization"
+    )
+
     region: str = Field(..., min_length=1)
     valid_time: str = Field(..., min_length=1)
     as_of: str = Field(..., min_length=1)
@@ -1057,7 +1061,34 @@ class DesignProblem(_StrictModel):
     def to_scientist_problem_frame(self) -> object:
         """Project to the Scientist agent ProblemFrame generator surface."""
 
+        from polisyos.runtime.quality.problem_framing import (
+            FRAMING_CONTEXT_KEY,
+            FRAMING_SOURCE_SURFACE,
+            FramingAssumption,
+        )
         from polisyos.scientist.agent.protocols import ProblemFrame
+
+        assumptions: tuple[str, ...] = ()
+        success_criteria = {
+            "outcome_of_interest": self.outcome_of_interest.model_dump(mode="json"),
+        }
+        if self.nl_provenance.source_surface == FRAMING_SOURCE_SURFACE:
+            framing = self.nl_provenance.source_context[FRAMING_CONTEXT_KEY]
+            assumptions = tuple(
+                FramingAssumption.model_validate(item).text for item in framing["assumptions"]
+            )
+            success_criteria["conditional_planning_scope"] = {
+                "authority_purpose": framing["authority_purpose"],
+                "original_question": framing["original_question"],
+                "original_language": framing["original_language"],
+                "current_question": self.nl_provenance.raw_request,
+                "current_language": framing["language"],
+                "target_population": framing["target_population"],
+                "jurisdiction_time": self.jurisdiction_time.model_dump(mode="json"),
+                "measurement_version": framing["measurement_version"],
+                "evidence_needs": self.evidence_acquisition_needs.model_dump(mode="json"),
+                "unknowns": framing["unknowns"],
+            }
 
         return ProblemFrame(
             frame_id=self.design_problem_id,
@@ -1066,10 +1097,8 @@ class DesignProblem(_StrictModel):
             actors=tuple(item.name for item in self.stakeholders),
             goals=tuple(item.description for item in self.objectives),
             constraints=tuple(item.description for item in self.constraints),
-            success_criteria={
-                "outcome_of_interest": self.outcome_of_interest.model_dump(mode="json")
-            },
-            assumptions=(),
+            success_criteria=success_criteria,
+            assumptions=assumptions,
             context={
                 "design_problem_id": self.design_problem_id,
                 "nl_provenance": self.nl_provenance.model_dump(mode="json"),

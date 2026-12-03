@@ -9422,6 +9422,7 @@ class ControlPlaneService(
         from polisyos.runtime.quality.generation_source import (
             GenerationSourceRepository,
         )
+        from polisyos.runtime.quality.problem_framing import FRAMING_CONTEXT_KEY
         from polisyos.runtime.quality.substrate_registry import (
             run_catalog_source_awaitable,
         )
@@ -9575,6 +9576,11 @@ class ControlPlaneService(
                 producer_settlement_store=self._llm_producer_settlement_store,
                 _producer_budget_reconciler=producer_budget_reconciler,
                 compiler_gateway=compiler_gateway,
+                **(
+                    {"problem_framing_store": self._artifact_store}
+                    if FRAMING_CONTEXT_KEY in context
+                    else {}
+                ),
                 budget_state=budget_state,
                 recursive_budget=recursive_budget,
                 recursive_budget_resolution=recursive_budget_resolution,

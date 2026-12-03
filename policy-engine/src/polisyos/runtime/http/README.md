@@ -396,6 +396,22 @@ Every natural-language launch with requested models first records its immutable 
 
 `GET /api/v1/control/admission-attempts/{attempt_id}` and the same-scope `.../by-idempotency-key` lookup are uncached. The server derives tenant, cell, and actor from verified authentication. After a lost reply, reuse the same `Idempotency-Key` and exact request intent; changed intent conflicts, and 404 means unknown rather than no provider work. Composer and Clerk persist the opaque key plus scope/body digests in the dedicated IndexedDB record and retain it while the attempt is started, settled, or unresolved. Recovery validates the shared-owner purpose/route/body digest, authenticated principal/scope, the complete append-only status sequence, and profile-specific producer observations before clearing that key. A refused `no_call` with zero producer refs and its exact typed reason joined to the failure code is resolved; `failed`, `cancelled`, or `refused` with an unavailable observation remains unresolved. Missing or malformed persisted intent, producer refs, event payloads, observation states, owner tokens, and completed-job joins fail closed; they are never materialized as an empty/default observation. Generated state is never used to change the selected profile. Generic response replay is skipped for both NL launch and run predictive-calibration POSTs, while middleware rate limiting and audit remain active. The local debug CLI cannot perform a billable preflight without an authenticated scope and stable idempotency intent.
 
+## Candidate policy framing
+
+`POST /api/v1/control/runs/nl/framing` retains the question, language and competing
+working interpretations under the authenticated tenant, cell and author. The
+response includes the exact revision artifact and a scope hash per frame. Pass
+the earlier revision as `previous_revision_ref` to extend its history. The same
+author can append revisions. Tenant and cell peers with run-read access can
+reopen an exact revision at
+`GET /api/v1/control/runs/nl/framing/{revision_id}?manifest_profile_sha256=...`.
+
+For a candidate natural-language launch, provide `context.policy_problem_framing`
+with the revision reference, frame ID, frame scope hash and any explicit
+assumptions. N4 resolves the exact selection under the authenticated run scope
+before using its population, measurement, jurisdiction and evidence needs.
+Discovery leads and unresolved questions retain their candidate status.
+
 ## WorkspaceLoop selected MeasurementRoot profile
 
 `MeasurementRootProducer` persists the payload and returns the selected CAS manifest

@@ -3321,7 +3321,7 @@ def prepare_acquired_observation_world_semantic_values(
                 raise DataStateSubstrateError("acquisition_world_prepared_state_owner_mismatch")
         return _prepare_acquired_world_semantic_result(
             store=store,
-            plan=plan,
+            plan=replace(plan, rules=current.effective_rules),
             data_values=data_values,
             state=current.materialized_state,
             data_preparation=data_preparation,

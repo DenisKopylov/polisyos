@@ -1829,6 +1829,9 @@ export type RetainedFabricInputScope =
 export type RetainedFabricInputScopeProjection =
   RuntimeApiComponents["schemas"]["RetainedFabricInputScopeProjection"];
 
+export type RetainedFabricInputSource =
+  RuntimeApiComponents["schemas"]["RetainedFabricInputSource"];
+
 export type RetrievalPhaseTelemetry =
   RuntimeApiComponents["schemas"]["RetrievalPhaseTelemetry"];
 
@@ -2190,6 +2193,9 @@ export type ScenarioManifestResponse =
 export type ScenarioRef = RuntimeApiComponents["schemas"]["ScenarioRef"];
 
 export type ScopeRiskSpend = RuntimeApiComponents["schemas"]["ScopeRiskSpend"];
+
+export type ScopedMeasurementOccurrenceRef =
+  RuntimeApiComponents["schemas"]["ScopedMeasurementOccurrenceRef"];
 
 export type SearchCandidate =
   RuntimeApiComponents["schemas"]["SearchCandidate"];

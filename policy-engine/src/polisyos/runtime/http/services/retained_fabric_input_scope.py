@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from polisyos.core.artifacts import (
+    ArtifactRef,
     ArtifactTenantContextInfo,
     CoreJSONArtifactBoundedMemberReader,
     CoreJsonReadLimits,
@@ -16,8 +18,10 @@ from polisyos.core.artifacts import (
     validate_core_model_bounded_read,
 )
 from polisyos.core.contracts import (
+    FabricMeasurementOccurrence,
     RetainedFabricInputScopeProjection,
     RunRetainedFabricInputScope,
+    scoped_measurement_occurrence_manifest_inputs,
 )
 from polisyos.core.trace import RunTerminality
 from polisyos.runtime.http.services.adapters.core_run import _terminal_workflow_output_refs
@@ -138,8 +142,39 @@ def read_retained_fabric_input_scope(
             or artifact_ref_identity_key(projection.simulation_result_ref) != result_identity
             or artifact_ref_identity_key(projection.input_bindings_ref)
             != artifact_ref_identity_key(bindings_ref)
+            or not _selected_source_rows_match(store, projection)
         ):
             return None
         return RunRetainedFabricInputScope(projection_ref=projection_ref, projection=projection)
     except (OSError, RuntimeError, TypeError, ValueError):
         return None
+
+
+def _selected_source_rows_match(
+    store: ArtifactStore, projection: RetainedFabricInputScopeProjection
+) -> bool:
+    for row in projection.observations:
+        source = row.source
+        if source is None:
+            continue
+        selected_ref = ArtifactRef.model_validate(source.occurrence_ref.model_dump())
+        read = read_core_json_artifact_bounded(store, selected_ref, limits=_SCOPE_READ_LIMITS)
+        if not read.payload_integrity_verified:
+            return False
+        occurrence = validate_core_model_bounded_read(FabricMeasurementOccurrence, read)
+        selection = occurrence.source_selection
+        if (
+            tuple(read.manifest.inputs) != scoped_measurement_occurrence_manifest_inputs(occurrence)
+            or occurrence.observation_id != source.observation_id
+            or occurrence.source_scope != row.scope
+            or occurrence.canonical_unit != row.unit_id
+            or Decimal(occurrence.canonical_value) != source.canonical_value
+            or selection.snapshot_ref != source.data_snapshot_ref
+            or selection.fetch_receipt_ref != source.fetch_receipt_ref
+            or selection.measurement_root_ref != source.measurement_root_ref
+            or selection.catalog_binding_ref != source.catalog_binding_ref
+            or selection.row.index != source.row_index
+            or selection.canonical_variable != source.canonical_variable
+        ):
+            return False
+    return True

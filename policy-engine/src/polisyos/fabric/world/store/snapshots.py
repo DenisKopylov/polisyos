@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 import shutil
 import uuid
-from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Hashable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ import pandas as pd
 from polisyos.core.artifacts.manifest import ArtifactGovernanceInfo
 from polisyos.core.security import DuckDBLegacyBackend
 from polisyos.fabric.data_plane.temporal import parse_datetime_utc, utc_now
-from polisyos.fabric.io.atomic import atomic_write_json
+from polisyos.fabric.io.atomic import atomic_write_json, file_lock
 from polisyos.fabric.io.db import SimulationDB
 from polisyos.fabric.quality.safety import quote_sql_identifier
 from polisyos.fabric.security import (
@@ -38,6 +38,9 @@ _DEFAULT_BRANCH = "main"
 _ICEBERG_SNAPSHOT_ADAPTER = "iceberg_table"
 _DELTA_SNAPSHOT_ADAPTER = "delta_table"
 _LEGAL_HOLD_TAGS = frozenset({"legal_hold", "legal-retention", "legal_retention"})
+_ACCEPTED_BRANCH_HEAD_EVENTS = frozenset(
+    {"branch_created", "branch_head_updated", "branch_head_rolled_back"}
+)
 _IMMUTABLE_MERGE_TABLES = frozenset({"world.world_facts", "world.world_edges"})
 _MERGEABLE_WORLD_TABLES = (
     "world._meta_world_segments",
@@ -231,6 +234,17 @@ class WorldBranchRecord:
     retained_audit_ref: str | None = None
     governance_events: tuple[WorldBranchGovernanceEvidence, ...] = ()
     deleted_at: str | None = None
+    head_revision: int = 1
+    verified_head_required: bool = False
+
+
+class WorldBranchHeadConflictError(ValueError):
+    """A head proposal that was refused and recorded for branch review."""
+
+    def __init__(self, code: str, event: WorldBranchGovernanceEvidence) -> None:
+        super().__init__(code)
+        self.code = code
+        self.event = event
 
 
 @dataclass(frozen=True)
@@ -311,6 +325,7 @@ def create_world_snapshot(
     encrypted_at_rest: bool = False,
     field_level_encrypted: bool = False,
     encryption_key_reference: str | None = None,
+    advance_branch: bool = True,
 ) -> WorldSnapshotRecord:
     """Checkpoint the current DuckDB world into one retained snapshot file."""
 
@@ -348,9 +363,6 @@ def create_world_snapshot(
     )
     snapshot_path = _snapshot_file(root, snap_id)
 
-    db.conn.execute("CHECKPOINT")
-    shutil.copy2(db_path, snapshot_path)
-
     record = WorldSnapshotRecord(
         snapshot_id=snap_id,
         snapshot_path=str(snapshot_path),
@@ -373,17 +385,54 @@ def create_world_snapshot(
             encryption_key_reference=encryption_key_reference,
         ),
     )
-    return register_world_snapshot_record(root, record)
+    with file_lock(_state_lock_path(root)):
+        _require_snapshot_registration_allowed(root, record, advance_branch=advance_branch)
+        if snapshot_path.exists() or _snapshot_meta_file(root, snap_id).exists():
+            raise ValueError(f"world snapshot already exists: {snap_id}")
+        db.conn.execute("CHECKPOINT")
+        try:
+            shutil.copy2(db_path, snapshot_path)
+            return _register_world_snapshot_record_locked(
+                root, record, advance_branch=advance_branch
+            )
+        except Exception:
+            if not _snapshot_meta_file(root, snap_id).exists():
+                snapshot_path.unlink(missing_ok=True)
+            raise
 
 
 def register_world_snapshot_record(
     snapshot_root: Path,
     record: WorldSnapshotRecord,
+    *,
+    advance_branch: bool = True,
 ) -> WorldSnapshotRecord:
-    """Persist snapshot metadata for an already-materialized snapshot artifact."""
+    """Persist snapshot metadata, optionally staging it without moving a branch."""
 
     root = Path(snapshot_root)
     _ensure_snapshot_layout(root)
+    with file_lock(_state_lock_path(root)):
+        return _register_world_snapshot_record_locked(root, record, advance_branch=advance_branch)
+
+
+def _require_snapshot_registration_allowed(
+    root: Path,
+    record: WorldSnapshotRecord,
+    *,
+    advance_branch: bool,
+) -> WorldBranchRecord | None:
+    branch = _maybe_get_world_branch(root, record.branch_name)
+    if advance_branch and branch is not None and branch.verified_head_required:
+        raise ValueError("world_branch_requires_verified_head")
+    return branch
+
+
+def _register_world_snapshot_record_locked(
+    root: Path,
+    record: WorldSnapshotRecord,
+    *,
+    advance_branch: bool,
+) -> WorldSnapshotRecord:
     adapter_spec = get_world_snapshot_adapter(record.storage_adapter)
     snapshot_tags = _normalize_snapshot_tags(record.tags)
     snapshot_path = str(record.snapshot_path).strip()
@@ -399,44 +448,37 @@ def register_world_snapshot_record(
             scope=RetentionScope.WORLD_SNAPSHOT,
             classification=DataClassification.PUBLIC,
         )
-        record = WorldSnapshotRecord(
-            snapshot_id=record.snapshot_id,
-            snapshot_path=record.snapshot_path,
-            created_at=record.created_at,
-            branch_name=record.branch_name,
-            base_snapshot_id=record.base_snapshot_id,
-            as_of_tx_time=record.as_of_tx_time,
-            as_of_valid_time=record.as_of_valid_time,
-            merge_policy=record.merge_policy,
-            tags=snapshot_tags,
-            provenance=dict(record.provenance),
-            storage_adapter=record.storage_adapter,
-            adapter_config=dict(record.adapter_config),
-            governance=governance,
-        )
     else:
         validate_artifact_governance(governance)
-        record = WorldSnapshotRecord(
-            snapshot_id=record.snapshot_id,
-            snapshot_path=record.snapshot_path,
-            created_at=record.created_at,
-            branch_name=record.branch_name,
-            base_snapshot_id=record.base_snapshot_id,
-            as_of_tx_time=record.as_of_tx_time,
-            as_of_valid_time=record.as_of_valid_time,
-            merge_policy=record.merge_policy,
-            tags=snapshot_tags,
-            provenance=dict(record.provenance),
-            storage_adapter=record.storage_adapter,
-            adapter_config=dict(record.adapter_config),
-            governance=governance,
-        )
+    record = replace(
+        record,
+        tags=snapshot_tags,
+        provenance=dict(record.provenance),
+        adapter_config=dict(record.adapter_config),
+        governance=governance,
+    )
     _validate_snapshot_retention_governance(record)
 
-    atomic_write_json(
-        _snapshot_meta_file(root, record.snapshot_id), _snapshot_record_payload(record)
+    meta_path = _snapshot_meta_file(root, record.snapshot_id)
+    payload = _snapshot_record_payload(record)
+    existing_branch = _require_snapshot_registration_allowed(
+        root, record, advance_branch=advance_branch
     )
-    existing_branch = _maybe_get_world_branch(root, record.branch_name)
+    if meta_path.exists():
+        stored = meta_path.read_text("utf-8")
+        if json.loads(stored) != json.loads(json.dumps(payload)):
+            raise ValueError(f"world snapshot already exists: {record.snapshot_id}")
+        recorded = _snapshot_from_payload(stored)
+        if not advance_branch or (
+            existing_branch is not None
+            and record.snapshot_id in _accepted_branch_snapshots(existing_branch)
+        ):
+            return recorded
+    else:
+        atomic_write_json(meta_path, payload)
+    if not advance_branch:
+        return record
+
     event_kind = "branch_created" if existing_branch is None else "branch_head_updated"
     actor = str(
         record.provenance.get("actor") or getattr(existing_branch, "actor", "fabric.system")
@@ -484,6 +526,7 @@ def register_world_snapshot_record(
                 else (governance_event,)
             ),
             deleted_at=getattr(existing_branch, "deleted_at", None),
+            head_revision=existing_branch.head_revision + 1 if existing_branch is not None else 1,
         ),
     )
     return record
@@ -505,12 +548,12 @@ def create_world_branch(
     model_lineage_refs: Sequence[str] = (),
     valid_from: str | None = None,
     valid_to: str | None = None,
+    verified_head_required: bool = False,
 ) -> WorldBranchRecord:
     """Register a logical branch that starts from an existing base snapshot."""
 
     root = Path(snapshot_root)
     _ensure_snapshot_layout(root)
-    _load_snapshot(root, base_snapshot_id)
     normalized_kind = _normalize_branch_kind(branch_kind)
     if normalized_kind == "scenario" and not str(scenario_ref or "").strip():
         raise ValueError("scenario branches require scenario_ref")
@@ -562,8 +605,14 @@ def create_world_branch(
         reason=reason,
         retained_audit_ref=retained_audit_ref,
         governance_events=(governance_event,),
+        verified_head_required=verified_head_required,
     )
-    _upsert_branch(root, record)
+    with file_lock(_state_lock_path(root)):
+        _load_snapshot(root, base_snapshot_id)
+        existing = _maybe_get_world_branch(root, branch_name)
+        if existing is not None and (existing.verified_head_required or verified_head_required):
+            raise ValueError(f"verified world branch already exists: {branch_name}")
+        _upsert_branch(root, record)
     return record
 
 
@@ -616,6 +665,11 @@ def resolve_world_snapshot(
     if branch.deleted_at is not None:
         raise FileNotFoundError(f"world branch was deleted: {resolved_branch}")
 
+    if branch.verified_head_required:
+        return _resolve_verified_branch_snapshot(
+            root, branch, as_of_tx_time=as_of_tx_time, as_of_valid_time=as_of_valid_time
+        )
+
     candidates = [
         snapshot
         for snapshot in list_world_snapshots(root)
@@ -656,6 +710,40 @@ def resolve_world_snapshot(
     return candidates[-1]
 
 
+def _resolve_verified_branch_snapshot(
+    root: Path,
+    branch: WorldBranchRecord,
+    *,
+    as_of_tx_time: str | None,
+    as_of_valid_time: str | int | None,
+) -> WorldSnapshotRecord:
+    for event in reversed(branch.governance_events):
+        if event.event_kind not in _ACCEPTED_BRANCH_HEAD_EVENTS or event.target_snapshot_id is None:
+            continue
+        if as_of_tx_time is not None and not _temporal_lte(
+            event.created_at, as_of_tx_time, label="branch_event_tx_time"
+        ):
+            continue
+        snapshot = _load_snapshot(root, event.target_snapshot_id)
+        if as_of_tx_time is not None and (
+            snapshot.as_of_tx_time is None
+            or not _temporal_lte(snapshot.as_of_tx_time, as_of_tx_time, label="as_of_tx_time")
+        ):
+            continue
+        if as_of_valid_time is not None and (
+            snapshot.as_of_valid_time is None
+            or not _temporal_lte(
+                snapshot.as_of_valid_time, as_of_valid_time, label="as_of_valid_time"
+            )
+        ):
+            continue
+        return snapshot
+    raise FileNotFoundError(
+        f"no authorized snapshot matched branch={branch.branch_name!r} "
+        f"tx_time={as_of_tx_time!r} valid_time={as_of_valid_time!r}"
+    )
+
+
 def gc_world_snapshots(
     snapshot_root: Path,
     *,
@@ -667,13 +755,39 @@ def gc_world_snapshots(
     """Delete expired snapshots while retaining branch heads, audit, and legal-hold snapshots."""
 
     root = Path(snapshot_root)
+    with file_lock(_state_lock_path(root)):
+        return _collect_world_snapshots(
+            root,
+            keep_latest=keep_latest,
+            keep_since=keep_since,
+            retain_tags=retain_tags,
+            dry_run=dry_run,
+        )
+
+
+def _collect_world_snapshots(
+    root: Path,
+    *,
+    keep_latest: int,
+    keep_since: str | None,
+    retain_tags: Sequence[str],
+    dry_run: bool,
+) -> WorldSnapshotGCReport:
     snapshots = list_world_snapshots(root)
     retained_tags = {str(tag).strip() for tag in retain_tags if str(tag).strip()}
     keep_since_dt = parse_datetime_utc(keep_since, what="keep_since") if keep_since else None
 
-    protected_ids = {
-        branch.head_snapshot_id for branch in _list_branches(root) if branch.deleted_at is None
-    }
+    protected_ids: set[str] = set()
+    for branch in _list_branches(root):
+        if branch.verified_head_required:
+            protected_ids.update(_accepted_branch_snapshots(branch))
+            protected_ids.update(
+                event.target_snapshot_id
+                for event in branch.governance_events
+                if event.conflict_summary.unresolved and event.target_snapshot_id is not None
+            )
+        elif branch.deleted_at is None:
+            protected_ids.add(branch.head_snapshot_id)
     protected_ids.update(
         snapshot.snapshot_id
         for snapshot in snapshots
@@ -810,7 +924,11 @@ def merge_world_branch(
                 )
             conflict_summary = _conflict_summary_from_resolutions(conflict_resolutions)
             merge_governance = _build_branch_governance_event(
-                event_kind="branch_merged",
+                event_kind=(
+                    "branch_merge_review_required"
+                    if target_branch.verified_head_required
+                    else "branch_merged"
+                ),
                 actor=actor,
                 reason=reason,
                 target_branch=target_branch_name,
@@ -842,9 +960,40 @@ def merge_world_branch(
                     "retained_audit_ref": retained_audit_ref,
                     **dict(provenance or {}),
                 },
-                tags=tags,
+                tags=(*tags, "audit") if target_branch.verified_head_required else tags,
+                advance_branch=not target_branch.verified_head_required,
             )
+            if target_branch.verified_head_required:
+                merge_governance = replace(
+                    merge_governance,
+                    target_snapshot_id=merged_snapshot.snapshot_id,
+                    conflict_summary=replace(conflict_summary, unresolved=True),
+                    metadata={
+                        "expected_head_snapshot_id": target_snapshot.snapshot_id,
+                        "expected_head_revision": target_branch.head_revision,
+                    },
+                )
             _append_branch_governance_event(root, target_branch_name, merge_governance)
+    except WorldBranchMergeConflictError as exc:
+        if target_branch.verified_head_required:
+            _append_branch_governance_event(
+                root,
+                target_branch_name,
+                _build_branch_governance_event(
+                    event_kind="branch_merge_review_required",
+                    actor=actor,
+                    reason=reason,
+                    target_branch=target_branch_name,
+                    source_branch=branch_name,
+                    target_snapshot_id=target_snapshot.snapshot_id,
+                    source_snapshot_id=source_snapshot.snapshot_id,
+                    merge_strategy=resolved_policy,
+                    retained_audit_ref=retained_audit_ref,
+                    conflict_summary=exc.conflict_summary,
+                    metadata={"expected_head_revision": target_branch.head_revision},
+                ),
+            )
+        raise
     finally:
         if temp_db_path.exists():
             temp_db_path.unlink()
@@ -872,41 +1021,85 @@ def update_world_branch_head(
     actor: str,
     reason: str,
     retained_audit_ref: str | None = None,
+    expected_head_revision: int | None = None,
+    expected_head_snapshot_id: str | None = None,
+    verify_head: Callable[[WorldBranchRecord, WorldSnapshotRecord, str], str | None] | None = None,
 ) -> WorldBranchRecord:
-    """Move a branch head with explicit governance evidence."""
+    """Move a branch head and preserve the previous selection in governance history.
+
+    Verified branches require the exact read head and an application-owned verifier.
+    The verifier reopens its comparison and authority evidence for the actor, current
+    branch and successor, then returns the retained verification reference.
+    """
 
     root = Path(snapshot_root)
     _ensure_snapshot_layout(root)
-    _load_snapshot(root, head_snapshot_id)
-    branch = get_world_branch(root, branch_name)
-    if branch.deleted_at is not None:
-        raise FileNotFoundError(f"world branch was deleted: {branch_name}")
-    event = _build_branch_governance_event(
-        event_kind="branch_head_updated",
-        actor=actor,
-        reason=reason,
-        target_branch=branch_name,
-        target_snapshot_id=head_snapshot_id,
-        retained_audit_ref=retained_audit_ref,
-    )
-    updated = WorldBranchRecord(
-        branch_name=branch.branch_name,
-        base_snapshot_id=branch.base_snapshot_id,
-        head_snapshot_id=head_snapshot_id,
-        created_at=branch.created_at,
-        merge_policy=branch.merge_policy,
-        provenance=dict(branch.provenance),
-        branch_kind=branch.branch_kind,
-        observed_state=branch.observed_state,
-        scenario_ref=branch.scenario_ref,
-        actor=actor,
-        reason=reason,
-        retained_audit_ref=retained_audit_ref or branch.retained_audit_ref,
-        governance_events=(*branch.governance_events, event),
-        deleted_at=branch.deleted_at,
-    )
-    _upsert_branch(root, updated)
-    return updated
+    with file_lock(_state_lock_path(root)):
+        branch = get_world_branch(root, branch_name)
+        if branch.deleted_at is not None:
+            raise FileNotFoundError(f"world branch was deleted: {branch_name}")
+        successor = _load_snapshot(root, head_snapshot_id)
+        verification_ref = None
+        rollback = False
+        if branch.verified_head_required or any(
+            part is not None
+            for part in (expected_head_revision, expected_head_snapshot_id, verify_head)
+        ):
+            expected_is_current = (
+                type(expected_head_revision) is int
+                and expected_head_revision == branch.head_revision
+                and expected_head_snapshot_id == branch.head_snapshot_id
+            )
+            rollback = successor.snapshot_id in _accepted_branch_snapshots(branch)
+            if not expected_is_current:
+                code = "world_branch_expected_head_changed"
+            elif successor.snapshot_id == branch.head_snapshot_id:
+                code = "world_branch_head_already_selected"
+            elif not rollback and successor.branch_name != branch_name:
+                code = "world_branch_successor_branch_mismatch"
+            elif not rollback and successor.base_snapshot_id != branch.head_snapshot_id:
+                code = "world_branch_successor_base_mismatch"
+            else:
+                verification_ref = verify_head(branch, successor, actor) if verify_head else None
+                code = "world_branch_successor_unverified"
+            if not isinstance(verification_ref, str) or not verification_ref.strip():
+                event = _build_branch_governance_event(
+                    event_kind="branch_head_review_required",
+                    actor=actor,
+                    reason=reason,
+                    target_branch=branch_name,
+                    target_snapshot_id=head_snapshot_id,
+                    source_snapshot_id=branch.head_snapshot_id,
+                    conflict_summary=WorldBranchConflictSummary(
+                        conflict_count=1, conflict_types=(code,), unresolved=True
+                    ),
+                    metadata={
+                        "expected_head_revision": expected_head_revision,
+                        "expected_head_snapshot_id": expected_head_snapshot_id,
+                        "actual_head_revision": branch.head_revision,
+                    },
+                )
+                _write_branch_event(root, branch, event)
+                raise WorldBranchHeadConflictError(code, event)
+        event = _build_branch_governance_event(
+            event_kind="branch_head_rolled_back" if rollback else "branch_head_updated",
+            actor=actor,
+            reason=reason,
+            target_branch=branch_name,
+            target_snapshot_id=head_snapshot_id,
+            source_snapshot_id=branch.head_snapshot_id,
+            retained_audit_ref=verification_ref or retained_audit_ref,
+            metadata={
+                "previous_head_revision": branch.head_revision,
+                "head_revision": branch.head_revision + 1,
+            },
+        )
+        return _write_branch_event(
+            root,
+            branch,
+            event,
+            head_snapshot_id=head_snapshot_id,
+        )
 
 
 def delete_world_branch(
@@ -920,34 +1113,17 @@ def delete_world_branch(
     """Mark a branch deleted while retaining exportable governance evidence."""
 
     root = Path(snapshot_root)
-    branch = get_world_branch(root, branch_name)
-    deleted_at = utc_now().isoformat().replace("+00:00", "Z")
-    event = _build_branch_governance_event(
-        event_kind="branch_deleted",
-        actor=actor,
-        reason=reason,
-        target_branch=branch_name,
-        target_snapshot_id=branch.head_snapshot_id,
-        retained_audit_ref=retained_audit_ref,
-    )
-    updated = WorldBranchRecord(
-        branch_name=branch.branch_name,
-        base_snapshot_id=branch.base_snapshot_id,
-        head_snapshot_id=branch.head_snapshot_id,
-        created_at=branch.created_at,
-        merge_policy=branch.merge_policy,
-        provenance=dict(branch.provenance),
-        branch_kind=branch.branch_kind,
-        observed_state=branch.observed_state,
-        scenario_ref=branch.scenario_ref,
-        actor=actor,
-        reason=reason,
-        retained_audit_ref=retained_audit_ref or branch.retained_audit_ref,
-        governance_events=(*branch.governance_events, event),
-        deleted_at=deleted_at,
-    )
-    _upsert_branch(root, updated)
-    return updated
+    with file_lock(_state_lock_path(root)):
+        branch = get_world_branch(root, branch_name)
+        event = _build_branch_governance_event(
+            event_kind="branch_deleted",
+            actor=actor,
+            reason=reason,
+            target_branch=branch_name,
+            target_snapshot_id=branch.head_snapshot_id,
+            retained_audit_ref=retained_audit_ref,
+        )
+        return _write_branch_event(root, replace(branch, deleted_at=event.created_at), event)
 
 
 def export_world_branch_governance(
@@ -981,6 +1157,10 @@ def _metadata_dir(snapshot_root: Path) -> Path:
 
 def _branches_dir(snapshot_root: Path) -> Path:
     return Path(snapshot_root) / "branches"
+
+
+def _state_lock_path(snapshot_root: Path) -> Path:
+    return snapshot_root / ".world-state.lock"
 
 
 def _snapshot_file(snapshot_root: Path, snapshot_id: str) -> Path:
@@ -1089,6 +1269,14 @@ def _snapshot_from_payload(payload: str) -> WorldSnapshotRecord:
 
 
 def _branch_from_payload(payload: Mapping[str, Any]) -> WorldBranchRecord:
+    head_revision = payload.get("head_revision", 1)
+    verified_head_required = payload.get("verified_head_required", False)
+    if (
+        type(head_revision) is not int
+        or head_revision < 1
+        or type(verified_head_required) is not bool
+    ):
+        raise ValueError("world_branch_head_policy_invalid")
     governance_events = tuple(
         _branch_governance_from_payload(item)
         for item in payload.get("governance_events", ())
@@ -1109,6 +1297,8 @@ def _branch_from_payload(payload: Mapping[str, Any]) -> WorldBranchRecord:
         retained_audit_ref=payload.get("retained_audit_ref"),
         governance_events=governance_events,
         deleted_at=payload.get("deleted_at"),
+        head_revision=head_revision,
+        verified_head_required=verified_head_required,
     )
 
 
@@ -1180,25 +1370,45 @@ def _append_branch_governance_event(
     branch_name: str,
     event: WorldBranchGovernanceEvidence,
 ) -> WorldBranchRecord:
-    branch = get_world_branch(snapshot_root, branch_name)
-    updated = WorldBranchRecord(
-        branch_name=branch.branch_name,
-        base_snapshot_id=branch.base_snapshot_id,
-        head_snapshot_id=branch.head_snapshot_id,
-        created_at=branch.created_at,
-        merge_policy=branch.merge_policy,
-        provenance=dict(branch.provenance),
-        branch_kind=branch.branch_kind,
-        observed_state=branch.observed_state,
-        scenario_ref=branch.scenario_ref,
-        actor=event.actor,
-        reason=event.reason,
-        retained_audit_ref=event.retained_audit_ref or branch.retained_audit_ref,
+    with file_lock(_state_lock_path(snapshot_root)):
+        return _write_branch_event(
+            snapshot_root, get_world_branch(snapshot_root, branch_name), event
+        )
+
+
+def _write_branch_event(
+    snapshot_root: Path,
+    branch: WorldBranchRecord,
+    event: WorldBranchGovernanceEvidence,
+    *,
+    head_snapshot_id: str | None = None,
+) -> WorldBranchRecord:
+    updated = replace(
+        branch,
+        head_snapshot_id=head_snapshot_id or branch.head_snapshot_id,
+        head_revision=branch.head_revision
+        if head_snapshot_id is None
+        else branch.head_revision + 1,
         governance_events=(*branch.governance_events, event),
-        deleted_at=branch.deleted_at,
     )
+    if not event.conflict_summary.unresolved:
+        updated = replace(
+            updated,
+            actor=event.actor,
+            reason=event.reason,
+            retained_audit_ref=event.retained_audit_ref or branch.retained_audit_ref,
+        )
     _upsert_branch(snapshot_root, updated)
     return updated
+
+
+def _accepted_branch_snapshots(branch: WorldBranchRecord) -> tuple[str, ...]:
+    accepted = (
+        event.target_snapshot_id
+        for event in branch.governance_events
+        if event.target_snapshot_id is not None and event.event_kind in _ACCEPTED_BRANCH_HEAD_EVENTS
+    )
+    return tuple(dict.fromkeys((branch.base_snapshot_id, *accepted, branch.head_snapshot_id)))
 
 
 def _maybe_get_world_branch(snapshot_root: Path, branch_name: str) -> WorldBranchRecord | None:
@@ -1565,6 +1775,7 @@ def _temporal_lte(candidate: str | int, target: str | int, *, label: str) -> boo
 __all__ = [
     "WorldBranchConflictSummary",
     "WorldBranchGovernanceEvidence",
+    "WorldBranchHeadConflictError",
     "WorldBranchMergeConflictError",
     "WorldBranchMergeReport",
     "WorldBranchRecord",

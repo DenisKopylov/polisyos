@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from pydantic import ValidationError
 
 from polisyos.common.logger import get_logger
-from polisyos.core.artifacts import PutOptions, artifact_ref_identity_key
+from polisyos.core.artifacts import PutOptions, artifact_ref_identity_key, load_core_json_artifact
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
@@ -27,6 +29,7 @@ from polisyos.core.components import (
 from polisyos.core.contracts import (
     RetainedFabricInputScope,
     RetainedFabricInputScopeProjection,
+    RetainedFabricInputSource,
     load_resolved_input_binding_manifest,
 )
 from polisyos.core.contracts.foundry import (
@@ -765,6 +768,8 @@ def _persist_retained_fabric_input_scope(
     opened_bindings: FoundryInputBindings | None,
 ) -> ArtifactRef | None:
     """Publish the replayed coordinates of the exact consumed Fabric bindings."""
+    from polisyos.data_forge.read_api import catalog
+    from polisyos.fabric import FabricFetchReceipt
     from polisyos.foundry.execute import admit_execution_source
 
     if (
@@ -779,19 +784,6 @@ def _persist_retained_fabric_input_scope(
     selection = load_resolved_input_binding_manifest(ctx.store, selected_ref)
     if selection.schema_version != "1.0":
         return None
-    observations = []
-    for row in selection.measurements:
-        occurrence = load_scoped_measurement_occurrence(ctx.store, row.selected_occurrence_ref)
-        if type(occurrence) is not FabricMeasurementOccurrence:
-            return None
-        observations.append(
-            RetainedFabricInputScope(
-                binding_id=row.binding_id,
-                scope=occurrence.source_scope,
-                unit_id=occurrence.canonical_unit,
-            )
-        )
-
     admission = admit_execution_source(ctx.store, simulation_ref)
     if (
         admission.mode != "single_step_basis"
@@ -803,6 +795,59 @@ def _persist_retained_fabric_input_scope(
         not in (admission.semantic_input_limitation_codes or ())
     ):
         raise ValueError("retained_fabric_input_scope_execution_binding_not_established")
+    rules = {rule.binding_id: rule for rule in bindings.rules}
+    observations = []
+    for row in selection.measurements:
+        occurrence = load_scoped_measurement_occurrence(ctx.store, row.selected_occurrence_ref)
+        if type(occurrence) is not FabricMeasurementOccurrence:
+            return None
+        rule = rules.get(row.binding_id)
+        source = occurrence.source_selection
+        if rule is None or rule.source_path != source.source_path:
+            raise ValueError("retained_fabric_input_scope_rule_selection_mismatch")
+        receipt = FabricFetchReceipt.model_validate(
+            load_core_json_artifact(ctx.store, source.fetch_receipt_ref)
+        )
+        if artifact_ref_identity_key(receipt.catalog_binding_ref) != artifact_ref_identity_key(
+            source.catalog_binding_ref
+        ):
+            raise ValueError("retained_fabric_input_scope_catalog_binding_mismatch")
+        catalog_binding = catalog.CatalogFetchBinding.model_validate(
+            load_core_json_artifact(ctx.store, source.catalog_binding_ref)
+        )
+        root = load_core_json_artifact(ctx.store, source.measurement_root_ref)
+        if not isinstance(root, dict):
+            raise ValueError("retained_fabric_input_scope_measurement_root_invalid")
+        version = receipt.result.version
+        facts = RetainedFabricInputSource.model_validate(
+            {
+                "occurrence_ref": row.selected_occurrence_ref,
+                "data_snapshot_ref": source.snapshot_ref,
+                "catalog_binding_ref": source.catalog_binding_ref,
+                "fetch_receipt_ref": source.fetch_receipt_ref,
+                "measurement_root_ref": source.measurement_root_ref,
+                "catalog_dataset_id": catalog_binding.target.catalog_dataset_id,
+                "distribution_id": catalog_binding.target.distribution_id,
+                "observation_id": occurrence.observation_id,
+                "source_version_strategy": version.strategy.value,
+                "source_version": version.value,
+                "row_index": source.row.index,
+                "canonical_variable": source.canonical_variable,
+                "target_slot_id": rule.target_slot_id,
+                "canonical_value": Decimal(occurrence.canonical_value),
+                "fetched_at": receipt.result.fetched_at,
+                "source_agreement_checked_at": _retained_source_checked_at(root),
+                "source_updated_at": receipt.result.source_updated_at,
+            }
+        )
+        observations.append(
+            RetainedFabricInputScope(
+                binding_id=row.binding_id,
+                scope=occurrence.source_scope,
+                unit_id=occurrence.canonical_unit,
+                source=facts,
+            )
+        )
     view = RetainedFabricInputScopeProjection(
         run_id=ctx.run.run_manifest.run_id,
         simulation_result_ref=SelectedVariableBindingRef.model_validate(
@@ -827,6 +872,13 @@ def _persist_retained_fabric_input_scope(
         ),
         return_selected_profile=True,
     )
+
+
+def _retained_source_checked_at(root: dict[str, Any]) -> datetime:
+    checked_at = root.get("source_agreement_checked_at")
+    if not isinstance(checked_at, str):
+        raise ValueError("retained_fabric_input_scope_check_time_missing")
+    return datetime.fromisoformat(checked_at)
 
 
 def _materialize_simulation_proof_bridge(

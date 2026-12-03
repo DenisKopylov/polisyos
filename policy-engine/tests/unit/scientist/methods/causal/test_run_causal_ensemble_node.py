@@ -5,6 +5,7 @@ import logging
 import pytest
 
 from polisyos.core.artifacts import (
+    ArtifactRef,
     InputRef,
     input_ref_from_artifact_ref,
     profile_bound_ref,
@@ -30,7 +31,6 @@ from polisyos.ir.analytics.structural_causal_model import (
     persist_structural_causal_model_spec,
 )
 from polisyos.ir.registry.refs import CausalGraphModelRef
-from polisyos.scientist.compute.job_spec import JobKey, JobResult
 from polisyos.scientist.nodes.builtins.causal.run_causal_ensemble import RunCausalEnsembleNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_ENSEMBLE_ENVELOPE_REF,
@@ -60,8 +60,6 @@ def _build_scm(
 
     mechanisms: list[NodeMechanism] = []
     for node, parents in parents_by_node.items():
-        if not parents:
-            continue
         mechanisms.append(
             NodeMechanism(
                 variable=node,
@@ -82,36 +80,6 @@ def _build_scm(
         fitted=False,
         fit_method="manual",
     )
-
-
-def _fake_run_job_factory() -> callable:
-    def _fake_run_job(*args, **kwargs):
-        del args
-        method_state = kwargs["method_state"]
-        coef = 1.0
-        for mechanism in method_state.scm_spec.mechanisms:
-            coefficients = mechanism.family_params.get("coefficients", {})
-            if isinstance(coefficients, dict) and coefficients:
-                coef = float(next(iter(coefficients.values())))
-                break
-        query = method_state.query.model_dump(mode="json")
-        mean = float(coef)
-        return JobResult(
-            job_key=JobKey(value="job:test:gcm_query"),
-            final_state={
-                "query_result": {
-                    "query": query,
-                    "result_mean": mean,
-                    "result_std": 0.1,
-                    "result_ci": [mean - 0.2, mean + 0.2],
-                    "result_distribution": [mean - 0.1, mean, mean + 0.1],
-                    "computation_time_seconds": 0.01,
-                }
-            },
-            issues=[],
-        )
-
-    return _fake_run_job
 
 
 def _bound_test_input(store: FileSystemCAS, *, label: str) -> InputRef:
@@ -143,10 +111,7 @@ def test_run_causal_ensemble_node_skips_without_enable_flag(tmp_path) -> None:
     assert outcome.status == "skip"
 
 
-def test_run_causal_ensemble_node_persists_ensemble_and_dual_writes_envelope(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_run_causal_ensemble_node_persists_ensemble_and_dual_writes_envelope(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_ensemble_ok")
     graph = CausalGraphModel(
         graph_type=GraphType.DAG,
@@ -185,15 +150,6 @@ def test_run_causal_ensemble_node_persists_ensemble_and_dual_writes_envelope(
     )
     scm_ref = selected_scm_ref
 
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.ensure_causal_methods_registered",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.run_job",
-        _fake_run_job_factory(),
-    )
-
     state = ExperimentState(
         run_id="R_ensemble_ok",
         artifacts_index={ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF: scm_ref},
@@ -216,7 +172,7 @@ def test_run_causal_ensemble_node_persists_ensemble_and_dual_writes_envelope(
     )
 
     outcome = RunCausalEnsembleNode().execute(ctx, state)
-    assert outcome.status == "ok"
+    assert outcome.status == "ok", outcome.error
 
     artifacts = outcome.state.artifacts_index
     assert ARTIFACT_CAUSAL_ENSEMBLE_REF in artifacts
@@ -238,6 +194,20 @@ def test_run_causal_ensemble_node_persists_ensemble_and_dual_writes_envelope(
     assert len(scm_edges) == 1
     assert scm_edges[0].manifest_profile_sha256 == scm_ref.manifest_profile_sha256
     assert scm_edges[0].manifest_profile_sha256 != current_default_scm_ref.manifest_profile_sha256
+    (method_edge,) = (edge for edge in manifest.inputs if edge.role == "member_0.method_result")
+    method_ref = ArtifactRef(
+        artifact_id=method_edge.artifact_id,
+        kind="scientist.method_result.causal.structural",
+        media_type="application/json",
+        manifest_profile_sha256=method_edge.manifest_profile_sha256,
+    )
+    assert method_ref.manifest_profile_sha256 is not None
+    assert ctx.store.verify(method_ref).ok
+    (method_scm,) = (
+        edge for edge in ctx.store.get_manifest(method_ref).inputs if edge.role == "input:scm_spec"
+    )
+    assert str(method_scm.artifact_id) == str(scm_ref.artifact_id)
+    assert method_scm.manifest_profile_sha256 == scm_ref.manifest_profile_sha256
     consensus_edges = [edge for edge in manifest.inputs if edge.role == "consensus_graph_ref"]
     assert ensemble.consensus_graph_ref is not None
     assert len(consensus_edges) == 1
@@ -282,10 +252,7 @@ def test_run_causal_ensemble_node_persists_ensemble_and_dual_writes_envelope(
     ).nodes == ["X", "Y"]
 
 
-def test_run_causal_ensemble_node_applies_budget_cap_10(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_run_causal_ensemble_node_applies_budget_cap_10(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_ensemble_cap")
     base_graph = CausalGraphModel(
         graph_type=GraphType.DAG,
@@ -296,15 +263,6 @@ def test_run_causal_ensemble_node_applies_budget_cap_10(
     scm_ref = persist_structural_causal_model_spec(
         _ensure_ir_artifact_store(ctx.store),
         _build_scm(graph=base_graph, coefficient_scale=1.0),
-    )
-
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.ensure_causal_methods_registered",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.run_job",
-        _fake_run_job_factory(),
     )
 
     members = [
@@ -331,7 +289,7 @@ def test_run_causal_ensemble_node_applies_budget_cap_10(
     )
 
     outcome = RunCausalEnsembleNode().execute(ctx, state)
-    assert outcome.status == "ok"
+    assert outcome.status == "ok", outcome.error
     ensemble = load_causal_model_ensemble(
         _ensure_ir_artifact_store(ctx.store),
         outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENSEMBLE_REF],
@@ -342,10 +300,7 @@ def test_run_causal_ensemble_node_applies_budget_cap_10(
     )
 
 
-def test_run_causal_ensemble_node_builds_consensus_graph_from_three_members(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_run_causal_ensemble_node_builds_consensus_graph_from_three_members(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_ensemble_consensus")
     graph_a = CausalGraphModel(
         graph_type=GraphType.DAG,
@@ -380,15 +335,6 @@ def test_run_causal_ensemble_node_builds_consensus_graph_from_three_members(
         ),
     ]
 
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.ensure_causal_methods_registered",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.run_job",
-        _fake_run_job_factory(),
-    )
-
     state = ExperimentState(
         run_id="R_ensemble_consensus",
         params={
@@ -411,7 +357,7 @@ def test_run_causal_ensemble_node_builds_consensus_graph_from_three_members(
     )
 
     outcome = RunCausalEnsembleNode().execute(ctx, state)
-    assert outcome.status == "ok"
+    assert outcome.status == "ok", outcome.error
 
     ensemble = load_causal_model_ensemble(
         _ensure_ir_artifact_store(ctx.store),

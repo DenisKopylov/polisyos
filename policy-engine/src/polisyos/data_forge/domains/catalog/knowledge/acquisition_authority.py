@@ -3590,6 +3590,10 @@ def _compare_preacquisition_representation_axes(
     """Compare selected source/model axes under the model-owned profile."""
 
     required = frozenset(profile.required_axes)
+    if (
+        source.windowed_rate is not None or target.windowed_rate is not None
+    ) and MeasurementAxis.WINDOWED_RATE not in required:
+        return (), (), "profile_windowed_rate_axis_not_required"
     needs_denominator = any(
         representation.measure_form in {"ratio", "rate"}
         or representation.denominator_ref is not None

@@ -2243,8 +2243,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 1012,
-          "known_export_count": 1012,
+          "export_count": 1015,
+          "known_export_count": 1015,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -2271,6 +2271,7 @@
             "ResolvedMeasurementInput",
             "RetainedFabricInputScope",
             "RetainedFabricInputScopeProjection",
+            "RetainedFabricInputSource",
             "RunCandidateSimulationN5ResultBody",
             "ScopedCorrespondenceBasis",
             "ScopedCorrespondenceBasisRef",
@@ -2290,6 +2291,8 @@
             "VariableRepresentationRef",
             "VariableSemanticDefinition",
             "VariableSemanticDefinitionRef",
+            "WindowedRateDefinition",
+            "FabricMeasurementOccurrence",
             "evaluate_scoped_correspondence_basis",
             "load_variable_representation",
             "load_model_input_obligation_set",
@@ -3283,8 +3286,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 110829,
-                "sha256": "80edbf586ccb5ac22c3a6167fe0cbc2c77b46f2adae84f988b66398c04413c7e"
+                "bytes": 111141,
+                "sha256": "abb474c3c1fcb4f0658c6148b3bf926bfaa2ecd531bbd36cc5f3868cdc9e2154"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -3765,8 +3768,8 @@
         {
           "module": "polisyos.core.contracts.variable_binding",
           "facade_mode_observed": "eager_exports",
-          "export_count": 47,
-          "known_export_count": 47,
+          "export_count": 48,
+          "known_export_count": 48,
           "exports": [
             "ENTITY_VECTOR_CANDIDATE_LIMITATIONS",
             "REGISTERED_SQL_MEASUREMENT_LIMITATIONS",
@@ -3799,6 +3802,7 @@
             "VariableRepresentationRef",
             "VariableSemanticDefinition",
             "VariableSemanticDefinitionRef",
+            "WindowedRateDefinition",
             "compare_measurement_representation_axes",
             "entity_vector_correspondence_basis_manifest_inputs",
             "evaluate_entity_vector_correspondence_basis",
@@ -3840,8 +3844,8 @@
                 "path": "src/polisyos/core/contracts/variable_binding.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 110408,
-                "sha256": "a99825cf03b083b70e4404bbf70a7e0ca21aeb8028298d9388794628cd817c6f"
+                "bytes": 115115,
+                "sha256": "b6735ad4fa15db2ead9617674b5df70129229cc43d2a889a00fc0d9f49c15fd2"
               },
               {
                 "path": "src/polisyos/core/contracts/variable_binding",
@@ -16290,6 +16294,12 @@
               },
               {
                 "path": "src/polisyos/scientist/methods/backtesting/trust_scorer.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/backtesting/windowed_measurement.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

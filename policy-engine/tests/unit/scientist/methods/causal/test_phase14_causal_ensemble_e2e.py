@@ -32,6 +32,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_ENSEMBLE_REF,
     ARTIFACT_CAUSAL_ENVELOPE_REF,
     ARTIFACT_CAUSAL_QUERY_ENVELOPE_REF,
+    ARTIFACT_CAUSAL_QUERY_RESULT_REF,
     ARTIFACT_CAUSAL_REPORT_REF,
     ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF,
 )
@@ -63,7 +64,9 @@ def _diamond_graph(method: str) -> CausalGraphModel:
     )
 
 
-def _scm_for_graph(graph: CausalGraphModel, coef: float) -> StructuralCausalModelSpec:
+def _scm_for_graph(
+    graph: CausalGraphModel, coef: float, *, adverse_outcome: bool = False
+) -> StructuralCausalModelSpec:
     parents_by_node: dict[str, list[str]] = {node: [] for node in graph.nodes}
     for edge in graph.edges:
         parents_by_node.setdefault(edge.dst, []).append(edge.src)
@@ -78,7 +81,9 @@ def _scm_for_graph(graph: CausalGraphModel, coef: float) -> StructuralCausalMode
                 family=MechanismFamily.LINEAR,
                 family_params={
                     "intercept": 0.0,
-                    "coefficients": dict.fromkeys(parents, coef),
+                    "coefficients": dict.fromkeys(
+                        parents, -coef if adverse_outcome and node == "Y" else coef
+                    ),
                     "noise_std": 0.05,
                 },
                 source=MechanismSource.DEFAULT,
@@ -92,7 +97,10 @@ def _scm_for_graph(graph: CausalGraphModel, coef: float) -> StructuralCausalMode
     )
 
 
-def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "policy_pair", [pytest.param(False, id="outcome"), pytest.param(True, id="policy-pair")]
+)
+def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path, policy_pair: bool) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_phase14_e2e")
 
     scm_refs = {}
@@ -100,16 +108,27 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path) -> None:
         graph = _diamond_graph(method)
         scm_refs[method] = persist_structural_causal_model_spec(
             _ensure_ir_artifact_store(ctx.store),
-            _scm_for_graph(graph, coef=coef),
+            _scm_for_graph(graph, coef=coef, adverse_outcome=policy_pair and method == "fci"),
         )
 
-    query_payload = {
+    query_payload: dict[str, object] = {
         "query_type": "interventional",
         "treatment_variable": "X",
         "treatment_value": 1.0,
         "outcome_variable": "Y",
         "n_samples": 64,
     }
+    if policy_pair:
+        query_payload.update(
+            query_type="attribution",
+            contrast={
+                "target": {"type": "atomic", "value": 1.0},
+                "comparator": {
+                    "kind": "interventional",
+                    "intervention": {"type": "atomic", "value": 0.0},
+                },
+            },
+        )
 
     state = ExperimentState(
         run_id="R_phase14_e2e",
@@ -119,6 +138,8 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path) -> None:
             "structural_causal_model_ref": scm_refs["pc"].model_dump(mode="json"),
         },
     )
+    if policy_pair:
+        state.params["random_seed"] = 17
     query_outcome = RunCausalQueriesNode().execute(ctx, state)
     assert query_outcome.status == "ok", query_outcome.error
 
@@ -157,14 +178,88 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path) -> None:
         ensemble_outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF].artifact_id
         != single_envelope_ref.artifact_id
     )
+    reader_store = FileSystemCAS(tmp_path)
     ensemble_envelope = load_uncertainty_envelope(
-        _ensure_ir_artifact_store(ctx.store),
+        _ensure_ir_artifact_store(reader_store),
         ensemble_outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF],
     )
     ensemble_width = (
         ensemble_envelope.confidence_interval[1] - ensemble_envelope.confidence_interval[0]
     )
     assert ensemble_width > single_width
+    comparison = ensemble_envelope.metadata.get("conditional_model_comparison")
+    if policy_pair:
+        # The two direct legs in the first graph each contribute 1. The second
+        # graph has one negative leg (-2 * 2), the third one positive (3 * 3).
+        assert comparison["range"] == pytest.approx([-4.0, 9.0])
+        assert comparison["status"] == "conditional_range"
+        assert comparison["model_count"] == 3
+        assert comparison["structural_count"] == 3
+        assert comparison["observation_scope"] == "declared_model_only"
+        assert comparison["query"]["contrast"] == {
+            "target": ensemble_envelope.metadata["contrast_target"],
+            "comparator": ensemble_envelope.metadata["contrast_comparator"],
+        }
+        estimates = comparison["estimates"]
+        assert [estimate["mean_difference"] for estimate in estimates] == pytest.approx(
+            [2.0, -4.0, 9.0]
+        )
+        assert [estimate["direction"] for estimate in estimates] == [
+            "target_higher",
+            "comparator_higher",
+            "target_higher",
+        ]
+        assert [estimate["replay_seed"] for estimate in estimates] == [17, 17, 17]
+        assert [estimate["scm_ref"]["artifact_id"] for estimate in estimates] == [
+            str(ref.artifact_id) for ref in scm_refs.values()
+        ]
+        assert all(estimate["graph_ref"]["manifest_profile_sha256"] for estimate in estimates)
+        assert all(estimate["scm_ref"]["manifest_profile_sha256"] for estimate in estimates)
+        assert not ensemble_envelope.gate_eligible
+
+        wrong_outcome = state.model_copy(deep=True)
+        wrong_outcome.params["causal_query"] = {**query_payload, "outcome_variable": "M"}
+        wrong_outcome_run = RunCausalQueriesNode().execute(ctx, wrong_outcome)
+        assert wrong_outcome_run.status == "ok", wrong_outcome_run.error
+        inputs = [query_outcome, wrong_outcome_run]
+        precomputed = ensemble_state.model_copy(deep=True)
+        precomputed.params.pop("causal_query")
+        precomputed.params["causal_ensemble_members"] = [
+            {
+                "structural_causal_model_spec_ref": scm_refs["pc"].model_dump(mode="json"),
+                "causal_query_result_ref": run.state.artifacts_index[
+                    ARTIFACT_CAUSAL_QUERY_RESULT_REF
+                ].model_dump(mode="json"),
+            }
+            for run in inputs
+        ]
+        rejected_scope = RunCausalEnsembleNode().execute(ctx, precomputed)
+        assert rejected_scope.status == "ok", rejected_scope.error
+        withheld_envelope = load_uncertainty_envelope(
+            _ensure_ir_artifact_store(reader_store),
+            rejected_scope.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF],
+        )
+        assert withheld_envelope.metadata["empty_estimates"]
+        withheld_range = withheld_envelope.metadata["conditional_model_comparison"]
+        assert withheld_range["status"] == "scope_unmatched"
+        assert withheld_range["range"] is None
+        assert [item["query"]["outcome_variable"] for item in withheld_range["estimates"]] == [
+            "Y",
+            "M",
+        ]
+
+        precomputed.params["causal_ensemble_members"].pop()
+        single_scope = RunCausalEnsembleNode().execute(ctx, precomputed)
+        assert single_scope.status == "ok", single_scope.error
+        one_model = load_uncertainty_envelope(
+            _ensure_ir_artifact_store(reader_store),
+            single_scope.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF],
+        ).metadata["conditional_model_comparison"]
+        assert one_model["status"] == "single_model"
+        assert one_model["range"] == pytest.approx([2.0, 2.0])
+        return
+
+    assert comparison is None
 
     report_ref = persist_causal_effect_report(
         _ensure_ir_artifact_store(ctx.store),

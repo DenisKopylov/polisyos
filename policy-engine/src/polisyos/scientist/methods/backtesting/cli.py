@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.scientist.methods.backtesting.orchestrator import BacktestOrchestrator
 from polisyos.scientist.methods.backtesting.plan import HistoricalValidationPlan, PredictionSource
+
+if TYPE_CHECKING:
+    from argparse import Namespace
 
 
 def add_backtest_subparser(scientist_sub) -> None:
@@ -16,7 +19,15 @@ def add_backtest_subparser(scientist_sub) -> None:
         "backtest",
         help="Run historical validation and generate BacktestReport",
     )
-    parser.add_argument("--config", default=None, help="Path to JSON config with plans[]")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--config", default=None, help="Path to JSON config with plans[]")
+    selection.add_argument(
+        "--windowed-replay",
+        type=Path,
+        default=None,
+        help="Compare windowed cohort observations from JSON baseline_ref and current_ref, "
+        "optionally evaluating forecast_ref. Returns JSON.",
+    )
     parser.add_argument("--cas-root", default=".polisyos/cas")
     parser.add_argument("--output", "-o", default=None)
     parser.add_argument("--format", choices=["json", "summary", "markdown"], default="json")
@@ -46,6 +57,9 @@ def add_backtest_subparser(scientist_sub) -> None:
 
 def run_backtest_command(args) -> tuple[int, str]:
     """Run backtest command."""
+    if getattr(args, "windowed_replay", None) is not None:
+        return _run_windowed_replay(args)
+
     from polisyos.scientist.governance.backtest_matrix import verify_backtest_trust_projection
 
     plans = _load_plans(args)
@@ -74,6 +88,50 @@ def run_backtest_command(args) -> tuple[int, str]:
     else:
         rendered = json.dumps(payload, indent=2)
 
+    if args.output:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+        return 0, f"backtest_report={args.output}"
+    return 0, rendered
+
+
+def _run_windowed_replay(args: Namespace) -> tuple[int, str]:
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.scientist.methods.backtesting.windowed_measurement import (
+        WindowedRateForecastRef,
+        WindowedRateObservationRef,
+        compare_windowed_rates,
+        evaluate_windowed_rate_forecast,
+        read_windowed_rate,
+        read_windowed_rate_forecast,
+    )
+
+    if args.format != "json" and not args.json:
+        raise ValueError("--windowed-replay requires JSON output")
+    selection = json.loads(args.windowed_replay.read_text(encoding="utf-8"))
+    if (
+        not isinstance(selection, dict)
+        or not {"baseline_ref", "current_ref"} <= selection.keys()
+        or selection.keys() - {"baseline_ref", "current_ref", "forecast_ref"}
+    ):
+        raise ValueError("Windowed replay requires baseline_ref and current_ref with optional forecast_ref")
+    store = FileSystemCAS(Path(args.cas_root))
+    baseline_ref = WindowedRateObservationRef.model_validate(selection["baseline_ref"])
+    current_ref = WindowedRateObservationRef.model_validate(selection["current_ref"])
+    payload = {
+        "baseline": read_windowed_rate(store, baseline_ref).model_dump(mode="json"),
+        "current": read_windowed_rate(store, current_ref).model_dump(mode="json"),
+        "comparison": compare_windowed_rates(store, baseline_ref, current_ref).model_dump(mode="json"),
+    }
+    if "forecast_ref" in selection:
+        forecast_ref = WindowedRateForecastRef.model_validate(selection["forecast_ref"])
+        forecast = read_windowed_rate_forecast(store, forecast_ref)
+        if forecast.baseline_ref != baseline_ref:
+            raise ValueError("Windowed replay forecast does not match the selected baseline")
+        payload["forecast"] = forecast.model_dump(mode="json")
+        payload["evaluation"] = evaluate_windowed_rate_forecast(
+            store, forecast_ref, current_ref
+        ).model_dump(mode="json")
+    rendered = json.dumps(payload, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(rendered, encoding="utf-8")
         return 0, f"backtest_report={args.output}"

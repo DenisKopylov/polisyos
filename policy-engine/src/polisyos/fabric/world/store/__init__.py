@@ -81,6 +81,7 @@ _SNAPSHOT_EXPORT_NAMES = frozenset(
     {
         "WorldBranchConflictSummary",
         "WorldBranchGovernanceEvidence",
+        "WorldBranchHeadConflictError",
         "WorldBranchMergeConflictError",
         "WorldBranchMergeReport",
         "WorldBranchRecord",
@@ -110,6 +111,7 @@ if TYPE_CHECKING:
     from polisyos.fabric.world.store.snapshots import (
         WorldBranchConflictSummary,
         WorldBranchGovernanceEvidence,
+        WorldBranchHeadConflictError,
         WorldBranchMergeConflictError,
         WorldBranchMergeReport,
         WorldBranchRecord,
@@ -159,6 +161,7 @@ __all__ = [
     "QuarantineReprocessResult",
     "WorldBranchConflictSummary",
     "WorldBranchGovernanceEvidence",
+    "WorldBranchHeadConflictError",
     "WorldBranchMergeConflictError",
     "WorldBranchMergeReport",
     "WorldBranchRecord",

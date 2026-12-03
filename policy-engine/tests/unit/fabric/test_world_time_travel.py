@@ -24,13 +24,19 @@ from polisyos.fabric.world.store import (
     WorldSnapshotRecord,
     create_world_branch,
     create_world_snapshot,
+    export_world_branch_governance,
     gc_world_snapshots,
     list_world_snapshot_adapters,
     merge_world_branch,
     register_world_snapshot_record,
     resolve_world_snapshot,
+    update_world_branch_head,
 )
-from polisyos.fabric.world.store.snapshots import _normalize_row_value, _rows_equivalent
+from polisyos.fabric.world.store.snapshots import (
+    WorldBranchRecord,
+    _normalize_row_value,
+    _rows_equivalent,
+)
 from polisyos.runtime.http.services.temporal import TemporalService
 
 
@@ -520,7 +526,12 @@ def test_register_world_snapshot_record_preserves_governance_metadata(tmp_path: 
     assert record.governance.retention.scope == "world_projection"
 
 
-def test_world_branch_merge_applies_branch_head_without_manual_rebuild(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "verified", [pytest.param(False, id="direct"), pytest.param(True, id="verified")]
+)
+def test_world_branch_merge_applies_branch_head_without_manual_rebuild(
+    tmp_path: Path, verified: bool
+) -> None:
     db = SimulationDB(db_path=str(tmp_path / "merge_base.duckdb"))
     ensure_world_schema(db)
 
@@ -551,6 +562,14 @@ def test_world_branch_merge_applies_branch_head_without_manual_rebuild(tmp_path:
         branch_name="scenario_merge",
         base_snapshot_id=base_snapshot.snapshot_id,
     )
+    target = "regional_merge" if verified else "main"
+    if verified:
+        target_branch = create_world_branch(
+            snapshot_root,
+            branch_name=target,
+            base_snapshot_id=base_snapshot.snapshot_id,
+            verified_head_required=True,
+        )
 
     branch_db_path = tmp_path / "merge_branch.duckdb"
     shutil.copy2(base_snapshot.snapshot_path, branch_db_path)
@@ -575,10 +594,49 @@ def test_world_branch_merge_applies_branch_head_without_manual_rebuild(tmp_path:
     report = merge_world_branch(
         snapshot_root,
         branch_name="scenario_merge",
-        target_branch_name="main",
+        target_branch_name=target,
         merge_policy="branch_wins",
         provenance={"actor": "pytest"},
     )
+
+    if verified:
+        assert resolve_world_snapshot(snapshot_root, branch_name=target).snapshot_id == (
+            base_snapshot.snapshot_id
+        )
+        review = export_world_branch_governance(snapshot_root, target)["governance_events"][-1]
+        assert review["event_kind"] == "branch_merge_review_required"
+        assert review["target_snapshot_id"] == report.merged_snapshot.snapshot_id
+        assert review["conflict_summary"]["unresolved"]
+
+        def verify(
+            current: WorldBranchRecord, successor: WorldSnapshotRecord, actor: str
+        ) -> str | None:
+            rows = query_world_table(
+                db,
+                table="world_nodes",
+                columns=("node_id", "label"),
+                where={"node_id": "node.time"},
+                snapshot_root=snapshot_root,
+                snapshot_id=successor.snapshot_id,
+            )
+            if (
+                actor == "test.reviewer"
+                and current.head_snapshot_id == base_snapshot.snapshot_id
+                and rows.iloc[0]["label"] == "Merged branch label"
+            ):
+                return "audit://verified-branch-query"
+            return None
+
+        update_world_branch_head(
+            snapshot_root,
+            branch_name=target,
+            head_snapshot_id=report.merged_snapshot.snapshot_id,
+            expected_head_revision=target_branch.head_revision,
+            expected_head_snapshot_id=target_branch.head_snapshot_id,
+            actor="test.reviewer",
+            reason="Approve retained shadow query",
+            verify_head=verify,
+        )
 
     merged_rows = query_world_table(
         db,
@@ -586,7 +644,7 @@ def test_world_branch_merge_applies_branch_head_without_manual_rebuild(tmp_path:
         columns=("node_id", "label"),
         where={"node_id": "node.time"},
         snapshot_root=snapshot_root,
-        branch="main",
+        branch=target,
     )
     base_rows = query_world_table(
         db,
@@ -595,7 +653,7 @@ def test_world_branch_merge_applies_branch_head_without_manual_rebuild(tmp_path:
         where={"node_id": "node.time"},
     )
 
-    assert report.merged_snapshot.branch_name == "main"
+    assert report.merged_snapshot.branch_name == target
     assert report.merged_snapshot.provenance["merge"]["source_branch"] == "scenario_merge"
     assert merged_rows.iloc[0]["label"] == "Merged branch label"
     assert base_rows.iloc[0]["label"] == "Base label"

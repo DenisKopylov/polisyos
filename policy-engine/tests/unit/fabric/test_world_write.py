@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,14 @@ from polisyos.fabric.world import (
     write_world_snapshot,
 )
 from polisyos.fabric.world.materialize import ensure_world_schema
-from polisyos.fabric.world.store import WorldSnapshotRecord, WorldValidationError
+from polisyos.fabric.world.query import WorldQueryRequest, execute_world_query
+from polisyos.fabric.world.store import (
+    WorldSnapshotRecord,
+    WorldValidationError,
+    create_world_branch,
+    export_world_branch_governance,
+    resolve_world_snapshot,
+)
 
 
 def _request(tmp_path: Path) -> WorldSnapshotWriteRequest:
@@ -472,9 +480,11 @@ def test_world_snapshot_write_replaces_only_managed_rows_and_snapshots_after_com
             "snapshot_root": tmp_path / "snapshots",
             "snapshot_id": "snapshot-1",
             "branch_name": "observed",
+            "base_snapshot_id": None,
             "as_of_valid_time": "2026-05-01T00:00:00+00:00",
             "as_of_tx_time": "2026-05-01T00:00:00+00:00",
             "provenance": {"producer": "test"},
+            "advance_branch": True,
         }
     ]
     assert _managed_rows(db_path) == (
@@ -494,3 +504,62 @@ def test_world_snapshot_write_replaces_only_managed_rows_and_snapshots_after_com
             ("unrelated-fact", "1.0", "unrelated-node", "world.kind", "claim", "other-seg"),
         ],
     )
+
+
+def test_world_writer_stages_from_exact_base_without_changing_branches(tmp_path: Path) -> None:
+    request = _request(tmp_path)
+    base_db = tmp_path / "base.duckdb"
+    _seed_replacement_rows(base_db)
+    base = write_world_snapshot(base_db, request)
+    scenario = create_world_branch(
+        request.snapshot_root,
+        branch_name="scenario-north",
+        base_snapshot_id=base.snapshot_id,
+        branch_kind="scenario",
+        scenario_ref="mechanism-north",
+        assumption_lineage_refs=("mechanism-v1",),
+        valid_from="2026-05-01T00:00:00Z",
+        verified_head_required=True,
+    )
+    fact = request.facts[0].model_copy(update={"object_value": "new-observation"})
+    candidate_request = request.model_copy(
+        update={"snapshot_id": "north-candidate", "branch_name": scenario.branch_name, "facts": (fact,)}
+    )
+    scratch = tmp_path / "requested-scratch.duckdb"
+
+    with pytest.raises(WorldValidationError, match="world_snapshot_stage_base_not_current"):
+        write_world_snapshot(scratch, candidate_request, stage_from_snapshot_id="foreign-base")
+    with pytest.raises(FileNotFoundError):
+        resolve_world_snapshot(request.snapshot_root, snapshot_id=candidate_request.snapshot_id)
+
+    candidate = write_world_snapshot(scratch, candidate_request, stage_from_snapshot_id=base.snapshot_id)
+    assert candidate.base_snapshot_id == base.snapshot_id
+    assert not scratch.exists()
+    assert not tuple(tmp_path.glob(".world-stage-*"))
+
+    def _read_world(**selector: Any) -> dict[str, str]:
+        with SimulationDB(db_path=":memory:") as db:
+            rows = execute_world_query(
+                db,
+                WorldQueryRequest(
+                    table="world_facts",
+                    columns=("fact_id", "object_value"),
+                    snapshot_root=request.snapshot_root,
+                    **selector,
+                ),
+            )
+        return dict(rows.itertuples(index=False, name=None))
+
+    assert _read_world(branch="observed") == _read_world(branch=scenario.branch_name) == {
+        "fact-1": request.facts[0].object_value,
+        "unrelated-fact": "claim",
+    }
+    assert _read_world(snapshot_id=candidate.snapshot_id) == {
+        "fact-1": "new-observation",
+        "unrelated-fact": "claim",
+    }
+
+    jsonschema = pytest.importorskip("jsonschema")
+    schema_file = Path(__file__).resolve().parents[3] / "schemas/fabric/world_branch.schema.json"
+    payload = json.loads(json.dumps(export_world_branch_governance(request.snapshot_root, scenario.branch_name)))
+    jsonschema.Draft202012Validator(json.loads(schema_file.read_text())).validate(payload)

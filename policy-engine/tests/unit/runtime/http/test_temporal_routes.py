@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,6 +22,7 @@ from polisyos.core.contracts.runtime import (
     TemporalScope,
     UnitRef,
 )
+from polisyos.core.security.cell import CellSpec
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.services import temporal as temporal_runtime
@@ -37,6 +38,11 @@ from polisyos.runtime.quality.epoch_validity_cascade import (
     NoEpochTransitionSigningAuthority,
 )
 from polisyos.runtime.quality.semantic_epoch import SemanticEpochService
+from polisyos.scientist.governance.continuous.invalidation import (
+    EvidenceValidityEvent,
+    governance_event_from_evidence_validity,
+    persist_evidence_validity_event,
+)
 from polisyos.scientist.governance.continuous.monitors import (
     GOVERNANCE_MONITOR_EVENT_KIND,
     GOVERNANCE_MONITOR_EVENT_SCHEMA_NAME,
@@ -98,6 +104,7 @@ def _review_client(
     *,
     bearer_suffix: str,
     raise_server_exceptions: bool = False,
+    cell_spec: CellSpec | None = None,
 ):
     bearer = _fixture_bearer(bearer_suffix)
     client, cell, provider = _build_secure_client(
@@ -105,6 +112,7 @@ def _review_client(
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=raise_server_exceptions,
+        cell_spec=cell_spec,
     )
     provider.put_claim(
         bearer,
@@ -1082,6 +1090,97 @@ def test_epoch_staleness_route_replay_pin_excludes_server_observation_time(
     )
     assert stale_pin.status_code == 409
     assert stale_pin.json()["code"] == "export_replay_pin_mismatch"
+
+
+def test_epoch_staleness_uses_correction_arrival_for_historical_replay(runtime_api_env) -> None:
+    """A newly retained correction changes the current route but keeps prior knowledge intact."""
+    run_id = runtime_api_env["core_run_id"]
+    path = f"/api/v1/temporal/runs/{run_id}/epoch-staleness"
+    client, bearer, cell = _review_client(
+        runtime_api_env, bearer_suffix="epoch-staleness-late-correction"
+    )
+    headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    with client:
+        current_before = client.get(path, headers=headers)
+        assert current_before.status_code == 200, current_before.text
+        tx_cutoff = datetime.now(UTC)
+        occurred_at = tx_cutoff - timedelta(minutes=1)
+        historical_scope = {"tx_at": tx_cutoff.isoformat()}
+        historical_before = client.get(path, headers=headers, params=historical_scope)
+        assert historical_before.status_code == 200, historical_before.text
+
+    store = FileSystemCAS(runtime_api_env["cas_root"])
+    packet_ref = ArtifactRef.model_validate(
+        current_before.json()["projection"]["decision_packet_ref"]
+    )
+
+    def input_artifact(kind: str, result: str) -> ArtifactRef:
+        return store.put_json(
+            {"result": result},
+            ArtifactWriteOptions(kind=kind, media_type="application/json"),
+            canon_spec=CanonSpec(forbid_floats=False),
+        )
+
+    replacement = input_artifact("scientist.evidence_line", "corrected observation: 8")
+    correction = persist_evidence_validity_event(
+        store,
+        EvidenceValidityEvent(
+            event_id="late-reported-correction",
+            event_class="correction",
+            source_event_ref=input_artifact("fabric.source_event", "source issued correction"),
+            evidence_line_ref=input_artifact("scientist.evidence_line", "original observation: 10"),
+            claim_ref=input_artifact("scientist.claim_record", "supported value: 10"),
+            claim_id="claim-late-correction",
+            publication_ref=packet_ref,
+            reason="Corrected observation changes the deciding evidence.",
+            replacement_refs=(replacement,),
+            logic_relation="changed",
+            occurred_at=occurred_at,
+        ),
+    )
+    monitor = persist_governance_monitor_event(
+        store, governance_event_from_evidence_validity(persisted=correction)
+    )
+    retained_at = store.get_manifest(monitor.event_ref).created_at
+    assert occurred_at < retained_at
+    assert tx_cutoff.replace(microsecond=0) <= retained_at
+    _record_fixture_owner(
+        store,
+        monitor.event_ref,
+        tenant_id=runtime_api_env["tenant_a"],
+        cell_id=cell.cell_id,
+    )
+
+    # Reopen the ordinary app and backing store with the same tenant and cell.
+    fresh, fresh_bearer, _ = _review_client(
+        runtime_api_env, bearer_suffix="epoch-staleness-late-correction-reopen", cell_spec=cell
+    )
+    headers["Authorization"] = f"Bearer {fresh_bearer}"
+    current_pin = current_before.headers["x-policyos-export-projection-hash"]
+    old_pin = historical_before.headers["x-policyos-export-projection-hash"]
+    with fresh:
+        history = fresh.get(
+            path, headers=headers, params={**historical_scope, "export_projection_hash": old_pin}
+        )
+        current = fresh.get(path, headers=headers)
+        stale = fresh.get(path, headers=headers, params={"export_projection_hash": current_pin})
+
+    assert history.status_code == 200, history.text
+    assert history.headers["x-policyos-export-projection-hash"] == old_pin
+    assert history.json()["projection"]["perturbations"] == []
+    assert current.status_code == 200, current.text
+    assert current.headers["x-policyos-export-projection-hash"] != current_pin
+    current_projection = current.json()["projection"]
+    assert current_projection["status"] == "not_established"
+    assert current_projection["open_world_risk"]["promotion_frozen"] is True
+    (event,) = current_projection["perturbations"]
+    assert event["source_class"] == "correction"
+    assert event["event_ref"]["artifact_id"] == str(monitor.event_ref.artifact_id)
+    assert event["advisory_posture"] == "review_required"
+    assert (stale.status_code, stale.json()["code"]) == (409, "export_replay_pin_mismatch")
 
 
 def test_epoch_staleness_semantics_do_not_substitute_server_read_time(

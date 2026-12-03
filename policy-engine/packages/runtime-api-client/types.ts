@@ -6147,7 +6147,7 @@ export interface components {
              * Direction
              * @enum {string}
              */
-            direction: "increase" | "decrease" | "none" | "level";
+            direction: "increase" | "decrease" | "none";
             /** Horizon Days */
             horizon_days: number;
             /**
@@ -19876,6 +19876,7 @@ export interface components {
             /** Binding Id */
             binding_id: string;
             scope: components["schemas"]["ModelInputScope"];
+            source?: components["schemas"]["RetainedFabricInputSource"] | null;
             /** Unit Id */
             unit_id: string;
         };
@@ -19933,6 +19934,68 @@ export interface components {
              * @constant
              */
             source_currentness_status: "not_established";
+        };
+        /**
+         * RetainedFabricInputSource
+         * @description Selected historical source and Foundry destination for one consumed row.
+         */
+        RetainedFabricInputSource: {
+            /**
+             * Aggregation
+             * @default identity
+             * @constant
+             */
+            aggregation: "identity";
+            /** Canonical Value */
+            canonical_value: string;
+            /** Canonical Variable */
+            canonical_variable: string;
+            catalog_binding_ref: components["schemas"]["SelectedVariableBindingRef"];
+            /** Catalog Dataset Id */
+            catalog_dataset_id: string;
+            data_snapshot_ref: components["schemas"]["SelectedVariableBindingRef"];
+            /** Distribution Id */
+            distribution_id: string;
+            fetch_receipt_ref: components["schemas"]["SelectedVariableBindingRef"];
+            /**
+             * Fetched At
+             * Format: date-time
+             */
+            fetched_at: string;
+            measurement_root_ref: components["schemas"]["SelectedVariableBindingRef"];
+            /**
+             * Observation Class
+             * @default observed
+             * @constant
+             */
+            observation_class: "observed";
+            /** Observation Id */
+            observation_id: string;
+            occurrence_ref: components["schemas"]["ScopedMeasurementOccurrenceRef"];
+            /**
+             * Permitted Use
+             * @default candidate_simulation_input_only
+             * @constant
+             */
+            permitted_use: "candidate_simulation_input_only";
+            /** Row Index */
+            row_index: number;
+            /**
+             * Source Agreement Checked At
+             * Format: date-time
+             */
+            source_agreement_checked_at: string;
+            /** Source Updated At */
+            source_updated_at?: string | null;
+            /** Source Version */
+            source_version: string;
+            /**
+             * Source Version Strategy
+             * @enum {string}
+             */
+            source_version_strategy: "etag" | "timestamp" | "revision" | "content_hash";
+            /** Target Slot Id */
+            target_slot_id: string;
         };
         /**
          * RetrievalPhaseTelemetry
@@ -24706,6 +24769,27 @@ export interface components {
             overspend_amount: components["schemas"]["ConditionalDeltaAmount"];
             remaining: components["schemas"]["ConditionalDeltaAmount"];
             spent: components["schemas"]["ConditionalDeltaAmount"];
+        };
+        /**
+         * ScopedMeasurementOccurrenceRef
+         * @description Exact selected Catalog occurrence with its versioned source owner.
+         */
+        ScopedMeasurementOccurrenceRef: {
+            artifact_id: string;
+            /**
+             * Kind
+             * @default catalog.scoped_measurement_occurrence
+             * @constant
+             */
+            kind: "catalog.scoped_measurement_occurrence";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @default application/json
+             * @constant
+             */
+            media_type: "application/json";
         };
         /**
          * SearchCandidate

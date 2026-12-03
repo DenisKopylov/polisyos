@@ -8863,8 +8863,7 @@
             "enum": [
               "increase",
               "decrease",
-              "none",
-              "level"
+              "none"
             ],
             "title": "Direction",
             "type": "string"
@@ -43466,6 +43465,16 @@
           "scope": {
             "$ref": "#/components/schemas/ModelInputScope"
           },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RetainedFabricInputSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "unit_id": {
             "minLength": 1,
             "title": "Unit Id",
@@ -43572,6 +43581,137 @@
           "observations"
         ],
         "title": "RetainedFabricInputScopeProjection",
+        "type": "object"
+      },
+      "RetainedFabricInputSource": {
+        "additionalProperties": false,
+        "description": "Selected historical source and Foundry destination for one consumed row.",
+        "properties": {
+          "aggregation": {
+            "const": "identity",
+            "default": "identity",
+            "title": "Aggregation",
+            "type": "string"
+          },
+          "canonical_value": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Canonical Value",
+            "type": "string"
+          },
+          "canonical_variable": {
+            "minLength": 1,
+            "title": "Canonical Variable",
+            "type": "string"
+          },
+          "catalog_binding_ref": {
+            "$ref": "#/components/schemas/SelectedVariableBindingRef"
+          },
+          "catalog_dataset_id": {
+            "minLength": 1,
+            "title": "Catalog Dataset Id",
+            "type": "string"
+          },
+          "data_snapshot_ref": {
+            "$ref": "#/components/schemas/SelectedVariableBindingRef"
+          },
+          "distribution_id": {
+            "minLength": 1,
+            "title": "Distribution Id",
+            "type": "string"
+          },
+          "fetch_receipt_ref": {
+            "$ref": "#/components/schemas/SelectedVariableBindingRef"
+          },
+          "fetched_at": {
+            "format": "date-time",
+            "title": "Fetched At",
+            "type": "string"
+          },
+          "measurement_root_ref": {
+            "$ref": "#/components/schemas/SelectedVariableBindingRef"
+          },
+          "observation_class": {
+            "const": "observed",
+            "default": "observed",
+            "title": "Observation Class",
+            "type": "string"
+          },
+          "observation_id": {
+            "minLength": 1,
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "occurrence_ref": {
+            "$ref": "#/components/schemas/ScopedMeasurementOccurrenceRef"
+          },
+          "permitted_use": {
+            "const": "candidate_simulation_input_only",
+            "default": "candidate_simulation_input_only",
+            "title": "Permitted Use",
+            "type": "string"
+          },
+          "row_index": {
+            "minimum": 0.0,
+            "title": "Row Index",
+            "type": "integer"
+          },
+          "source_agreement_checked_at": {
+            "format": "date-time",
+            "title": "Source Agreement Checked At",
+            "type": "string"
+          },
+          "source_updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Updated At"
+          },
+          "source_version": {
+            "minLength": 1,
+            "title": "Source Version",
+            "type": "string"
+          },
+          "source_version_strategy": {
+            "enum": [
+              "etag",
+              "timestamp",
+              "revision",
+              "content_hash"
+            ],
+            "title": "Source Version Strategy",
+            "type": "string"
+          },
+          "target_slot_id": {
+            "minLength": 1,
+            "title": "Target Slot Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurrence_ref",
+          "data_snapshot_ref",
+          "catalog_binding_ref",
+          "fetch_receipt_ref",
+          "measurement_root_ref",
+          "catalog_dataset_id",
+          "distribution_id",
+          "observation_id",
+          "source_version_strategy",
+          "source_version",
+          "row_index",
+          "canonical_variable",
+          "target_slot_id",
+          "canonical_value",
+          "fetched_at",
+          "source_agreement_checked_at"
+        ],
+        "title": "RetainedFabricInputSource",
         "type": "object"
       },
       "RetrievalPhaseTelemetry": {
@@ -56231,6 +56371,38 @@
           "overspend_amount"
         ],
         "title": "ScopeRiskSpend",
+        "type": "object"
+      },
+      "ScopedMeasurementOccurrenceRef": {
+        "additionalProperties": false,
+        "description": "Exact selected Catalog occurrence with its versioned source owner.",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "catalog.scoped_measurement_occurrence",
+            "default": "catalog.scoped_measurement_occurrence",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "manifest_profile_sha256"
+        ],
+        "title": "ScopedMeasurementOccurrenceRef",
         "type": "object"
       },
       "SearchCandidate": {

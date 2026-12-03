@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -41,6 +42,33 @@ class ResolvedInputBindingManifestRef(SelectedVariableBindingRef):
     media_type: Literal["application/json"] = "application/json"
 
 
+class RetainedFabricInputSource(BaseModel):
+    """Selected historical source and Foundry destination for one consumed row."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    occurrence_ref: ScopedMeasurementOccurrenceRef
+    data_snapshot_ref: SelectedVariableBindingRef
+    catalog_binding_ref: SelectedVariableBindingRef
+    fetch_receipt_ref: SelectedVariableBindingRef
+    measurement_root_ref: SelectedVariableBindingRef
+    catalog_dataset_id: str = Field(min_length=1)
+    distribution_id: str = Field(min_length=1)
+    observation_id: str = Field(min_length=1)
+    source_version_strategy: Literal["etag", "timestamp", "revision", "content_hash"]
+    source_version: str = Field(min_length=1)
+    row_index: int = Field(ge=0)
+    canonical_variable: str = Field(min_length=1)
+    target_slot_id: str = Field(min_length=1)
+    canonical_value: Decimal = Field(allow_inf_nan=False)
+    aggregation: Literal["identity"] = "identity"
+    observation_class: Literal["observed"] = "observed"
+    fetched_at: AwareDatetime
+    source_agreement_checked_at: AwareDatetime
+    source_updated_at: AwareDatetime | None = None
+    permitted_use: Literal["candidate_simulation_input_only"] = "candidate_simulation_input_only"
+
+
 class RetainedFabricInputScope(BaseModel):
     """Coordinates of one replayed Fabric observation used in a simulation."""
 
@@ -49,6 +77,9 @@ class RetainedFabricInputScope(BaseModel):
     binding_id: str = Field(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
     scope: ModelInputScope
     unit_id: str = Field(min_length=1)
+    source: RetainedFabricInputSource | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RetainedFabricInputScopeProjection(BaseModel):
@@ -106,6 +137,12 @@ class RetainedFabricInputScopeProjection(BaseModel):
             input_ref_from_artifact_ref(
                 self.resolved_binding_manifest_ref, role="resolved_binding_manifest"
             ),
+        ] + [
+            input_ref_from_artifact_ref(
+                row.source.occurrence_ref, role=f"occurrence:{row.binding_id}"
+            )
+            for row in self.observations
+            if row.source is not None
         ]
 
 

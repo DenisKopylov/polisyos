@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -44,6 +44,7 @@ from polisyos.ir.analytics.causal_graph import (
 from polisyos.ir.analytics.causal_queries import (
     CausalQuery,
     CausalQueryResult,
+    CausalResultKind,
     load_causal_query_result,
 )
 from polisyos.ir.analytics.structural_causal_model import (
@@ -170,6 +171,138 @@ class _ResolvedMember:
     graph_artifact_ref: ArtifactRef
     query_result: CausalQueryResult
     raw_weight: float
+    scm_ref: ArtifactRef
+    scm_spec: StructuralCausalModelSpec
+    replay_seed: int | None
+
+
+class _ConditionalModelEstimate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    scm_ref: ArtifactRef
+    graph_ref: ArtifactRef
+    query: CausalQuery
+    mean_difference: float | None
+    direction: Literal["target_higher", "comparator_higher", "equal"] | None
+    replay_seed: int | None
+
+
+class _ConditionalModelComparison(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    query: CausalQuery
+    status: Literal["conditional_range", "single_model", "scope_unmatched"]
+    observation_scope: Literal["same_selected_observations", "declared_model_only", "unmatched"]
+    model_count: int
+    structural_count: int
+    estimates: tuple[_ConditionalModelEstimate, ...]
+    range: tuple[float, float] | None
+
+
+def _policy_comparator_selected(query: CausalQuery) -> bool:
+    return query.contrast is not None and query.contrast.comparator.kind == "interventional"
+
+
+def _comparison_observation_basis(scm: StructuralCausalModelSpec) -> tuple[object, ...] | None:
+    if scm.source_graph is not None:
+        metadata = scm.source_graph.metadata
+        if "temporal_observation_binding" in metadata:
+            binding = metadata["temporal_observation_binding"]
+            horizon = metadata["temporal_expansion"]
+            return (
+                binding["observations_ref"],
+                binding["observations_sha256"],
+                binding["trajectory_ids"],
+                binding["time_unit"],
+                horizon["start_step"],
+                horizon["end_step"],
+                horizon["coordinates"],
+            )
+    rows = scm.training_rows
+    fit = scm.fit_provenance
+    if scm.schema_version in {"1.1", "1.2"} and scm.fit_method == "gcm" and rows and fit:
+        return (rows.source_ref, rows.row_sha256, rows.data_sha256, fit.resample_indices)
+    return None
+
+
+def _structure_identity(scm: StructuralCausalModelSpec) -> tuple[object, ...]:
+    graph = scm.graph
+    return (
+        graph.graph_type,
+        frozenset(graph.nodes),
+        frozenset(
+            (edge.src, edge.dst, edge.mark_src, edge.mark_dst, edge.lag) for edge in graph.edges
+        ),
+    )
+
+
+def _conditional_model_comparison(
+    members: list[_ResolvedMember],
+) -> _ConditionalModelComparison | None:
+    query = members[0].query_result.query
+    if not _policy_comparator_selected(query):
+        return None
+    difference_kinds = {
+        CausalResultKind.ITE_DISTRIBUTION,
+        CausalResultKind.POSTERIOR_CREDIBLE_INTERVAL,
+    }
+    basis = _comparison_observation_basis(members[0].scm_spec)
+    matched = all(
+        member.query_result.query == query
+        and member.query_result.result_kind in difference_kinds
+        and member.graph in (member.scm_spec.graph, member.scm_spec.source_graph)
+        and _comparison_observation_basis(member.scm_spec) == basis
+        for member in members
+    )
+
+    def direction(
+        estimate: float | None,
+    ) -> Literal["target_higher", "comparator_higher", "equal"] | None:
+        if estimate is None:
+            return None
+        if estimate > 0:
+            return "target_higher"
+        if estimate < 0:
+            return "comparator_higher"
+        return "equal"
+
+    estimates = []
+    for member in members:
+        result = member.query_result
+        estimate = result.result_mean if result.result_kind in difference_kinds else None
+        estimates.append(
+            _ConditionalModelEstimate(
+                scm_ref=member.scm_ref,
+                graph_ref=member.graph_artifact_ref,
+                query=result.query,
+                mean_difference=estimate,
+                direction=direction(estimate),
+                replay_seed=member.replay_seed,
+            )
+        )
+    differences = [item.mean_difference for item in estimates if item.mean_difference is not None]
+    model_count = len({str(item.scm_ref.artifact_id) for item in estimates})
+    structure_count = len({_structure_identity(member.scm_spec) for member in members})
+    status: Literal["conditional_range", "single_model", "scope_unmatched"]
+    observation_scope: Literal["same_selected_observations", "declared_model_only", "unmatched"]
+    if not matched:
+        status = "scope_unmatched"
+        observation_scope = "unmatched"
+        conditional_range = None
+    else:
+        status = "single_model" if model_count == 1 else "conditional_range"
+        observation_scope = "declared_model_only" if basis is None else "same_selected_observations"
+        low, high = min(differences), max(differences)
+        conditional_range = (low, high) if model_count > 1 or low == high else None
+    return _ConditionalModelComparison(
+        query=query,
+        status=status,
+        observation_scope=observation_scope,
+        model_count=model_count,
+        structural_count=structure_count,
+        estimates=tuple(estimates),
+        range=conditional_range,
+    )
 
 
 def _canonical_contrast_arms(query: CausalQuery | None) -> dict[str, Any] | None:
@@ -639,12 +772,16 @@ class RunCausalEnsembleNode:
                 member_index=idx,
             )
 
+            member_seed: int | None = None
             if query is not None:
-                member_seed = (
-                    _seed_from_run_and_graph(run_id, graph, idx)
-                    if seed_base == 0
-                    else int(seed_base + idx)
-                )
+                if _policy_comparator_selected(query):
+                    member_seed = seed_base
+                else:
+                    member_seed = (
+                        _seed_from_run_and_graph(run_id, graph, idx)
+                        if seed_base == 0
+                        else int(seed_base + idx)
+                    )
                 try:
                     member_inputs: list[InputRef] = []
                     query_result = _run_member_query(
@@ -778,6 +915,9 @@ class RunCausalEnsembleNode:
                     graph_artifact_ref=graph_ref,
                     query_result=query_result,
                     raw_weight=raw_weight,
+                    scm_ref=scm_ref,
+                    scm_spec=scm_spec,
+                    replay_seed=member_seed,
                 )
             )
 
@@ -794,12 +934,9 @@ class RunCausalEnsembleNode:
         for item in resolved_members:
             normalized_weight = float(item.raw_weight / total_raw_weight)
             normalized_members.append(
-                _ResolvedMember(
+                replace(
+                    item,
                     member=item.member.model_copy(update={"weight": normalized_weight}),
-                    graph=item.graph,
-                    graph_artifact_ref=item.graph_artifact_ref,
-                    query_result=item.query_result,
-                    raw_weight=item.raw_weight,
                 )
             )
 
@@ -855,8 +992,15 @@ class RunCausalEnsembleNode:
             ),
         )
 
-        envelope = ensemble.to_uncertainty_envelope(query_results_for_envelope)
+        comparison = _conditional_model_comparison(normalized_members)
+        envelope = ensemble.to_uncertainty_envelope(
+            {}
+            if comparison is not None and comparison.status == "scope_unmatched"
+            else query_results_for_envelope
+        )
         envelope_metadata = dict(envelope.metadata)
+        if comparison is not None:
+            envelope_metadata["conditional_model_comparison"] = comparison.model_dump(mode="json")
         if canonical_arms is not None:
             envelope_metadata.update(
                 {

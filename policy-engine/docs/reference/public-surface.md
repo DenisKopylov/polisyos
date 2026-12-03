@@ -380,10 +380,10 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1012 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1015 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
-| `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 47 |
+| `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 48 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
 | `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 33 |
@@ -830,7 +830,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1012)</summary>
+<details><summary>Entrypoint exports (1015)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -858,6 +858,7 @@ ResolvedInputBindingManifestRef
 ResolvedMeasurementInput
 RetainedFabricInputScope
 RetainedFabricInputScopeProjection
+RetainedFabricInputSource
 RunCandidateSimulationN5ResultBody
 ScopedCorrespondenceBasis
 ScopedCorrespondenceBasisRef
@@ -877,6 +878,8 @@ VariableRepresentation
 VariableRepresentationRef
 VariableSemanticDefinition
 VariableSemanticDefinitionRef
+WindowedRateDefinition
+FabricMeasurementOccurrence
 evaluate_scoped_correspondence_basis
 load_variable_representation
 load_model_input_obligation_set
@@ -1902,7 +1905,7 @@ is_memory_influence_ref
 - Facade: `eager_exports`
 - Summary: Versioned semantic and measurement contracts for model input binding.
 
-<details><summary>Entrypoint exports (47)</summary>
+<details><summary>Entrypoint exports (48)</summary>
 
 ```text
 ENTITY_VECTOR_CANDIDATE_LIMITATIONS
@@ -1936,6 +1939,7 @@ VariableRepresentation
 VariableRepresentationRef
 VariableSemanticDefinition
 VariableSemanticDefinitionRef
+WindowedRateDefinition
 compare_measurement_representation_axes
 entity_vector_correspondence_basis_manifest_inputs
 evaluate_entity_vector_correspondence_basis

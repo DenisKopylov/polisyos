@@ -17,6 +17,7 @@ from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, ClassVar, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -136,6 +137,7 @@ class MeasurementAxis(StrEnum):
     POPULATION_REF = "population_ref"
     METHODOLOGY_REF = "methodology_ref"
     MONEY_UNIT = "money_unit"
+    WINDOWED_RATE = "windowed_rate"
 
 
 class ModelInputScope(BaseModel):
@@ -914,6 +916,40 @@ class VariableSemanticDefinition(BaseModel):
     definition_evidence_refs: tuple[SelectedVariableBindingRef, ...] = Field(min_length=1)
 
 
+class WindowedRateDefinition(BaseModel):
+    """Define a cohort rate during a fixed elapsed window after a recorded event.
+
+    The cohort event establishes membership and its local date. The start and
+    end events define the numerator. Absent starts remain missing, and cohorts
+    with incomplete follow-up cannot yield a complete observation.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    title: str = Field(min_length=1, max_length=240)
+    cohort_event: str = Field(pattern=_NAMESPACED_ID)
+    start_event: str = Field(pattern=_NAMESPACED_ID)
+    end_event: str = Field(pattern=_NAMESPACED_ID)
+    window_days: int = Field(gt=0, le=3660)
+    channels: tuple[str, ...] = Field(min_length=1)
+    time_zone: str = Field(min_length=1)
+    coverage_ref: str = Field(min_length=1, max_length=240)
+
+    @model_validator(mode="after")
+    def _validate_window_definition(self) -> WindowedRateDefinition:
+        if self.end_event in {self.cohort_event, self.start_event}:
+            raise ValueError("windowed_rate_end_event_must_be_distinct")
+        if any(re.fullmatch(_NAMESPACED_ID, channel) is None for channel in self.channels):
+            raise ValueError("windowed_rate_channel_invalid")
+        if self.channels != tuple(sorted(set(self.channels))):
+            raise ValueError("windowed_rate_channels_not_canonical")
+        try:
+            ZoneInfo(self.time_zone)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("windowed_rate_time_zone_invalid") from exc
+        return self
+
+
 class VariableRepresentation(BaseModel):
     """Versioned typed axes for a measurement of one semantic definition.
 
@@ -928,17 +964,19 @@ class VariableRepresentation(BaseModel):
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.catalog.VariableRepresentation"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0", "3.0")
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0", "3.0", "4.0")
     ARTIFACT_PAYLOAD_SCHEMA_VERSION_BY_MANIFEST: ClassVar[dict[str, str]] = {
         "1.0": "polisyos.catalog.variable_representation.v1",
         "2.0": "polisyos.catalog.variable_representation.v2",
         "3.0": "polisyos.catalog.variable_representation.v3",
+        "4.0": "polisyos.catalog.variable_representation.v4",
     }
 
     schema_version: Literal[
         "polisyos.catalog.variable_representation.v1",
         "polisyos.catalog.variable_representation.v2",
         "polisyos.catalog.variable_representation.v3",
+        "polisyos.catalog.variable_representation.v4",
     ] = "polisyos.catalog.variable_representation.v1"
     representation_id: str = Field(pattern=_NAMESPACED_ID, strict=True)
     revision: str = Field(min_length=1, strict=True)
@@ -974,6 +1012,9 @@ class VariableRepresentation(BaseModel):
         exclude_if=lambda value: value is None,
     )
     money_unit: MoneyUnit | None = Field(default=None, exclude_if=lambda value: value is None)
+    windowed_rate: WindowedRateDefinition | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _methodology_matches_transport_version(self) -> VariableRepresentation:
@@ -983,10 +1024,33 @@ class VariableRepresentation(BaseModel):
             raise ValueError("variable_representation_methodology_requires_v2")
         if self.methodology_ref is not None and self.methodology_ref.kind != "fabric.doc.raw":
             raise ValueError("variable_representation_methodology_document_kind_mismatch")
-        if self.schema_version != "polisyos.catalog.variable_representation.v3" and (
-            "money_unit" in self.model_fields_set
+        if (
+            self.schema_version
+            in {
+                "polisyos.catalog.variable_representation.v1",
+                "polisyos.catalog.variable_representation.v2",
+            }
+            and "money_unit" in self.model_fields_set
         ):
             raise ValueError("variable_representation_money_unit_requires_v3")
+        if self.schema_version == "polisyos.catalog.variable_representation.v4":
+            if (
+                self.windowed_rate is None
+                or self.measure_form != "rate"
+                or self.quantity_kind != "outcome"
+                or self.unit_id != "ratio"
+                or self.scale_to_unit != Decimal(1)
+                or self.time_support != "period_rate"
+                or self.temporal_granularity != "day"
+                or self.population_ref is None
+                or self.numerator_ref is None
+                or self.denominator_ref is None
+                or self.numerator_ref == self.denominator_ref
+                or self.money_unit is not None
+            ):
+                raise ValueError("variable_representation_windowed_rate_axes_incomplete")
+        elif "windowed_rate" in self.model_fields_set:
+            raise ValueError("variable_representation_windowed_rate_requires_v4")
         return self
 
     @field_validator("scale_to_unit")
@@ -1034,17 +1098,19 @@ class MeasurementBindingProfile(BaseModel):
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.catalog.MeasurementBindingProfile"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0", "3.0")
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0", "3.0", "4.0")
     ARTIFACT_PAYLOAD_SCHEMA_VERSION_BY_MANIFEST: ClassVar[dict[str, str]] = {
         "1.0": "polisyos.catalog.measurement_binding_profile.v1",
         "2.0": "polisyos.catalog.measurement_binding_profile.v2",
         "3.0": "polisyos.catalog.measurement_binding_profile.v3",
+        "4.0": "polisyos.catalog.measurement_binding_profile.v4",
     }
 
     schema_version: Literal[
         "polisyos.catalog.measurement_binding_profile.v1",
         "polisyos.catalog.measurement_binding_profile.v2",
         "polisyos.catalog.measurement_binding_profile.v3",
+        "polisyos.catalog.measurement_binding_profile.v4",
     ] = "polisyos.catalog.measurement_binding_profile.v1"
     profile_id: str = Field(pattern=_NAMESPACED_ID, strict=True)
     revision: str = Field(min_length=1, strict=True)
@@ -1065,10 +1131,20 @@ class MeasurementBindingProfile(BaseModel):
             MeasurementAxis.METHODOLOGY_REF in required | optional
         ):
             raise ValueError("measurement_binding_profile_methodology_requires_v2")
-        if self.schema_version != "polisyos.catalog.measurement_binding_profile.v3" and (
-            MeasurementAxis.MONEY_UNIT in required | optional
+        if (
+            self.schema_version
+            in {
+                "polisyos.catalog.measurement_binding_profile.v1",
+                "polisyos.catalog.measurement_binding_profile.v2",
+            }
+            and MeasurementAxis.MONEY_UNIT in required | optional
         ):
             raise ValueError("measurement_binding_profile_money_unit_requires_v3")
+        if self.schema_version == "polisyos.catalog.measurement_binding_profile.v4":
+            if MeasurementAxis.WINDOWED_RATE not in required:
+                raise ValueError("measurement_binding_profile_windowed_rate_must_be_required")
+        elif MeasurementAxis.WINDOWED_RATE in required | optional:
+            raise ValueError("measurement_binding_profile_windowed_rate_requires_v4")
         return self
 
 
@@ -1081,6 +1157,15 @@ def variable_representation_manifest_inputs(value: VariableRepresentation) -> tu
     inputs = [
         input_ref_from_artifact_ref(value.semantic_definition_ref, role="semantic_definition")
     ]
+    if value.windowed_rate is not None:
+        if value.numerator_ref is None or value.denominator_ref is None:
+            raise ValueError("variable_representation_windowed_rate_axes_incomplete")
+        inputs.extend(
+            [
+                input_ref_from_artifact_ref(value.numerator_ref, role="numerator"),
+                input_ref_from_artifact_ref(value.denominator_ref, role="denominator"),
+            ]
+        )
     if value.methodology_ref is not None:
         inputs.append(input_ref_from_artifact_ref(value.methodology_ref, role="methodology"))
     return tuple(inputs)
@@ -1090,10 +1175,10 @@ def load_variable_representation(
     store: ArtifactReader,
     ref: VariableRepresentationRef,
 ) -> VariableRepresentation:
-    """Load a selected representation and its v2 declared document dependencies.
+    """Load a selected representation and its declared dependencies.
 
-    Legacy v1 retains its existing selected-payload checks. V2 additionally binds
-    every declared dependency in the selected manifest and opens any methodology
+    Legacy v1 retains its existing selected-payload checks. Later versions bind
+    declared dependencies in the selected manifest and open any methodology
     document's exact bytes. Document availability and identity establish neither
     external empirical validity nor permission for a new current use.
 
@@ -1109,7 +1194,7 @@ def load_variable_representation(
         Strictly validated representation with its unchanged declared semantics.
 
     Raises:
-        ValueError: A v2 dependency, document profile, or document bytes disagree.
+        ValueError: A dependency, document profile, or document bytes disagree.
         OSError: Referenced artifact bytes are unavailable.
     """
     from polisyos.core.artifacts import (
@@ -1126,6 +1211,11 @@ def load_variable_representation(
     validate_core_model_json_artifact(
         VariableSemanticDefinition, store, value.semantic_definition_ref
     )
+    if value.windowed_rate is not None:
+        for definition_ref in (value.numerator_ref, value.denominator_ref):
+            if definition_ref is None:
+                raise ValueError("variable_representation_windowed_rate_axes_incomplete")
+            validate_core_model_json_artifact(VariableSemanticDefinition, store, definition_ref)
     methodology = value.methodology_ref
     if methodology is not None:
         manifest = store.get_manifest(methodology)
@@ -2349,6 +2439,10 @@ def compare_measurement_representation_axes(
     """
     required = set(profile.required_axes)
     if (
+        source.windowed_rate is not None or target.windowed_rate is not None
+    ) and MeasurementAxis.WINDOWED_RATE not in required:
+        return (), (), ("profile_windowed_rate_axis_not_required",)
+    if (
         source.measure_form in {"ratio", "rate"}
         or target.measure_form in {"ratio", "rate"}
         or source.denominator_ref is not None
@@ -2393,6 +2487,8 @@ def _representation_axis_value(
     raw = getattr(value, axis.value)
     if isinstance(raw, ArtifactRef):
         return artifact_ref_identity_key(raw)
+    if isinstance(raw, WindowedRateDefinition):
+        return raw.model_dump(exclude={"title"})
     if isinstance(raw, tuple):
         return raw or None
     return raw
@@ -2430,6 +2526,7 @@ __all__ = [
     "VariableRepresentationRef",
     "VariableSemanticDefinition",
     "VariableSemanticDefinitionRef",
+    "WindowedRateDefinition",
     "compare_measurement_representation_axes",
     "entity_vector_correspondence_basis_manifest_inputs",
     "evaluate_entity_vector_correspondence_basis",

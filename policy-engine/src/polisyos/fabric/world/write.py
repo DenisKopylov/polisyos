@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib.util as _importlib_util
 import json
+import shutil
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -121,6 +124,7 @@ def write_world_snapshot(
     request: WorldSnapshotWriteRequest,
     *,
     temp_directory: Path | None = None,
+    stage_from_snapshot_id: str | None = None,
 ) -> WorldSnapshotRecord:
     """Replace named world rows transactionally, then retain the proven snapshot.
 
@@ -129,6 +133,9 @@ def write_world_snapshot(
         request: Strict node, fact, temporal, and provenance snapshot request.
         temp_directory: Optional physical DuckDB scratch directory. A split-root
             caller supplies a path already confined to its caller-owned workspace.
+        stage_from_snapshot_id: For shadow review, apply these rows to a private
+            copy of the selected branch head. Retain the result without advancing
+            the branch. The caller owns the workspace containing ``db_path``.
 
     Returns:
         The retained Fabric world snapshot record.
@@ -172,14 +179,36 @@ def write_world_snapshot(
 
     from polisyos.fabric.io.db import SimulationDB
     from polisyos.fabric.world.materialize import ensure_world_schema
-    from polisyos.fabric.world.store.snapshots import create_world_snapshot
+    from polisyos.fabric.world.store.snapshots import (
+        create_world_snapshot,
+        get_world_branch,
+        get_world_snapshot_adapter,
+        resolve_world_snapshot,
+    )
 
     del _duckdb_backend
 
     managed_fact_ids = tuple(fact.fact_id for fact in validated.facts)
     managed_node_ids = tuple(node.node_id for node in validated.nodes)
 
-    with SimulationDB(db_path=str(db_path)) as db:
+    with ExitStack() as stack:
+        write_path = db_path
+        if stage_from_snapshot_id is not None:
+            branch = get_world_branch(validated.snapshot_root, validated.branch_name)
+            if branch.deleted_at is not None or branch.head_snapshot_id != stage_from_snapshot_id:
+                raise WorldValidationError("world_snapshot_stage_base_not_current")
+            base = resolve_world_snapshot(
+                validated.snapshot_root, snapshot_id=stage_from_snapshot_id
+            )
+            adapter = get_world_snapshot_adapter(base.storage_adapter)
+            if not (adapter.requires_local_artifact and adapter.supports_branch_merge):
+                raise WorldValidationError("world_snapshot_stage_base_backend_unsupported")
+            workspace = stack.enter_context(
+                TemporaryDirectory(prefix=".world-stage-", dir=db_path.parent)
+            )
+            write_path = Path(workspace) / "fabric-stage.duckdb"
+            shutil.copyfile(base.snapshot_path, write_path)
+        db = stack.enter_context(SimulationDB(db_path=str(write_path)))
         if temp_directory is not None:
             db.conn.execute("SET temp_directory = ?", [str(temp_directory)])
         ensure_world_schema(db)
@@ -310,9 +339,11 @@ def write_world_snapshot(
             snapshot_root=validated.snapshot_root,
             snapshot_id=validated.snapshot_id,
             branch_name=validated.branch_name,
+            base_snapshot_id=stage_from_snapshot_id,
             as_of_valid_time=validated.as_of_valid_time,
             as_of_tx_time=validated.as_of_tx_time,
             provenance=json.loads(provenance or "{}"),
+            advance_branch=stage_from_snapshot_id is None,
         )
 
 

@@ -496,7 +496,9 @@ class TemporalService:
                 observed_at=observed_at,
                 epoch_gate=epoch_gate,
                 transition=transition,
-                monitor_events=self._monitor_events_for_packet(run.decision_packet_ref),
+                monitor_events=self._monitor_events_for_packet(
+                    run.decision_packet_ref, tx_at=scope.tx_at
+                ),
                 recompute_reader=self._epoch_recompute_reader,
                 recompute_authority_purpose=query.domain.authority_purpose,
                 fixture_only=False,
@@ -510,6 +512,8 @@ class TemporalService:
     def _monitor_events_for_packet(
         self,
         packet_ref: core_artifacts.ArtifactRef | None,
+        *,
+        tx_at: datetime | None = None,
     ) -> tuple[PersistedGovernanceMonitorEvent, ...]:
         if self._artifact_store is None or packet_ref is None:
             return ()
@@ -521,11 +525,19 @@ class TemporalService:
         artifact_ids = (
             self._artifact_store.iter_artifact_ids() if kind_scoped_ids is None else kind_scoped_ids
         )
+        # Custody starts at the CAS write. Its whole-second timestamp cannot
+        # establish that a same-second report preceded the requested cutoff.
+        complete_before = tx_at.replace(microsecond=0) if tx_at is not None else None
         for artifact_id in sorted(artifact_ids, key=str):
             manifest = self._artifact_store.get_manifest(artifact_id)
             if manifest.kind != GOVERNANCE_MONITOR_EVENT_KIND:
                 continue
             try:
+                if complete_before is not None:
+                    if manifest.created_at.utcoffset() is None:
+                        raise ValueError("epoch monitor transaction time is not timezone-aware")
+                    if manifest.created_at >= complete_before:
+                        continue
                 persisted = resolve_governance_monitor_event(
                     self._artifact_store,
                     core_artifacts.ArtifactRef(

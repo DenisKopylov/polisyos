@@ -13,6 +13,7 @@ import pytest
 
 from polisyos.core.artifacts import (
     ArtifactID,
+    ArtifactRef,
     FileSystemCAS,
     artifact_manifest_profile_sha256,
     read_core_manifest_profile,
@@ -903,6 +904,55 @@ def _read_current_producer_source(env: Any, run: Any) -> tuple[Any, Any, Any]:
             raw_request=run["raw_request"],
         )
     return terminal, basis, proposal
+
+
+def test_fresh_job_reader_binds_trace_bytes_after_verification(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Keep the selected trace and its records while changing the bytes read."""
+    env, _owner = _configured_cache_runtime(monkeypatch, tmp_path)
+    try:
+        run = _ordinary_post_and_dispatch(env, snapshot_id=str(env["data_snapshot_artifact_id"]))
+        terminal, basis, _proposal = _read_current_producer_source(env, run)
+        assert basis
+        trace_ref = terminal.manifest.trace_ref
+        assert trace_ref is not None and trace_ref.media_type == "application/jsonl"
+        endpoint = f"/api/v1/control/jobs/{run['job_id']}"
+        positive = env["client"].get(endpoint)
+        assert positive.status_code == 200
+        assert positive.json()["progress"]["producer_cost_projection_status"] == "reconciled"
+
+        store = env["app"].state._control_service._artifact_store
+        verify, read = store.verify, store.get_bytes
+        verified = False
+        reads_changed = 0
+
+        def verify_selected(ref: ArtifactRef) -> Any:
+            nonlocal verified
+            result = verify(ref)
+            if ref == trace_ref:
+                verified = result.ok
+            return result
+
+        def read_changed(ref: ArtifactRef) -> bytes:
+            nonlocal reads_changed
+            raw = read(ref)
+            if ref == trace_ref and verified:
+                reads_changed += 1
+                return raw + b"\n"
+            return raw
+
+        with monkeypatch.context() as changed:
+            changed.setattr(store, "verify", verify_selected)
+            changed.setattr(store, "get_bytes", read_changed)
+            negative = env["client"].get(endpoint)
+        assert verified and reads_changed == 1
+        assert negative.status_code == 200
+        assert negative.json()["progress"]["producer_cost_projection_status"] == "not_established"
+        assert not _event_rows(negative.json())
+        assert _event_rows(env["client"].get(endpoint).json()) == _event_rows(positive.json())
+    finally:
+        close_runtime_api_env(env)
 
 
 def _persist_alternative_proposal(env: Any, run: Any, **updates: Any) -> tuple[Any, Any]:

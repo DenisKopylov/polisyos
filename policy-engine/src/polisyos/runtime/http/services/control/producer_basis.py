@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from polisyos.core.artifacts import read_core_manifest_profile, validate_core_model_json_artifact
+from polisyos.core.artifacts import validate_core_model_json_artifact
 from polisyos.core.llm import LLMProducerIntent
 from polisyos.core.trace import TraceRecord
 from polisyos.scientist.orchestration.engine import (
@@ -39,6 +39,9 @@ class _ControlJobProducerIntent(BaseModel):
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.ControlJobLLMProducerIntent"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "2.0"
+    ARTIFACT_PAYLOAD_SCHEMA_VERSION_BY_MANIFEST: ClassVar[dict[str, str]] = {
+        "2.0": "policyos.runtime.control_job_llm_producer_intent.v2"
+    }
 
     schema_version: Literal["policyos.runtime.control_job_llm_producer_intent.v2"] = (
         "policyos.runtime.control_job_llm_producer_intent.v2"
@@ -169,11 +172,18 @@ def read_control_job_producer_basis(
 ) -> dict[str, BudgetLedgerProducerRecord]:
     """Reopen exact current actual-begin receipts from the completed Core trace."""
     trace_ref = terminal.manifest.trace_ref
-    if trace_ref is None or trace_ref.kind != "core.trace.jsonl":
+    if (
+        trace_ref is None
+        or trace_ref.kind != "core.trace.jsonl"
+        or trace_ref.media_type != "application/jsonl"
+    ):
         raise ValueError("producer_basis_trace_missing")
-    manifest, _ = read_core_manifest_profile(store, trace_ref)
-    raw = store.get_bytes(trace_ref.artifact_id)
-    if hashlib.sha256(raw).hexdigest() != manifest.integrity.sha256:
+    # Core seals JSONL as bytes. Verify the exact trace reference selected by
+    # the terminal manifest, then check the bytes returned by that same ref.
+    if not store.verify(trace_ref).ok:
+        raise ValueError("producer_basis_trace_artifact_invalid")
+    raw = store.get_bytes(trace_ref)
+    if hashlib.sha256(raw).hexdigest() != trace_ref.artifact_id.hex:
         raise ValueError("producer_basis_trace_content_mismatch")
     records = [TraceRecord.model_validate_json(line) for line in raw.splitlines() if line]
     state: Literal["absent", "open", "closed"] = "absent"

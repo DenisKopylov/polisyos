@@ -25098,6 +25098,7 @@ export interface components {
       | "analysis.execute"
       | "artifacts.batch.read"
       | "artifacts.render"
+      | "artifacts.temporary_read"
       | "control.support_status.view"
       | "dashboard.view"
       | "decisions.validity.publish"
@@ -28214,7 +28215,12 @@ export interface operations {
         /** @description Read the verified causal result of an exact candidate decision packet. */
         candidate_causal_preview?: boolean;
       };
-      header?: never;
+      header?: {
+        /** @description Exact local grant for a deployment-authorized temporary reader. */
+        "X-PolicyOS-Artifact-Grant"?: string;
+        /** @description Purpose named by the exact local grant. */
+        "X-PolicyOS-Artifact-Purpose"?: string;
+      };
       path: {
         artifact_id: string;
       };
@@ -28312,7 +28318,12 @@ export interface operations {
         /** @description Optional exact manifest profile. Supply at most once; repeated values are ambiguous and rejected. */
         manifest_profile_sha256?: string | null;
       };
-      header?: never;
+      header?: {
+        /** @description Exact local grant for a deployment-authorized temporary reader. */
+        "X-PolicyOS-Artifact-Grant"?: string;
+        /** @description Purpose named by the exact local grant. */
+        "X-PolicyOS-Artifact-Purpose"?: string;
+      };
       path: {
         artifact_id: string;
       };

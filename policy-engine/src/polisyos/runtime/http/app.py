@@ -70,10 +70,12 @@ from polisyos.runtime.http.routes.runs import router as runs_router
 from polisyos.runtime.http.routes.scenarios import router as scenarios_router
 from polisyos.runtime.http.routes.temporal import router as temporal_router
 from polisyos.runtime.http.security import RuntimeSecurityConfig, is_fixture_identity_enabled
+from polisyos.runtime.http.services.temporary_artifact_grants import LocalArtifactGrantStore
 from polisyos.runtime.http.step_up import (
     assert_high_stakes_step_up_contract,
     install_step_up_openapi_contract,
 )
+from polisyos.runtime.http.temporary_artifact_egress import TemporaryArtifactEgressMiddleware
 from polisyos.runtime.quality.design_axes.value_choice_provenance import NormativeAuthorityTrust
 
 if TYPE_CHECKING:
@@ -265,6 +267,23 @@ def create_runtime_api_app(
     security_middlewares_enabled = (
         enable_security_middlewares or deployment_policy.security_required
     )
+    local_grants_path = os.getenv("POLISYOS_LOCAL_ARTIFACT_GRANTS_DB")
+    local_grants = None
+    if local_grants_path is not None:
+        if (
+            policy_resolver.default_profile != "dev"
+            or not security_middlewares_enabled
+            or not authz_enforce
+            or authz_shadow_mode
+            or fixture_identity_enabled
+        ):
+            raise RuntimeBootstrapError(
+                "Local temporary artifact grants require the protected development profile."
+            )
+        try:
+            local_grants = LocalArtifactGrantStore(Path(local_grants_path))
+        except ValueError as exc:
+            raise RuntimeBootstrapError(str(exc)) from exc
     if fastlane_resolution_policy is None:
         fastlane_resolution_policy = FastLaneResolutionPolicy()
     runtime_container = RuntimeServiceContainer.build(
@@ -344,6 +363,7 @@ def create_runtime_api_app(
     app.state.runtime_deployment_principal_grants = (
         deployment_security.principal_grants if deployment_security is not None else None
     )
+    app.state.local_artifact_grants = local_grants
     runtime_container.install(app)
     if deployment_security is not None:
         register_deployment_security_installation(
@@ -484,6 +504,8 @@ def create_runtime_api_app(
     if governed_projections_router is not None:
         app.include_router(governed_projections_router)
 
+    if local_grants is not None:
+        app.add_middleware(TemporaryArtifactEgressMiddleware)
     assert_mutating_route_authorization_contract(app)
     assert_high_stakes_step_up_contract(app)
     install_runtime_openapi_contract(app)

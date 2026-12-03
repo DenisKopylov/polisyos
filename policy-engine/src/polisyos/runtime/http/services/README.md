@@ -22,10 +22,25 @@ projections. Route handlers should stay thin and delegate behavior here.
 `GET /api/v1/control/jobs/{job_id}/support-status` uses the deployment-owned
 `control.support_status.view` permission and the persisted job-creation tenant/cell
 owner check. Its response contains only the job ID, retry attempt count, lifecycle
-state, and lifecycle timestamps. The permission has no default role grant and does
-not authorize ordinary job status, run, or artifact reads. The configured grant is static. No
-time-bound, revocable content-grant owner is currently wired, so temporary artifact
-access remains unavailable.
+state, and lifecycle timestamps. The deployment permission covers that status route.
+
+In the protected development profile, set `POLISYOS_LOCAL_ARTIFACT_GRANTS_DB` to the
+absolute path of an operator-owned SQLite journal. Compose the secured app with
+`enable_security_middlewares=True` and `deployment_security=build_deployment_security(config)`.
+The operator initializes the
+journal with `LocalArtifactGrantStore.initialize()`, provisions an exact appointment
+with `issue()`, and revokes its immutable grant ID with `revoke()`. The appointment
+records the issuer, audience, subject, tenant, cell, selected artifact manifest,
+purpose, validity interval, assigning operator, and appointment reference.
+
+Give the exact deployment principal `artifacts.temporary_read` to reach
+`GET /api/v1/artifacts/{artifact_id}/content` and `/download`. Send the exact
+`manifest_profile_sha256`, `X-PolicyOS-Artifact-Grant`, and
+`X-PolicyOS-Artifact-Purpose` on every request. The ordinary tenant and
+artifact-admission checks still apply. Both routes serve the exact selected bytes
+with `no-store` and serialize the current grant check and first selected body
+handoff against local revocation. The access audit records the appointment and
+expiry for completed delivery.
 
 Ordinary NL compilation binds every factory client to the live job's logical run,
 actual attempt, producer ledger and cache dependencies. `control/producer_basis.py`

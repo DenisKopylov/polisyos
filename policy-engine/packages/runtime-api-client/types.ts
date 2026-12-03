@@ -23186,7 +23186,7 @@ export interface components {
          * @description Closed action-permission vocabulary owned by the runtime server.
          * @enum {string}
          */
-        RuntimePermission: "analysis.execute" | "artifacts.batch.read" | "artifacts.render" | "control.support_status.view" | "dashboard.view" | "decisions.validity.publish" | "evidence.acquire" | "evidence.discover" | "evidence.preview" | "evidence.promotions.approve" | "evidence.promotions.reject" | "evidence.resolve" | "evidence.review" | "evidence.sae.analyze" | "evidence.view" | "fabric.impact.analyze" | "fabric.quality.read" | "fabric.trust.read" | "knowledge.search" | "knowledge.trigger" | "knowledge.view" | "lineage.batch.read" | "mobility.analyze" | "mode.analyst" | "platform.admin" | "platform.view" | "runs.batch.read" | "runs.feedback.evaluate" | "runs.human_decisions.create" | "jobs.cancel" | "runs.launch" | "runs.production_approval.create" | "runs.reissue" | "runs.review" | "runs.view" | "scenarios.create" | "sources.registered_sql.admit" | "sources.registered_sql.register" | "sources.registered_sql.withdraw";
+        RuntimePermission: "analysis.execute" | "artifacts.batch.read" | "artifacts.render" | "artifacts.temporary_read" | "control.support_status.view" | "dashboard.view" | "decisions.validity.publish" | "evidence.acquire" | "evidence.discover" | "evidence.preview" | "evidence.promotions.approve" | "evidence.promotions.reject" | "evidence.resolve" | "evidence.review" | "evidence.sae.analyze" | "evidence.view" | "fabric.impact.analyze" | "fabric.quality.read" | "fabric.trust.read" | "knowledge.search" | "knowledge.trigger" | "knowledge.view" | "lineage.batch.read" | "mobility.analyze" | "mode.analyst" | "platform.admin" | "platform.view" | "runs.batch.read" | "runs.feedback.evaluate" | "runs.human_decisions.create" | "jobs.cancel" | "runs.launch" | "runs.production_approval.create" | "runs.reissue" | "runs.review" | "runs.view" | "scenarios.create" | "sources.registered_sql.admit" | "sources.registered_sql.register" | "sources.registered_sql.withdraw";
         /**
          * ScenarioAssumption
          * @description Named scenario assumption with provenance.
@@ -26115,7 +26115,12 @@ export interface operations {
                 /** @description Read the verified causal result of an exact candidate decision packet. */
                 candidate_causal_preview?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Exact local grant for a deployment-authorized temporary reader. */
+                "X-PolicyOS-Artifact-Grant"?: string;
+                /** @description Purpose named by the exact local grant. */
+                "X-PolicyOS-Artifact-Purpose"?: string;
+            };
             path: {
                 artifact_id: string;
             };
@@ -26213,7 +26218,12 @@ export interface operations {
                 /** @description Optional exact manifest profile. Supply at most once; repeated values are ambiguous and rejected. */
                 manifest_profile_sha256?: string | null;
             };
-            header?: never;
+            header?: {
+                /** @description Exact local grant for a deployment-authorized temporary reader. */
+                "X-PolicyOS-Artifact-Grant"?: string;
+                /** @description Purpose named by the exact local grant. */
+                "X-PolicyOS-Artifact-Purpose"?: string;
+            };
             path: {
                 artifact_id: string;
             };

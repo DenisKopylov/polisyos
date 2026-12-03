@@ -18,6 +18,7 @@ permission_vocabulary := {
 	"analysis.execute",
 	"artifacts.batch.read",
 	"artifacts.render",
+	"artifacts.temporary_read",
 	"control.support_status.view",
 	"dashboard.view",
 	"decisions.validity.publish",
@@ -70,6 +71,7 @@ authorization_source_vocabulary := {
 }
 
 deployment_only_permissions := {
+	"artifacts.temporary_read",
 	"control.support_status.view",
 	"jobs.cancel",
 	"sources.registered_sql.admit",
@@ -239,11 +241,16 @@ protected_resource_paths := {
 # surface. These are the exact GET paths required by the runtime canary after
 # launch; the grant still comes from the canonical permission vocabulary.
 
-service_read_contracts := {"runs.view": {
+service_read_contracts := {
+	"artifacts.temporary_read": {
+		"^/api/v1/artifacts/sha256:[0-9a-f]{64}/(content|download)$",
+	},
+	"runs.view": {
 		"^/api/v1/control/jobs/[^/]+$",
 		"^/api/v1/runs/[^/]+$",
 		"^/api/v1/runs/[^/]+/(agents|lineage|timeline)$",
-}}
+	},
+}
 
 resource_class_vocabulary contains resource_class if {
 	some permission in permission_vocabulary

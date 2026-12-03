@@ -1,0 +1,38 @@
+id = "2026-12-03-temporary-artifact-reads"
+title = "Allow exact temporary artifact reads in the local development profile"
+type = "added"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "An explicitly authorized recipient can read one selected artifact view for the purpose and interval recorded in a current local grant."
+evidence = [
+  "src/polisyos/runtime/http/temporary_artifact_egress.py",
+  "tests/unit/runtime/http/test_temporary_artifact_grants.py",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "Existing artifact operations accept two optional headers for the new permission."
+migration = "Temporary readers send X-PolicyOS-Artifact-Grant and X-PolicyOS-Artifact-Purpose with the selected manifest profile."
+api = "The artifact content and download endpoints recheck the current grant before sending bytes."
+limitations = "Temporary grants require the protected local development profile and an explicit operator-managed journal."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "temporary-artifact-reads-openapi"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "public_stable: Runtime API v1 artifact content and download"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "Artifact content and download accept the optional temporary grant and purpose headers."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "temporary-artifact-reads-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "public_stable: Runtime client and Dashboard API types"
+owner = "team-frontend"
+version_owner = "team-frontend"
+deprecation_window = "not_applicable"
+release_note = "Generated API types expose the optional temporary artifact grant headers."
+generated_client_compatibility = "requires_regeneration"

@@ -91,6 +91,7 @@ from polisyos.runtime.http.services.distributional_histogram import (
     load_distributional_histogram_run_owner,
 )
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
+from polisyos.runtime.http.temporary_artifact_egress import prepare_temporary_artifact_read
 from polisyos.runtime.quality.authority import authority_surface_decision
 from polisyos.runtime.quality.technical_inspection_evidence import (
     TECHNICAL_INSPECTION_EVIDENCE_KIND,
@@ -99,6 +100,25 @@ from polisyos.runtime.quality.technical_inspection_evidence import (
 )
 
 _CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE = "dashboard/public/export packets"
+
+_TEMPORARY_ARTIFACT_GRANT_PARAMETERS = {
+    "parameters": [
+        {
+            "name": "X-PolicyOS-Artifact-Grant",
+            "in": "header",
+            "required": False,
+            "description": "Exact local grant for a deployment-authorized temporary reader.",
+            "schema": {"type": "string"},
+        },
+        {
+            "name": "X-PolicyOS-Artifact-Purpose",
+            "in": "header",
+            "required": False,
+            "description": "Purpose named by the exact local grant.",
+            "schema": {"type": "string"},
+        },
+    ]
+}
 
 _ARTIFACT_PROFILE_RESOLUTION_RESPONSES = {
     409: {
@@ -638,6 +658,7 @@ if router is not None:
         response_model=ArtifactContentResponse,
         operation_id="get_artifact_content",
         responses=_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
+        openapi_extra=_TEMPORARY_ARTIFACT_GRANT_PARAMETERS,
     )
     def get_artifact_content(
         artifact_id: str,
@@ -679,6 +700,9 @@ if router is not None:
         )
         parsed_id = _parse_artifact_id(artifact_id)
         tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        temporary_read = prepare_temporary_artifact_read(
+            request, artifact_id=parsed_id, manifest_profile_sha256=manifest_profile_sha256
+        )
         if len(request.query_params.getlist("candidate_causal_preview")) > 1:
             raise bad_request(
                 "candidate_causal_preview must be supplied at most once",
@@ -707,9 +731,15 @@ if router is not None:
             )
             manifest = manifest_read.manifest
             declaration = manifest_read.declaration
-            raw_representation = _prefers_raw_representation(
-                request,
-                media_type=manifest.media_type,
+            if temporary_read is not None and not _accepts_raw_representation(
+                request, media_type=manifest.media_type
+            ):
+                raise not_acceptable(
+                    "Requested Accept header does not support exact temporary artifact bytes",
+                    code="artifact_representation_not_acceptable",
+                )
+            raw_representation = temporary_read is not None or _prefers_raw_representation(
+                request, media_type=manifest.media_type
             )
             if candidate_causal_preview and raw_representation:
                 raise not_acceptable(
@@ -731,6 +761,8 @@ if router is not None:
             selected_ref = _artifact_ref_for_manifest(manifest)
             selected_profile = artifact_manifest_profile_sha256(manifest)
             if raw_representation:
+                if temporary_read is not None:
+                    temporary_read.require_ref(selected_ref)
                 etag = build_artifact_etag(
                     str(parsed_id),
                     manifest.integrity.sha256,
@@ -751,11 +783,16 @@ if router is not None:
                     artifact_ref=selected_ref,
                     require_cas_integrity=True,
                 )
-                not_modified = build_not_modified_response(
-                    request.headers,
-                    etag=etag,
-                    last_modified=manifest.created_at,
-                    profile_selected=manifest_profile_sha256 is not None and evidence_ref is None,
+                not_modified = (
+                    build_not_modified_response(
+                        request.headers,
+                        etag=etag,
+                        last_modified=manifest.created_at,
+                        profile_selected=manifest_profile_sha256 is not None
+                        and evidence_ref is None,
+                    )
+                    if temporary_read is None
+                    else None
                 )
                 if not_modified is not None:
                     add_artifact_link_relations(
@@ -765,12 +802,15 @@ if router is not None:
                     )
                     return not_modified
                 raw_response = Response(content=payload, media_type=manifest.media_type)
-                set_artifact_view_headers(
-                    raw_response,
-                    etag=etag,
-                    last_modified=manifest.created_at,
-                    profile_selected=manifest_profile_sha256 is not None and evidence_ref is None,
-                )
+                if temporary_read is None:
+                    set_artifact_view_headers(
+                        raw_response,
+                        etag=etag,
+                        last_modified=manifest.created_at,
+                        profile_selected=(
+                            manifest_profile_sha256 is not None and evidence_ref is None
+                        ),
+                    )
                 raw_response.headers["X-Manifest-Profile-SHA256"] = (
                     selected_profile or "unqualified"
                 )
@@ -781,6 +821,11 @@ if router is not None:
                 )
                 filename = _artifact_filename(str(parsed_id), manifest.kind, manifest.media_type)
                 raw_response.headers["Content-Disposition"] = f'inline; filename="{filename}"'
+                if temporary_read is not None:
+                    raw_response.headers["Cache-Control"] = "no-store"
+                    raw_response.headers["Content-Encoding"] = "identity"
+                    temporary_read.mark_delivery(payload)
+                    return raw_response
                 record_data_access_audit(
                     request,
                     resource_id=str(parsed_id),
@@ -1536,6 +1581,7 @@ if router is not None:
     @router.get(
         "/{artifact_id}/download",
         operation_id="download_artifact_content",
+        openapi_extra=_TEMPORARY_ARTIFACT_GRANT_PARAMETERS,
         responses={
             **_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
             "200": {
@@ -1567,6 +1613,9 @@ if router is not None:
         )
         parsed_id = _parse_artifact_id(artifact_id)
         tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        temporary_read = prepare_temporary_artifact_read(
+            request, artifact_id=parsed_id, manifest_profile_sha256=manifest_profile_sha256
+        )
         set_authz_resource(
             request,
             tenant_id=tenant_id or getattr(request.state, "tenant_id", None),
@@ -1581,7 +1630,10 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/download",
             )
             manifest = manifest_read.manifest
-            payload = ctx.store.get_bytes(_artifact_ref_for_manifest(manifest))
+            selected_ref = _artifact_ref_for_manifest(manifest)
+            if temporary_read is not None:
+                temporary_read.require_ref(selected_ref)
+            payload = ctx.store.get_bytes(selected_ref)
         except CanonicalProfileRefusalError as exc:
             raise _canonical_profile_conflict(
                 exc,
@@ -1601,17 +1653,7 @@ if router is not None:
             scope="raw artifact content/download routes",
             artifact_store=ctx.store,
             artifact_id=parsed_id,
-            artifact_ref=_artifact_ref_for_manifest(manifest),
-            require_cas_integrity=True,
-        )
-        _ensure_surface_admission_allowed(
-            payload,
-            artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/download",
-            surface="artifact",
-            scope="raw artifact content/download routes",
-            artifact_store=ctx.store,
-            artifact_id=parsed_id,
-            artifact_ref=_artifact_ref_for_manifest(manifest),
+            artifact_ref=selected_ref,
             require_cas_integrity=True,
         )
         resolved_profile = artifact_manifest_profile_sha256(manifest)
@@ -1621,11 +1663,15 @@ if router is not None:
             "download",
             resolved_profile,
         )
-        not_modified = build_not_modified_response(
-            request.headers,
-            etag=etag,
-            last_modified=manifest.created_at,
-            profile_selected=manifest_profile_sha256 is not None,
+        not_modified = (
+            build_not_modified_response(
+                request.headers,
+                etag=etag,
+                last_modified=manifest.created_at,
+                profile_selected=manifest_profile_sha256 is not None,
+            )
+            if temporary_read is None
+            else None
         )
         if not_modified is not None:
             add_artifact_link_relations(
@@ -1635,12 +1681,13 @@ if router is not None:
             )
             return not_modified
         response = Response(content=payload, media_type=manifest.media_type)
-        set_artifact_view_headers(
-            response,
-            etag=etag,
-            last_modified=manifest.created_at,
-            profile_selected=manifest_profile_sha256 is not None,
-        )
+        if temporary_read is None:
+            set_artifact_view_headers(
+                response,
+                etag=etag,
+                last_modified=manifest.created_at,
+                profile_selected=manifest_profile_sha256 is not None,
+            )
         add_artifact_link_relations(
             response,
             artifact_id=str(parsed_id),
@@ -1648,6 +1695,11 @@ if router is not None:
         )
         filename = _artifact_filename(str(parsed_id), manifest.kind, manifest.media_type)
         response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+        if temporary_read is not None:
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Content-Encoding"] = "identity"
+            temporary_read.mark_delivery(payload)
+            return response
         record_data_access_audit(
             request,
             resource_id=str(parsed_id),

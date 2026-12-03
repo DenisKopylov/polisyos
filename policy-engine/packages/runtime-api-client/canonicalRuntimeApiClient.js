@@ -130,7 +130,26 @@ export class RuntimeApiClient {
         "candidate_causal_preview",
       ),
     });
-    return this.request("GET", path, query, undefined, undefined);
+    const requestHeaders = new Headers();
+    if (
+      params["X-PolicyOS-Artifact-Grant"] !== undefined &&
+      params["X-PolicyOS-Artifact-Grant"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Grant",
+        String(params["X-PolicyOS-Artifact-Grant"]),
+      );
+    }
+    if (
+      params["X-PolicyOS-Artifact-Purpose"] !== undefined &&
+      params["X-PolicyOS-Artifact-Purpose"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Purpose",
+        String(params["X-PolicyOS-Artifact-Purpose"]),
+      );
+    }
+    return this.request("GET", path, query, undefined, requestHeaders);
   }
 
   async downloadArtifactContent(params) {
@@ -141,12 +160,31 @@ export class RuntimeApiClient {
         "manifest_profile_sha256",
       ),
     });
+    const requestHeaders = new Headers();
+    if (
+      params["X-PolicyOS-Artifact-Grant"] !== undefined &&
+      params["X-PolicyOS-Artifact-Grant"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Grant",
+        String(params["X-PolicyOS-Artifact-Grant"]),
+      );
+    }
+    if (
+      params["X-PolicyOS-Artifact-Purpose"] !== undefined &&
+      params["X-PolicyOS-Artifact-Purpose"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Purpose",
+        String(params["X-PolicyOS-Artifact-Purpose"]),
+      );
+    }
     return this.request(
       "GET",
       path,
       query,
       undefined,
-      undefined,
+      requestHeaders,
       "arrayBuffer",
     );
   }

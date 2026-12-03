@@ -2420,6 +2420,8 @@ export class RuntimeApiClient {
     technical_inspection_evidence_id?: string | null;
     technical_inspection_evidence_profile_sha256?: string | null;
     candidate_causal_preview?: boolean;
+    "X-PolicyOS-Artifact-Grant"?: string;
+    "X-PolicyOS-Artifact-Purpose"?: string;
   }): Promise<ArtifactContentResponse> {
     const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/content`;
     const query = this.buildQuery({
@@ -2441,18 +2443,39 @@ export class RuntimeApiClient {
         "candidate_causal_preview",
       ),
     });
+    const requestHeaders = new Headers();
+    if (
+      params["X-PolicyOS-Artifact-Grant"] !== undefined &&
+      params["X-PolicyOS-Artifact-Grant"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Grant",
+        String(params["X-PolicyOS-Artifact-Grant"]),
+      );
+    }
+    if (
+      params["X-PolicyOS-Artifact-Purpose"] !== undefined &&
+      params["X-PolicyOS-Artifact-Purpose"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Purpose",
+        String(params["X-PolicyOS-Artifact-Purpose"]),
+      );
+    }
     return this.request<ArtifactContentResponse>(
       "GET",
       path,
       query,
       undefined,
-      undefined,
+      requestHeaders,
     );
   }
 
   async downloadArtifactContent(params: {
     artifact_id: string;
     manifest_profile_sha256?: string | null;
+    "X-PolicyOS-Artifact-Grant"?: string;
+    "X-PolicyOS-Artifact-Purpose"?: string;
   }): Promise<ArrayBuffer> {
     const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/download`;
     const query = this.buildQuery({
@@ -2461,12 +2484,31 @@ export class RuntimeApiClient {
         "manifest_profile_sha256",
       ),
     });
+    const requestHeaders = new Headers();
+    if (
+      params["X-PolicyOS-Artifact-Grant"] !== undefined &&
+      params["X-PolicyOS-Artifact-Grant"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Grant",
+        String(params["X-PolicyOS-Artifact-Grant"]),
+      );
+    }
+    if (
+      params["X-PolicyOS-Artifact-Purpose"] !== undefined &&
+      params["X-PolicyOS-Artifact-Purpose"] !== null
+    ) {
+      requestHeaders.set(
+        "X-PolicyOS-Artifact-Purpose",
+        String(params["X-PolicyOS-Artifact-Purpose"]),
+      );
+    }
     return this.request<ArrayBuffer>(
       "GET",
       path,
       query,
       undefined,
-      undefined,
+      requestHeaders,
       "arrayBuffer",
     );
   }

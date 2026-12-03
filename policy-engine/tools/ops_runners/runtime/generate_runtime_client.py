@@ -38,6 +38,9 @@ _GENERATED_POST_OPERATION_IDS = frozenset(
         "cancel_control_job",
         "register_sql_source",
         "withdraw_registered_sql_materialization",
+        "revise_observation_lifecycle",
+        "recheck_observation_lifecycle",
+        "advance_observation_lifecycle",
     }
 )
 ResponseMode = Literal["json", "array_buffer"]

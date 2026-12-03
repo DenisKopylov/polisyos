@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from polisyos.core.artifacts import read_core_json_artifact
@@ -49,9 +50,7 @@ from polisyos.scientist.feedback.utils import (
     _extract_metric_observation,
     _extract_revised_metric_ids,
     _extract_rows,
-    _outside_range,
     _path_get,
-    _within_range,
 )
 from polisyos.scientist.methods.autotune.calibration import (
     apply_calibration_meta_overrides,
@@ -70,6 +69,34 @@ class FeedbackArtifacts:
     monitoring_report_ref: str | None = None
     compare_report_ref: str | None = None
     reissue_plan_ref: str | None = None
+
+
+def compare_observed_metric[Scalar: (float, Decimal)](
+    *,
+    baseline: Scalar,
+    actual: Scalar | None,
+    observed_count: int,
+    minimum_observations: int,
+    confirm_range: tuple[Scalar | None, Scalar | None],
+    refute_range: tuple[Scalar | None, Scalar | None],
+    inclusive: bool = True,
+) -> tuple[Scalar | None, MonitoringVerdict, str]:
+    """Calculate a native monitoring verdict with the supplied scalar precision."""
+    if actual is None or observed_count < minimum_observations:
+        return None, MonitoringVerdict.INSUFFICIENT_DATA, "insufficient_actual_observations"
+    delta = actual - baseline
+
+    def outside_zone(bounds: tuple[Scalar | None, Scalar | None]) -> bool:
+        lower, upper = bounds
+        if inclusive:
+            return (lower is not None and actual < lower) or (upper is not None and actual > upper)
+        return (lower is not None and actual <= lower) or (upper is not None and actual >= upper)
+
+    if not outside_zone(confirm_range):
+        return delta, MonitoringVerdict.CONFIRMED, "actual_value_within_confirm_range"
+    if outside_zone(refute_range):
+        return delta, MonitoringVerdict.REFUTED, "actual_value_outside_refute_range"
+    return delta, MonitoringVerdict.INCONCLUSIVE, "actual_value_between_confirm_and_refute"
 
 
 def build_monitoring_contract_from_packet(
@@ -240,24 +267,17 @@ class DecisionFeedbackService:
                 actuals_payload,
                 metric.source_metric_id,
             )
-            verdict = MonitoringVerdict.PENDING
-            reason = None
-            delta = None
-            if actual_value is None or observed_count < metric.min_observations:
-                verdict = MonitoringVerdict.INSUFFICIENT_DATA
-                reason = "insufficient_actual_observations"
-            else:
-                delta = round(actual_value - metric.baseline_value, 6)
-                if _within_range(actual_value, metric.confirm_range):
-                    verdict = MonitoringVerdict.CONFIRMED
-                    reason = "actual_value_within_confirm_range"
-                elif _outside_range(actual_value, metric.refute_range):
-                    verdict = MonitoringVerdict.REFUTED
-                    reason = "actual_value_outside_refute_range"
-                    refuted_metric_ids.append(metric.metric_id)
-                else:
-                    verdict = MonitoringVerdict.INCONCLUSIVE
-                    reason = "actual_value_between_confirm_and_refute"
+            raw_delta, verdict, reason = compare_observed_metric(
+                baseline=metric.baseline_value,
+                actual=actual_value,
+                observed_count=observed_count,
+                minimum_observations=metric.min_observations,
+                confirm_range=(metric.confirm_range.lower, metric.confirm_range.upper),
+                refute_range=(metric.refute_range.lower, metric.refute_range.upper),
+            )
+            delta = round(raw_delta, 6) if raw_delta is not None else None
+            if verdict == MonitoringVerdict.REFUTED:
+                refuted_metric_ids.append(metric.metric_id)
 
             metric_results.append(
                 MonitoringMetricResult(

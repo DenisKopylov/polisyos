@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     import argparse
@@ -15,9 +15,14 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
 
 
-def add_review_arguments(parser: argparse.ArgumentParser, *, trusted: bool = True) -> None:
-    """Use the same request and exact artifact options for all package reviews."""
-    parser.set_defaults(policy_package_review=True)
+def add_review_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    trusted: bool = True,
+    dispatch: Literal["policy_package_review", "policy_lifecycle_review"] = "policy_package_review",
+) -> None:
+    """Use the same request and exact artifact options for local reviews."""
+    parser.set_defaults(**{dispatch: True})
     parser.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--request", type=Path, help="Exact review request JSON")

@@ -19,6 +19,12 @@ Use this package for route-adjacent runtime API behavior that needs shared
 business logic, CAS/artifact access, run lifecycle orchestration, or read-side
 projections. Route handlers should stay thin and delegate behavior here.
 
+The observation lifecycle owner in `control/observation_lifecycle.py` uses
+selected source and obligation profiles with the native budget ledger. The
+owner's clock governs cadence and expiry. A pending charge keeps its reservation
+until the same operation has an exact provider receipt. The paid-work ceiling
+and the reserve for a still-current signature have separate accounting.
+
 `GET /api/v1/control/jobs/{job_id}/support-status` uses the deployment-owned
 `control.support_status.view` permission and the persisted job-creation tenant/cell
 owner check. Its response contains only the job ID, retry attempt count, lifecycle

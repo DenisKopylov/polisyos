@@ -14,6 +14,11 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from polisyos.scientist.feedback.core import compare_observed_metric
+    from polisyos.scientist.feedback.exploratory import (
+        ExploratoryFamilyReading,
+        evaluate_exploratory_family,
+    )
     from polisyos.scientist.methods.autotune.methodjob_provider import LocalMethodJobProvider
     from polisyos.scientist.methods.autotune.paid_methodjob import (
         PaidMethodJobExecutor,
@@ -113,6 +118,9 @@ __all__ = [
     "build_default_claim_ledger_owner",
     "build_epoch_claim_lifecycle_bridge",
     "build_knowledge_tool_registry",
+    "compare_observed_metric",
+    "evaluate_exploratory_family",
+    "ExploratoryFamilyReading",
     "create_traced_gateway_client",
     "GatewayDispatch",
     "GatewayLLMConfig",
@@ -136,6 +144,18 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "evaluate_exploratory_family": (
+        "polisyos.scientist.feedback.exploratory",
+        "evaluate_exploratory_family",
+    ),
+    "ExploratoryFamilyReading": (
+        "polisyos.scientist.feedback.exploratory",
+        "ExploratoryFamilyReading",
+    ),
+    "compare_observed_metric": (
+        "polisyos.scientist.feedback.core",
+        "compare_observed_metric",
+    ),
     "create_n4_producer_binding": (
         "polisyos.scientist.orchestration.llm._n4_request",
         "_n4_binding",

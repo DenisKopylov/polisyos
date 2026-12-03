@@ -1598,6 +1598,46 @@ describe("run detail surfaces", () => {
     });
   });
 
+  it("opens the exact native successor and keeps the historical reading available", async () => {
+    const original = {
+      artifact_id: `sha256:${"c".repeat(64)}`,
+      kind: "scientist.decision_packet",
+      media_type: "application/json",
+      manifest_profile_sha256: `sha256:${"d".repeat(64)}`,
+    };
+    const successor = {
+      ...original,
+      artifact_id: `sha256:${"e".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"f".repeat(64)}`,
+    };
+    const summary = selectedDecisionSummary(original);
+    useRunInspectorMock.mockReturnValue({
+      ...summary,
+      run: {
+        ...summary.run,
+        decision_validity_status: "superseded",
+        decision_superseded_by_ref: successor,
+      },
+    });
+    renderNestedRunDetail("/runs/run-1/overview");
+
+    const revisionLink = await screen.findByTestId(
+      "run-decision-successor-link",
+    );
+    const revisionRoute = selectedArtifactRoute(revisionLink);
+    const originalRoute = selectedArtifactRoute(
+      screen.getByTestId("run-reading-view-link"),
+    );
+    expect(revisionRoute.pathname).toBe(`/artifacts/${successor.artifact_id}`);
+    expect(revisionRoute.searchParams.get("artifactRefKey")).toBe(
+      evidenceArtifactRefKey(successor),
+    );
+    expect(revisionRoute.searchParams.get("view")).toBe("reading");
+    expect(originalRoute.searchParams.get("artifactRefKey")).toBe(
+      evidenceArtifactRefKey(original),
+    );
+  });
+
   it("picks a complete typed 80% interval ahead of unusable 95% bounds", async () => {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
     const decisionView = parseDecisionCardPayload({

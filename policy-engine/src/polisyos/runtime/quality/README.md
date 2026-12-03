@@ -2046,3 +2046,25 @@ Package recomputation reads with
 `--read REF.json --cas-root CAS --expected-request REQUEST.json`; request mode uses
 `--request REQUEST.json --cas-root CAS`. Run these commands from the product root
 with `uv run polisyos`.
+
+## Rollout and lifecycle review
+
+The `polisyos scientist` commands below produce a selected assessment with
+`--request REQUEST.json --cas-root CAS --trust TRUST.json`. Reopen the exact
+assessment with `--read REF.json --cas-root CAS --trust TRUST.json`. The trust
+input identifies the authorized local actors and source owners for the review.
+
+| Command | Selected input and result |
+| --- | --- |
+| `compare-policy-rollouts` | Compare delivery trajectories against the dated incumbent and assess where a causal evaluation can be run. |
+| `review-study-protocol` | Reopen the protocol, initial exposure, and observations for the selected policy edition. |
+| `review-institutional-events` | Verify externally issued events and expose changes, history, and missing coverage. |
+| `review-signature-currentness` | Reconcile each selected signature with its observation obligation and freshness status. |
+| `review-decision-revision` | Recompute affected dependencies and verify their revision receipts. |
+| `review-confirmatory-feedback` | Diagnose observed discrepancies and report the gate on a causal posterior update. |
+| `evaluate-diagnosis-holdout` | Reproduce the declared diagnostic risk and coverage on sealed local cases. |
+| `explore-policy-outcomes` | Account for a registered exploratory look and retain candidate findings. |
+| `review-world-learning` | Reopen separately authorized structural scenarios, held effect inputs, and their history. |
+
+Local assessments retain their exact policy, time, and evidence scope. Publication,
+institutional acts, and production model updates use their separate authority gates.

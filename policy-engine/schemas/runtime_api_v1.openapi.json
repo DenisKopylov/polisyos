@@ -26527,6 +26527,16 @@
             ],
             "title": "Report Key Status",
             "type": "string"
+          },
+          "signature_window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GovernedPublicSignatureWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -26534,6 +26544,71 @@
           "report_authentication"
         ],
         "title": "GovernedPublicRecordVerificationResponse",
+        "type": "object"
+      },
+      "GovernedPublicSignatureWindow": {
+        "additionalProperties": false,
+        "description": "Public read-time projection of the historical mandate's exact review window.",
+        "properties": {
+          "custody_disposition": {
+            "default": "not_established",
+            "enum": [
+              "not_established",
+              "monitored",
+              "review_required",
+              "protected_review_recorded"
+            ],
+            "title": "Custody Disposition",
+            "type": "string"
+          },
+          "observation_coverage": {
+            "default": "not_established",
+            "enum": [
+              "not_established",
+              "complete_for_selected_cut",
+              "gap"
+            ],
+            "title": "Observation Coverage",
+            "type": "string"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "review_due_at": {
+            "format": "date-time",
+            "title": "Review Due At",
+            "type": "string"
+          },
+          "rule_version": {
+            "const": "published-signature-window.v1",
+            "default": "published-signature-window.v1",
+            "title": "Rule Version",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "within_signed_window",
+              "review_due",
+              "signing_key_revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "review_due_at",
+          "status"
+        ],
+        "title": "GovernedPublicSignatureWindow",
         "type": "object"
       },
       "GuardedProjectionId": {
@@ -36540,6 +36615,665 @@
           "envelope_ref"
         ],
         "title": "ObligationCoverageEnvelope",
+        "type": "object"
+      },
+      "ObservationAccounting": {
+        "additionalProperties": false,
+        "description": "Read back actual amounts and separated reserve from the native ledger.",
+        "properties": {
+          "ledger_revision": {
+            "minimum": 0.0,
+            "title": "Ledger Revision",
+            "type": "integer"
+          },
+          "ordinary_limit_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Ordinary Limit Usd",
+            "type": "string"
+          },
+          "pending_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Pending Usd",
+            "type": "string"
+          },
+          "protected_available_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Protected Available Usd",
+            "type": "string"
+          },
+          "protected_reserve_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Protected Reserve Usd",
+            "type": "string"
+          },
+          "spent_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Spent Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ordinary_limit_usd",
+          "spent_usd",
+          "pending_usd",
+          "protected_reserve_usd",
+          "protected_available_usd",
+          "ledger_revision"
+        ],
+        "title": "ObservationAccounting",
+        "type": "object"
+      },
+      "ObservationBasis": {
+        "additionalProperties": false,
+        "description": "Exact source selected for one scoped observation stream.",
+        "properties": {
+          "basis_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          },
+          "requested_through": {
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Requested Through",
+            "type": "integer"
+          },
+          "source_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "basis_ref",
+          "requested_through"
+        ],
+        "title": "ObservationBasis",
+        "type": "object"
+      },
+      "ObservationCustodyRead": {
+        "additionalProperties": false,
+        "description": "Read one covered reaction with the native allocation receipt.",
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/ObservationCustodyReceipt"
+          },
+          "receipt_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          }
+        },
+        "required": [
+          "receipt",
+          "receipt_ref"
+        ],
+        "title": "ObservationCustodyRead",
+        "type": "object"
+      },
+      "ObservationCustodyReceipt": {
+        "additionalProperties": false,
+        "description": "Local accounting for an exact already-produced custody reaction.",
+        "properties": {
+          "cost_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Cost Usd",
+            "type": "string"
+          },
+          "event_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "obligation_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          },
+          "plan_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "profile_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Profile Sha256",
+            "type": "string"
+          },
+          "reaction_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          }
+        },
+        "required": [
+          "profile_sha256",
+          "event_id",
+          "plan_id",
+          "obligation_ref",
+          "reaction_ref",
+          "cost_usd"
+        ],
+        "title": "ObservationCustodyReceipt",
+        "type": "object"
+      },
+      "ObservationIntent": {
+        "additionalProperties": false,
+        "description": "Durable physical operation selected before contacting an independent provider.",
+        "properties": {
+          "audience": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Audience",
+            "type": "string"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/ObservationBasis"
+          },
+          "cell_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Cell Id",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
+          "edition_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          },
+          "event_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "scheduled",
+              "recheck"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "plan_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "provider_profile_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Provider Profile Sha256",
+            "type": "string"
+          },
+          "quoted_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Quoted Usd",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "tenant_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "tenant_id",
+          "cell_id",
+          "audience",
+          "plan_id",
+          "revision",
+          "edition_ref",
+          "mode",
+          "basis",
+          "due_at",
+          "provider_profile_sha256",
+          "quoted_usd"
+        ],
+        "title": "ObservationIntent",
+        "type": "object"
+      },
+      "ObservationLifecycleRead": {
+        "additionalProperties": false,
+        "description": "Tenant and audience bounded readback of dated observation work.",
+        "properties": {
+          "accounting": {
+            "$ref": "#/components/schemas/ObservationAccounting"
+          },
+          "as_of": {
+            "format": "date-time",
+            "title": "As Of",
+            "type": "string"
+          },
+          "audience": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Audience",
+            "type": "string"
+          },
+          "authority_purpose": {
+            "const": "local_observation_accounting",
+            "default": "local_observation_accounting",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "basis": {
+            "items": {
+              "$ref": "#/components/schemas/ObservationBasis"
+            },
+            "title": "Basis",
+            "type": "array"
+          },
+          "cadence_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cadence Seconds"
+          },
+          "cell_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Cell Id",
+            "type": "string"
+          },
+          "custody_obligation_refs": {
+            "items": {
+              "$ref": "#/components/schemas/SelectedArtifactRef"
+            },
+            "title": "Custody Obligation Refs",
+            "type": "array"
+          },
+          "custody_reactions": {
+            "items": {
+              "$ref": "#/components/schemas/ObservationCustodyRead"
+            },
+            "title": "Custody Reactions",
+            "type": "array"
+          },
+          "edition_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          },
+          "end_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End At"
+          },
+          "historical": {
+            "title": "Historical",
+            "type": "boolean"
+          },
+          "issued_at": {
+            "format": "date-time",
+            "title": "Issued At",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "snapshot",
+              "watch",
+              "closed"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/ObservationOperationRead"
+            },
+            "title": "Operations",
+            "type": "array"
+          },
+          "paid_future_operations": {
+            "title": "Paid Future Operations",
+            "type": "integer"
+          },
+          "paid_future_price_usd": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+            "title": "Paid Future Price Usd",
+            "type": "string"
+          },
+          "plan_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "recipients": {
+            "items": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+              "type": "string"
+            },
+            "title": "Recipients",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "snapshot_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          },
+          "source_progress": {
+            "items": {
+              "$ref": "#/components/schemas/ObservationProgress"
+            },
+            "title": "Source Progress",
+            "type": "array"
+          },
+          "start_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start At"
+          },
+          "status": {
+            "enum": [
+              "snapshot",
+              "watching",
+              "budget_exhausted",
+              "closed",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id",
+          "tenant_id",
+          "cell_id",
+          "audience",
+          "recipients",
+          "as_of",
+          "revision",
+          "edition_ref",
+          "mode",
+          "status",
+          "historical",
+          "issued_at",
+          "snapshot_ref",
+          "basis",
+          "start_at",
+          "end_at",
+          "cadence_seconds",
+          "paid_future_operations",
+          "paid_future_price_usd",
+          "operations",
+          "source_progress",
+          "accounting",
+          "custody_obligation_refs",
+          "custody_reactions"
+        ],
+        "title": "ObservationLifecycleRead",
+        "type": "object"
+      },
+      "ObservationOperationRead": {
+        "additionalProperties": false,
+        "description": "Scheduled, canceled, indeterminate or exactly settled work at read time.",
+        "properties": {
+          "actually_charged_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,6}|(?=[\\d.]{1,13}0*$)\\d{0,6}\\.\\d{0,6}0*$)",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actually Charged Usd"
+          },
+          "cancellation_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "superseded_edition",
+                  "closed",
+                  "window_ended"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancellation Reason"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/ObservationIntent"
+          },
+          "receipt_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectedArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "scheduled",
+              "cancelled",
+              "awaiting_receipt",
+              "settled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "intent",
+          "status"
+        ],
+        "title": "ObservationOperationRead",
+        "type": "object"
+      },
+      "ObservationProgress": {
+        "additionalProperties": false,
+        "description": "A paid receipt and continuity of source coverage remain separate facts.",
+        "properties": {
+          "basis_ref": {
+            "$ref": "#/components/schemas/SelectedArtifactRef"
+          },
+          "has_gap": {
+            "title": "Has Gap",
+            "type": "boolean"
+          },
+          "latest_receipt_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectedArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_through": {
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Requested Through",
+            "type": "integer"
+          },
+          "source_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "verified_through": {
+            "minimum": 0.0,
+            "title": "Verified Through",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "basis_ref",
+          "requested_through",
+          "verified_through",
+          "has_gap"
+        ],
+        "title": "ObservationProgress",
+        "type": "object"
+      },
+      "ObservationRecheckCommand": {
+        "additionalProperties": false,
+        "description": "Request one explicit paid source recheck under an exact current edition.",
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "source_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "source_id"
+        ],
+        "title": "ObservationRecheckCommand",
+        "type": "object"
+      },
+      "ObservationRevisionRequest": {
+        "additionalProperties": false,
+        "description": "Carry the snapshot selection through the HTTP input contract.",
+        "properties": {
+          "cadence_seconds": {
+            "anyOf": [
+              {
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cadence Seconds"
+          },
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "end_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End At"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "snapshot",
+              "watch",
+              "closed"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "snapshot_ref": {
+            "$ref": "#/components/schemas/ObservationSnapshotSelection"
+          },
+          "source_ids": {
+            "items": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "start_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start At"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "mode",
+          "snapshot_ref",
+          "source_ids"
+        ],
+        "title": "ObservationRevisionRequest",
+        "type": "object"
+      },
+      "ObservationSnapshotSelection": {
+        "additionalProperties": false,
+        "description": "Select the exact dated snapshot for a revision command.",
+        "properties": {
+          "artifact_id": {
+            "$ref": "#/components/schemas/ArtifactID-Input"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "kind",
+          "media_type",
+          "manifest_profile_sha256"
+        ],
+        "title": "ObservationSnapshotSelection",
         "type": "object"
       },
       "ObservationalHTERequestV1": {
@@ -76851,6 +77585,1251 @@
         "tags": [
           "control-plane"
         ]
+      }
+    },
+    "/api/v1/control/observation-lifecycle/{plan_id}": {
+      "get": {
+        "description": "Read current or explicitly selected historical observation state.",
+        "operationId": "read_observation_lifecycle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+              "title": "Plan Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "accounting": {
+                    "ledger_revision": 0,
+                    "ordinary_limit_usd": "0.500",
+                    "pending_usd": "0",
+                    "protected_available_usd": "0.750",
+                    "protected_reserve_usd": "0.750",
+                    "spent_usd": "0"
+                  },
+                  "as_of": "2026-12-03T09:00:00Z",
+                  "audience": "local-review",
+                  "authority_purpose": "local_observation_accounting",
+                  "basis": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "requested_through": 1,
+                      "source_id": "delivery-register"
+                    }
+                  ],
+                  "cell_id": "local-cell",
+                  "custody_obligation_refs": [],
+                  "custody_reactions": [],
+                  "edition_ref": {
+                    "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "kind": "runtime.observation_lifecycle.edition",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "historical": false,
+                  "issued_at": "2026-12-03T09:00:00Z",
+                  "mode": "snapshot",
+                  "operations": [],
+                  "paid_future_operations": 0,
+                  "paid_future_price_usd": "0",
+                  "plan_id": "local-plan",
+                  "recipients": [
+                    "local-operator"
+                  ],
+                  "revision": 1,
+                  "snapshot_ref": {
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "kind": "example.dated_observation",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "source_progress": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "has_gap": true,
+                      "requested_through": 1,
+                      "source_id": "delivery-register",
+                      "verified_through": 0
+                    }
+                  ],
+                  "status": "snapshot",
+                  "tenant_id": "local-tenant"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationLifecycleRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Read Observation Lifecycle",
+        "tags": [
+          "runtime-observation"
+        ],
+        "x-polisyos-action-permission": "runs.view",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.observation_lifecycle",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/control/observation-lifecycle/{plan_id}/advance": {
+      "post": {
+        "description": "Advance due work or reconcile a pending receipt on the owner clock.",
+        "operationId": "advance_observation_lifecycle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "accounting": {
+                    "ledger_revision": 0,
+                    "ordinary_limit_usd": "0.500",
+                    "pending_usd": "0",
+                    "protected_available_usd": "0.750",
+                    "protected_reserve_usd": "0.750",
+                    "spent_usd": "0"
+                  },
+                  "as_of": "2026-12-03T09:00:00Z",
+                  "audience": "local-review",
+                  "authority_purpose": "local_observation_accounting",
+                  "basis": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "requested_through": 1,
+                      "source_id": "delivery-register"
+                    }
+                  ],
+                  "cell_id": "local-cell",
+                  "custody_obligation_refs": [],
+                  "custody_reactions": [],
+                  "edition_ref": {
+                    "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "kind": "runtime.observation_lifecycle.edition",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "historical": false,
+                  "issued_at": "2026-12-03T09:00:00Z",
+                  "mode": "snapshot",
+                  "operations": [],
+                  "paid_future_operations": 0,
+                  "paid_future_price_usd": "0",
+                  "plan_id": "local-plan",
+                  "recipients": [
+                    "local-operator"
+                  ],
+                  "revision": 1,
+                  "snapshot_ref": {
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "kind": "example.dated_observation",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "source_progress": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "has_gap": true,
+                      "requested_through": 1,
+                      "source_id": "delivery-register",
+                      "verified_through": 0
+                    }
+                  ],
+                  "status": "snapshot",
+                  "tenant_id": "local-tenant"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationLifecycleRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Advance Observation Lifecycle",
+        "tags": [
+          "runtime-observation"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.observation_lifecycle",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/control/observation-lifecycle/{plan_id}/rechecks": {
+      "post": {
+        "description": "Request one paid recheck for an admitted source under the current edition.",
+        "operationId": "recheck_observation_lifecycle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationRecheckCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "accounting": {
+                    "ledger_revision": 1,
+                    "ordinary_limit_usd": "0.500",
+                    "pending_usd": "0.125",
+                    "protected_available_usd": "0.750",
+                    "protected_reserve_usd": "0.750",
+                    "spent_usd": "0"
+                  },
+                  "as_of": "2026-12-03T09:00:00Z",
+                  "audience": "local-review",
+                  "authority_purpose": "local_observation_accounting",
+                  "basis": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "requested_through": 1,
+                      "source_id": "delivery-register"
+                    }
+                  ],
+                  "cell_id": "local-cell",
+                  "custody_obligation_refs": [],
+                  "custody_reactions": [],
+                  "edition_ref": {
+                    "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "kind": "runtime.observation_lifecycle.edition",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "historical": false,
+                  "issued_at": "2026-12-03T09:00:00Z",
+                  "mode": "snapshot",
+                  "operations": [
+                    {
+                      "intent": {
+                        "audience": "local-review",
+                        "basis": {
+                          "basis_ref": {
+                            "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                            "kind": "example.observation_source",
+                            "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                            "media_type": "application/json"
+                          },
+                          "requested_through": 1,
+                          "source_id": "delivery-register"
+                        },
+                        "cell_id": "local-cell",
+                        "due_at": "2026-12-03T09:00:00Z",
+                        "edition_ref": {
+                          "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                          "kind": "runtime.observation_lifecycle.edition",
+                          "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                          "media_type": "application/json"
+                        },
+                        "event_id": "observation:local-recheck",
+                        "mode": "recheck",
+                        "plan_id": "local-plan",
+                        "provider_profile_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "quoted_usd": "0.125",
+                        "revision": 1,
+                        "tenant_id": "local-tenant"
+                      },
+                      "status": "awaiting_receipt"
+                    }
+                  ],
+                  "paid_future_operations": 0,
+                  "paid_future_price_usd": "0",
+                  "plan_id": "local-plan",
+                  "recipients": [
+                    "local-operator"
+                  ],
+                  "revision": 1,
+                  "snapshot_ref": {
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "kind": "example.dated_observation",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "source_progress": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "has_gap": true,
+                      "requested_through": 1,
+                      "source_id": "delivery-register",
+                      "verified_through": 0
+                    }
+                  ],
+                  "status": "snapshot",
+                  "tenant_id": "local-tenant"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationLifecycleRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Recheck Observation Lifecycle",
+        "tags": [
+          "runtime-observation"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.observation_lifecycle",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/control/observation-lifecycle/{plan_id}/revisions": {
+      "post": {
+        "description": "Issue a dated snapshot, change the watch schedule or close paid work.",
+        "operationId": "revise_observation_lifecycle",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$",
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservationRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "accounting": {
+                    "ledger_revision": 0,
+                    "ordinary_limit_usd": "0.500",
+                    "pending_usd": "0",
+                    "protected_available_usd": "0.750",
+                    "protected_reserve_usd": "0.750",
+                    "spent_usd": "0"
+                  },
+                  "as_of": "2026-12-03T09:00:00Z",
+                  "audience": "local-review",
+                  "authority_purpose": "local_observation_accounting",
+                  "basis": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "requested_through": 1,
+                      "source_id": "delivery-register"
+                    }
+                  ],
+                  "cell_id": "local-cell",
+                  "custody_obligation_refs": [],
+                  "custody_reactions": [],
+                  "edition_ref": {
+                    "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "kind": "runtime.observation_lifecycle.edition",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "historical": false,
+                  "issued_at": "2026-12-03T09:00:00Z",
+                  "mode": "snapshot",
+                  "operations": [],
+                  "paid_future_operations": 0,
+                  "paid_future_price_usd": "0",
+                  "plan_id": "local-plan",
+                  "recipients": [
+                    "local-operator"
+                  ],
+                  "revision": 1,
+                  "snapshot_ref": {
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "kind": "example.dated_observation",
+                    "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "media_type": "application/json"
+                  },
+                  "source_progress": [
+                    {
+                      "basis_ref": {
+                        "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                        "kind": "example.observation_source",
+                        "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "media_type": "application/json"
+                      },
+                      "has_gap": true,
+                      "requested_through": 1,
+                      "source_id": "delivery-register",
+                      "verified_through": 0
+                    }
+                  ],
+                  "status": "snapshot",
+                  "tenant_id": "local-tenant"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationLifecycleRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Revise Observation Lifecycle",
+        "tags": [
+          "runtime-observation"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.observation_lifecycle",
+          "source": "tenant_collection"
+        }
       }
     },
     "/api/v1/control/outbox": {

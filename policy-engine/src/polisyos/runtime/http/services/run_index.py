@@ -275,15 +275,15 @@ class RunIndexService:
         )
         if evaluation is None:
             return record
-        superseded_by_ref = (
-            ArtifactRef(
+        superseded_by_ref = None
+        if evaluation.superseded_by_ref:
+            superseded_by_ref = self._decision_validity_service.read_registered_packet_ref(
+                evaluation.superseded_by_ref
+            ) or ArtifactRef(
                 artifact_id=ArtifactID.model_validate(evaluation.superseded_by_ref),
                 kind=record.decision_packet_ref.kind,
                 media_type=record.decision_packet_ref.media_type,
             )
-            if evaluation.superseded_by_ref
-            else None
-        )
         validity = {
             "decision_validity_status": evaluation.status,
             "decision_validity_checked_at": evaluation.evaluated_at,

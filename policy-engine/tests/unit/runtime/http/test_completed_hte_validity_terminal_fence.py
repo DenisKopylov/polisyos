@@ -24,6 +24,7 @@ pytestmark = pytest.mark.integration
 
 _STOPPED_AFTER_FIRST_TARGET = 86
 _STOPPED_BEFORE_ACK = 87
+_STOPPED_AFTER_FIRST_EVALUATION = 88
 _NOTIFICATION_TOPIC = "control.decision_validity.event_published"
 
 
@@ -39,7 +40,7 @@ def _exercise_hte_terminal_fence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    interrupt_after_first: bool = False,
+    interrupt_after_evaluation: bool = False,
 ) -> None:
     pytest.importorskip("econml", reason="portable HTE owner path requires EconML")
 
@@ -253,8 +254,8 @@ def _exercise_hte_terminal_fence(
         ):
             pytest.fail("a terminal attempt must not regain its execution fence")
 
-        if interrupt_after_first:
-            _interrupt_after_first_target(
+        if interrupt_after_evaluation:
+            _interrupt_after_first_evaluation(
                 service,
                 monkeypatch,
                 tmp_path,
@@ -262,7 +263,7 @@ def _exercise_hte_terminal_fence(
                 tenant_id=tenant_id,
                 cell_id=cell_id,
             )
-            pytest.fail("delivery returned before reaching the second target")
+            pytest.fail("delivery returned before the selected evaluation was retained")
 
         assert service.reconcile_pending_completed_hte_source_validity_events() == 1
         assert validity_delivery_contexts == [None]
@@ -404,7 +405,7 @@ def _packet_state_digest(service: ControlPlaneService, packet_ref: str) -> str:
     return hashlib.sha256(state._packet_path(packet_ref).read_bytes()).hexdigest()
 
 
-def _interrupt_after_first_target(
+def _interrupt_after_first_evaluation(
     service: ControlPlaneService,
     monkeypatch: pytest.MonkeyPatch,
     root: Path,
@@ -413,11 +414,15 @@ def _interrupt_after_first_target(
     tenant_id: str,
     cell_id: str,
 ) -> None:
-    from polisyos.core.security.tenant_context import clear_tenant_context
+    from polisyos.core.security.tenant_context import clear_tenant_context, tenant_scope
 
     targets = _publish_hte_dependent_packets(
         service, tenant_id=tenant_id, cell_id=cell_id, delivery=delivery
     )
+    validity = service._decision_validity_service
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        original = validity._state.load_packet(targets[0])
+    assert original is not None and original.current_status.value != "stale"
     (root / "expected-delivery.json").write_text(
         json.dumps(
             {
@@ -425,31 +430,54 @@ def _interrupt_after_first_target(
                 "tenant_id": tenant_id,
                 "cell_id": cell_id,
                 "targets": targets,
+                "first_original_status": original.current_status.value,
                 "second_initial_state": _packet_state_digest(service, targets[1]),
             }
         ),
         encoding="utf-8",
     )
-    validity = service._decision_validity_service
-    apply_packet = validity._apply_event_to_packet
-    entered_targets: list[str] = []
+    persist_evaluation = validity._persist_evaluation
+    reached: list[str] = []
 
-    def stop_at_second_target(
-        *, packet_ref: str, event: DecisionDependencyEvent, bind_hte_evaluation: bool = False
-    ) -> Any:
-        entered_targets.append(packet_ref)
-        if entered_targets == targets:
-            os._exit(_STOPPED_AFTER_FIRST_TARGET)
-        assert entered_targets == targets[:1]
-        return apply_packet(
-            packet_ref=packet_ref, event=event, bind_hte_evaluation=bind_hte_evaluation
+    def stop_after_selection(**kwargs: Any) -> Any:
+        selected_ref = persist_evaluation(**kwargs)
+        selection = kwargs.get("hte_target")
+        if selection is None:
+            return selected_ref
+        packet_ref = kwargs["packet_ref"]
+        reached.append(packet_ref)
+        assert reached == targets[:1]
+        event = selection.event
+        state = validity._state.load_packet(packet_ref)
+        assert state is not None
+        assert state.current_status.value == "stale"
+        assert state.hte_transition_evaluations[event.event_id] == selected_ref
+        assert not any(
+            row.triggered_by_event_id == event.event_id for row in state.transition_history
         )
+        pending = state.hte_pending_transitions[event.event_id]
+        assert pending.previous_status == original.current_status
+        assert pending.current_status.value == "stale"
+        assert _read_notifications(service, event.dedupe_key) == []
+        (root / "selected-before-exit.json").write_text(
+            json.dumps(
+                {
+                    "ref": selected_ref.model_dump(mode="json"),
+                    "evaluation_sha256": hashlib.sha256(
+                        service._artifact_store.get_bytes(selected_ref)
+                    ).hexdigest(),
+                    "pending_transition": pending.model_dump(mode="json"),
+                }
+            ),
+            encoding="utf-8",
+        )
+        os._exit(_STOPPED_AFTER_FIRST_EVALUATION)
 
-    monkeypatch.setattr(validity, "_apply_event_to_packet", stop_at_second_target)
+    monkeypatch.setattr(validity, "_persist_evaluation", stop_after_selection)
     with clear_tenant_context():
         assert service.reconcile_pending_completed_hte_source_validity_events() == 0
     pending = service._control_store.get_outbox_event(delivery.event_id)
-    pytest.fail(f"first interruption was not reached: targets={entered_targets}, origin={pending}")
+    pytest.fail(f"selection interruption was not reached: targets={reached}, origin={pending}")
 
 
 def _completed_target_receipt(
@@ -459,19 +487,26 @@ def _completed_target_receipt(
     *,
     tenant_id: str,
     cell_id: str,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     from polisyos.core.security.tenant_context import tenant_scope
 
     validity = service._decision_validity_service
-    state = validity._state.load_packet(packet_ref)
-    assert state is not None
-    assert [row.event_id for row in state.lifecycle_events if row.event_id == event.event_id] == [
-        event.event_id
-    ]
-    assert len([row for row in state.lifecycle_jobs if row.trigger_event_id == event.event_id]) == 1
-    selected = state.hte_transition_evaluations[event.event_id]
-    assert selected.manifest_profile_sha256 is not None
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        state = validity._state.load_packet(packet_ref)
+        assert state is not None
+        assert [
+            row.event_id for row in state.lifecycle_events if row.event_id == event.event_id
+        ] == [event.event_id]
+        assert (
+            len([row for row in state.lifecycle_jobs if row.trigger_event_id == event.event_id])
+            == 1
+        )
+        selected = state.hte_transition_evaluations[event.event_id]
+        assert selected.manifest_profile_sha256 is not None
+        assert event.event_id not in state.hte_pending_transitions
+        [transition] = [
+            row for row in state.transition_history if row.triggered_by_event_id == event.event_id
+        ]
         evaluation = validity._read_completed_hte_target(packet_ref=packet_ref, event=event)
         assert evaluation is not None and evaluation.status.value == "stale"
         evaluation_bytes = service._artifact_store.get_bytes(selected)
@@ -480,6 +515,7 @@ def _completed_target_receipt(
         "evaluation": str(selected.artifact_id),
         "profile": selected.manifest_profile_sha256,
         "evaluation_sha256": hashlib.sha256(evaluation_bytes).hexdigest(),
+        "transition": transition.model_dump(mode="json"),
     }
 
 
@@ -493,11 +529,11 @@ def _resume_interrupted_hte_delivery(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    stop_before_ack: bool,
+    stage: str,
 ) -> None:
     from fastapi.testclient import TestClient
 
-    from polisyos.core.security.tenant_context import get_current_tenant_id_or_none
+    from polisyos.core.security.tenant_context import get_current_tenant_id_or_none, tenant_scope
     from polisyos.runtime.http.app import create_runtime_api_app
     from polisyos.runtime.http.container import resolve_control_service
 
@@ -524,7 +560,8 @@ def _resume_interrupted_hte_delivery(
 
         validity = service._decision_validity_service
         dedupe_key = origin.payload["dedupe_key"]
-        application = validity._state.load_completed_hte_application(dedupe_key)
+        with tenant_scope(None, tenant_id=case["tenant_id"], cell_id=case["cell_id"]):
+            application = validity._state.load_completed_hte_application(dedupe_key)
         assert application is not None and application.packet_refs == tuple(case["targets"])
         event = application.event
         assert event.event_id == service._completed_hte_source_validity_event_id(
@@ -533,6 +570,9 @@ def _resume_interrupted_hte_delivery(
         assert event.payload == source
         assert event.source_ref == origin.payload["source_ref"]
         first, second = application.packet_refs
+        selected_before_exit = json.loads(
+            (root / "selected-before-exit.json").read_text(encoding="utf-8")
+        )
 
         def receipt(packet_ref: str) -> dict[str, str]:
             return _completed_target_receipt(
@@ -563,12 +603,41 @@ def _resume_interrupted_hte_delivery(
             *, packet_ref: str, event: DecisionDependencyEvent, bind_hte_evaluation: bool = False
         ) -> Any:
             reapplied.append(packet_ref)
+            if stage == "after-first-target":
+                assert packet_ref == second and reapplied == [second]
+                first_receipt = receipt(first)
+                assert first_receipt["evaluation"] == selected_before_exit["ref"]["artifact_id"]
+                assert (
+                    first_receipt["profile"]
+                    == selected_before_exit["ref"]["manifest_profile_sha256"]
+                )
+                assert (
+                    first_receipt["evaluation_sha256"] == selected_before_exit["evaluation_sha256"]
+                )
+                assert first_receipt["transition"] == selected_before_exit["pending_transition"]
+                assert (
+                    first_receipt["transition"]["previous_status"] == case["first_original_status"]
+                )
+                assert store.get_outbox_event(origin.event_id) == origin
+                assert _read_notifications(service, dedupe_key) == []
+                assert _packet_state_digest(service, second) == case["second_initial_state"]
+                (root / "first-recovered-before-second.json").write_text(
+                    json.dumps(first_receipt), encoding="utf-8"
+                )
+                os._exit(_STOPPED_AFTER_FIRST_TARGET)
             return original_apply(
                 packet_ref=packet_ref, event=event, bind_hte_evaluation=bind_hte_evaluation
             )
 
         monkeypatch.setattr(validity, "_apply_event_to_packet", observe_target_apply)
-        if stop_before_ack:
+        if stage == "after-first-target":
+            with tenant_scope(None, tenant_id=case["tenant_id"], cell_id=case["cell_id"]):
+                first_pending = validity._state.load_packet(first)
+                assert first_pending is not None
+                assert event.event_id in first_pending.hte_pending_transitions
+            assert service.reconcile_pending_completed_hte_source_validity_events() == 0
+            pytest.fail("delivery returned before the first recovered target")
+        if stage == "before-ack":
             first_receipt = receipt(first)
             assert _packet_state_digest(service, second) == case["second_initial_state"]
             assert _read_notifications(service, dedupe_key) == []
@@ -601,7 +670,7 @@ def _resume_interrupted_hte_delivery(
 
 
 def test_completed_hte_recovers_each_target_and_ack_across_process_exit(tmp_path: Path) -> None:
-    """Restart after each completed target, including after the aggregate and before ack."""
+    """Retry the chosen evaluation, each completed target and the aggregate acknowledgement."""
     if importlib.util.find_spec("econml") is None:
         pytest.skip("portable HTE owner path requires EconML")
     product = Path(__file__).resolve().parents[4]
@@ -613,7 +682,8 @@ def test_completed_hte_recovers_each_target_and_ack_across_process_exit(tmp_path
     env["POLISYOS_CONTROL_STATE_STORE_BACKEND"] = "sqlite"
     env["POLISYOS_CONTROL_SQLITE_PATH"] = str(tmp_path / ".polisyos" / "control_plane.sqlite3")
     stages = (
-        ("after-first-target", "embedded", _STOPPED_AFTER_FIRST_TARGET),
+        ("after-first-evaluation", "embedded", _STOPPED_AFTER_FIRST_EVALUATION),
+        ("after-first-target", "external", _STOPPED_AFTER_FIRST_TARGET),
         ("before-ack", "external", _STOPPED_BEFORE_ACK),
         ("replay-ack", "external", 0),
     )
@@ -643,10 +713,8 @@ def test_completed_hte_recovers_each_target_and_ack_across_process_exit(tmp_path
 if __name__ == "__main__":
     stage_name, output_root = sys.argv[1:]
     with pytest.MonkeyPatch.context() as patch:
-        if stage_name == "after-first-target":
-            _exercise_hte_terminal_fence(Path(output_root), patch, interrupt_after_first=True)
+        if stage_name == "after-first-evaluation":
+            _exercise_hte_terminal_fence(Path(output_root), patch, interrupt_after_evaluation=True)
         else:
-            assert stage_name in {"before-ack", "replay-ack"}
-            _resume_interrupted_hte_delivery(
-                Path(output_root), patch, stop_before_ack=stage_name == "before-ack"
-            )
+            assert stage_name in {"after-first-target", "before-ack", "replay-ack"}
+            _resume_interrupted_hte_delivery(Path(output_root), patch, stage=stage_name)

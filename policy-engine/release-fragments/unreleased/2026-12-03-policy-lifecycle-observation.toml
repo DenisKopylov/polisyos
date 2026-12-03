@@ -1,0 +1,14 @@
+id = "2026-12-03-policy-lifecycle-observation"
+title = "Read and operate selected policy observation lifecycles"
+type = "added"
+component = "runtime-http"
+owner = "team-policyos-runtime"
+summary = "Add owner-scoped snapshot, recheck, watch, and historical reads. Governed public decision projections can include an observed signature review window."
+change_class = "schema-openapi-abi"
+surface_classification = "public_stable: additive Runtime API v1 operations and optional public signature window"
+compatibility = "Previously issued governed projections retain their legacy response shape without a configured observation reader."
+migration = "Regenerate Runtime API clients. Configure the observation owner and authorized recipients before using the observation lifecycle operations."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["docs/reference/api/control.md", "docs/reference/api/artifacts.md"]
+evidence = ["tests/integration/runtime/http/test_observation_lifecycle.py", "tests/integration/runtime_quality/test_published_signature_currentness.py"]

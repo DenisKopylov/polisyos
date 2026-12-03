@@ -111,10 +111,12 @@ def derive_candidate_scenario_world_model_record(
     ncm_artifact_ref: ArtifactRef,
     declaration_content_hash: str,
     substrate_registry_view_ref: ArtifactRef | None = None,
+    scenario_fabric_ref: FabricWorldRef | None = None,
 ) -> WorldModelRecord:
     """Derive one limited WMR that names a declared candidate NCM view.
 
-    This pure projection preserves the supplied WMR's substrates and status.
+    This pure projection preserves the supplied WMR's underlying substrates.
+    A separately governed scenario may supply its exact Fabric selection.
     It does not write the world, acquire data, or grant empirical authority.
     The selected view is the full owner-issued CAS reference, including its
     manifest profile selector; the domain-level NCM IDs remain a projection.
@@ -220,6 +222,22 @@ def derive_candidate_scenario_world_model_record(
     )
     registry_ref = base_record.substrate_registry_ref
     fabric_world_ref = base_record.fabric_world_ref
+    branch_mode = base_record.branch_mode
+    if scenario_fabric_ref is not None:
+        original = fabric_world_ref
+        if (
+            scenario_fabric_ref.snapshot_root != original.snapshot_root
+            or scenario_fabric_ref.branch == original.branch
+            or scenario_fabric_ref.snapshot_id == original.snapshot_id
+            or scenario_fabric_ref.as_of_tx_time is None
+            or scenario_fabric_ref.as_of_valid_time != original.as_of_valid_time
+            or scenario_fabric_ref.world_query_policy != original.world_query_policy
+            or scenario_fabric_ref.content_query_digest != original.content_query_digest
+            or scenario_fabric_ref.content_query_row_count != original.content_query_row_count
+        ):
+            raise WorldModelRecordError("candidate_scenario_fabric_scope_changed")
+        fabric_world_ref = scenario_fabric_ref
+        branch_mode = BranchMode.SCENARIO
     data_forge_binding_ref = base_record.data_forge_binding_ref
     if selected_registry_view is not None:
         previous_registry_locator = registry_ref.registry_artifact_ref
@@ -255,6 +273,13 @@ def derive_candidate_scenario_world_model_record(
             "authority_status": "limited",
             "substrate_registry_ref": registry_ref,
             "fabric_world_ref": fabric_world_ref,
+            "branch_mode": branch_mode,
+            "created_at": (
+                fabric_world_ref.as_of_tx_time if scenario_fabric_ref else base_record.created_at
+            ),
+            "tx_time_scope": (
+                fabric_world_ref.as_of_tx_time if scenario_fabric_ref else base_record.tx_time_scope
+            ),
             "data_forge_binding_ref": data_forge_binding_ref,
             "simulation_model_ref": model_ref,
             "world_model_record_id": "world_model_record_0000000000000000",
@@ -1270,6 +1295,15 @@ def verify_world_model_fabric_snapshot(record: WorldModelRecord) -> None:
         raise WorldModelRecordError("world_model_record_fabric_readback_mismatch")
 
 
+def verify_staged_world_model_fabric_snapshot(record: WorldModelRecord, snapshot_id: str) -> None:
+    """Compare a staged snapshot with the exact and historical reads of its basis."""
+    if (
+        _resolve_fabric_world_ref(record.fabric_world_ref, staged_snapshot_id=snapshot_id)
+        != record.fabric_world_ref
+    ):
+        raise WorldModelRecordError("staged_fabric_world_content_changed")
+
+
 def verify_observed_world_model_correction(
     store: ArtifactStore,
     *,
@@ -1627,7 +1661,9 @@ def _quality_gate_refs(raw: object) -> tuple[str, ...]:
     return tuple(refs)
 
 
-def _resolve_fabric_world_ref(fabric_world_ref: FabricWorldRef) -> FabricWorldRef:
+def _resolve_fabric_world_ref(
+    fabric_world_ref: FabricWorldRef, *, staged_snapshot_id: str | None = None
+) -> FabricWorldRef:
     """Resolve Fabric snapshot and branch refs through the Fabric owner."""
 
     root = Path(fabric_world_ref.snapshot_root)
@@ -1640,9 +1676,10 @@ def _resolve_fabric_world_ref(fabric_world_ref: FabricWorldRef) -> FabricWorldRe
     import polisyos.fabric as fabric
 
     try:
+        exact_snapshot_id = staged_snapshot_id or fabric_world_ref.snapshot_id
         exact_snapshot = fabric.resolve_world_snapshot(
             root,
-            snapshot_id=fabric_world_ref.snapshot_id,
+            snapshot_id=exact_snapshot_id,
         )
         branch_snapshot = fabric.resolve_world_snapshot(
             root,
@@ -1650,7 +1687,10 @@ def _resolve_fabric_world_ref(fabric_world_ref: FabricWorldRef) -> FabricWorldRe
             as_of_tx_time=fabric_world_ref.as_of_tx_time,
             as_of_valid_time=fabric_world_ref.as_of_valid_time,
         )
-        if branch_snapshot.snapshot_id != exact_snapshot.snapshot_id:
+        if (
+            exact_snapshot.snapshot_id != exact_snapshot_id
+            or branch_snapshot.snapshot_id != fabric_world_ref.snapshot_id
+        ):
             raise WorldModelRecordError(
                 "fabric_world_snapshot_unresolved",
                 (
@@ -1666,7 +1706,7 @@ def _resolve_fabric_world_ref(fabric_world_ref: FabricWorldRef) -> FabricWorldRe
                     columns=("node_id", "kind", "label", "artifact_id", "props_ref"),
                     order_by=("node_id",),
                     snapshot_root=root,
-                    snapshot_id=fabric_world_ref.snapshot_id,
+                    snapshot_id=exact_snapshot.snapshot_id,
                     limit=100_000,
                 ),
             )

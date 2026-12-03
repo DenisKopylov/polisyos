@@ -77,6 +77,7 @@ def _resource_ids_from_payload(payload: Any) -> list[str]:
         "reissued_run_id",
         "promotion_id",
         "pipeline_id",
+        "plan_id",
         "data_snapshot_ref",
         "evidence_bundle_ref",
         "record_ref",
@@ -115,6 +116,16 @@ def _is_run_predictive_calibration_path(path: str) -> bool:
     )
 
 
+def _is_observation_lifecycle_mutation(path: str) -> bool:
+    parts = path.rstrip("/").split("/")
+    return (
+        len(parts) == 7
+        and parts[:5] == ["", "api", "v1", "control", "observation-lifecycle"]
+        and bool(parts[5])
+        and parts[6] in {"revisions", "rechecks", "advance"}
+    )
+
+
 def _is_mutation_path(method: str, path: str) -> bool:
     return method.upper() == "POST" and (
         path.startswith("/api/v1/control") or _is_run_predictive_calibration_path(path)
@@ -128,6 +139,7 @@ def _uses_route_owned_idempotency(
     return method.upper() == "POST" and (
         path.rstrip("/") == "/api/v1/control/runs/nl"
         or _is_run_predictive_calibration_path(path)
+        or _is_observation_lifecycle_mutation(path)
         or (has_workflow_intent and path.rstrip("/") == "/api/v1/control/runs")
     )
 

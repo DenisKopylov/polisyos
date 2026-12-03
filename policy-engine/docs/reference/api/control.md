@@ -53,6 +53,10 @@ All `POST /api/v1/control/*` mutations pass through
   `409 idempotency_request_unresolved`. Preserve the key and resolve the
   mutation through its route owner before retrying. A completed response can be
   replayed by another Runtime using the same directory.
+- Observation lifecycle writes resolve the current actor against the installed
+  owner for every request. The lifecycle binds each recheck, recurrence, and
+  receipt to its exact plan and operation. Middleware rate limiting and audit
+  apply, and the owner rechecks admission on completed retries.
 - An ordinary snapshot launch through `POST /api/v1/control/runs` can use the
   route-owned `Idempotency-Key` described below. Requests using this header
   bypass the middleware completed-response cache.
@@ -106,6 +110,22 @@ Validation anchors:
 - `tests/unit/runtime/http/test_control_plane_store.py`
 - `tests/unit/runtime/http/test_control_service_di.py`
 - `tests/unit/runtime/http/test_runtime_api_observability.py`
+
+## Observation lifecycle
+
+Install an observation lifecycle owner for the selected tenant, cell, audience,
+and recipients. Use `GET /api/v1/control/observation-lifecycle/{plan_id}` for
+current state or add `?revision=<number>` to read a historical edition. The GET
+uses `Cache-Control: no-store`.
+
+Submit a dated snapshot, watch cadence change, or closure to
+`POST /api/v1/control/observation-lifecycle/{plan_id}/revisions`. Submit one
+recheck of an admitted source to `POST .../{plan_id}/rechecks`. Use
+`POST .../{plan_id}/advance` to settle existing receipts and process due work on
+the owner clock. A pending operation retains its reservation. Exhausting paid
+work leaves the reserve and receipts for current signature obligations
+available. Each returned selected CAS reference identifies the corresponding
+edition, source progress, or accounting evidence.
 
 ## Endpoint Summary
 

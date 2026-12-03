@@ -203,6 +203,15 @@ def _artifact_ref_from_summary_payload(
     artifact_id = payload.get("artifact_id")
     if not isinstance(artifact_id, str) or not artifact_id:
         return None
+    if payload.get("manifest_profile_sha256") is not None:
+        return ArtifactRef.model_validate(
+            {
+                "artifact_id": artifact_id,
+                "kind": kind,
+                "media_type": media_type,
+                "manifest_profile_sha256": payload["manifest_profile_sha256"],
+            }
+        )
     return _make_artifact_ref(artifact_id, kind=kind, media_type=media_type)
 
 

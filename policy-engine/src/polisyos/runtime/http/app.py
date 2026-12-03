@@ -66,6 +66,9 @@ from polisyos.runtime.http.routes.holder_compute import holder_compute_router
 from polisyos.runtime.http.routes.human_decisions import router as human_decisions_router
 from polisyos.runtime.http.routes.lineage import router as lineage_router
 from polisyos.runtime.http.routes.mobility import router as mobility_router
+from polisyos.runtime.http.routes.observation_lifecycle import (
+    router as observation_lifecycle_router,
+)
 from polisyos.runtime.http.routes.organization_onboarding import organization_onboarding_router
 from polisyos.runtime.http.routes.private_sources import router as private_sources_router
 from polisyos.runtime.http.routes.public_decisions import router as public_decisions_router
@@ -615,6 +618,7 @@ def create_runtime_api_app(
         app.include_router(mobility_router)
     if control_router is not None:
         app.include_router(control_router)
+        app.include_router(observation_lifecycle_router)
     if registered_sql_router is not None:
         app.include_router(registered_sql_router)
     if review_router is not None:

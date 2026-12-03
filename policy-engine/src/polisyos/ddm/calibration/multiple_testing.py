@@ -2,7 +2,46 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from fractions import Fraction
+from math import comb
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+
+@dataclass(frozen=True)
+class PairedBinaryShift:
+    """Exact discordant-pair diagnostic for a binary paired comparison."""
+
+    pairs: int
+    increased: int
+    decreased: int
+    p_value: Fraction
+
+
+def paired_binary_shift(reference: Sequence[int], current: Sequence[int]) -> PairedBinaryShift:
+    """Test exchangeability of the signs conditional on discordance.
+
+    This two-sided exact test assumes independent pairs and a fair discordant
+    sign under the null. The caller binds the sampling design and full set of
+    pairs before interpreting the resulting probability.
+    """
+    if len(reference) != len(current) or not reference:
+        raise ValueError("paired_shift_requires_both_complete_samples")
+    up = down = 0
+    for before, after in zip(reference, current, strict=True):
+        if type(before) is not int or type(after) is not int or {before, after} - {0, 1}:
+            raise ValueError("paired_shift_rejects_nonbinary_observations")
+        up += before < after
+        down += before > after
+    total = up + down
+    tail = sum(comb(total, k) for k in range(min(up, down) + 1))
+    p_value = min(Fraction(1), Fraction(2 * tail, 2**total))
+    return PairedBinaryShift(len(reference), up, down, p_value)
 
 
 class MultipleTestingPlan(BaseModel):

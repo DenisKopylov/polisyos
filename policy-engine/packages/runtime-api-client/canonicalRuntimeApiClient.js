@@ -395,6 +395,32 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async readObservationLifecycle(params) {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}`;
+    const query = this.buildQuery({
+      ["revision"]: this.readWireParam(params, "revision"),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async advanceObservationLifecycle(params) {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}/advance`;
+    const query = undefined;
+    return this.request("POST", path, query, undefined, undefined);
+  }
+
+  async recheckObservationLifecycle(params) {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}/rechecks`;
+    const query = undefined;
+    return this.request("POST", path, query, params?.body, undefined);
+  }
+
+  async reviseObservationLifecycle(params) {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}/revisions`;
+    const query = undefined;
+    return this.request("POST", path, query, params?.body, undefined);
+  }
+
   async listControlOutbox(params) {
     const path = `/api/v1/control/outbox`;
     const query = this.buildQuery({

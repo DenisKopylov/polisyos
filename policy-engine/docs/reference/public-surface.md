@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 68 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 64 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 67 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -104,7 +104,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.data_forge` | `public_experimental` | `lazy_facade` | 49 | `team-data-forge` | `src/polisyos/data_forge/README.md` |
 | `polisyos.berl` | `public_experimental` | `eager_exports` | 16 | `team-scientist` | `src/polisyos/berl/README.md` |
 | `polisyos.calibration` | `public_experimental` | `lazy_facade` | 26 | `team-scientist` | `src/polisyos/calibration/README.md` |
-| `polisyos.ddm` | `internal` | `lazy_facade` | 17 | `team-scientist` | `src/polisyos/ddm/README.md` |
+| `polisyos.ddm` | `internal` | `lazy_facade` | 19 | `team-scientist` | `src/polisyos/ddm/README.md` |
 | `polisyos.foundry.agent_sim.world` | `public_experimental` | `eager_exports` | 23 | `team-foundry` | `src/polisyos/foundry/agent_sim/world/README.md` |
 
 ## `polisyos.common`
@@ -380,7 +380,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1015 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1016 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
 | `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 48 |
@@ -830,7 +830,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1015)</summary>
+<details><summary>Entrypoint exports (1016)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -1457,6 +1457,7 @@ MobilityEstimateResponse
 MobilityReportResponse
 ModelOutputs
 ModelSpecRef
+MonitoringVerdict
 NaturalLanguageRunRequest
 RunBudgetScope
 NodeDebugResponse
@@ -5155,7 +5156,7 @@ write_participation_requirement_bundle
 | `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 68 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
-| `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `eager_exports` | conditional (41/59) |
+| `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `unresolved_exports` | unknown (no names proven) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 28 |
 | `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 21 |
@@ -5555,132 +5556,14 @@ verify_live_ingestion_snapshot_profile
 #### `polisyos.fabric.world`
 
 - Source: `src/polisyos/fabric/world/__init__.py`
-- Facade: `eager_exports`
+- Facade: `unresolved_exports`
 - Summary: Facade for emitting, validating, persisting, and materializing world facts.
-- Complete finite source-conditioned export profiles follow. These conditions were not evaluated against a native environment.
-- Common source exports: 41; there is no single unconditional export count.
+- Export resolution incomplete: `Unresolved conditional/mutated exports: src/polisyos/fabric/world/__init__.py:__all__`.
+- Export scope: `no names proven by the bounded parser; not an empty runtime namespace`
+- Candidate scope: `Names in a finite source declaration before effect audit; not proved native exports, not included in known_export_count and not a completeness verdict.`
+- Source evidence: 1 measured source reads; full path, byte-length, and SHA-256 receipts are in the companion inventory JSON.
 
-- Source conditions: `_importlib_util.find_spec('duckdb') is not None` = `false`
-- Profile schema: `policyos.source-export-profile.v1`; runtime condition evaluation: `UNRUN`.
-
-<details><summary>Conditional source exports (41)</summary>
-
-```text
-SEGMENTS_INDEX_NAME
-WorldFactError
-WorldIDError
-WorldSegmentError
-WorldSnapshotBackendUnavailable
-WorldSnapshotFactWrite
-WorldSnapshotNodeWrite
-WorldSnapshotWriteRequest
-WorldStoreError
-WorldValidationError
-append_world_segment_index
-emit_attr_fact
-emit_claim_facts
-emit_doc_fragment_facts
-emit_doc_meta_facts
-emit_edge_fact
-emit_world_event_facts
-emit_world_node_facts
-event_world_provenance_v1
-load_world_fact_manifests
-load_world_facts
-persist_claim
-persist_conflict_set
-persist_doc_fragment
-persist_doc_meta
-persist_fact_segment_manifest
-persist_quality_report
-persist_trust_assessment
-persist_world_event
-stable_world_provenance_v1
-validate_claim_id
-validate_conflict_set_id
-validate_doc_fragment_ids
-validate_doc_meta_ids
-validate_fact_is_world_abi
-validate_quality_report_id
-validate_trust_assessment_id
-validate_world_event_id
-validate_world_facts
-write_world_fact_segment
-write_world_snapshot
-```
-
-</details>
-
-- Source conditions: `_importlib_util.find_spec('duckdb') is not None` = `true`
-- Profile schema: `policyos.source-export-profile.v1`; runtime condition evaluation: `UNRUN`.
-
-<details><summary>Conditional source exports (59)</summary>
-
-```text
-SEGMENTS_INDEX_NAME
-WorldFactError
-WorldIDError
-WorldSegmentError
-WorldSnapshotBackendUnavailable
-WorldSnapshotFactWrite
-WorldSnapshotNodeWrite
-WorldSnapshotWriteRequest
-WorldStoreError
-WorldValidationError
-append_world_segment_index
-emit_attr_fact
-emit_claim_facts
-emit_doc_fragment_facts
-emit_doc_meta_facts
-emit_edge_fact
-emit_world_event_facts
-emit_world_node_facts
-event_world_provenance_v1
-load_world_fact_manifests
-load_world_facts
-persist_claim
-persist_conflict_set
-persist_doc_fragment
-persist_doc_meta
-persist_fact_segment_manifest
-persist_quality_report
-persist_trust_assessment
-persist_world_event
-stable_world_provenance_v1
-validate_claim_id
-validate_conflict_set_id
-validate_doc_fragment_ids
-validate_doc_meta_ids
-validate_fact_is_world_abi
-validate_quality_report_id
-validate_trust_assessment_id
-validate_world_event_id
-validate_world_facts
-write_world_fact_segment
-write_world_snapshot
-MergeStrategy
-WorldArtifactReadError
-WorldKuzuCopyError
-WorldKuzuImportError
-WorldKuzuNotAvailable
-WorldMaterializationError
-WorldMaterializationPolicy
-WorldMaterializeSegmentStats
-WorldMaterializeStats
-WorldMergeConflict
-WorldSchemaError
-WorldSegmentHashMismatch
-apply_world_segment
-ensure_world_kuzu_schema
-ensure_world_materialized
-ensure_world_schema
-materialize_world_duckdb_from_fact_log
-materialize_world_kuzu_from_duckdb
-```
-
-</details>
-
-<details><summary>Common source exports (41)</summary>
+<details><summary>Source-declared candidates (41; native exports unproved)</summary>
 
 ```text
 SEGMENTS_INDEX_NAME
@@ -7104,11 +6987,11 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 64 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 67 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 91 |
-| `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
+| `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 89 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
 | `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 138 |
@@ -7124,7 +7007,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (64)</summary>
+<details><summary>Entrypoint exports (67)</summary>
 
 ```text
 create_n4_producer_binding
@@ -7171,6 +7054,9 @@ build_governance_pipeline
 build_default_claim_ledger_owner
 build_epoch_claim_lifecycle_bridge
 build_knowledge_tool_registry
+compare_observed_metric
+evaluate_exploratory_family
+ExploratoryFamilyReading
 create_traced_gateway_client
 GatewayDispatch
 GatewayLLMConfig
@@ -7354,10 +7240,11 @@ validate_state_claim_projection
 - Facade: `lazy_facade`
 - Summary: Continuous governance and reissue loop for Scientist decision artifacts.
 
-<details><summary>Entrypoint exports (87)</summary>
+<details><summary>Entrypoint exports (89)</summary>
 
 ```text
 GovernedPublicCustodyBinding
+GovernedPublicSignatureObservation
 GovernedPublicRecord
 GovernedPublicRecordDraft
 GovernedPublicRecordError
@@ -7438,6 +7325,7 @@ persist_validity_report
 persist_withdrawal_record
 recommend_validity_action
 reissue_scope_from_monitor_events
+persist_governance_monitor_event
 resolve_governance_monitor_event
 resolve_public_signature_population
 StaticPublicSignaturePopulationProvider
@@ -8099,7 +7987,7 @@ verify_selected_normative_decision
 
 </details>
 
-<details><summary>Supported exports (64)</summary>
+<details><summary>Supported exports (67)</summary>
 
 ```text
 create_n4_producer_binding
@@ -8146,6 +8034,9 @@ build_governance_pipeline
 build_default_claim_ledger_owner
 build_epoch_claim_lifecycle_bridge
 build_knowledge_tool_registry
+compare_observed_metric
+evaluate_exploratory_family
+ExploratoryFamilyReading
 create_traced_gateway_client
 GatewayDispatch
 GatewayLLMConfig
@@ -11519,7 +11410,7 @@ to_validation_report
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.ddm` | `src/polisyos/ddm/__init__.py` | `lazy_facade` | 17 |
+| `polisyos.ddm` | `src/polisyos/ddm/__init__.py` | `lazy_facade` | 19 |
 
 #### `polisyos.ddm`
 
@@ -11527,7 +11418,7 @@ to_validation_report
 - Facade: `lazy_facade`
 - Summary: Drift-and-Degradation Monitor for Phase 5 Problem 15.7.
 
-<details><summary>Entrypoint exports (17)</summary>
+<details><summary>Entrypoint exports (19)</summary>
 
 ```text
 AffectedFeature
@@ -11547,11 +11438,13 @@ RegistryGateDecision
 RootCauseBundle
 ShiftDetectedEvent
 ShiftRiskEvent
+allocate_conservative_budget
+paired_binary_shift
 ```
 
 </details>
 
-<details><summary>Supported exports (17)</summary>
+<details><summary>Supported exports (19)</summary>
 
 ```text
 AffectedFeature
@@ -11571,6 +11464,8 @@ RegistryGateDecision
 RootCauseBundle
 ShiftDetectedEvent
 ShiftRiskEvent
+allocate_conservative_budget
+paired_binary_shift
 ```
 
 </details>

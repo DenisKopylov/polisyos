@@ -1518,6 +1518,7 @@
       "replan": "перепланувати",
       "openEvidence": "evidence",
       "openDeck": "Відкрити deck",
+      "openDecisionSuccessor": "Відкрити наступну редакцію рішення",
       "decisionPacketTitle": "Decision packet",
       "decisionPacketHeading": "Вердикт, невизначеність і downstream posture",
       "verdictLabel": "Вердикт",

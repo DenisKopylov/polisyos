@@ -74,6 +74,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.control.local_paid_methodjob import (
         LocalPaidMethodJobProfile,
     )
+    from polisyos.runtime.http.services.control.observation_lifecycle import (
+        ObservationLifecycleService,
+    )
     from polisyos.runtime.http.services.human_decisions import HumanDecisionService
     from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityLedger
     from polisyos.runtime.http.services.public_decision_verification import (
@@ -93,6 +96,10 @@ if TYPE_CHECKING:
         CatalogServingSourceSelection,
     )
     from polisyos.scientist import BlueprintHTEProfile
+    from polisyos.scientist.governance.continuous import (
+        GovernedPublicCustodyBinding,
+        GovernedPublicSignatureObservation,
+    )
 
 LifecycleStatus = Literal["created", "starting", "ready", "stopping", "stopped", "failed"]
 
@@ -226,6 +233,12 @@ class RuntimeContainerOverrides:
     local_paid_methodjob_profile: LocalPaidMethodJobProfile | None = field(
         default=None, kw_only=True
     )
+    observation_lifecycle_service: ObservationLifecycleService | None = field(
+        default=None, kw_only=True
+    )
+    public_signature_currentness_reader: (
+        Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None] | None
+    ) = field(default=None, kw_only=True)
     blueprint_hte_profile: BlueprintHTEProfile | None = field(default=None, kw_only=True)
 
 
@@ -739,6 +752,7 @@ class RuntimeServiceContainer:
                 cas_root=config.cas_root,
                 store=runtime_api_context.store,
                 claim_owner=claim_ledger_owner,
+                custody_observation_reader=overrides.public_signature_currentness_reader,
             ),
             candidate_simulation_context_admission_owner=candidate_context_owner,
             generic_cycle_simulation_admission_owner=(

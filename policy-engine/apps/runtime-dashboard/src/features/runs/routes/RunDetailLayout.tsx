@@ -772,6 +772,25 @@ function RunInspectorContent() {
                         {t("common.readingView")}
                       </PrefetchButton>
                     ) : null}
+                    {canOpenEvidence &&
+                    run.decision_validity_status === "superseded" &&
+                    run.decision_superseded_by_ref ? (
+                      <PrefetchButton
+                        to={buildArtifactHref(
+                          run.decision_superseded_by_ref.artifact_id,
+                          {
+                            artifactRef: run.decision_superseded_by_ref,
+                            tab: "content",
+                            view: "reading",
+                          },
+                        )}
+                        data-testid="run-decision-successor-link"
+                        prefetch="intent"
+                        variant="ghost"
+                      >
+                        {t("pages.runs.openDecisionSuccessor")}
+                      </PrefetchButton>
+                    ) : null}
                     {summary.pipeline?.preflight?.ready_to_run === false ? (
                       canLaunchRuns ? (
                         <PrefetchButton

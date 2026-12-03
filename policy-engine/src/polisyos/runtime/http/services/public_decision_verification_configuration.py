@@ -16,9 +16,13 @@ from polisyos.runtime.http.services.public_decision_verification import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from polisyos.scientist import ClaimLedgerOwnerPort
     from polisyos.scientist.governance.continuous import (
+        GovernedPublicCustodyBinding,
         GovernedPublicRecordOwner,
+        GovernedPublicSignatureObservation,
     )
 
 
@@ -56,6 +60,9 @@ def _build_governed_public_record_owner(
     cas_root: Path,
     store: artifacts.ArtifactStore,
     claim_owner: ClaimLedgerOwnerPort,
+    custody_observation_reader: (
+        Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None] | None
+    ) = None,
 ) -> GovernedPublicRecordOwner:
     """Load publication-only trust and evidence without manufacturing an appointment."""
     from polisyos.scientist.governance.continuous import (
@@ -111,6 +118,7 @@ def _build_governed_public_record_owner(
         claim_owner=claim_owner,
         index_root=cas_root / "runtime" / "governed-public-record",
         slot=slot,
+        custody_observation_reader=custody_observation_reader,
     )
 
 
@@ -119,6 +127,9 @@ def build_public_decision_verification_service(
     cas_root: Path,
     store: artifacts.ArtifactStore | None = None,
     claim_owner: ClaimLedgerOwnerPort | None = None,
+    custody_observation_reader: (
+        Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None] | None
+    ) = None,
 ) -> PublicDecisionVerificationService:
     """Load server-owned key policy; absent configuration leaves issuance unavailable.
 
@@ -164,7 +175,10 @@ def build_public_decision_verification_service(
         trusted_keys=trusted_keys,
         governed_owner=(
             _build_governed_public_record_owner(
-                cas_root=cas_root, store=store, claim_owner=claim_owner
+                cas_root=cas_root,
+                store=store,
+                claim_owner=claim_owner,
+                custody_observation_reader=custody_observation_reader,
             )
             if store is not None and claim_owner is not None
             else None

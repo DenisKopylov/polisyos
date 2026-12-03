@@ -151,6 +151,12 @@ still reports `public_history_establishment`, `durable_verifiability`,
 verification evidence for its declared class, not an admission or publication
 gate for later policy use.
 
+An owner-composed governed projection can include a `signature_window` when
+its exact selected record has a currentness observation. The window exposes the
+review deadline, rule version, observed time, coverage, and custody disposition.
+It leaves the existing public authority dimensions to the governed verifier.
+Historical installations without the observation reader omit this field.
+
 Source and test references above were inspected at the pinned source revision;
 the listed tests and HTTP contract check were not run for this documentation
 update.

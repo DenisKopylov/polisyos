@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util as _importlib_util
+from importlib import import_module as _import_module
+from typing import TYPE_CHECKING
 
 from polisyos.fabric.world.store import (
     SEGMENTS_INDEX_NAME,
@@ -48,6 +50,25 @@ from polisyos.fabric.world.write import (
     WorldSnapshotNodeWrite,
     WorldSnapshotWriteRequest,
     write_world_snapshot,
+)
+
+if TYPE_CHECKING:
+    from polisyos.fabric.world.store import (
+        WorldBranchGovernanceEvidence as WorldBranchGovernanceEvidence,
+    )
+    from polisyos.fabric.world.store import WorldBranchRecord as WorldBranchRecord
+    from polisyos.fabric.world.store import WorldSnapshotRecord as WorldSnapshotRecord
+    from polisyos.fabric.world.store import create_world_branch as create_world_branch
+    from polisyos.fabric.world.store import create_world_snapshot as create_world_snapshot
+    from polisyos.fabric.world.store import update_world_branch_head as update_world_branch_head
+
+_SNAPSHOT_EXPORTS = (
+    "WorldBranchGovernanceEvidence",
+    "WorldBranchRecord",
+    "WorldSnapshotRecord",
+    "create_world_branch",
+    "create_world_snapshot",
+    "update_world_branch_head",
 )
 
 _DUCKDB_AVAILABLE = _importlib_util.find_spec("duckdb") is not None
@@ -178,3 +199,15 @@ __all__ = [
 
 if _MATERIALIZE_AVAILABLE:
     __all__.extend(_MATERIALIZE_EXPORTS)
+
+if _DUCKDB_AVAILABLE:
+    __all__.extend(_SNAPSHOT_EXPORTS)
+
+
+def __getattr__(name: str) -> object:
+    """Resolve retained snapshot and branch controls on demand."""
+    if _DUCKDB_AVAILABLE and name in _SNAPSHOT_EXPORTS:
+        value = getattr(_import_module("polisyos.fabric.world.store"), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

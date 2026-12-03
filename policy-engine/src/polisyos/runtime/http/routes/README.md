@@ -31,6 +31,9 @@ translate requests to service calls, set authz context, and return contract-back
   existing `EVIDENCE_ACQUIRE` request-composite binding plus acquisition
   step-up. Route facts and lifecycle status are server projections; callers may
   only echo the strict replay pins used for optimistic concurrency.
+- **Observation lifecycle routes** - read the current or a selected historical
+  revision and submit snapshot, recheck, watch, or close commands. The installed
+  owner resolves recipient admission, clock, and accounting for every request.
 
 ## Public API
 

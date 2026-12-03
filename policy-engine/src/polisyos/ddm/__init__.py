@@ -22,6 +22,14 @@ from polisyos.ddm.contracts.events import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from polisyos.ddm.calibration.multiple_testing import (
+        MultipleTestingPlan,
+        PairedBinaryShift,
+        allocate_conservative_budget,
+        paired_binary_shift,
+    )
     from polisyos.ddm.integration.model_registry import (
         ModelRegistryReadinessRecord,
         RegistryGateDecision,
@@ -33,9 +41,18 @@ if TYPE_CHECKING:
         | type[DriftAndDegradationMonitor]
         | type[ModelRegistryReadinessRecord]
         | type[RegistryGateDecision]
+        | Callable[..., MultipleTestingPlan | PairedBinaryShift]
     )
 
 _LAZY_EXPORTS = {
+    "allocate_conservative_budget": (
+        "polisyos.ddm.calibration.multiple_testing",
+        "allocate_conservative_budget",
+    ),
+    "paired_binary_shift": (
+        "polisyos.ddm.calibration.multiple_testing",
+        "paired_binary_shift",
+    ),
     "DDMWindowResult": ("polisyos.ddm.integration.monitor", "DDMWindowResult"),
     "DriftAndDegradationMonitor": (
         "polisyos.ddm.integration.monitor",
@@ -82,4 +99,6 @@ __all__ = [
     "RootCauseBundle",
     "ShiftDetectedEvent",
     "ShiftRiskEvent",
+    "allocate_conservative_budget",
+    "paired_binary_shift",
 ]

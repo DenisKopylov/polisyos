@@ -2243,8 +2243,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 1015,
-          "known_export_count": 1015,
+          "export_count": 1016,
+          "known_export_count": 1016,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -2870,6 +2870,7 @@
             "MobilityReportResponse",
             "ModelOutputs",
             "ModelSpecRef",
+            "MonitoringVerdict",
             "NaturalLanguageRunRequest",
             "RunBudgetScope",
             "NodeDebugResponse",
@@ -3286,8 +3287,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 111141,
-                "sha256": "abb474c3c1fcb4f0658c6148b3bf926bfaa2ecd531bbd36cc5f3868cdc9e2154"
+                "bytes": 111251,
+                "sha256": "b98503fd4e1ed07437a4e2eea89e8cd626677d2154128ce3dd2ef7d0603b636f"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -11338,58 +11339,16 @@
         },
         {
           "module": "polisyos.fabric.world",
-          "facade_mode_observed": "eager_exports",
+          "facade_mode_observed": "unresolved_exports",
           "export_count": null,
-          "known_export_count": 41,
-          "exports": [
-            "SEGMENTS_INDEX_NAME",
-            "WorldFactError",
-            "WorldIDError",
-            "WorldSegmentError",
-            "WorldSnapshotBackendUnavailable",
-            "WorldSnapshotFactWrite",
-            "WorldSnapshotNodeWrite",
-            "WorldSnapshotWriteRequest",
-            "WorldStoreError",
-            "WorldValidationError",
-            "append_world_segment_index",
-            "emit_attr_fact",
-            "emit_claim_facts",
-            "emit_doc_fragment_facts",
-            "emit_doc_meta_facts",
-            "emit_edge_fact",
-            "emit_world_event_facts",
-            "emit_world_node_facts",
-            "event_world_provenance_v1",
-            "load_world_fact_manifests",
-            "load_world_facts",
-            "persist_claim",
-            "persist_conflict_set",
-            "persist_doc_fragment",
-            "persist_doc_meta",
-            "persist_fact_segment_manifest",
-            "persist_quality_report",
-            "persist_trust_assessment",
-            "persist_world_event",
-            "stable_world_provenance_v1",
-            "validate_claim_id",
-            "validate_conflict_set_id",
-            "validate_doc_fragment_ids",
-            "validate_doc_meta_ids",
-            "validate_fact_is_world_abi",
-            "validate_quality_report_id",
-            "validate_trust_assessment_id",
-            "validate_world_event_id",
-            "validate_world_facts",
-            "write_world_fact_segment",
-            "write_world_snapshot"
-          ],
-          "has___getattr__": false,
+          "known_export_count": 0,
+          "exports": [],
+          "has___getattr__": true,
           "has___dir__": false,
           "source_file": "src/polisyos/fabric/world/__init__.py",
           "summary": "Facade for emitting, validating, persisting, and materializing world facts.",
           "export_resolution": {
-            "complete_verdict": true,
+            "complete_verdict": false,
             "finding_coverage": "explicit file-reader operations only",
             "inputs": [
               {
@@ -11408,8 +11367,68 @@
                 "path": "src/polisyos/fabric/world/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 5670,
-                "sha256": "10c79dea1d98ecf0c62257bbb803abfe9b250f2f7751f74d1b15738223da2ea3"
+                "bytes": 6976,
+                "sha256": "a038df3565a769061046acfee1503e8b902a35f409ab512f449f5ccd712094ff"
+              },
+              {
+                "path": "src/polisyos/fabric/world",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/world/README.md",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/fabric/world/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/fabric/world/ddl",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/world/events.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/world/materialize",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/world/providers.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/world/query.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/world/store",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/world/write.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               },
               {
                 "path": "src/polisyos/fabric/world",
@@ -11535,136 +11554,56 @@
             "unresolved_by_construction": [
               "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
             ],
-            "complete": true,
-            "exports_scope": "Complete finite source-conditioned export profiles; exports lists only their common names. No backend condition or native availability was evaluated.",
+            "complete": false,
+            "reason": "Unresolved conditional/mutated exports: src/polisyos/fabric/world/__init__.py:__all__",
+            "exports_scope": "no names proven by the bounded parser; not an empty runtime namespace",
+            "declared_export_candidates": [
+              "SEGMENTS_INDEX_NAME",
+              "WorldFactError",
+              "WorldIDError",
+              "WorldSegmentError",
+              "WorldSnapshotBackendUnavailable",
+              "WorldSnapshotFactWrite",
+              "WorldSnapshotNodeWrite",
+              "WorldSnapshotWriteRequest",
+              "WorldStoreError",
+              "WorldValidationError",
+              "append_world_segment_index",
+              "emit_attr_fact",
+              "emit_claim_facts",
+              "emit_doc_fragment_facts",
+              "emit_doc_meta_facts",
+              "emit_edge_fact",
+              "emit_world_event_facts",
+              "emit_world_node_facts",
+              "event_world_provenance_v1",
+              "load_world_fact_manifests",
+              "load_world_facts",
+              "persist_claim",
+              "persist_conflict_set",
+              "persist_doc_fragment",
+              "persist_doc_meta",
+              "persist_fact_segment_manifest",
+              "persist_quality_report",
+              "persist_trust_assessment",
+              "persist_world_event",
+              "stable_world_provenance_v1",
+              "validate_claim_id",
+              "validate_conflict_set_id",
+              "validate_doc_fragment_ids",
+              "validate_doc_meta_ids",
+              "validate_fact_is_world_abi",
+              "validate_quality_report_id",
+              "validate_trust_assessment_id",
+              "validate_world_event_id",
+              "validate_world_facts",
+              "write_world_fact_segment",
+              "write_world_snapshot"
+            ],
+            "candidate_scope": "Names in a finite source declaration before effect audit; not proved native exports, not included in known_export_count and not a completeness verdict.",
             "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
           },
-          "source_export_profiles": [
-            {
-              "schema_version": "policyos.source-export-profile.v1",
-              "conditions": [
-                {
-                  "expression": "_importlib_util.find_spec('duckdb') is not None",
-                  "value": false
-                }
-              ],
-              "exports": [
-                "SEGMENTS_INDEX_NAME",
-                "WorldFactError",
-                "WorldIDError",
-                "WorldSegmentError",
-                "WorldSnapshotBackendUnavailable",
-                "WorldSnapshotFactWrite",
-                "WorldSnapshotNodeWrite",
-                "WorldSnapshotWriteRequest",
-                "WorldStoreError",
-                "WorldValidationError",
-                "append_world_segment_index",
-                "emit_attr_fact",
-                "emit_claim_facts",
-                "emit_doc_fragment_facts",
-                "emit_doc_meta_facts",
-                "emit_edge_fact",
-                "emit_world_event_facts",
-                "emit_world_node_facts",
-                "event_world_provenance_v1",
-                "load_world_fact_manifests",
-                "load_world_facts",
-                "persist_claim",
-                "persist_conflict_set",
-                "persist_doc_fragment",
-                "persist_doc_meta",
-                "persist_fact_segment_manifest",
-                "persist_quality_report",
-                "persist_trust_assessment",
-                "persist_world_event",
-                "stable_world_provenance_v1",
-                "validate_claim_id",
-                "validate_conflict_set_id",
-                "validate_doc_fragment_ids",
-                "validate_doc_meta_ids",
-                "validate_fact_is_world_abi",
-                "validate_quality_report_id",
-                "validate_trust_assessment_id",
-                "validate_world_event_id",
-                "validate_world_facts",
-                "write_world_fact_segment",
-                "write_world_snapshot"
-              ],
-              "runtime_condition_evaluation": "UNRUN"
-            },
-            {
-              "schema_version": "policyos.source-export-profile.v1",
-              "conditions": [
-                {
-                  "expression": "_importlib_util.find_spec('duckdb') is not None",
-                  "value": true
-                }
-              ],
-              "exports": [
-                "SEGMENTS_INDEX_NAME",
-                "WorldFactError",
-                "WorldIDError",
-                "WorldSegmentError",
-                "WorldSnapshotBackendUnavailable",
-                "WorldSnapshotFactWrite",
-                "WorldSnapshotNodeWrite",
-                "WorldSnapshotWriteRequest",
-                "WorldStoreError",
-                "WorldValidationError",
-                "append_world_segment_index",
-                "emit_attr_fact",
-                "emit_claim_facts",
-                "emit_doc_fragment_facts",
-                "emit_doc_meta_facts",
-                "emit_edge_fact",
-                "emit_world_event_facts",
-                "emit_world_node_facts",
-                "event_world_provenance_v1",
-                "load_world_fact_manifests",
-                "load_world_facts",
-                "persist_claim",
-                "persist_conflict_set",
-                "persist_doc_fragment",
-                "persist_doc_meta",
-                "persist_fact_segment_manifest",
-                "persist_quality_report",
-                "persist_trust_assessment",
-                "persist_world_event",
-                "stable_world_provenance_v1",
-                "validate_claim_id",
-                "validate_conflict_set_id",
-                "validate_doc_fragment_ids",
-                "validate_doc_meta_ids",
-                "validate_fact_is_world_abi",
-                "validate_quality_report_id",
-                "validate_trust_assessment_id",
-                "validate_world_event_id",
-                "validate_world_facts",
-                "write_world_fact_segment",
-                "write_world_snapshot",
-                "MergeStrategy",
-                "WorldArtifactReadError",
-                "WorldKuzuCopyError",
-                "WorldKuzuImportError",
-                "WorldKuzuNotAvailable",
-                "WorldMaterializationError",
-                "WorldMaterializationPolicy",
-                "WorldMaterializeSegmentStats",
-                "WorldMaterializeStats",
-                "WorldMergeConflict",
-                "WorldSchemaError",
-                "WorldSegmentHashMismatch",
-                "apply_world_segment",
-                "ensure_world_kuzu_schema",
-                "ensure_world_materialized",
-                "ensure_world_schema",
-                "materialize_world_duckdb_from_fact_log",
-                "materialize_world_kuzu_from_duckdb"
-              ],
-              "runtime_condition_evaluation": "UNRUN"
-            }
-          ]
+          "source_export_profiles": []
         },
         {
           "module": "polisyos.fabric.docs",
@@ -15181,8 +15120,8 @@
         "polisyos.scientist.policy_design"
       ],
       "major_subsystem": true,
-      "export_count": 64,
-      "known_export_count": 64,
+      "export_count": 67,
+      "known_export_count": 67,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -15228,6 +15167,9 @@
         "build_default_claim_ledger_owner",
         "build_epoch_claim_lifecycle_bridge",
         "build_knowledge_tool_registry",
+        "compare_observed_metric",
+        "evaluate_exploratory_family",
+        "ExploratoryFamilyReading",
         "create_traced_gateway_client",
         "GatewayDispatch",
         "GatewayLLMConfig",
@@ -15258,8 +15200,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 64,
-          "known_export_count": 64,
+          "export_count": 67,
+          "known_export_count": 67,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -15305,6 +15247,9 @@
             "build_default_claim_ledger_owner",
             "build_epoch_claim_lifecycle_bridge",
             "build_knowledge_tool_registry",
+            "compare_observed_metric",
+            "evaluate_exploratory_family",
+            "ExploratoryFamilyReading",
             "create_traced_gateway_client",
             "GatewayDispatch",
             "GatewayLLMConfig",
@@ -15350,8 +15295,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 16577,
-                "sha256": "c39c0a020fad041884dd2d32816e49c6be110e8d5024306fabb96510a01fbc9f"
+                "bytes": 17264,
+                "sha256": "d8fa1c51f7c78c4fbf9ef48ec7c4f321439fdca3d3dfdf995e7f18731dc4b599"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -15908,10 +15853,11 @@
         {
           "module": "polisyos.scientist.governance.continuous",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 87,
-          "known_export_count": 87,
+          "export_count": 89,
+          "known_export_count": 89,
           "exports": [
             "GovernedPublicCustodyBinding",
+            "GovernedPublicSignatureObservation",
             "GovernedPublicRecord",
             "GovernedPublicRecordDraft",
             "GovernedPublicRecordError",
@@ -15992,6 +15938,7 @@
             "persist_withdrawal_record",
             "recommend_validity_action",
             "reissue_scope_from_monitor_events",
+            "persist_governance_monitor_event",
             "resolve_governance_monitor_event",
             "resolve_public_signature_population",
             "StaticPublicSignaturePopulationProvider",
@@ -16023,8 +15970,8 @@
                 "path": "src/polisyos/scientist/governance/continuous/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 16544,
-                "sha256": "849b99d17d1e6c4dbefcd6fc242c3f50c8156557eaf45bd3f7e1c03802f81780"
+                "bytes": 16962,
+                "sha256": "2e1649a09e0e65abcff52e1184ce11832a1d2bbf045451c1c31a374846c54b58"
               },
               {
                 "path": "src/polisyos/scientist/governance/continuous",
@@ -20759,6 +20706,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/confirmatory_feedback.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/constrained_response.py",
                 "operation": "is_file",
                 "status": "present",
@@ -20844,6 +20797,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/ddm_monitoring.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/decision_basis_reissue.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21035,6 +20994,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/exploratory_monitoring.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/external_audit.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21156,6 +21121,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/hypothesis_ledger.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/institutional_event_intake.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21533,6 +21504,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/published_signature_currentness.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/recursive_generation_cycle.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21564,6 +21541,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/response_corpus_evaluator.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/rollout_evaluation.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21612,6 +21595,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/scorecard.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/sealed_diagnosis.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21677,6 +21666,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/study_protocol.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/substrate_registry.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21714,6 +21709,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/world_branch_comparison.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/world_learning.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -25246,8 +25247,8 @@
         "polisyos.ddm"
       ],
       "major_subsystem": false,
-      "export_count": 17,
-      "known_export_count": 17,
+      "export_count": 19,
+      "known_export_count": 19,
       "exports": [
         "AffectedFeature",
         "AffectedSlice",
@@ -25265,7 +25266,9 @@
         "RegistryGateDecision",
         "RootCauseBundle",
         "ShiftDetectedEvent",
-        "ShiftRiskEvent"
+        "ShiftRiskEvent",
+        "allocate_conservative_budget",
+        "paired_binary_shift"
       ],
       "has___getattr__": true,
       "has___dir__": false,
@@ -25276,8 +25279,8 @@
         {
           "module": "polisyos.ddm",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 17,
-          "known_export_count": 17,
+          "export_count": 19,
+          "known_export_count": 19,
           "exports": [
             "AffectedFeature",
             "AffectedSlice",
@@ -25295,7 +25298,9 @@
             "RegistryGateDecision",
             "RootCauseBundle",
             "ShiftDetectedEvent",
-            "ShiftRiskEvent"
+            "ShiftRiskEvent",
+            "allocate_conservative_budget",
+            "paired_binary_shift"
           ],
           "has___getattr__": true,
           "has___dir__": false,
@@ -25321,8 +25326,8 @@
                 "path": "src/polisyos/ddm/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2311,
-                "sha256": "f784d492aebbdbd215805be0216a593e45f004435760746816ac818f706de616"
+                "bytes": 2928,
+                "sha256": "625babc2336c5475ddf4f08b8271906d3b28ddcbd797b36a42e881b7594c0a7f"
               },
               {
                 "path": "src/polisyos/ddm",

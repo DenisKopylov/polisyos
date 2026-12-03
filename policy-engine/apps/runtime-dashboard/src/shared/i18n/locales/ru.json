@@ -1010,6 +1010,7 @@
       "replan": "replan",
       "openEvidence": "evidence",
       "openDeck": "Open deck",
+      "openDecisionSuccessor": "Открыть следующую редакцию решения",
       "decisionPacketTitle": "Decision packet",
       "decisionPacketHeading": "Verdict, uncertainty, and downstream posture",
       "verdictLabel": "Verdict",

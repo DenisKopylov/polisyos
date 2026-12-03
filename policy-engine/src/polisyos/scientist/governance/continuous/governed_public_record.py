@@ -14,8 +14,8 @@ import re
 import secrets
 import stat
 import tempfile
-from contextlib import contextmanager
-from datetime import datetime
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar
 
@@ -50,6 +50,8 @@ from polisyos.scientist.governance.continuous.governed_public_record_contracts i
     GovernedPublicRecordDraft,
     GovernedPublicRecordError,
     GovernedPublicRecordVerificationResponse,
+    GovernedPublicSignatureObservation,
+    GovernedPublicSignatureWindow,
     PublicationMandateStatement,
     PublicationSigningSlot,
     PublicationTrustedKey,
@@ -432,11 +434,16 @@ class GovernedPublicRecordOwner:
         claim_owner: ClaimLedgerOwnerPort,
         index_root: Path,
         slot: PublicationSigningSlot,
+        custody_observation_reader: (
+            Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None]
+            | None
+        ) = None,
     ) -> None:
         self.store = store
         self.claim_owner = claim_owner
         self.index_root = Path(index_root)
         self.slot = slot
+        self._custody_observation_reader = custody_observation_reader
         self.last_boundary_reads: tuple[GovernedPublicRecordBoundaryRead, ...] = ()
         register_public_reader = getattr(
             store,
@@ -1534,8 +1541,13 @@ class GovernedPublicRecordOwner:
 
     def verify(self, record_id: str) -> GovernedPublicRecordVerificationResponse:
         """Reverify exact historical admission; never promote it to current authority."""
+        binding = None
         try:
-            record, draft, _, key, _ = self._resolve_public_index(record_id)
+            with self._authorized_public_index(record_id) as resolved:
+                record, draft, mandate, key, admission = resolved
+                if self._custody_observation_reader is not None and not key.revoked:
+                    with suppress(KeyError, OSError, RuntimeError, TypeError, ValueError):
+                        binding = self._selected_custody_binding(record, draft, mandate, admission)
         except (GovernedPublicRecordError, OSError, ValueError, TypeError, KeyError) as exc:
             code = (
                 exc.code
@@ -1572,6 +1584,27 @@ class GovernedPublicRecordOwner:
                 if code == "record_key_untrusted"
                 else "not_established",
             )
+        observed_at = datetime.now(UTC)
+        review_due_at = record.issued_at + timedelta(seconds=mandate.staleness_after_seconds)
+        observation = None
+        if self._custody_observation_reader is not None and binding is not None:
+            try:
+                selected = self._custody_observation_reader(binding)
+            except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+                selected = None
+            if (
+                isinstance(selected, GovernedPublicSignatureObservation)
+                and selected.binding == binding
+                and record.issued_at <= selected.observed_at <= observed_at
+            ):
+                observation = selected
+        disposition = "not_established" if observation is None else observation.disposition
+        if observed_at >= review_due_at and (
+            observation is None
+            or observation.observed_at < review_due_at
+            or disposition != "protected_review_recorded"
+        ):
+            disposition = "review_required"
         return GovernedPublicRecordVerificationResponse(
             record_id=record_id,
             report_authentication="verified",
@@ -1583,6 +1616,21 @@ class GovernedPublicRecordOwner:
             public_document_digest=record.public_document_digest,
             public_document=draft.public_document,
             promoted_record=record,
+            signature_window=GovernedPublicSignatureWindow(
+                review_due_at=review_due_at,
+                status=(
+                    "signing_key_revoked"
+                    if key.revoked
+                    else "review_due"
+                    if observed_at >= review_due_at
+                    else "within_signed_window"
+                ),
+                observation_coverage="not_established"
+                if observation is None
+                else observation.coverage,
+                observed_at=None if observation is None else observation.observed_at,
+                custody_disposition=disposition,
+            ),
             dimensions=GovernedPublicRecordDimensions(
                 issuer_issuance="established",
                 projection_faithfulness="established",
@@ -1662,10 +1710,44 @@ class GovernedPublicRecordOwner:
                     ),
                 ),
             ) from exc
+        return self._custody_binding(
+            record, draft, mandate, admission, packet_ref=draft.snapshot.decision_packet_ref
+        )
+
+    def resolve_selected_custody_binding(self, record_id: str) -> GovernedPublicCustodyBinding:
+        """Pin a legacy packet ref to the exact profile admitted by this record's read closure."""
+        with self._authorized_public_index(record_id) as resolved:
+            record, draft, mandate, _, admission = resolved
+            return self._selected_custody_binding(record, draft, mandate, admission)
+
+    def _selected_custody_binding(
+        self,
+        record: GovernedPublicRecord,
+        draft: _PrivateDraft,
+        mandate: PublicationMandateStatement,
+        admission: _PrivateAdmission,
+    ) -> GovernedPublicCustodyBinding:
+        packet_ref = draft.snapshot.decision_packet_ref
+        if packet_ref.manifest_profile_sha256 is None:
+            profile = artifacts.artifact_manifest_profile_sha256(
+                self.store.get_manifest(packet_ref)
+            )
+            packet_ref = packet_ref.model_copy(update={"manifest_profile_sha256": profile})
+        return self._custody_binding(record, draft, mandate, admission, packet_ref=packet_ref)
+
+    @staticmethod
+    def _custody_binding(
+        record: GovernedPublicRecord,
+        draft: _PrivateDraft,
+        mandate: PublicationMandateStatement,
+        admission: _PrivateAdmission,
+        *,
+        packet_ref: artifacts.ArtifactRef,
+    ) -> GovernedPublicCustodyBinding:
         return GovernedPublicCustodyBinding(
-            record_id=record_id,
+            record_id=record.record_id,
             signature_ref=admission.publication.artifact_ref,
-            decision_packet_ref=draft.snapshot.decision_packet_ref,
+            decision_packet_ref=packet_ref,
             affected_claim_ids=tuple(
                 claim.claim_id for claim in draft.snapshot.ledger.current_claims
             ),

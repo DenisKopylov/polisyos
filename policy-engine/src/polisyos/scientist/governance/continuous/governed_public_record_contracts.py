@@ -229,6 +229,21 @@ class GovernedPublicRecordDimensions(_StrictModel):
     public_evidence_obtainability: Literal["not_established"] = "not_established"
 
 
+class GovernedPublicSignatureWindow(_StrictModel):
+    """Public read-time projection of the historical mandate's exact review window."""
+
+    rule_version: Literal["published-signature-window.v1"] = "published-signature-window.v1"
+    review_due_at: AwareDatetime
+    status: Literal["within_signed_window", "review_due", "signing_key_revoked"]
+    observation_coverage: Literal["not_established", "complete_for_selected_cut", "gap"] = (
+        "not_established"
+    )
+    observed_at: AwareDatetime | None = None
+    custody_disposition: Literal[
+        "not_established", "monitored", "review_required", "protected_review_recorded"
+    ] = "not_established"
+
+
 class GovernedPublicRecordVerificationResponse(_StrictModel):
     """Distinct positive wire branch; failed verification exposes no content."""
 
@@ -246,6 +261,9 @@ class GovernedPublicRecordVerificationResponse(_StrictModel):
     public_document_digest: str | None = None
     public_document: dict[str, GovernedPublicJsonValue] | None = None
     promoted_record: GovernedPublicRecord | None = None
+    signature_window: GovernedPublicSignatureWindow | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     dimensions: GovernedPublicRecordDimensions = Field(
         default_factory=GovernedPublicRecordDimensions
     )
@@ -283,6 +301,7 @@ class GovernedPublicRecordVerificationResponse(_StrictModel):
                     raise ValueError("governed_public_record_binding_invalid")
         elif (
             any(value is not None for value in payload)
+            or self.signature_window is not None
             or self.dimensions != GovernedPublicRecordDimensions()
         ):
             raise ValueError("governed_public_unverified_payload_forbidden")
@@ -298,3 +317,14 @@ class GovernedPublicCustodyBinding(_StrictModel):
     affected_claim_ids: tuple[str, ...] = Field(min_length=1)
     published_at: AwareDatetime
     staleness_after_seconds: int = Field(gt=0)
+
+
+class GovernedPublicSignatureObservation(_StrictModel):
+    """A dated observation read from the appointed, independently verified custody owner."""
+
+    binding: GovernedPublicCustodyBinding
+    observed_at: AwareDatetime
+    coverage: Literal["not_established", "complete_for_selected_cut", "gap"]
+    disposition: Literal[
+        "not_established", "monitored", "review_required", "protected_review_recorded"
+    ]

@@ -1615,6 +1615,7 @@
       "replan": "replan",
       "openEvidence": "evidence",
       "openDeck": "Open deck",
+      "openDecisionSuccessor": "Open successor decision",
       "decisionPacketTitle": "Decision packet",
       "decisionPacketHeading": "Verdict, uncertainty, and downstream posture",
       "verdictLabel": "Verdict",

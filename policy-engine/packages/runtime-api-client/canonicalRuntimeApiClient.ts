@@ -1135,6 +1135,9 @@ export type GovernedPublicRecordPrepared =
 export type GovernedPublicRecordVerificationResponse =
   RuntimeApiComponents["schemas"]["GovernedPublicRecordVerificationResponse"];
 
+export type GovernedPublicSignatureWindow =
+  RuntimeApiComponents["schemas"]["GovernedPublicSignatureWindow"];
+
 export type GuardedProjectionId =
   RuntimeApiComponents["schemas"]["GuardedProjectionId"];
 
@@ -1536,6 +1539,39 @@ export type ObligationClassRiskSpend =
 
 export type ObligationCoverageEnvelope =
   RuntimeApiComponents["schemas"]["ObligationCoverageEnvelope"];
+
+export type ObservationAccounting =
+  RuntimeApiComponents["schemas"]["ObservationAccounting"];
+
+export type ObservationBasis =
+  RuntimeApiComponents["schemas"]["ObservationBasis"];
+
+export type ObservationCustodyRead =
+  RuntimeApiComponents["schemas"]["ObservationCustodyRead"];
+
+export type ObservationCustodyReceipt =
+  RuntimeApiComponents["schemas"]["ObservationCustodyReceipt"];
+
+export type ObservationIntent =
+  RuntimeApiComponents["schemas"]["ObservationIntent"];
+
+export type ObservationLifecycleRead =
+  RuntimeApiComponents["schemas"]["ObservationLifecycleRead"];
+
+export type ObservationOperationRead =
+  RuntimeApiComponents["schemas"]["ObservationOperationRead"];
+
+export type ObservationProgress =
+  RuntimeApiComponents["schemas"]["ObservationProgress"];
+
+export type ObservationRecheckCommand =
+  RuntimeApiComponents["schemas"]["ObservationRecheckCommand"];
+
+export type ObservationRevisionRequest =
+  RuntimeApiComponents["schemas"]["ObservationRevisionRequest"];
+
+export type ObservationSnapshotSelection =
+  RuntimeApiComponents["schemas"]["ObservationSnapshotSelection"];
 
 export type ObservationalHTERequestV1 =
   RuntimeApiComponents["schemas"]["ObservationalHTERequestV1"];
@@ -3122,6 +3158,67 @@ export class RuntimeApiClient {
       path,
       query,
       undefined,
+      undefined,
+    );
+  }
+
+  async readObservationLifecycle(params: {
+    plan_id: string;
+    revision?: number | null;
+  }): Promise<ObservationLifecycleRead> {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}`;
+    const query = this.buildQuery({
+      ["revision"]: this.readWireParam(params, "revision"),
+    });
+    return this.request<ObservationLifecycleRead>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async advanceObservationLifecycle(params: {
+    plan_id: string;
+  }): Promise<ObservationLifecycleRead> {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}/advance`;
+    const query = undefined;
+    return this.request<ObservationLifecycleRead>(
+      "POST",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async recheckObservationLifecycle(params: {
+    plan_id: string;
+    body: ObservationRecheckCommand;
+  }): Promise<ObservationLifecycleRead> {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}/rechecks`;
+    const query = undefined;
+    return this.request<ObservationLifecycleRead>(
+      "POST",
+      path,
+      query,
+      params.body,
+      undefined,
+    );
+  }
+
+  async reviseObservationLifecycle(params: {
+    plan_id: string;
+    body: ObservationRevisionRequest;
+  }): Promise<ObservationLifecycleRead> {
+    const path = `/api/v1/control/observation-lifecycle/${encodeURIComponent(String(this.readWireParam(params, "plan_id", true)))}/revisions`;
+    const query = undefined;
+    return this.request<ObservationLifecycleRead>(
+      "POST",
+      path,
+      query,
+      params.body,
       undefined,
     );
   }

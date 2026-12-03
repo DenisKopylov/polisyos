@@ -140,6 +140,10 @@ def main(argv: list[str] | None = None) -> int:
         ):
             parser.error("recompute-policy-package requires --expected-request with --read only")
         return run_package_review(args)
+    if getattr(args, "policy_lifecycle_review", False):
+        from tools.ops_runners._cli_policy_lifecycle import run_lifecycle_review
+
+        return run_lifecycle_review(args)
     if args.command == "scientist" and args.scientist_command == "burn-in":
         return _cmd_scientist_burn_in(args)
     if args.command == "scientist" and args.scientist_command in {
@@ -1535,6 +1539,20 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
         trusted=False,
     )
+    for command, summary in (
+        ("compare-policy-rollouts", "Compare rollout timing, delivery and evaluability"),
+        ("review-study-protocol", "Replay a selected pre-exposure protocol and outcome windows"),
+        ("review-institutional-events", "Read admitted institutional history and source coverage"),
+        ("review-signature-currentness", "Verify published signature freshness and duty"),
+        ("review-decision-revision", "Verify selected dependence and revision receipts"),
+        ("review-confirmatory-feedback", "Review observed discrepancies and posterior admission"),
+        ("evaluate-diagnosis-holdout", "Replay sealed diagnosis risk and coverage"),
+        ("explore-policy-outcomes", "Register or replay a bounded exploratory observation"),
+        ("review-world-learning", "Verify held effects and scenario branch transitions"),
+    ):
+        add_review_arguments(
+            scientist_sub.add_parser(command, help=summary), dispatch="policy_lifecycle_review"
+        )
 
     blind_replay = scientist_sub.add_parser("n5-blind-replay")
     blind_replay.add_argument("--action", required=True, help="Candidate-only blind action JSON")

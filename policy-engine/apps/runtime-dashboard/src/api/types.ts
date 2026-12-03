@@ -840,6 +840,86 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/control/observation-lifecycle/{plan_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read Observation Lifecycle
+     * @description Read current or explicitly selected historical observation state.
+     */
+    get: operations["read_observation_lifecycle"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/control/observation-lifecycle/{plan_id}/advance": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Advance Observation Lifecycle
+     * @description Advance due work or reconcile a pending receipt on the owner clock.
+     */
+    post: operations["advance_observation_lifecycle"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/control/observation-lifecycle/{plan_id}/rechecks": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Recheck Observation Lifecycle
+     * @description Request one paid recheck for an admitted source under the current edition.
+     */
+    post: operations["recheck_observation_lifecycle"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/control/observation-lifecycle/{plan_id}/revisions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Revise Observation Lifecycle
+     * @description Issue a dated snapshot, change the watch schedule or close paid work.
+     */
+    post: operations["revise_observation_lifecycle"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/control/outbox": {
     parameters: {
       query?: never;
@@ -13891,6 +13971,52 @@ export interface components {
         | "revoked"
         | "untrusted"
         | "not_established";
+      signature_window?:
+        | components["schemas"]["GovernedPublicSignatureWindow"]
+        | null;
+    };
+    /**
+     * GovernedPublicSignatureWindow
+     * @description Public read-time projection of the historical mandate's exact review window.
+     */
+    GovernedPublicSignatureWindow: {
+      /**
+       * Custody Disposition
+       * @default not_established
+       * @enum {string}
+       */
+      custody_disposition:
+        | "not_established"
+        | "monitored"
+        | "review_required"
+        | "protected_review_recorded";
+      /**
+       * Observation Coverage
+       * @default not_established
+       * @enum {string}
+       */
+      observation_coverage:
+        | "not_established"
+        | "complete_for_selected_cut"
+        | "gap";
+      /** Observed At */
+      observed_at?: string | null;
+      /**
+       * Review Due At
+       * Format: date-time
+       */
+      review_due_at: string;
+      /**
+       * Rule Version
+       * @default published-signature-window.v1
+       * @constant
+       */
+      rule_version: "published-signature-window.v1";
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "within_signed_window" | "review_due" | "signing_key_revoked";
     };
     /**
      * GuardedProjectionId
@@ -18365,6 +18491,251 @@ export interface components {
       unknown_remainder: components["schemas"]["CoverageUnknownRemainder"];
       /** Witness Refs */
       witness_refs: string[];
+    };
+    /**
+     * ObservationAccounting
+     * @description Read back actual amounts and separated reserve from the native ledger.
+     */
+    ObservationAccounting: {
+      /** Ledger Revision */
+      ledger_revision: number;
+      /** Ordinary Limit Usd */
+      ordinary_limit_usd: string;
+      /** Pending Usd */
+      pending_usd: string;
+      /** Protected Available Usd */
+      protected_available_usd: string;
+      /** Protected Reserve Usd */
+      protected_reserve_usd: string;
+      /** Spent Usd */
+      spent_usd: string;
+    };
+    /**
+     * ObservationBasis
+     * @description Exact source selected for one scoped observation stream.
+     */
+    ObservationBasis: {
+      basis_ref: components["schemas"]["SelectedArtifactRef"];
+      /** Requested Through */
+      requested_through: number;
+      /** Source Id */
+      source_id: string;
+    };
+    /**
+     * ObservationCustodyRead
+     * @description Read one covered reaction with the native allocation receipt.
+     */
+    ObservationCustodyRead: {
+      receipt: components["schemas"]["ObservationCustodyReceipt"];
+      receipt_ref: components["schemas"]["SelectedArtifactRef"];
+    };
+    /**
+     * ObservationCustodyReceipt
+     * @description Local accounting for an exact already-produced custody reaction.
+     */
+    ObservationCustodyReceipt: {
+      /** Cost Usd */
+      cost_usd: string;
+      /** Event Id */
+      event_id: string;
+      obligation_ref: components["schemas"]["SelectedArtifactRef"];
+      /** Plan Id */
+      plan_id: string;
+      /** Profile Sha256 */
+      profile_sha256: string;
+      reaction_ref: components["schemas"]["SelectedArtifactRef"];
+    };
+    /**
+     * ObservationIntent
+     * @description Durable physical operation selected before contacting an independent provider.
+     */
+    ObservationIntent: {
+      /** Audience */
+      audience: string;
+      basis: components["schemas"]["ObservationBasis"];
+      /** Cell Id */
+      cell_id: string;
+      /**
+       * Due At
+       * Format: date-time
+       */
+      due_at: string;
+      edition_ref: components["schemas"]["SelectedArtifactRef"];
+      /** Event Id */
+      event_id: string;
+      /**
+       * Mode
+       * @enum {string}
+       */
+      mode: "scheduled" | "recheck";
+      /** Plan Id */
+      plan_id: string;
+      /** Provider Profile Sha256 */
+      provider_profile_sha256: string;
+      /** Quoted Usd */
+      quoted_usd: string;
+      /** Revision */
+      revision: number;
+      /** Tenant Id */
+      tenant_id: string;
+    };
+    /**
+     * ObservationLifecycleRead
+     * @description Tenant and audience bounded readback of dated observation work.
+     */
+    ObservationLifecycleRead: {
+      accounting: components["schemas"]["ObservationAccounting"];
+      /**
+       * As Of
+       * Format: date-time
+       */
+      as_of: string;
+      /** Audience */
+      audience: string;
+      /**
+       * Authority Purpose
+       * @default local_observation_accounting
+       * @constant
+       */
+      authority_purpose: "local_observation_accounting";
+      /** Basis */
+      basis: components["schemas"]["ObservationBasis"][];
+      /** Cadence Seconds */
+      cadence_seconds: number | null;
+      /** Cell Id */
+      cell_id: string;
+      /** Custody Obligation Refs */
+      custody_obligation_refs: components["schemas"]["SelectedArtifactRef"][];
+      /** Custody Reactions */
+      custody_reactions: components["schemas"]["ObservationCustodyRead"][];
+      edition_ref: components["schemas"]["SelectedArtifactRef"];
+      /** End At */
+      end_at: string | null;
+      /** Historical */
+      historical: boolean;
+      /**
+       * Issued At
+       * Format: date-time
+       */
+      issued_at: string;
+      /**
+       * Mode
+       * @enum {string}
+       */
+      mode: "snapshot" | "watch" | "closed";
+      /** Operations */
+      operations: components["schemas"]["ObservationOperationRead"][];
+      /** Paid Future Operations */
+      paid_future_operations: number;
+      /** Paid Future Price Usd */
+      paid_future_price_usd: string;
+      /** Plan Id */
+      plan_id: string;
+      /** Recipients */
+      recipients: string[];
+      /** Revision */
+      revision: number;
+      snapshot_ref: components["schemas"]["SelectedArtifactRef"];
+      /** Source Progress */
+      source_progress: components["schemas"]["ObservationProgress"][];
+      /** Start At */
+      start_at: string | null;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status:
+        | "snapshot"
+        | "watching"
+        | "budget_exhausted"
+        | "closed"
+        | "expired";
+      /** Tenant Id */
+      tenant_id: string;
+    };
+    /**
+     * ObservationOperationRead
+     * @description Scheduled, canceled, indeterminate or exactly settled work at read time.
+     */
+    ObservationOperationRead: {
+      /** Actually Charged Usd */
+      actually_charged_usd?: string | null;
+      /** Cancellation Reason */
+      cancellation_reason?:
+        | ("superseded_edition" | "closed" | "window_ended")
+        | null;
+      intent: components["schemas"]["ObservationIntent"];
+      receipt_ref?: components["schemas"]["SelectedArtifactRef"] | null;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "scheduled" | "cancelled" | "awaiting_receipt" | "settled";
+    };
+    /**
+     * ObservationProgress
+     * @description A paid receipt and continuity of source coverage remain separate facts.
+     */
+    ObservationProgress: {
+      basis_ref: components["schemas"]["SelectedArtifactRef"];
+      /** Has Gap */
+      has_gap: boolean;
+      latest_receipt_ref?: components["schemas"]["SelectedArtifactRef"] | null;
+      /** Requested Through */
+      requested_through: number;
+      /** Source Id */
+      source_id: string;
+      /** Verified Through */
+      verified_through: number;
+    };
+    /**
+     * ObservationRecheckCommand
+     * @description Request one explicit paid source recheck under an exact current edition.
+     */
+    ObservationRecheckCommand: {
+      /** Command Id */
+      command_id: string;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Source Id */
+      source_id: string;
+    };
+    /**
+     * ObservationRevisionRequest
+     * @description Carry the snapshot selection through the HTTP input contract.
+     */
+    ObservationRevisionRequest: {
+      /** Cadence Seconds */
+      cadence_seconds?: number | null;
+      /** Command Id */
+      command_id: string;
+      /** End At */
+      end_at?: string | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /**
+       * Mode
+       * @enum {string}
+       */
+      mode: "snapshot" | "watch" | "closed";
+      snapshot_ref: components["schemas"]["ObservationSnapshotSelection"];
+      /** Source Ids */
+      source_ids: string[];
+      /** Start At */
+      start_at?: string | null;
+    };
+    /**
+     * ObservationSnapshotSelection
+     * @description Select the exact dated snapshot for a revision command.
+     */
+    ObservationSnapshotSelection: {
+      artifact_id: components["schemas"]["ArtifactID-Input"];
+      /** Kind */
+      kind: string;
+      /** Manifest Profile Sha256 */
+      manifest_profile_sha256: string;
+      /** Media Type */
+      media_type: string;
     };
     /**
      * ObservationalHTERequestV1
@@ -33826,6 +34197,668 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  read_observation_lifecycle: {
+    parameters: {
+      query?: {
+        revision?: number | null;
+      };
+      header?: never;
+      path: {
+        plan_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "accounting": {
+           *         "ledger_revision": 0,
+           *         "ordinary_limit_usd": "0.500",
+           *         "pending_usd": "0",
+           *         "protected_available_usd": "0.750",
+           *         "protected_reserve_usd": "0.750",
+           *         "spent_usd": "0"
+           *       },
+           *       "as_of": "2026-12-03T09:00:00Z",
+           *       "audience": "local-review",
+           *       "authority_purpose": "local_observation_accounting",
+           *       "basis": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register"
+           *         }
+           *       ],
+           *       "cell_id": "local-cell",
+           *       "custody_obligation_refs": [],
+           *       "custody_reactions": [],
+           *       "edition_ref": {
+           *         "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+           *         "kind": "runtime.observation_lifecycle.edition",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "historical": false,
+           *       "issued_at": "2026-12-03T09:00:00Z",
+           *       "mode": "snapshot",
+           *       "operations": [],
+           *       "paid_future_operations": 0,
+           *       "paid_future_price_usd": "0",
+           *       "plan_id": "local-plan",
+           *       "recipients": [
+           *         "local-operator"
+           *       ],
+           *       "revision": 1,
+           *       "snapshot_ref": {
+           *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+           *         "kind": "example.dated_observation",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "source_progress": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "has_gap": true,
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register",
+           *           "verified_through": 0
+           *         }
+           *       ],
+           *       "status": "snapshot",
+           *       "tenant_id": "local-tenant"
+           *     }
+           */
+          "application/json": components["schemas"]["ObservationLifecycleRead"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  advance_observation_lifecycle: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        plan_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "accounting": {
+           *         "ledger_revision": 0,
+           *         "ordinary_limit_usd": "0.500",
+           *         "pending_usd": "0",
+           *         "protected_available_usd": "0.750",
+           *         "protected_reserve_usd": "0.750",
+           *         "spent_usd": "0"
+           *       },
+           *       "as_of": "2026-12-03T09:00:00Z",
+           *       "audience": "local-review",
+           *       "authority_purpose": "local_observation_accounting",
+           *       "basis": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register"
+           *         }
+           *       ],
+           *       "cell_id": "local-cell",
+           *       "custody_obligation_refs": [],
+           *       "custody_reactions": [],
+           *       "edition_ref": {
+           *         "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+           *         "kind": "runtime.observation_lifecycle.edition",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "historical": false,
+           *       "issued_at": "2026-12-03T09:00:00Z",
+           *       "mode": "snapshot",
+           *       "operations": [],
+           *       "paid_future_operations": 0,
+           *       "paid_future_price_usd": "0",
+           *       "plan_id": "local-plan",
+           *       "recipients": [
+           *         "local-operator"
+           *       ],
+           *       "revision": 1,
+           *       "snapshot_ref": {
+           *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+           *         "kind": "example.dated_observation",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "source_progress": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "has_gap": true,
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register",
+           *           "verified_through": 0
+           *         }
+           *       ],
+           *       "status": "snapshot",
+           *       "tenant_id": "local-tenant"
+           *     }
+           */
+          "application/json": components["schemas"]["ObservationLifecycleRead"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  recheck_observation_lifecycle: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        plan_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ObservationRecheckCommand"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "accounting": {
+           *         "ledger_revision": 1,
+           *         "ordinary_limit_usd": "0.500",
+           *         "pending_usd": "0.125",
+           *         "protected_available_usd": "0.750",
+           *         "protected_reserve_usd": "0.750",
+           *         "spent_usd": "0"
+           *       },
+           *       "as_of": "2026-12-03T09:00:00Z",
+           *       "audience": "local-review",
+           *       "authority_purpose": "local_observation_accounting",
+           *       "basis": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register"
+           *         }
+           *       ],
+           *       "cell_id": "local-cell",
+           *       "custody_obligation_refs": [],
+           *       "custody_reactions": [],
+           *       "edition_ref": {
+           *         "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+           *         "kind": "runtime.observation_lifecycle.edition",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "historical": false,
+           *       "issued_at": "2026-12-03T09:00:00Z",
+           *       "mode": "snapshot",
+           *       "operations": [
+           *         {
+           *           "intent": {
+           *             "audience": "local-review",
+           *             "basis": {
+           *               "basis_ref": {
+           *                 "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *                 "kind": "example.observation_source",
+           *                 "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *                 "media_type": "application/json"
+           *               },
+           *               "requested_through": 1,
+           *               "source_id": "delivery-register"
+           *             },
+           *             "cell_id": "local-cell",
+           *             "due_at": "2026-12-03T09:00:00Z",
+           *             "edition_ref": {
+           *               "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+           *               "kind": "runtime.observation_lifecycle.edition",
+           *               "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *               "media_type": "application/json"
+           *             },
+           *             "event_id": "observation:local-recheck",
+           *             "mode": "recheck",
+           *             "plan_id": "local-plan",
+           *             "provider_profile_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+           *             "quoted_usd": "0.125",
+           *             "revision": 1,
+           *             "tenant_id": "local-tenant"
+           *           },
+           *           "status": "awaiting_receipt"
+           *         }
+           *       ],
+           *       "paid_future_operations": 0,
+           *       "paid_future_price_usd": "0",
+           *       "plan_id": "local-plan",
+           *       "recipients": [
+           *         "local-operator"
+           *       ],
+           *       "revision": 1,
+           *       "snapshot_ref": {
+           *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+           *         "kind": "example.dated_observation",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "source_progress": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "has_gap": true,
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register",
+           *           "verified_through": 0
+           *         }
+           *       ],
+           *       "status": "snapshot",
+           *       "tenant_id": "local-tenant"
+           *     }
+           */
+          "application/json": components["schemas"]["ObservationLifecycleRead"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  revise_observation_lifecycle: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        plan_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ObservationRevisionRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "accounting": {
+           *         "ledger_revision": 0,
+           *         "ordinary_limit_usd": "0.500",
+           *         "pending_usd": "0",
+           *         "protected_available_usd": "0.750",
+           *         "protected_reserve_usd": "0.750",
+           *         "spent_usd": "0"
+           *       },
+           *       "as_of": "2026-12-03T09:00:00Z",
+           *       "audience": "local-review",
+           *       "authority_purpose": "local_observation_accounting",
+           *       "basis": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register"
+           *         }
+           *       ],
+           *       "cell_id": "local-cell",
+           *       "custody_obligation_refs": [],
+           *       "custody_reactions": [],
+           *       "edition_ref": {
+           *         "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+           *         "kind": "runtime.observation_lifecycle.edition",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "historical": false,
+           *       "issued_at": "2026-12-03T09:00:00Z",
+           *       "mode": "snapshot",
+           *       "operations": [],
+           *       "paid_future_operations": 0,
+           *       "paid_future_price_usd": "0",
+           *       "plan_id": "local-plan",
+           *       "recipients": [
+           *         "local-operator"
+           *       ],
+           *       "revision": 1,
+           *       "snapshot_ref": {
+           *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+           *         "kind": "example.dated_observation",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *         "media_type": "application/json"
+           *       },
+           *       "source_progress": [
+           *         {
+           *           "basis_ref": {
+           *             "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+           *             "kind": "example.observation_source",
+           *             "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+           *             "media_type": "application/json"
+           *           },
+           *           "has_gap": true,
+           *           "requested_through": 1,
+           *           "source_id": "delivery-register",
+           *           "verified_through": 0
+           *         }
+           *       ],
+           *       "status": "snapshot",
+           *       "tenant_id": "local-tenant"
+           *     }
+           */
+          "application/json": components["schemas"]["ObservationLifecycleRead"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
           "application/problem+json": components["schemas"]["RuntimeApiProblem"];
         };
       };

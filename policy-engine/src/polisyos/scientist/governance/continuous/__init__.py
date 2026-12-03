@@ -6,6 +6,7 @@ import importlib
 
 __all__ = [
     "GovernedPublicCustodyBinding",
+    "GovernedPublicSignatureObservation",
     "GovernedPublicRecord",
     "GovernedPublicRecordDraft",
     "GovernedPublicRecordError",
@@ -86,6 +87,7 @@ __all__ = [
     "persist_withdrawal_record",
     "recommend_validity_action",
     "reissue_scope_from_monitor_events",
+    "persist_governance_monitor_event",
     "resolve_governance_monitor_event",
     "resolve_public_signature_population",
     "StaticPublicSignaturePopulationProvider",
@@ -98,6 +100,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "GovernedPublicCustodyBinding": (
         "polisyos.scientist.governance.continuous.governed_public_record",
         "GovernedPublicCustodyBinding",
+    ),
+    "GovernedPublicSignatureObservation": (
+        "polisyos.scientist.governance.continuous.governed_public_record_contracts",
+        "GovernedPublicSignatureObservation",
     ),
     "GovernedPublicRecord": (
         "polisyos.scientist.governance.continuous.governed_public_record",
@@ -310,6 +316,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "recommend_validity_action": (
         "polisyos.scientist.governance.continuous.monitors",
         "recommend_validity_action",
+    ),
+    "persist_governance_monitor_event": (
+        "polisyos.scientist.governance.continuous.monitors",
+        "persist_governance_monitor_event",
     ),
     "resolve_governance_monitor_event": (
         "polisyos.scientist.governance.continuous.monitors",

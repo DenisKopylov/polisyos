@@ -1,0 +1,17 @@
+id = "2026-12-03-local-policy-revision-candidates"
+title = "Review locally saved policy edits against the current edition"
+type = "added"
+component = "runtime-dashboard"
+owner = "team-policyos-runtime"
+summary = "The policy revision editor can save a local candidate file, verify its historical base after reconnecting, and let the editor resolve concurrent changes before a new server review."
+change_class = "internal"
+surface_classification = "internal: Runtime Dashboard policy revision editor"
+compatibility = "The existing editable JSON and protected revision API remain usable. Local files retain the selected base and candidate fields."
+migration = "Download the local candidate before reconnecting or leaving the page. Reopen it from the current edition and review the proposed change before confirmation."
+api = "The existing policy revision read, preview and confirm endpoints handle each server operation."
+limitations = "A form edit held only in memory is ephemeral. The saved file is a candidate and each server submission uses current authenticated permissions and the selected edition."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = []
+runbook_docs = []
+evidence = ["apps/runtime-dashboard/src/features/runs/components/PolicyRevisionEditor.test.tsx", "apps/runtime-dashboard/src/features/runs/components/PolicyRevisionEditor.a11y.test.tsx", "tests/integration/runtime/http/test_policy_revision.py"]

@@ -74,6 +74,9 @@ from polisyos.runtime.http.routes.organization_onboarding import organization_on
 from polisyos.runtime.http.routes.policy_bundle_views import router as policy_bundle_views_router
 from polisyos.runtime.http.routes.policy_revision import router as policy_revision_router
 from polisyos.runtime.http.routes.private_sources import router as private_sources_router
+from polisyos.runtime.http.routes.public_decisions import (
+    local_counterexamples_router,
+)
 from polisyos.runtime.http.routes.public_decisions import router as public_decisions_router
 from polisyos.runtime.http.routes.registered_sql import router as registered_sql_router
 from polisyos.runtime.http.routes.review import router as review_router
@@ -635,6 +638,8 @@ def create_runtime_api_app(
     if runs_router is not None:
         app.include_router(runs_router)
         app.include_router(public_decisions_router)
+        if runtime_container.public_counterexample_owner is not None:
+            app.include_router(local_counterexamples_router)
         app.include_router(acquisitions_router)
     if human_decisions_router is not None:
         app.include_router(human_decisions_router)

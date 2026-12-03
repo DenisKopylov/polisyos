@@ -1,0 +1,28 @@
+id = "2026-12-03-local-public-counterexamples"
+title = "Review counterexamples against an exact public release"
+type = "added"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "An explicitly installed local profile lets an appointed participant submit a bounded scientific counterexample to an exact public release and reopen its independently signed assessment."
+evidence = [
+  "src/polisyos/runtime/quality/public_counterexample.py",
+  "src/polisyos/runtime/http/routes/public_decisions.py",
+  "tests/integration/runtime_quality/test_public_counterexample.py",
+  "schemas/runtime_api_v1.openapi.json",
+]
+surface_classification = "public_stable: Runtime API v1 RuntimePermission schema"
+compatibility = "The default Runtime path inventory is unchanged. The schema and generated types include the additional deployment-only public_counterexamples.participate permission."
+migration = "Regenerate clients that use the closed RuntimePermission type and configure an exact deployment grant and signed scope for each local participant profile."
+limitations = "The local receipt carries scientific review authority. External recourse decisions and signer-side cascade require their own approved sources."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "local-public-counterexamples-participation-permission"
+change_class = "schema-openapi-abi"
+impact = "added"
+surface = "public_stable: Runtime API v1 RuntimePermission schema"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "The Runtime permission enum includes the deployment-only counterexample participation value. The default path inventory remains unchanged."
+generated_client_compatibility = "requires_regeneration"

@@ -17,6 +17,7 @@ import { captureAuthSessionGuard } from "@/app/auth/authSession";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { buildArtifactHref } from "@/features/artifacts";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { useMaybeNetworkStatus } from "@/shared/network";
 import { Button, Card } from "@polisyos/atlas-ui";
 
 import {
@@ -32,14 +33,210 @@ const EDITION_PARAM = "policyRevision";
 const MAX_DOCUMENT_BYTES = 16_384;
 const INPUT_CLASS = "w-full rounded-lg border border-line bg-surface p-2";
 
-function downloadDocument(document: PolicyRevisionDocument) {
+type LocalEdit = {
+  source: PolicyRevisionDocument;
+  title: string;
+  maximumWaitDays: string;
+};
+
+function sameTarget(
+  left: PolicyRevisionDocument,
+  right: PolicyRevisionDocument,
+) {
+  return (
+    left.schema_version === right.schema_version &&
+    left.run_id === right.run_id &&
+    left.variant_id === right.variant_id &&
+    left.stage === right.stage &&
+    left.district === right.district &&
+    left.group === right.group &&
+    left.channel === right.channel
+  );
+}
+
+function sameBase(left: PolicyRevisionDocument, right: PolicyRevisionDocument) {
+  return (
+    sameTarget(left, right) &&
+    left.base_edition === right.base_edition &&
+    left.base.artifact_id === right.base.artifact_id &&
+    left.base.manifest_profile_sha256 === right.base.manifest_profile_sha256
+  );
+}
+
+function LocalConflictResolution({
+  edit,
+  current,
+  apply,
+  discard,
+}: {
+  edit: LocalEdit;
+  current: PolicyRevisionDocument;
+  apply: (title: string, maximumWaitDays: string) => void;
+  discard: () => void;
+}) {
+  const { t } = useI18n();
+  const titleGroup = useId();
+  const waitGroup = useId();
+  const [titleChoice, setTitleChoice] = useState<"current" | "local" | null>(
+    null,
+  );
+  const [waitChoice, setWaitChoice] = useState<"current" | "local" | null>(
+    null,
+  );
+  const titleChanged = edit.title !== edit.source.title;
+  const waitChanged =
+    !edit.maximumWaitDays.trim() ||
+    Number(edit.maximumWaitDays) !== edit.source.maximum_wait_days;
+  const titleConflict =
+    titleChanged &&
+    current.title !== edit.source.title &&
+    current.title !== edit.title;
+  const waitConflict =
+    waitChanged &&
+    current.maximum_wait_days !== edit.source.maximum_wait_days &&
+    current.maximum_wait_days !== Number(edit.maximumWaitDays);
+  const requiresChoice =
+    (titleConflict && !titleChoice) || (waitConflict && !waitChoice);
+  return (
+    <section
+      className="border-line space-y-2 rounded-lg border p-3"
+      aria-label={t("policyRevision.localConflict")}
+    >
+      <h3>{t("policyRevision.localConflict")}</h3>
+      <p>
+        {t("policyRevision.localBase")} {edit.source.base_edition}
+      </p>
+      {titleChanged ? (
+        <p>
+          {t("policyRevision.localTitleComparison")} {current.title} /{" "}
+          {edit.title}
+        </p>
+      ) : null}
+      {waitChanged ? (
+        <p>
+          {t("policyRevision.localWaitComparison")} {current.maximum_wait_days}{" "}
+          / {edit.maximumWaitDays}
+        </p>
+      ) : null}
+      {titleConflict ? (
+        <fieldset>
+          <legend>{t("policyRevision.chooseTitle")}</legend>
+          <label>
+            <input
+              type="radio"
+              name={titleGroup}
+              checked={titleChoice === "current"}
+              onChange={() => setTitleChoice("current")}
+            />{" "}
+            {t("policyRevision.chooseCurrent")} {current.title}
+          </label>
+          <label>
+            <input
+              type="radio"
+              name={titleGroup}
+              checked={titleChoice === "local"}
+              onChange={() => setTitleChoice("local")}
+            />{" "}
+            {t("policyRevision.chooseLocal")} {edit.title}
+          </label>
+        </fieldset>
+      ) : null}
+      {waitConflict ? (
+        <fieldset>
+          <legend>{t("policyRevision.chooseWait")}</legend>
+          <label>
+            <input
+              type="radio"
+              name={waitGroup}
+              checked={waitChoice === "current"}
+              onChange={() => setWaitChoice("current")}
+            />{" "}
+            {t("policyRevision.chooseCurrent")} {current.maximum_wait_days}
+          </label>
+          <label>
+            <input
+              type="radio"
+              name={waitGroup}
+              checked={waitChoice === "local"}
+              onChange={() => setWaitChoice("local")}
+            />{" "}
+            {t("policyRevision.chooseLocal")} {edit.maximumWaitDays}
+          </label>
+        </fieldset>
+      ) : null}
+      <p>{t("policyRevision.localRebaseHelp")}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          disabled={requiresChoice}
+          onClick={() => {
+            const title =
+              titleChanged && (!titleConflict || titleChoice === "local")
+                ? edit.title
+                : current.title;
+            const days =
+              waitChanged && (!waitConflict || waitChoice === "local")
+                ? edit.maximumWaitDays
+                : String(current.maximum_wait_days);
+            apply(title, days);
+          }}
+        >
+          {t("policyRevision.localApply")}
+        </Button>
+        <Button type="button" variant="ghost" onClick={discard}>
+          {t("policyRevision.localKeep")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+async function readStaleLocalEdit(runId: string, contents: string) {
+  const parsed: unknown = JSON.parse(contents);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    return null;
+  const candidate = parsed as Record<string, unknown>;
+  if (
+    typeof candidate.base_edition !== "number" ||
+    !Number.isSafeInteger(candidate.base_edition) ||
+    candidate.base_edition < 1 ||
+    typeof candidate.title !== "string" ||
+    !candidate.title.trim() ||
+    typeof candidate.maximum_wait_days !== "number" ||
+    !Number.isInteger(candidate.maximum_wait_days) ||
+    candidate.maximum_wait_days < 0 ||
+    candidate.maximum_wait_days > 3650 ||
+    !candidate.base ||
+    typeof candidate.base !== "object" ||
+    Array.isArray(candidate.base)
+  )
+    return null;
+
+  const historical = await readPolicyRevision(runId, candidate.base_edition);
+  const original = historical?.document;
+  if (!original) return null;
+  const base = candidate.base as Record<string, unknown>;
+  if (
+    base.artifact_id !== original.base.artifact_id ||
+    base.manifest_profile_sha256 !== original.base.manifest_profile_sha256 ||
+    !sameTarget(candidate as PolicyRevisionDocument, original)
+  )
+    return null;
+  return {
+    source: original,
+    title: candidate.title,
+    maximumWaitDays: String(candidate.maximum_wait_days),
+  } satisfies LocalEdit;
+}
+
+function downloadDocument(document: PolicyRevisionDocument, local = false) {
   const blob = new Blob([JSON.stringify(document, null, 2)], {
     type: "application/json",
   });
   const url = URL.createObjectURL(blob);
   const link = window.document.createElement("a");
   link.href = url;
-  link.download = `${document.run_id}-edition-${document.base_edition}.json`;
+  link.download = `${document.run_id}-edition-${document.base_edition}${local ? "-local" : ""}.json`;
   link.click();
   URL.revokeObjectURL(url);
 }
@@ -66,14 +263,23 @@ function PolicyRevisionForm({
   canEdit,
   refresh,
   headingRef,
+  localEdit,
+  setLocalEdit,
+  revalidationRequired,
 }: {
   edition: PolicyRevision;
   historyLink: (revision?: number) => string;
   canEdit: boolean;
   refresh: () => Promise<unknown>;
   headingRef: RefObject<HTMLHeadingElement | null>;
+  localEdit: LocalEdit | null;
+  setLocalEdit: (edit: LocalEdit | null) => void;
+  revalidationRequired: boolean;
 }) {
   const { t } = useI18n();
+  const network = useMaybeNetworkStatus();
+  const online =
+    network?.online ?? (typeof navigator === "undefined" || navigator.onLine);
   const headingId = useId();
   const editionId = useId();
   const editReasonId = useId();
@@ -84,8 +290,12 @@ function PolicyRevisionForm({
   const { document, outcome } = edition;
   const historical = document.base_edition !== edition.current_edition;
   const mayEdit = !historical && edition.can_edit && canEdit;
-  const [title, setTitle] = useState(document.title);
-  const [days, setDays] = useState(String(document.maximum_wait_days));
+  const matchingEdit =
+    localEdit && sameBase(localEdit.source, document) ? localEdit : null;
+  const [title, setTitle] = useState(matchingEdit?.title ?? document.title);
+  const [days, setDays] = useState(
+    matchingEdit?.maximumWaitDays ?? String(document.maximum_wait_days),
+  );
   const [proposal, setProposal] = useState<PolicyRevisionPreview | null>(null);
   const [operation, setOperation] = useState<"preview" | "confirm" | null>(
     null,
@@ -98,7 +308,21 @@ function PolicyRevisionForm({
     Number.isInteger(value) &&
     value >= 0 &&
     value <= 3650;
-  const cannotPreview = !mayEdit || !usableInput || operation !== null;
+  const cannotPreview =
+    !mayEdit ||
+    !usableInput ||
+    operation !== null ||
+    !online ||
+    revalidationRequired;
+  const localChanged =
+    title !== document.title || value !== document.maximum_wait_days;
+  const canResolveLocal =
+    mayEdit &&
+    online &&
+    !revalidationRequired &&
+    localEdit !== null &&
+    !sameBase(localEdit.source, document) &&
+    sameTarget(localEdit.source, document);
   const scope = [document.district, document.group, document.channel]
     .filter(Boolean)
     .join(" · ");
@@ -117,18 +341,40 @@ function PolicyRevisionForm({
       document: string;
     }>,
   ) {
-    if (!mayEdit || operation) return;
+    if (!mayEdit || operation || !online || revalidationRequired) return;
     const requireSession = captureAuthSessionGuard();
     setProposal(null);
     setMessage(null);
     setOperation("preview");
+    let submission: Awaited<ReturnType<typeof command>> | null = null;
     try {
-      const submission = await command();
+      submission = await command();
       requireSession();
       const next = await previewPolicyRevision(document.run_id, submission);
       requireSession();
       setProposal(next);
     } catch (error) {
+      if (
+        isRuntimeApiRequestError(error) &&
+        error.code === "policy_revision_stale_base" &&
+        submission?.origin === "editable_document"
+      ) {
+        try {
+          const retained = await readStaleLocalEdit(
+            document.run_id,
+            submission.document,
+          );
+          requireSession();
+          if (!retained) {
+            setMessage("policyRevision.invalidDocument");
+            return;
+          }
+          setLocalEdit(retained);
+        } catch {
+          setMessage("policyRevision.invalidDocument");
+          return;
+        }
+      }
       setMessage(errorKey(error));
     } finally {
       setOperation(null);
@@ -138,7 +384,8 @@ function PolicyRevisionForm({
   function reviewFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || !mayEdit || operation) return;
+    if (!file || !mayEdit || operation || !online || revalidationRequired)
+      return;
     if (
       !file.name.toLowerCase().endsWith(".json") ||
       file.size > MAX_DOCUMENT_BYTES
@@ -162,7 +409,8 @@ function PolicyRevisionForm({
   }
 
   async function confirm() {
-    if (!proposal || !mayEdit || operation) return;
+    if (!proposal || !mayEdit || operation || !online || revalidationRequired)
+      return;
     const requireSession = captureAuthSessionGuard();
     setMessage(null);
     setOperation("confirm");
@@ -173,6 +421,7 @@ function PolicyRevisionForm({
       );
       requireSession();
       setProposal(null);
+      setLocalEdit(null);
       await refresh();
       requireSession();
       if (result.document.base_edition === document.base_edition) {
@@ -193,9 +442,13 @@ function PolicyRevisionForm({
       ? "policyRevision.denied"
       : operation
         ? "policyRevision.pending"
-        : !usableInput
-          ? "policyRevision.invalidFields"
-          : "policyRevision.reviewHelp";
+        : !online
+          ? "policyRevision.offlineReview"
+          : revalidationRequired
+            ? "policyRevision.checkingCurrent"
+            : !usableInput
+              ? "policyRevision.invalidFields"
+              : "policyRevision.reviewHelp";
 
   return (
     <Card
@@ -214,13 +467,20 @@ function PolicyRevisionForm({
           {t("policyRevision.heading")}
         </h2>
         <p id={editionId} className="text-muted text-sm">
-          {t(
-            historical
-              ? "policyRevision.historicalEdition"
-              : "policyRevision.currentEdition",
-            {
+          {historical ? (
+            t("policyRevision.historicalEdition", {
               edition: document.base_edition,
-            },
+            })
+          ) : online && revalidationRequired ? (
+            t("policyRevision.checkingCurrent")
+          ) : online ? (
+            t("policyRevision.currentEdition", {
+              edition: document.base_edition,
+            })
+          ) : (
+            <>
+              {t("policyRevision.offlineEdition")} {document.base_edition}
+            </>
           )}
         </p>
         {edition.selected_by && edition.selected_at ? (
@@ -304,6 +564,29 @@ function PolicyRevisionForm({
           </details>
         ) : null}
       </div>
+      {canResolveLocal && localEdit ? (
+        <LocalConflictResolution
+          key={JSON.stringify([
+            localEdit.source.base.artifact_id,
+            localEdit.title,
+            localEdit.maximumWaitDays,
+          ])}
+          edit={localEdit}
+          current={document}
+          apply={(resolvedTitle, resolvedDays) => {
+            setTitle(resolvedTitle);
+            setDays(resolvedDays);
+            setProposal(null);
+            setLocalEdit({
+              source: document,
+              title: resolvedTitle,
+              maximumWaitDays: resolvedDays,
+            });
+            setMessage("policyRevision.localApplied");
+          }}
+          discard={() => setLocalEdit(null)}
+        />
+      ) : null}
       <form
         className="space-y-3"
         onSubmit={(event) => {
@@ -330,7 +613,13 @@ function PolicyRevisionForm({
               readOnly={!mayEdit || operation !== null}
               maxLength={160}
               onChange={(event) => {
-                setTitle(event.target.value);
+                const nextTitle = event.target.value;
+                setTitle(nextTitle);
+                setLocalEdit({
+                  source: document,
+                  title: nextTitle,
+                  maximumWaitDays: days,
+                });
                 setProposal(null);
                 setMessage(null);
               }}
@@ -347,7 +636,13 @@ function PolicyRevisionForm({
               max={3650}
               step={1}
               onChange={(event) => {
-                setDays(event.target.value);
+                const nextDays = event.target.value;
+                setDays(nextDays);
+                setLocalEdit({
+                  source: document,
+                  title,
+                  maximumWaitDays: nextDays,
+                });
                 setProposal(null);
                 setMessage(null);
               }}
@@ -357,6 +652,11 @@ function PolicyRevisionForm({
         <p id={editReasonId} className="text-muted text-sm">
           {t(actionReason)}
         </p>
+        {localChanged ? (
+          <p role="status" className="text-muted text-sm">
+            {t("policyRevision.localUnsynced")}
+          </p>
+        ) : null}
         <Button
           type="submit"
           ref={reviewButton}
@@ -375,12 +675,28 @@ function PolicyRevisionForm({
           {t("policyRevision.download")}
         </Button>
         {mayEdit ? (
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={!usableInput || operation !== null}
+            onClick={() => {
+              downloadDocument(
+                { ...document, title, maximum_wait_days: value },
+                true,
+              );
+              setMessage("policyRevision.localPrepared");
+            }}
+          >
+            {t("policyRevision.downloadLocal")}
+          </Button>
+        ) : null}
+        {mayEdit ? (
           <label className="grid gap-1 text-sm">
             {t("policyRevision.upload")}
             <input
               type="file"
               accept=".json,application/json"
-              disabled={operation !== null}
+              disabled={operation !== null || !online || revalidationRequired}
               aria-describedby={editReasonId}
               onChange={reviewFile}
             />
@@ -432,7 +748,12 @@ function PolicyRevisionForm({
             <Button
               type="button"
               aria-describedby={confirmationId}
-              disabled={operation !== null || !mayEdit}
+              disabled={
+                operation !== null ||
+                !mayEdit ||
+                !online ||
+                revalidationRequired
+              }
               onClick={() => void confirm()}
             >
               {t("policyRevision.confirm")}
@@ -477,6 +798,9 @@ function PolicyRevisionForm({
 export function PolicyRevisionEditor({ runId }: { runId: string }) {
   const authz = useMaybeAuthz();
   const decision = authz?.decision;
+  const network = useMaybeNetworkStatus();
+  const online =
+    network?.online ?? (typeof navigator === "undefined" || navigator.onLine);
   const { t } = useI18n();
   const [search] = useSearchParams();
   const requested = search.get(EDITION_PARAM);
@@ -489,6 +813,21 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
   const canView = decision?.kind === "verified" && decision.can("runs.view");
   const canEdit = decision?.kind === "verified" && decision.can("runs.launch");
   const generation = authz?.sessionGeneration ?? null;
+  const scopeKey =
+    authz?.user?.tenant_id && authz.user.cell_id && authz.user.user_id
+      ? JSON.stringify([
+          authz.user.tenant_id,
+          authz.user.cell_id,
+          authz.user.user_id,
+        ])
+      : null;
+  const [requiresRevalidation, setRequiresRevalidation] = useState(false);
+  const [retainedEdit, setRetainedEdit] = useState<{
+    generation: number;
+    runId: string;
+    scopeKey: string;
+    edit: LocalEdit;
+  } | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previousEdition = useRef<string | undefined>(undefined);
   const query = useGovernedQuery(
@@ -501,6 +840,7 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
           "policy-revision",
           requested,
           generation,
+          scopeKey,
         ],
         queryFn: () =>
           readPolicyRevision(runId, requested === null ? undefined : revision),
@@ -510,6 +850,32 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
       { kind: "never_cache_authority" },
     ),
   );
+  const refetch = query.refetch;
+  useEffect(() => {
+    if (!online) {
+      setRequiresRevalidation(true);
+      return;
+    }
+    if (!requiresRevalidation || !canView || generation === null || !valid)
+      return;
+    let active = true;
+    void refetch().then((response) => {
+      if (active && !response.isError && response.data)
+        setRequiresRevalidation(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    online,
+    requiresRevalidation,
+    canView,
+    generation,
+    valid,
+    runId,
+    requested,
+    refetch,
+  ]);
   const selectedEdition = query.data?.document.base.artifact_id;
   useEffect(() => {
     if (!selectedEdition) return;
@@ -544,12 +910,28 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
   if (!query.data) return <p role="status">{t("common.loading")}</p>;
   return (
     <PolicyRevisionForm
-      key={`${generation}:${query.data.document.base.artifact_id}`}
+      key={`${generation}:${scopeKey}:${query.data.document.base.artifact_id}`}
       edition={query.data}
       canEdit={canEdit}
       historyLink={historyLink}
       refresh={query.refetch}
       headingRef={headingRef}
+      revalidationRequired={
+        online && (requiresRevalidation || query.isFetching)
+      }
+      localEdit={
+        scopeKey &&
+        retainedEdit?.generation === generation &&
+        retainedEdit.runId === runId &&
+        retainedEdit.scopeKey === scopeKey
+          ? retainedEdit.edit
+          : null
+      }
+      setLocalEdit={(edit) =>
+        setRetainedEdit(
+          edit && scopeKey ? { generation, runId, scopeKey, edit } : null,
+        )
+      }
     />
   );
 }

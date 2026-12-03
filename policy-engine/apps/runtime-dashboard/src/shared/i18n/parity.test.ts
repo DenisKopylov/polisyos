@@ -822,9 +822,9 @@ const V32_ACTIVE_LOCALE_ROOTS = [
   "phase35.viewer.governed.signatureReview",
   "policyRevision",
 ] as const;
-const V32_ACTIVE_LOCALE_LEAF_COUNT = 221;
+const V32_ACTIVE_LOCALE_LEAF_COUNT = 239;
 const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
-  "40157050b2a7fe5baf3d9b891bce363d1ba0e35600d2246c5ab78672eb079a8a";
+  "e46ca1bd0c705bd1fd0b861abb267bd644366d0f5c69cef02ac897a714ade28c";
 const V32_RU_LOCALE_LEAF_COUNT = 13;
 const V32_RU_LEAF_VALUE_SHA256 =
   "21b672be6b1febe9640609f00825e3e1b2f11c1687dcd1f44b0724c585d5a5fe";

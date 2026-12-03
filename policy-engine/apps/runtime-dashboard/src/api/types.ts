@@ -27821,6 +27821,7 @@ export interface components {
       | "organization.transfer"
       | "platform.admin"
       | "platform.view"
+      | "public_counterexamples.participate"
       | "runs.batch.read"
       | "runs.feedback.evaluate"
       | "runs.human_decisions.create"

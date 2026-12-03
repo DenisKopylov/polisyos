@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -32,6 +33,12 @@ def add_review_arguments(
     else:
         parser.add_argument(
             "--expected-request", type=Path, help="Pinned request JSON for selected readback"
+        )
+    if parser.prog.endswith("review-policy-package"):
+        parser.add_argument(
+            "--reader-request",
+            type=Path,
+            help="Exact party-signed CAS reader request for a scoped package view",
         )
 
 
@@ -136,17 +143,37 @@ def _compare_delivery(args: argparse.Namespace, store: FileSystemCAS) -> BaseMod
 
 
 def _review_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.core.artifacts import ArtifactRef
     from polisyos.runtime.quality.policy_package import (
+        PolicyPackageMandateRequest,
         PolicyPackageRequest,
         PolicyPackageTrust,
         execute_policy_package,
+        persist_mandated_policy_package,
+        read_mandated_policy_package,
         read_policy_package,
+        read_policy_package_party_view,
     )
 
     trust = PolicyPackageTrust.model_validate_json(args.trust.read_bytes())
-    selected = _selected_input(args, PolicyPackageRequest)
-    if isinstance(selected, PolicyPackageRequest):
-        selected = execute_policy_package(store, selected, trust=trust)
+    if args.reader_request is not None and args.request is not None:
+        raise ValueError("package_reader_request_requires_selected_package_read")
+    if args.request is not None:
+        payload = json.loads(args.request.read_bytes())
+        if "source_package_ref" in payload:
+            mandate_request = PolicyPackageMandateRequest.model_validate(payload)
+            selected = persist_mandated_policy_package(store, mandate_request, trust=trust)
+            return read_mandated_policy_package(store, selected, trust=trust)
+        selected = execute_policy_package(
+            store, PolicyPackageRequest.model_validate(payload), trust=trust
+        )
+    else:
+        selected = ArtifactRef.model_validate_json(args.read.read_bytes())
+    if args.reader_request is not None:
+        reader_request = ArtifactRef.model_validate_json(args.reader_request.read_bytes())
+        return read_policy_package_party_view(store, selected, reader_request, trust=trust)
+    if selected.kind == "runtime.quality.mandated_policy_package":
+        return read_mandated_policy_package(store, selected, trust=trust)
     return read_policy_package(store, selected, trust=trust)
 
 

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import UTC, date, datetime, timedelta
 from fractions import Fraction
 from itertools import combinations, permutations
 from pathlib import Path
@@ -16,7 +17,9 @@ from pydantic import TypeAdapter
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    Ed25519Signer,
     FileSystemCAS,
+    KeyPair,
     PutOptions,
     load_core_json_artifact,
 )
@@ -24,11 +27,24 @@ from polisyos.runtime.quality.design_axes.executed_composition import (
     read_executed_composition,
 )
 from polisyos.runtime.quality.policy_package import (
+    PackageMandateProfile,
+    PackageMandateSigner,
+    PolicyPackageMandate,
+    PolicyPackageMandatedRead,
+    PolicyPackageMandateRequest,
+    PolicyPackagePartyView,
     PolicyPackageRead,
+    PolicyPackageReaderRequest,
     PolicyPackageRequest,
     PolicyPackageTrust,
     execute_policy_package,
+    persist_mandated_policy_package,
+    persist_policy_package_mandate,
+    persist_policy_package_mandate_profile,
+    persist_policy_package_reader_request,
+    read_mandated_policy_package,
     read_policy_package,
+    read_policy_package_party_view,
 )
 from tests._helpers.policy_package import MAJORITY, ORDERS, build_policy_package_case
 
@@ -267,3 +283,627 @@ def test_fresh_package_review_binds_capacity_hidden_orders_and_executable_residu
             sort_keys=True,
         )
     )
+
+
+@pytest.mark.integration
+def test_independent_mandates_compose_with_role_scoped_cli_reads(tmp_path: Path) -> None:
+    """Prove two configured issuers can share a stage without sharing evidence custody."""
+    evidence_root = os.environ.get("POLISYOS_L0806_EVIDENCE_ROOT")
+    cas_root_env = os.environ.get("POLISYOS_L1102_CAS_ROOT")
+    if evidence_root is None or cas_root_env is None:
+        pytest.skip("local L08.06 evidence and a disposable CAS clone are required")
+
+    root = Path(evidence_root)
+    cas_root = Path(cas_root_env)
+    proof_root = Path(os.environ.get("POLISYOS_L1102_EVIDENCE_OUT", tmp_path / "l11-02-proof"))
+    proof_root.mkdir(parents=True, exist_ok=True)
+    store = FileSystemCAS(cas_root)
+    base_trust = PolicyPackageTrust.model_validate_json((root / "trust.json").read_bytes())
+    base_ref = ArtifactRef.model_validate_json((root / "capacity_dependency-ref.json").read_bytes())
+    base = PolicyPackageRead.model_validate_json(
+        (root / "capacity_dependency-read.json").read_bytes()
+    )
+    assert base.result_ref == base_ref
+    reverse_ref = ArtifactRef.model_validate_json((root / "latent_reverse-ref.json").read_bytes())
+    reverse_read = PolicyPackageRead.model_validate_json(
+        (root / "latent_reverse-read.json").read_bytes()
+    )
+    assert base.full.active_plan_nodes != reverse_read.full.active_plan_nodes
+    assert base.policy_ref != reverse_read.policy_ref
+    evaluated_at = datetime.now(UTC).replace(microsecond=0)
+    grant_from = evaluated_at.date()
+    grant_until = grant_from + timedelta(days=14)
+    issued_at = evaluated_at - timedelta(minutes=5)
+    appointment_from = grant_from - timedelta(days=30)
+    appointment_until = grant_from + timedelta(days=365)
+
+    registrar_id = "l11-local-mandate-registrar"
+    party_a_id = "training-org-a"
+    party_b_id = "training-org-b"
+    registrar_key = KeyPair.generate()
+    party_a_key = KeyPair.generate()
+    party_b_key = KeyPair.generate()
+    appointments = (
+        PackageMandateSigner(
+            party_id=party_a_id,
+            signer_identity="l11-training-org-a",
+            public_key_pem=party_a_key.public_pem().decode("ascii"),
+            scope=base.request.legal_scope,
+            measures=("a", "c"),
+            valid_from=appointment_from,
+            valid_until=appointment_until,
+            max_service_slots=80,
+        ),
+        PackageMandateSigner(
+            party_id=party_b_id,
+            signer_identity="l11-training-org-b",
+            public_key_pem=party_b_key.public_pem().decode("ascii"),
+            scope=base.request.legal_scope,
+            measures=("b",),
+            valid_from=appointment_from,
+            valid_until=appointment_until,
+            max_service_slots=40,
+            required_order=(("a", "b"),),
+        ),
+    )
+    assert len({registrar_key.key_id, party_a_key.key_id, party_b_key.key_id}) == 3
+    profile = PackageMandateProfile(profile_id="l11-local-two-orgs", appointments=appointments)
+    profile_ref = persist_policy_package_mandate_profile(store, profile)
+    store.sign_artifact(
+        profile_ref,
+        Ed25519Signer(registrar_key.private_key),
+        signer_identity=registrar_id,
+    )
+    trust_data = base_trust.model_dump(mode="python")
+    trust_data.update(
+        mandate_profile_ref=profile_ref,
+        mandate_profile_identity=registrar_id,
+        mandate_profile_public_key_pem=registrar_key.public_pem().decode("ascii"),
+    )
+    trust = PolicyPackageTrust.model_validate(trust_data)
+    trust_path = proof_root / "trust.json"
+    trust_path.write_text(trust.model_dump_json(indent=2))
+
+    def signed_grant(
+        *,
+        party_id: str,
+        mandate_id: str,
+        measures: tuple[str, ...],
+        basis: tuple[ArtifactRef, ...],
+        max_slots: int,
+        order: tuple[tuple[str, str], ...],
+        key: KeyPair,
+        identity: str,
+    ) -> ArtifactRef:
+        mandate = PolicyPackageMandate(
+            record_type="grant",
+            mandate_id=mandate_id,
+            party_id=party_id,
+            package_ref=base_ref,
+            policy_ref=base.policy_ref,
+            scope=base.request.legal_scope,
+            measures=measures,
+            valid_from=grant_from,
+            valid_until=grant_until,
+            max_service_slots=max_slots,
+            required_order=order,
+            basis_refs=basis,
+            issued_at=issued_at,
+            effective_from=grant_from,
+        )
+        ref = persist_policy_package_mandate(store, mandate)
+        store.sign_artifact(ref, Ed25519Signer(key.private_key), signer_identity=identity)
+        return ref
+
+    grant_a_ref = signed_grant(
+        party_id=party_a_id,
+        mandate_id="grant-org-a-2026-07-08",
+        measures=("a", "c"),
+        basis=(base.request.legal_refs["a"], base.request.legal_refs["c"]),
+        max_slots=80,
+        order=(),
+        key=party_a_key,
+        identity="l11-training-org-a",
+    )
+    grant_b_ref = signed_grant(
+        party_id=party_b_id,
+        mandate_id="grant-org-b-2026-07-08",
+        measures=("b",),
+        basis=(base.request.legal_refs["b"],),
+        max_slots=40,
+        order=(("a", "b"),),
+        key=party_b_key,
+        identity="l11-training-org-b",
+    )
+    original_signatures = (
+        (grant_a_ref, store.get_signature_bytes(grant_a_ref)),
+        (grant_b_ref, store.get_signature_bytes(grant_b_ref)),
+    )
+
+    def run_cli(selector: str, payload: Path, reader_request: Path | None = None) -> str:
+        command = [
+            sys.executable,
+            "-B",
+            "-m",
+            "tools.ops_runners.runtime_cli",
+            "scientist",
+            "review-policy-package",
+            "--cas-root",
+            str(cas_root),
+            "--trust",
+            str(trust_path),
+            selector,
+            str(payload),
+        ]
+        if reader_request is not None:
+            command.extend(("--reader-request", str(reader_request)))
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=240,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    mandate_request = PolicyPackageMandateRequest(
+        source_package_ref=base_ref,
+        mandate_refs=(grant_a_ref, grant_b_ref),
+        evaluated_at=evaluated_at,
+    )
+    mandate_request_path = proof_root / "two-party-request.json"
+    mandate_request_path.write_text(mandate_request.model_dump_json(indent=2))
+    initial = PolicyPackageMandatedRead.model_validate_json(
+        run_cli("--request", mandate_request_path)
+    )
+    initial_ref_path = proof_root / "initial-mandated-ref.json"
+    initial_ref_path.write_text(initial.result_ref.model_dump_json(indent=2))
+    assert initial.source_package_ref == base_ref
+    assert initial.mandate_profile_ref == profile_ref
+    assert initial.package == base
+    assert initial.package.policy_ref == base.policy_ref
+    assert initial.mandate_review.joint_stage == ("a", "b")
+    assert initial.mandate_review.joint_status == "admissible"
+    assert initial.mandate_review.joint_service_slots == 80
+    assert ("a", "c") in initial.mandate_review.separately_executable
+    a_reading = next(row for row in initial.mandate_review.parties if row.party_id == party_a_id)
+    b_reading = next(row for row in initial.mandate_review.parties if row.party_id == party_b_id)
+    assert a_reading.basis_refs == (base.request.legal_refs["a"], base.request.legal_refs["c"])
+    assert b_reading.basis_refs == (base.request.legal_refs["b"],)
+
+    def signed_reader(
+        party_id: str,
+        key: KeyPair,
+        identity: str,
+        package_ref: ArtifactRef,
+        at: datetime,
+        nonce: str,
+    ) -> tuple[ArtifactRef, Path]:
+        request = PolicyPackageReaderRequest(
+            package_ref=package_ref,
+            party_id=party_id,
+            requested_at=at,
+            expires_at=at + timedelta(hours=2),
+            nonce=nonce,
+        )
+        ref = persist_policy_package_reader_request(store, request)
+        store.sign_artifact(ref, Ed25519Signer(key.private_key), signer_identity=identity)
+        path = proof_root / f"{party_id}-{nonce}-reader-ref.json"
+        path.write_text(ref.model_dump_json(indent=2))
+        return ref, path
+
+    foreign_key = KeyPair.generate()
+    foreign_claims = (
+        (party_a_id, "l11-training-org-a", "stolen-a", "package_party_signature_unverified"),
+        ("unappointed-org", "l11-unappointed", "foreign", "package_party_signer_not_configured"),
+    )
+    for claimed_party, claimed_identity, nonce, error in foreign_claims:
+        foreign_ref, _ = signed_reader(
+            claimed_party,
+            foreign_key,
+            claimed_identity,
+            initial.result_ref,
+            evaluated_at,
+            nonce,
+        )
+        with pytest.raises(ValueError, match=error):
+            read_policy_package_party_view(store, initial.result_ref, foreign_ref, trust=trust)
+
+    a_reader_ref, a_reader_path = signed_reader(
+        party_a_id,
+        party_a_key,
+        "l11-training-org-a",
+        initial.result_ref,
+        evaluated_at,
+        "approved-a",
+    )
+    b_reader_ref, b_reader_path = signed_reader(
+        party_b_id,
+        party_b_key,
+        "l11-training-org-b",
+        initial.result_ref,
+        evaluated_at,
+        "approved-b",
+    )
+    with pytest.raises(ValueError, match="package_reader_request_expired"):
+        read_policy_package_party_view(
+            store,
+            initial.result_ref,
+            a_reader_ref,
+            trust=trust,
+            now=evaluated_at + timedelta(hours=3),
+        )
+    a_view = PolicyPackagePartyView.model_validate_json(
+        run_cli("--read", initial_ref_path, a_reader_path)
+    )
+    b_view = PolicyPackagePartyView.model_validate_json(
+        run_cli("--read", initial_ref_path, b_reader_path)
+    )
+    assert a_view.result_ref == b_view.result_ref == initial.result_ref
+    assert a_view.policy_ref == b_view.policy_ref == base.policy_ref
+    assert a_view.mandate_profile_ref == b_view.mandate_profile_ref == profile_ref
+    assert a_view.joint_stage == b_view.joint_stage == ("a", "b")
+    assert a_view.basis_refs == (
+        base.request.legal_refs["a"],
+        base.request.legal_refs["c"],
+    )
+    assert b_view.basis_refs == (base.request.legal_refs["b"],)
+    assert all(left != right for left in a_view.basis_refs for right in b_view.basis_refs)
+
+    scoped_cas_reports = {}
+    for label, view, excluded in (
+        ("org-a", a_view, (*b_view.basis_refs, *b_view.mandate_refs, b_view.reader_request_ref)),
+        ("org-b", b_view, (*a_view.basis_refs, *a_view.mandate_refs, a_view.reader_request_ref)),
+    ):
+        selected_refs = (
+            *view.basis_refs,
+            view.policy_ref,
+            view.mandate_profile_ref,
+            view.result_ref,
+            *view.mandate_refs,
+            view.reader_request_ref,
+        )
+        export_path = proof_root / f"{label}-scoped-export"
+        report = store.export_subgraph(selected_refs, export_path, compress=False)
+        local_reader = FileSystemCAS(proof_root / f"{label}-reader-cas")
+        imported = local_reader.import_subgraph(export_path, verify_integrity=True)
+        assert imported.verification_failed == []
+        assert imported.imported_artifacts == len(selected_refs)
+        for allowed_ref in selected_refs:
+            local_reader.get_manifest(allowed_ref)
+        for forbidden_ref in excluded:
+            with pytest.raises((FileNotFoundError, KeyError)):
+                local_reader.get_manifest(forbidden_ref)
+        scoped_cas_reports[label] = {
+            "exported": report.exported_artifacts,
+            "imported": imported.imported_artifacts,
+            "allowed_refs": [ref.model_dump(mode="json") for ref in selected_refs],
+            "excluded_refs_absent": True,
+        }
+
+    withdrawal = PolicyPackageMandate(
+        record_type="withdrawal",
+        mandate_id="withdraw-org-b-after-initial-review",
+        party_id=party_b_id,
+        package_ref=base_ref,
+        policy_ref=base.policy_ref,
+        scope=base.request.legal_scope,
+        issued_at=evaluated_at + timedelta(hours=1),
+        effective_from=(evaluated_at + timedelta(days=1)).date(),
+        withdraws_ref=grant_b_ref,
+    )
+    withdrawal_ref = persist_policy_package_mandate(store, withdrawal)
+    store.sign_artifact(
+        withdrawal_ref,
+        Ed25519Signer(party_b_key.private_key),
+        signer_identity="l11-training-org-b",
+    )
+    after_withdrawal_request = PolicyPackageMandateRequest(
+        source_package_ref=initial.result_ref,
+        mandate_refs=(withdrawal_ref,),
+        evaluated_at=evaluated_at + timedelta(days=1),
+    )
+    after_request_path = proof_root / "withdrawal-request.json"
+    after_request_path.write_text(after_withdrawal_request.model_dump_json(indent=2))
+    after_withdrawal = PolicyPackageMandatedRead.model_validate_json(
+        run_cli("--request", after_request_path)
+    )
+    assert after_withdrawal.package == initial.package
+    assert after_withdrawal.mandate_review.joint_stage == ()
+    assert after_withdrawal.mandate_review.joint_status == "limited"
+    assert ("a", "c") in after_withdrawal.mandate_review.separately_executable
+    after_a = next(
+        row for row in after_withdrawal.mandate_review.parties if row.party_id == party_a_id
+    )
+    after_b = next(
+        row for row in after_withdrawal.mandate_review.parties if row.party_id == party_b_id
+    )
+    assert after_a.status == "active" and after_a.basis_refs == a_reading.basis_refs
+    assert after_b.status == "withdrawn" and after_b.basis_refs == ()
+    after_ref_path = proof_root / "after-withdrawal-ref.json"
+    after_ref_path.write_text(after_withdrawal.result_ref.model_dump_json(indent=2))
+    with pytest.raises(ValueError, match="package_reader_request_edition_or_inputs_mismatch"):
+        read_policy_package_party_view(
+            store, after_withdrawal.result_ref, b_reader_ref, trust=trust
+        )
+
+    b_after_ref, _ = signed_reader(
+        party_b_id,
+        party_b_key,
+        "l11-training-org-b",
+        after_withdrawal.result_ref,
+        evaluated_at + timedelta(days=1),
+        "after-withdrawal-b",
+    )
+    with pytest.raises(ValueError, match="package_reader_party_mandate_not_current"):
+        read_policy_package_party_view(
+            store,
+            after_withdrawal.result_ref,
+            b_after_ref,
+            trust=trust,
+            now=evaluated_at + timedelta(days=1),
+        )
+    reverse_request = PolicyPackageMandateRequest(
+        source_package_ref=reverse_ref,
+        mandate_refs=(grant_a_ref, grant_b_ref),
+        evaluated_at=evaluated_at,
+    )
+    reverse_mandated_ref = persist_mandated_policy_package(store, reverse_request, trust=trust)
+    with pytest.raises(ValueError, match="package_mandate_exact_edition_mismatch"):
+        read_mandated_policy_package(store, reverse_mandated_ref, trust=trust)
+    assert (
+        tuple((ref, store.get_signature_bytes(ref)) for ref, _ in original_signatures)
+        == original_signatures
+    )
+
+    proof = {
+        "source_package_ref": base_ref.model_dump(mode="json"),
+        "source_policy_ref": base.policy_ref.model_dump(mode="json"),
+        "mandate_profile_ref": profile_ref.model_dump(mode="json"),
+        "registrar_identity": registrar_id,
+        "party_ids": [party_a_id, party_b_id],
+        "party_mandate_refs": [
+            grant_a_ref.model_dump(mode="json"),
+            grant_b_ref.model_dump(mode="json"),
+        ],
+        "initial_mandated_ref": initial.result_ref.model_dump(mode="json"),
+        "initial_joint_stage": initial.mandate_review.joint_stage,
+        "shared_policy_ref": base.policy_ref.model_dump(mode="json"),
+        "party_views": [a_view.model_dump(mode="json"), b_view.model_dump(mode="json")],
+        "scoped_cas": scoped_cas_reports,
+        "withdrawal_ref": withdrawal_ref.model_dump(mode="json"),
+        "post_withdrawal_ref": after_withdrawal.result_ref.model_dump(mode="json"),
+        "post_withdrawal_party_status": {party_a_id: after_a.status, party_b_id: after_b.status},
+        "reverse_order": reverse_read.full.active_plan_nodes,
+        "forward_order": base.full.active_plan_nodes,
+        "unchanged_party_signatures": True,
+    }
+    (proof_root / "independent-mandate-proof.json").write_text(json.dumps(proof, indent=2))
+
+
+@pytest.mark.integration
+def test_signed_grant_deadline_expires_only_dependent_branch_with_fresh_reader(
+    tmp_path: Path,
+) -> None:
+    """Recompute a short signed deadline and reopen the still-active party's branch."""
+    evidence_root = os.environ.get("POLISYOS_L0806_EVIDENCE_ROOT")
+    cas_root_env = os.environ.get("POLISYOS_L1102_CAS_ROOT")
+    if evidence_root is None or cas_root_env is None:
+        pytest.skip("local L08.06 evidence and a disposable CAS clone are required")
+
+    root = Path(evidence_root)
+    cas_root = Path(cas_root_env)
+    proof_root = Path(os.environ.get("POLISYOS_L1102_EVIDENCE_OUT", tmp_path / "l11-02-proof"))
+    proof_root.mkdir(parents=True, exist_ok=True)
+    store = FileSystemCAS(cas_root)
+    base_trust = PolicyPackageTrust.model_validate_json((root / "trust.json").read_bytes())
+    base_ref = ArtifactRef.model_validate_json((root / "capacity_dependency-ref.json").read_bytes())
+    base = PolicyPackageRead.model_validate_json(
+        (root / "capacity_dependency-read.json").read_bytes()
+    )
+    evaluated_at = datetime.now(UTC).replace(microsecond=0)
+    later_at = evaluated_at + timedelta(days=1)
+    starts_on = evaluated_at.date()
+    expires_on = later_at.date()
+    appointment_from = starts_on - timedelta(days=30)
+    appointment_until = starts_on + timedelta(days=365)
+    registrar_key = KeyPair.generate()
+    party_a_key = KeyPair.generate()
+    party_b_key = KeyPair.generate()
+    registrar_id = "l11-window-registrar"
+    party_a_id = "training-org-a"
+    party_b_id = "training-org-b"
+    profile = PackageMandateProfile(
+        profile_id="l11-short-deadline-profile",
+        appointments=(
+            PackageMandateSigner(
+                party_id=party_a_id,
+                signer_identity="l11-window-org-a",
+                public_key_pem=party_a_key.public_pem().decode("ascii"),
+                scope=base.request.legal_scope,
+                measures=("a", "c"),
+                valid_from=appointment_from,
+                valid_until=appointment_until,
+                max_service_slots=80,
+            ),
+            PackageMandateSigner(
+                party_id=party_b_id,
+                signer_identity="l11-window-org-b",
+                public_key_pem=party_b_key.public_pem().decode("ascii"),
+                scope=base.request.legal_scope,
+                measures=("b",),
+                valid_from=appointment_from,
+                valid_until=appointment_until,
+                max_service_slots=40,
+                required_order=(("a", "b"),),
+            ),
+        ),
+    )
+    profile_ref = persist_policy_package_mandate_profile(store, profile)
+    store.sign_artifact(
+        profile_ref,
+        Ed25519Signer(registrar_key.private_key),
+        signer_identity=registrar_id,
+    )
+    trust_data = base_trust.model_dump(mode="python")
+    trust_data.update(
+        mandate_profile_ref=profile_ref,
+        mandate_profile_identity=registrar_id,
+        mandate_profile_public_key_pem=registrar_key.public_pem().decode("ascii"),
+    )
+    trust = PolicyPackageTrust.model_validate(trust_data)
+
+    def signed_grant(
+        party_id: str,
+        mandate_id: str,
+        measures: tuple[str, ...],
+        basis: tuple[ArtifactRef, ...],
+        max_slots: int,
+        order: tuple[tuple[str, str], ...],
+        key: KeyPair,
+        identity: str,
+        valid_until: date,
+    ) -> ArtifactRef:
+        mandate = PolicyPackageMandate(
+            record_type="grant",
+            mandate_id=mandate_id,
+            party_id=party_id,
+            package_ref=base_ref,
+            policy_ref=base.policy_ref,
+            scope=base.request.legal_scope,
+            measures=measures,
+            valid_from=starts_on,
+            valid_until=valid_until,
+            max_service_slots=max_slots,
+            required_order=order,
+            basis_refs=basis,
+            issued_at=evaluated_at,
+            effective_from=starts_on,
+        )
+        ref = persist_policy_package_mandate(store, mandate)
+        store.sign_artifact(ref, Ed25519Signer(key.private_key), signer_identity=identity)
+        return ref
+
+    grant_a_ref = signed_grant(
+        party_a_id,
+        "org-a-window-one",
+        ("a", "c"),
+        (base.request.legal_refs["a"], base.request.legal_refs["c"]),
+        80,
+        (),
+        party_a_key,
+        "l11-window-org-a",
+        starts_on + timedelta(days=14),
+    )
+    original_b_ref = signed_grant(
+        party_b_id,
+        "org-b-window-original",
+        ("b",),
+        (base.request.legal_refs["b"],),
+        40,
+        (("a", "b"),),
+        party_b_key,
+        "l11-window-org-b",
+        starts_on + timedelta(days=14),
+    )
+    initial_ref = persist_mandated_policy_package(
+        store,
+        PolicyPackageMandateRequest(
+            source_package_ref=base_ref,
+            mandate_refs=(grant_a_ref, original_b_ref),
+            evaluated_at=evaluated_at,
+        ),
+        trust=trust,
+    )
+    short_b_ref = signed_grant(
+        party_b_id,
+        "org-b-window-short-replacement",
+        ("b",),
+        (base.request.legal_refs["b"],),
+        40,
+        (("a", "b"),),
+        party_b_key,
+        "l11-window-org-b",
+        expires_on,
+    )
+    withdrawal = PolicyPackageMandate(
+        record_type="withdrawal",
+        mandate_id="org-b-withdraw-original-at-new-window",
+        party_id=party_b_id,
+        package_ref=base_ref,
+        policy_ref=base.policy_ref,
+        scope=base.request.legal_scope,
+        issued_at=evaluated_at,
+        effective_from=expires_on,
+        withdraws_ref=original_b_ref,
+    )
+    withdrawal_ref = persist_policy_package_mandate(store, withdrawal)
+    store.sign_artifact(
+        withdrawal_ref,
+        Ed25519Signer(party_b_key.private_key),
+        signer_identity="l11-window-org-b",
+    )
+    revised_ref = persist_mandated_policy_package(
+        store,
+        PolicyPackageMandateRequest(
+            source_package_ref=initial_ref,
+            mandate_refs=(withdrawal_ref, short_b_ref),
+            evaluated_at=later_at,
+        ),
+        trust=trust,
+    )
+    revised = read_mandated_policy_package(store, revised_ref, trust=trust)
+    assert revised.predecessor_ref == initial_ref
+    assert revised.package == base
+    assert original_b_ref != short_b_ref
+    assert expires_on < starts_on + timedelta(days=14)
+    assert revised.mandate_review.evaluated_at == later_at
+    assert revised.mandate_review.joint_stage == ()
+    assert revised.mandate_review.joint_status == "limited"
+    party_a = next(row for row in revised.mandate_review.parties if row.party_id == party_a_id)
+    party_b = next(row for row in revised.mandate_review.parties if row.party_id == party_b_id)
+    assert party_a.status == "active"
+    assert party_a.basis_refs == (
+        base.request.legal_refs["a"],
+        base.request.legal_refs["c"],
+    )
+    assert party_b.status == "withdrawn" and party_b.basis_refs == ()
+    assert ("a", "c") in revised.mandate_review.separately_executable
+
+    reader_request = PolicyPackageReaderRequest(
+        package_ref=revised_ref,
+        party_id=party_a_id,
+        requested_at=later_at,
+        expires_at=later_at + timedelta(hours=2),
+        nonce="fresh-reader-after-b-window-change",
+    )
+    reader_ref = persist_policy_package_reader_request(store, reader_request)
+    store.sign_artifact(
+        reader_ref,
+        Ed25519Signer(party_a_key.private_key),
+        signer_identity="l11-window-org-a",
+    )
+    fresh_view = read_policy_package_party_view(
+        store, revised_ref, reader_ref, trust=trust, now=later_at
+    )
+    assert fresh_view.party_status == "active"
+    assert fresh_view.basis_refs == party_a.basis_refs
+    assert fresh_view.joint_stage == ()
+
+    proof = {
+        "source_package_ref": base_ref.model_dump(mode="json"),
+        "same_policy_ref": base.policy_ref.model_dump(mode="json"),
+        "predecessor_ref": initial_ref.model_dump(mode="json"),
+        "revised_ref": revised_ref.model_dump(mode="json"),
+        "old_b_grant_ref": original_b_ref.model_dump(mode="json"),
+        "short_b_grant_ref": short_b_ref.model_dump(mode="json"),
+        "old_b_valid_until": (starts_on + timedelta(days=14)).isoformat(),
+        "new_b_valid_until": expires_on.isoformat(),
+        "evaluated_at": later_at.isoformat(),
+        "withdrawal_ref": withdrawal_ref.model_dump(mode="json"),
+        "party_status": {party_a_id: party_a.status, party_b_id: party_b.status},
+        "fresh_reader_ref": reader_ref.model_dump(mode="json"),
+        "fresh_reader_basis": [ref.model_dump(mode="json") for ref in fresh_view.basis_refs],
+    }
+    (proof_root / "grant-window-proof.json").write_text(json.dumps(proof, indent=2))

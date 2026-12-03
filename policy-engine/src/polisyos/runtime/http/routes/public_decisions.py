@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from sqlite3 import Error as SQLiteError
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from polisyos.common.canonical_profile import (
@@ -14,7 +16,10 @@ from polisyos.common.canonical_profile import (
 )
 from polisyos.core import artifacts  # Pydantic resolves the public DTO at runtime.
 from polisyos.core.artifacts import read_core_json_artifact
+from polisyos.core.security.identity import UserIdentityClaims
 from polisyos.runtime.http.authorization import (
+    DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
+    BoundActionPermissionVerification,
     ResourceBindingSource,
     ResourceBindingSpec,
     require_action_permission,
@@ -30,6 +35,7 @@ from polisyos.runtime.http.errors import (
     problem_response,
 )
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.resource_binding import BoundAuthorizationResource
 from polisyos.runtime.http.services.public_decision_verification import (
     PublicDecisionVerificationError,
     PublicDecisionVerificationService,
@@ -43,6 +49,14 @@ from polisyos.runtime.quality import (
     assert_public_export_official_use_limits,
     build_public_export_bundle,
 )
+from polisyos.runtime.quality.public_counterexample import (
+    CounterexampleParticipant,
+    PublicCounterexampleCommand,
+    PublicCounterexampleInput,
+    PublicCounterexampleReceipt,
+    PublicCounterexampleStatus,
+    PublicCounterexampleView,
+)
 from polisyos.scientist.governance.continuous import (
     GovernedPublicRecordError,
     GovernedPublicRecordProjection,
@@ -50,8 +64,30 @@ from polisyos.scientist.governance.continuous import (
 )
 
 router = APIRouter(tags=["public-decisions"])
+local_counterexamples_router = APIRouter(tags=["public-decisions"])
 _DOCUMENT_MEDIA_TYPE = "application/vnd.polisyos.public-decision+json"
 _PUBLIC_READ_HEADERS = {"Cache-Control": "no-store", "Vary": "Accept"}
+_COUNTEREXAMPLES = "/api/v1/public-decisions/counterexamples"
+_RECEIPT_HEADER = "X-PolicyOS-Counterexample-Receipt"
+_COUNTEREXAMPLE_HEADERS = {"Cache-Control": "no-store", "Vary": _RECEIPT_HEADER}
+_GPR_QUERY = Annotated[str, Query(pattern=r"^gpr_[A-Za-z0-9_-]{32}$")]
+_SUBMIT_COUNTEREXAMPLE = require_action_permission(
+    RuntimePermission.PUBLIC_COUNTEREXAMPLES_PARTICIPATE,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.REQUEST_COMPOSITE,
+        resource_kind="runtime.public_counterexample.submit",
+        selector_fields=("record_id", "public_document_digest", "candidate"),
+        required_selector_fields=("record_id", "public_document_digest", "candidate"),
+    ),
+)
+_READ_COUNTEREXAMPLE = require_action_permission(
+    RuntimePermission.PUBLIC_COUNTEREXAMPLES_PARTICIPATE,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.public_counterexample.read",
+        allow_empty_body=True,
+    ),
+)
 _ISSUE_AUTHZ = require_action_permission(
     RuntimePermission.PLATFORM_ADMIN,
     ResourceBindingSpec(
@@ -100,6 +136,122 @@ class GovernedPublicRecordPrepared(BaseModel):
 
 def _service(request: Request) -> PublicDecisionVerificationService:
     return request.app.state.runtime_container.public_decision_verification_service
+
+
+def _appointed_participant(
+    request: Request,
+    proof: BoundActionPermissionVerification,
+) -> CounterexampleParticipant:
+    claims = getattr(request.state, "user_claims", None)
+    if (
+        type(proof) is not BoundActionPermissionVerification
+        or proof.verification.authorization_source != DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE
+        or not isinstance(claims, UserIdentityClaims)
+        or not claims.cell_id
+        or claims.is_expired
+        or (claims.sub, claims.tenant_id)
+        != (proof.verification.subject, proof.verification.tenant_id)
+    ):
+        raise ValueError("public_counterexample_appointment_unavailable")
+    return CounterexampleParticipant(
+        issuer=claims.iss.rstrip("/"),
+        audience=claims.aud,
+        subject=claims.sub,
+        tenant_id=claims.tenant_id,
+        cell_id=claims.cell_id,
+    )
+
+
+def _counterexample_refusal(request: Request) -> Response:
+    result = problem_response(
+        status_code=404,
+        code="public_counterexample_unavailable",
+        detail="The selected public counterexample is unavailable.",
+        request_id=getattr(request.state, "request_id", None),
+        instance=request.url.path,
+    )
+    result.headers.update(_COUNTEREXAMPLE_HEADERS)
+    return result
+
+
+def _counterexample_status(receipt: PublicCounterexampleReceipt) -> PublicCounterexampleStatus:
+    return PublicCounterexampleStatus.model_validate(receipt.model_dump(exclude={"receipt"}))
+
+
+@local_counterexamples_router.get(
+    _COUNTEREXAMPLES,
+    response_model=PublicCounterexampleView | PublicCounterexampleStatus,
+    operation_id="read_local_public_counterexample",
+    responses={404: {"description": "The selected counterexample is unavailable."}},
+)
+def read_local_public_counterexample(
+    request: Request,
+    response: Response,
+    record_id: _GPR_QUERY,
+    proof: Annotated[BoundActionPermissionVerification, Depends(_READ_COUNTEREXAMPLE)],
+    receipt: Annotated[str | None, Header(alias=_RECEIPT_HEADER)] = None,
+) -> PublicCounterexampleView | PublicCounterexampleStatus | Response:
+    """Read the locally appointed scope or a receipt's current assessment."""
+    response.headers.update(_COUNTEREXAMPLE_HEADERS)
+    owner = request.app.state.runtime_container.public_counterexample_owner
+    if owner is None:
+        return _counterexample_refusal(request)
+    try:
+        party = _appointed_participant(request, proof)
+        result = owner.read_appointed(record_id, party, receipt)
+    except (KeyError, OSError, SQLiteError, ValueError):
+        return _counterexample_refusal(request)
+    if isinstance(result, PublicCounterexampleReceipt):
+        return _counterexample_status(result)
+    return result
+
+
+@local_counterexamples_router.post(
+    _COUNTEREXAMPLES,
+    response_model=PublicCounterexampleStatus,
+    status_code=201,
+    operation_id="submit_local_public_counterexample",
+    responses={
+        201: {
+            "headers": {
+                _RECEIPT_HEADER: {
+                    "description": "Secret required to reopen the submitted counterexample.",
+                    "schema": {"type": "string"},
+                }
+            },
+        },
+        404: {"description": "The selected counterexample or input is unavailable."},
+    },
+)
+def submit_local_public_counterexample(
+    request: Request,
+    response: Response,
+    command: PublicCounterexampleCommand,
+    proof: Annotated[BoundActionPermissionVerification, Depends(_SUBMIT_COUNTEREXAMPLE)],
+) -> PublicCounterexampleStatus | Response:
+    """Retain one bounded candidate from the exact appointed participant."""
+    response.headers.update(_COUNTEREXAMPLE_HEADERS)
+    owner = request.app.state.runtime_container.public_counterexample_owner
+    if owner is None:
+        return _counterexample_refusal(request)
+    try:
+        party = _appointed_participant(request, proof)
+        resource = proof.bound_resource
+        if type(resource) is not BoundAuthorizationResource:
+            return _counterexample_refusal(request)
+        selectors = dict(resource.canonical_selectors)
+        if (
+            json.loads(selectors["record_id"]) != command.record_id
+            or json.loads(selectors["public_document_digest"]) != command.public_document_digest
+            or PublicCounterexampleInput.model_validate_json(selectors["candidate"])
+            != command.candidate
+        ):
+            return _counterexample_refusal(request)
+        receipt = owner.submit_appointed(command, party)
+    except (KeyError, OSError, SQLiteError, ValueError):
+        return _counterexample_refusal(request)
+    response.headers[_RECEIPT_HEADER] = receipt.receipt
+    return _counterexample_status(receipt)
 
 
 @router.get(

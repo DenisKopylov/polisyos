@@ -1,0 +1,9 @@
+id = "2026-12-03-dated-forecast-replay"
+title = "Replay issued forecasts against dated outcome revisions"
+type = "added"
+component = "scientist"
+owner = "scientist"
+summary = "Score an issued forecast and a reconstructed carry-forward baseline against the same exact outcome revision. Separate forecast and evaluation cutoffs withhold scores for unavailable revisions."
+evidence = ["tests/unit/scientist/methods/backtesting/test_dated_replay.py"]
+compatibility = "Adds an optional backtest CLI mode. Existing report contracts and invocation modes retain their semantics."
+surface_classification = "public_experimental: polisyos scientist backtest --dated-replay"

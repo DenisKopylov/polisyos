@@ -47,6 +47,7 @@ permission_vocabulary := {
 	"organization.transfer",
 	"platform.admin",
 	"platform.view",
+	"public_counterexamples.participate",
 	"runs.batch.read",
 	"runs.feedback.evaluate",
 	"runs.human_decisions.create",
@@ -79,6 +80,7 @@ deployment_only_permissions := {
 	"artifacts.temporary_read",
 	"control.support_status.view",
 	"jobs.cancel",
+	"public_counterexamples.participate",
 	"sources.registered_sql.admit",
 	"sources.registered_sql.register",
 	"sources.registered_sql.withdraw",
@@ -156,6 +158,10 @@ action_contracts := {
 		"runtime.organization.ownership.transfer": {"tenant_collection"},
 	},
 	"platform.admin": {"runtime.run.public_verification_record": {"ownership_verified"}},
+	"public_counterexamples.participate": {
+		"runtime.public_counterexample.read": {"tenant_collection"},
+		"runtime.public_counterexample.submit": {"request_bound"},
+	},
 	"runs.batch.read": {"runtime.run.batch": {"ownership_verified"}},
 	"runs.feedback.evaluate": {
 		"runtime.run.feedback_evaluation": {"ownership_verified"},
@@ -201,6 +207,14 @@ action_contracts := {
 # resource cannot authorize one of these paths, and the resource cannot travel
 # to another path or method. Dynamic segments are single route parameters.
 protected_resource_paths := {
+	"runtime.public_counterexample.read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/public-decisions/counterexamples$"},
+	},
+	"runtime.public_counterexample.submit": {
+		"method": "POST",
+		"patterns": {"^/api/v1/public-decisions/counterexamples$"},
+	},
 	candidate_terminal_custody_resource_class: {
 		"method": "POST",
 		"patterns": {"^/api/v1/runs/[^/]+/candidate-acquisition-experiment/[^/]+/terminal-custody$"},

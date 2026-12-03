@@ -1,0 +1,16 @@
+id = "2026-12-03-local-holder-comparison"
+title = "Compare authorized aggregates from two local holders"
+type = "added"
+component = "fabric"
+owner = "team-fabric"
+summary = "Local holders can qualify an exact single-snapshot profile with a durable overlap fence, and configured recipients can compare independently signed aggregates while verifying current source rights."
+evidence = [
+  "src/polisyos/fabric/connectors/federation/holder_execution.py",
+  "tests/integration/fabric/connectors/federation/test_holder_execution.py",
+]
+compatibility = "The comparison and overlap fence are opt-in additions to the local holder configuration."
+migration = "Provision a dedicated empty holder state database for each protected snapshot and pin the measure-derived execution profile at the holder and recipient."
+api = "The installed Fabric SDK writes and reopens exact comparison artifacts under their selected receipt lineage."
+limitations = "The profile covers one fixed snapshot per protected holder and permits descriptive comparison within the configured recipient scope."
+surface_classification = "internal: internal-only"
+generated_client_compatibility = "not_applicable"

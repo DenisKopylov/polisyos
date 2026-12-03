@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
 from polisyos.core.security import (
@@ -41,7 +41,11 @@ from polisyos.fabric.connectors.federation.holder_execution import (
     HolderComputeReceiver,
     HolderComputeService,
     HolderComputeUnknownError,
+    HolderJurisdictionSelection,
+    HolderMetricDefinition,
     SignedHolderComputeReceipt,
+    compare_holder_jurisdictions,
+    read_holder_jurisdiction_comparison,
 )
 from polisyos.fabric.ingestion.private_source import PrivateSourceLocation, PrivateSourceService
 from polisyos.fabric.ingestion.source_rights import (
@@ -90,6 +94,9 @@ _PROFILE = "one-approved-integer-aggregate"
 _UNIT = "service-hours"
 _RECEIVE = "/api/v1/fabric/holder-compute/receive"
 _COMPARE = "/api/v1/fabric/holder-compute/compare-to-target"
+_ANALYST_ISSUER = "https://jurisdiction-analyst.test"
+_ANALYST_AUDIENCE = "jurisdiction-comparison"
+_ANALYST_KID = "jurisdiction-reader"
 _CANARY = b"raw-secret-not-authorized-for-egress"
 _INPUT = (
     b"period,measure,protected_unit,restricted\n"
@@ -102,13 +109,18 @@ _INPUT = (
 
 def _execute_holder(root: Path, provider_public_grant_key: bytes) -> int:
     """Serve fixed fixture commands with a native persisted lease and no raw transport."""
+    profile_file = root / "site-profile.json"
+    profile = json.loads(profile_file.read_text()) if profile_file.is_file() else None
+    holder = SourceHolder.model_validate(profile["holder"]) if profile else _HOLDER
+    measure = HolderComputeMeasure.model_validate(profile["measure"]) if profile else None
+    execution_profile = profile["execution_profile"] if profile else _PROFILE
     rights = SourceRightsJournal(
-        root / "rights.sqlite3", holder_keys={_HOLDER: provider_public_grant_key}
+        root / "rights.sqlite3", holder_keys={holder: provider_public_grant_key}
     )
     location = PrivateSourceLocation(
         approved_folder=root / "approved",
         relative_file=Path("approved.csv"),
-        holder=_HOLDER,
+        holder=holder,
         source_id="closed-source",
         storage_profile="holder-folder",
         date_column="period",
@@ -134,10 +146,11 @@ def _execute_holder(root: Path, provider_public_grant_key: bytes) -> int:
         sources=PrivateSourceService(rights, [location]),
         state_path=root / "queries.sqlite3",
         signing_key=key,
-        holder=_HOLDER,
-        execution_profile=_PROFILE,
+        holder=holder,
+        execution_profile=execution_profile,
         minimum_units=3,
         verify_lease=verify_lease,
+        single_snapshot_release=measure,
     )
     commands = json.loads((root / "commands.json").read_text())
     output: dict[str, Any] = {}
@@ -167,6 +180,17 @@ def _execute_holder(root: Path, provider_public_grant_key: bytes) -> int:
             ):
                 asyncio.run(service.execute(_SCOPE, query, lease))
             output[job.job_id] = "indeterminate"
+        elif job.job_id == "overlap":
+            for attempt in (
+                lambda: asyncio.run(service.execute(_SCOPE, query, lease)),
+                lambda: service.receipt_for(_SCOPE, query, lease),
+                lambda: asyncio.run(service.execute(_SCOPE, query, lease)),
+            ):
+                with pytest.raises(
+                    SourceAccessRefusal, match="holder_compute_overlap_with_prior_release"
+                ) as denied:
+                    attempt()
+            output[job.job_id] = denied.value.reason
         else:
             signed = asyncio.run(service.execute(_SCOPE, query, lease))
             if job.job_id == "origin":
@@ -215,13 +239,13 @@ def _request(grant_id: str, month: int, *, digest: str | None = None) -> SourceU
     )
 
 
-def _grant(
-    rights: SourceRightsJournal, signing_key: Ed25519PrivateKey, use: SourceUseRequest
-) -> str:
+def _signed_grant(
+    signing_key: Ed25519PrivateKey, use: SourceUseRequest, *, holder: SourceHolder
+) -> SignedSourceUseGrant:
     now = datetime.now(UTC)
     grant = SourceUseGrant(
         **use.model_dump(mode="python"),
-        holder=_HOLDER,
+        holder=holder,
         recipient=_RECIPIENT,
         effects=("read", "derive", "compute", "store", "release"),
         rights_revision=1,
@@ -231,11 +255,15 @@ def _grant(
         effective_at=now - timedelta(seconds=3),
         expires_at=now + timedelta(minutes=10),
     )
-    return rights.issue(
-        SignedSourceUseGrant(
-            grant=grant, signature=signing_key.sign(grant.signature_payload()).hex()
-        )
+    return SignedSourceUseGrant(
+        grant=grant, signature=signing_key.sign(grant.signature_payload()).hex()
     )
+
+
+def _grant(
+    rights: SourceRightsJournal, signing_key: Ed25519PrivateKey, use: SourceUseRequest
+) -> str:
+    return rights.issue(_signed_grant(signing_key, use, holder=_HOLDER))
 
 
 def test_native_holder_worker_and_verified_recipient(
@@ -562,6 +590,501 @@ def test_native_holder_worker_and_verified_recipient(
     )
 
 
+def _bounded_worker_run(
+    root: Path,
+    authority_key: Ed25519PrivateKey,
+    queries: dict[str, HolderComputeQuery],
+) -> dict[str, Any]:
+    (root / "commands.json").write_text(
+        json.dumps({name: query.model_dump(mode="json") for name, query in queries.items()})
+    )
+    worker = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            __file__,
+            str(root),
+            authority_key.public_key().public_bytes_raw().hex(),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=100,
+        check=False,
+    )
+    assert worker.returncode == 0, worker.stderr
+    assert "holder-private-canary" not in worker.stdout + worker.stderr
+    return json.loads(worker.stdout.splitlines()[-1])
+
+
+def _read_jurisdiction_release(root: Path) -> int:
+    """Use a fresh process, a verified recipient credential and the native comparison reader."""
+    profile = json.loads((root / "analyst-profile.json").read_text())
+    request = json.load(sys.stdin)
+    public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(profile["analyst_public_key"]))
+    signer = SPIFFEIdentityProvider(
+        keycloak_issuer_url=_ANALYST_ISSUER,
+        keycloak_jwks_uri=f"{_ANALYST_ISSUER}/jwks",
+        expected_audience=_ANALYST_AUDIENCE,
+        allowed_jwt_kids=frozenset({_ANALYST_KID}),
+    )
+    signer._get_jwks_client = lambda _: SimpleNamespace(
+        get_signing_key_from_jwt=lambda _: SimpleNamespace(key=public_key)
+    )
+    scope = AccessScope.from_user_claims(
+        signer.extract_user_claims(request["token"], expected_cell_id=_RECIPIENT.cell_id)
+    )
+    holder_config = profile["holders"]
+    signed_holders = {
+        name: SourceHolder.model_validate(site["holder"]) for name, site in holder_config.items()
+    }
+    rights = SourceRightsJournal(
+        root / "recipient-rights.sqlite3",
+        holder_keys={
+            signed_holders[name]: bytes.fromhex(site["authority_public_key"])
+            for name, site in holder_config.items()
+        },
+    )
+    cas = FileSystemCAS(
+        root / "recipient-cas",
+        tenant_id=scope.tenant_id,
+        cell_id=scope.cell_id,
+        ownership_enforced=True,
+    )
+    receivers = {
+        name: HolderComputeReceiver(
+            rights=rights,
+            holder=signed_holders[name],
+            execution_profile=site["execution_profile"],
+            signer_public_key=bytes.fromhex(site["holder_public_key"]),
+            minimum_units=3,
+            comparison_measure=HolderComputeMeasure.model_validate(site["measure"]),
+        )
+        for name, site in holder_config.items()
+    }
+    selections = {
+        name: HolderJurisdictionSelection(
+            receivers[site["receiver"]],
+            HolderComputeQuery.model_validate(site["query"]),
+            ArtifactRef.model_validate(site["ref"]),
+        )
+        for name, site in profile["selections"].items()
+    }
+    output = {}
+    for name, release in request["releases"].items():
+        try:
+            record = read_holder_jurisdiction_comparison(
+                scope,
+                ArtifactRef.model_validate(release["ref"]),
+                selections[release["left"]],
+                selections[release["right"]],
+                store=cas,
+            )
+        except SourceAccessRefusal as denied:
+            output[name] = {"refusal": denied.reason}
+        else:
+            output[name] = record.model_dump(mode="json")
+    print(json.dumps({"pid": os.getpid(), "releases": output}, sort_keys=True))
+    return 0
+
+
+def _launch_jurisdiction_reader(
+    root: Path,
+    key: Ed25519PrivateKey,
+    subject: str,
+    releases: dict[str, tuple[ArtifactRef, str, str]],
+) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    token = jwt.encode(
+        {
+            "sub": subject,
+            "iss": _ANALYST_ISSUER,
+            "aud": _ANALYST_AUDIENCE,
+            "iat": now - timedelta(seconds=1),
+            "exp": now + timedelta(minutes=1),
+            "tenant_id": _TENANT,
+            "cell_id": _RECIPIENT.cell_id,
+            "realm_access": {"roles": ["polisyos_analyst"]},
+            "amr": ["webauthn"],
+        },
+        key,
+        algorithm="EdDSA",
+        headers={"kid": _ANALYST_KID},
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", __file__, "--read-jurisdictions", str(root)],
+        capture_output=True,
+        input=json.dumps(
+            {
+                "token": token,
+                "releases": {
+                    name: {"ref": ref.model_dump(mode="json"), "left": left, "right": right}
+                    for name, (ref, left, right) in releases.items()
+                },
+            }
+        ),
+        text=True,
+        timeout=100,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "holder-private-canary" not in result.stdout + result.stderr
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+def test_jurisdiction_comparison_uses_two_independent_holders_and_current_lineage(
+    tmp_path: Path, runtime_api_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Read a local comparison through its exact CAS profile without disclosing source rows.
+    """
+    other_holder = SourceHolder(
+        issuer_id="independent-holder-b",
+        tenant_id="00000000-0000-0000-0000-000000000033",
+        cell_id="holder-b",
+    )
+    holders = {"left": _HOLDER, "right": other_holder}
+    signed_keys = {peer: Ed25519PrivateKey.generate() for peer in holders}
+    authorities = {peer: Ed25519PrivateKey.generate() for peer in holders}
+    keys = {
+        holder: authorities[peer].public_key().public_bytes_raw()
+        for peer, holder in holders.items()
+    }
+    recipient_rights = SourceRightsJournal(tmp_path / "recipient-rights.sqlite3", holder_keys=keys)
+    roots = {peer: tmp_path / f"{peer}-holder" for peer in holders}
+    input_bytes = {
+        "left": (
+            b"period,measure,protected_unit,restricted\n"
+            b"2024-01-01,10,la,holder-private-canary-a\n"
+            b"2024-01-02,20,lb,hidden\n2024-01-03,30,lc,hidden\n"
+            b"2024-01-04,40,ld,hidden\n2024-01-05,67,le,hidden\n"
+        ),
+        "right": (
+            b"period,measure,protected_unit,restricted\n"
+            b"2024-01-01,4,ra,holder-private-canary-b\n"
+            b"2024-01-02,11,rb,hidden\n2024-01-04,12,rc,hidden\n"
+            b"2024-02-01,0,rd,hidden\n2024-02-02,0,re,hidden\n2024-02-04,0,rf,hidden\n"
+        ),
+    }
+    definition = HolderMetricDefinition(
+        metric_revision="completed-service-hours-v1",
+        denominator_definition="distinct-eligible-service-recipients",
+        time_origin="service-entry-date",
+    )
+    measures = {
+        peer: HolderComputeMeasure(
+            source_id="closed-source",
+            source_sha256="sha256:" + sha256(payload).hexdigest(),
+            unit=_UNIT,
+            definition=definition,
+        )
+        for peer, payload in input_bytes.items()
+    }
+    profiles = {peer: measure.jurisdiction_profile_id() for peer, measure in measures.items()}
+    january = SourceDateWindow(start=date(2024, 1, 1), end=date(2024, 1, 4))
+    plans = {
+        "left": {
+            "left": january,
+            "identical": january,
+            "overlap": SourceDateWindow(start=january.start, end=date(2024, 1, 5)),
+        },
+        "right": {
+            "right": january,
+            "right_later": SourceDateWindow(start=date(2024, 2, 1), end=date(2024, 2, 4)),
+        },
+    }
+    queries = {}
+    grants = {}
+    for peer, holder in holders.items():
+        root = roots[peer]
+        approved = root / "approved"
+        approved.mkdir(parents=True)
+        (approved / "approved.csv").write_bytes(input_bytes[peer])
+        secret = root / "private-signing-key"
+        fd = os.open(secret, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as file:
+            file.write(signed_keys[peer].private_bytes_raw())
+        (root / "site-profile.json").write_text(
+            json.dumps(
+                {
+                    "holder": holder.model_dump(mode="json"),
+                    "measure": measures[peer].model_dump(mode="json"),
+                    "execution_profile": profiles[peer],
+                }
+            )
+        )
+        local_rights = SourceRightsJournal(
+            root / "rights.sqlite3", holder_keys={holder: keys[holder]}
+        )
+        for name, window in plans[peer].items():
+            use = _request(name, 1, digest=measures[peer].source_sha256).model_copy(
+                update={"window": window}
+            )
+            signed_grant = _signed_grant(authorities[peer], use, holder=holder)
+            grants[name] = local_rights.issue(signed_grant)
+            assert recipient_rights.issue(signed_grant) == grants[name]
+            queries[name] = HolderComputeQuery(
+                use=use, execution_profile=profiles[peer], idempotency_key=name
+            )
+
+    left_run = _bounded_worker_run(roots["left"], authorities["left"], {"left": queries["left"]})
+    right_run = _bounded_worker_run(
+        roots["right"], authorities["right"], {name: queries[name] for name in plans["right"]}
+    )
+    assert left_run["pid"] != right_run["pid"]
+    restarted = _bounded_worker_run(
+        roots["left"],
+        authorities["left"],
+        {name: queries[name] for name in ("overlap", "identical")},
+    )
+    assert restarted["pid"] != left_run["pid"]
+    assert restarted["results"]["overlap"] == "holder_compute_overlap_with_prior_release"
+    left_receipt = left_run["results"]["left"]
+    assert (
+        restarted["results"]["identical"]["receipt"]["result"] == left_receipt["receipt"]["result"]
+    )
+    with closing(sqlite3.connect(roots["left"] / "queries.sqlite3")) as holder_db:
+        assert holder_db.execute("SELECT * FROM holder_disclosed_windows").fetchall() == [
+            ("2024-01-01", "2024-01-04")
+        ]
+        assert holder_db.execute("SELECT * FROM holder_disclosure_refusals").fetchall() == [
+            ("overlap", "overlap")
+        ]
+    with (roots["left"] / "approved" / "approved.csv").open() as source:
+        rows = list(csv.DictReader(source))
+        windows = [plans["left"][key] for key in ("left", "overlap")]
+        counts = [
+            sum(window.start <= date.fromisoformat(row["period"]) <= window.end for row in rows)
+            for window in windows
+        ]
+    assert counts == [4, 5]
+
+    cas_root = tmp_path / "recipient-cas"
+    cas = FileSystemCAS(
+        cas_root, tenant_id=_TENANT, cell_id=_SCOPE.cell_id, ownership_enforced=True
+    )
+
+    def receiver(
+        peer: str, *, measure: HolderComputeMeasure | None = None
+    ) -> HolderComputeReceiver:
+        return HolderComputeReceiver(
+            rights=recipient_rights,
+            holder=holders[peer],
+            signer_public_key=signed_keys[peer].public_key().public_bytes_raw(),
+            execution_profile=profiles[peer],
+            minimum_units=3,
+            comparison_measure=measure or measures[peer],
+        )
+
+    consumers = {peer: receiver(peer) for peer in holders}
+    wires = {"left": left_run["results"], "right": right_run["results"]}
+    selections = {}
+    for peer, consumer in consumers.items():
+        wire = wires[peer]
+        http, headers = _runtime_receiver(
+            runtime_api_env, monkeypatch, cas_root, consumer, queries[peer].use
+        )
+        with http as session:
+            for name, signed_receipt in wire.items():
+                intake = session.post(
+                    _RECEIVE,
+                    headers=headers(_RECIPIENT.subject, f"jurisdiction-intake-{name}"),
+                    json={
+                        "query": queries[name].model_dump(mode="json"),
+                        "receipt": signed_receipt,
+                    },
+                )
+                assert intake.status_code == 200, intake.text
+                selections[name] = HolderJurisdictionSelection(
+                    consumer, queries[name], ArtifactRef.model_validate(intake.json())
+                )
+
+    def compare(left: str, right: str) -> ArtifactRef:
+        return compare_holder_jurisdictions(_SCOPE, selections[left], selections[right], store=cas)
+
+    same = compare("left", "right")
+    later = compare("left", "right_later")
+    changed_measure = measures["right"].model_copy(
+        update={
+            "definition": definition.model_copy(update={"time_origin": "consent-recorded-date"})
+        }
+    )
+    with pytest.raises(SourceAccessRefusal, match="holder_compute_comparison_measure_not_admitted"):
+        compare_holder_jurisdictions(
+            _SCOPE,
+            selections["left"],
+            replace(selections["right"], receiver=receiver("right", measure=changed_measure)),
+            store=cas,
+        )
+    with pytest.raises(SourceAccessRefusal, match="holder_comparison_independent_holders_required"):
+        compare("right", "right_later")
+
+    analyst_key = Ed25519PrivateKey.generate()
+    (tmp_path / "analyst-profile.json").write_text(
+        json.dumps(
+            {
+                "analyst_public_key": analyst_key.public_key().public_bytes_raw().hex(),
+                "holders": {
+                    name: {
+                        "holder": holder.model_dump(mode="json"),
+                        "authority_public_key": keys[holder].hex(),
+                        "holder_public_key": signed_keys[name]
+                        .public_key()
+                        .public_bytes_raw()
+                        .hex(),
+                        "execution_profile": profiles[name],
+                        "measure": measures[name].model_dump(mode="json"),
+                    }
+                    for name, holder in holders.items()
+                },
+                "selections": {
+                    name: {
+                        "receiver": "left" if name == "left" else "right",
+                        "ref": selected.receipt_ref.model_dump(mode="json"),
+                        "query": selected.query.model_dump(mode="json"),
+                    }
+                    for name, selected in selections.items()
+                },
+            }
+        )
+    )
+    reader_before = _launch_jurisdiction_reader(
+        tmp_path,
+        analyst_key,
+        _RECIPIENT.subject,
+        {
+            "same_window": (same, "left", "right"),
+            "different_window": (later, "left", "right_later"),
+        },
+    )
+    assert reader_before["pid"] not in {os.getpid(), left_run["pid"], right_run["pid"]}
+    comparable = reader_before["releases"]["same_window"]
+    separate = reader_before["releases"]["different_window"]
+    assert comparable.get("status") == "comparable", comparable
+    assert (comparable["difference_numerator"], comparable["difference_denominator"]) == (16, 1)
+    assert [comparable[peer]["row_count"] for peer in holders] == [4, 3]
+    assert separate.get("status") == "separate", separate
+    assert separate["changed_axes"] == ["observation_window"]
+    assert separate["difference_numerator"] is None
+    assert separate["right"]["total"] == 0
+    assert separate["right"]["row_count"] == 3
+
+    withdrawal = SourceUseRevocation(
+        grant_id=queries["left"].use.grant_id,
+        grant_event_sha256=grants["left"],
+        holder=_HOLDER,
+        rights_revision=2,
+        reason="source-use-withdrawn",
+        issued_at=datetime.now(UTC),
+    )
+    signed_withdrawal = SignedSourceUseRevocation(
+        revocation=withdrawal,
+        signature=authorities["left"].sign(withdrawal.signature_payload()).hex(),
+    )
+    holder_rights = SourceRightsJournal(
+        roots["left"] / "rights.sqlite3", holder_keys={_HOLDER: keys[_HOLDER]}
+    )
+    provider_withdrawal = holder_rights.revoke(signed_withdrawal)
+    hold = recipient_rights.hold_source_currentness
+
+    def receive_revocation_before_persist(*args: Any, **kwargs: Any) -> Any:
+        assert recipient_rights.revoke(signed_withdrawal) == provider_withdrawal
+        return hold(*args, **kwargs)
+
+    with monkeypatch.context() as at_release:
+        at_release.setattr(
+            recipient_rights, "hold_source_currentness", receive_revocation_before_persist
+        )
+        with pytest.raises(SourceAccessRefusal, match="source_grant_revoked"):
+            compare("left", "right")
+    partial_ref = compare("left", "right")
+    reader_after = _launch_jurisdiction_reader(
+        tmp_path,
+        analyst_key,
+        _RECIPIENT.subject,
+        {
+            "historical": (same, "left", "right"),
+            "after_withdrawal": (partial_ref, "left", "right"),
+        },
+    )
+    assert reader_after["pid"] != reader_before["pid"]
+    old = reader_after["releases"]["historical"]
+    assert old == {"refusal": "holder_comparison_lineage_not_current"}
+    partial = reader_after["releases"]["after_withdrawal"]
+    foreign = _launch_jurisdiction_reader(
+        tmp_path,
+        analyst_key,
+        "independent:unappointed",
+        {
+            "after_withdrawal": (partial_ref, "left", "right"),
+        },
+    )
+    assert foreign["releases"]["after_withdrawal"] == {
+        "refusal": "holder_comparison_source_not_enrolled"
+    }
+    http, headers = _runtime_receiver(
+        runtime_api_env, monkeypatch, cas_root, receiver("right"), queries["right"].use
+    )
+    with http as fresh:
+        remaining = fresh.post(
+            _COMPARE,
+            headers=headers(_RECIPIENT.subject, "unaffected-result"),
+            json={
+                "query": queries["right"].model_dump(mode="json"),
+                "receipt_ref": selections["right"].receipt_ref.model_dump(mode="json"),
+                "unit": _UNIT,
+                "target": 40,
+            },
+        )
+        assert remaining.status_code == 200, remaining.text
+        assert (
+            remaining.json()["observed_total"]
+            == wires["right"]["right"]["receipt"]["result"]["total"]
+        )
+    assert partial.get("status") == "partial", partial
+    assert partial["left"]["status"] == "withdrawn"
+    assert partial["left"]["receipt_ref"] is None
+    assert partial["left"]["row_count"] is partial["left"]["total"] is None
+    assert partial["right"] == comparable["right"]
+    assert partial["difference_numerator"] is None
+    assert all(
+        b"holder-private-canary" not in file.read_bytes()
+        for file in cas_root.rglob("*")
+        if file.is_file()
+    )
+    (tmp_path / "witness.json").write_text(
+        json.dumps(
+            {
+                "holder_pids": [left_run["pid"], right_run["pid"]],
+                "verification_keys": [
+                    key.public_key().public_bytes_raw().hex() for key in signed_keys.values()
+                ],
+                "receipts": wires["left"] | wires["right"],
+                "releases": {
+                    "same_window": comparable,
+                    "different_window": separate,
+                    "after_withdrawal": partial,
+                },
+                "release_refs": {
+                    name: ref.model_dump(mode="json")
+                    for name, ref in {
+                        "same_window": same,
+                        "different_window": later,
+                        "after_withdrawal": partial_ref,
+                    }.items()
+                },
+                "old_release_refusal": old["refusal"],
+                "unaffected_release_http_status": remaining.status_code,
+                "reader_pids": [reader_before["pid"], reader_after["pid"], foreign["pid"]],
+                "foreign_reader_refusal": foreign["releases"]["after_withdrawal"]["refusal"],
+                "private_canary_egress": False,
+                "overlap_after_holder_restart": restarted["results"]["overlap"],
+                "still_authorized_identical_replay": restarted["results"]["identical"]["receipt"],
+            },
+            indent=2,
+        )
+    )
+
+
 def _runtime_receiver(
     environment: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -647,4 +1170,6 @@ def _runtime_receiver(
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--read-jurisdictions":
+        raise SystemExit(_read_jurisdiction_release(Path(sys.argv[2])))
     raise SystemExit(_execute_holder(Path(sys.argv[1]), bytes.fromhex(sys.argv[2])))

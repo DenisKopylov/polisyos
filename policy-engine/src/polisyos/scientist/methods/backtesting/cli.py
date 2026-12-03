@@ -22,6 +22,13 @@ def add_backtest_subparser(scientist_sub) -> None:
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--config", default=None, help="Path to JSON config with plans[]")
     selection.add_argument(
+        "--dated-replay",
+        type=Path,
+        default=None,
+        help="Compare one issued forecast, reconstructed baseline, and observed data revision "
+        "using exact CAS refs and separate knowledge cutoffs. Returns JSON.",
+    )
+    selection.add_argument(
         "--windowed-replay",
         type=Path,
         default=None,
@@ -57,6 +64,8 @@ def add_backtest_subparser(scientist_sub) -> None:
 
 def run_backtest_command(args) -> tuple[int, str]:
     """Run backtest command."""
+    if getattr(args, "dated_replay", None) is not None:
+        return _run_dated_replay(args)
     if getattr(args, "windowed_replay", None) is not None:
         return _run_windowed_replay(args)
 
@@ -94,6 +103,20 @@ def run_backtest_command(args) -> tuple[int, str]:
     return 0, rendered
 
 
+def _run_dated_replay(args: Namespace) -> tuple[int, str]:
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.scientist.methods.backtesting.dated_replay import (
+        DatedReplaySelection,
+        run_dated_replay,
+    )
+
+    if args.format != "json" and not args.json:
+        raise ValueError("--dated-replay requires JSON output")
+    selection = DatedReplaySelection.model_validate_json(args.dated_replay.read_bytes())
+    payload = run_dated_replay(FileSystemCAS(Path(args.cas_root)), selection)
+    return _render_replay_json(args, payload)
+
+
 def _run_windowed_replay(args: Namespace) -> tuple[int, str]:
     from polisyos.core.artifacts import FileSystemCAS
     from polisyos.scientist.methods.backtesting.windowed_measurement import (
@@ -113,14 +136,18 @@ def _run_windowed_replay(args: Namespace) -> tuple[int, str]:
         or not {"baseline_ref", "current_ref"} <= selection.keys()
         or selection.keys() - {"baseline_ref", "current_ref", "forecast_ref"}
     ):
-        raise ValueError("Windowed replay requires baseline_ref and current_ref with optional forecast_ref")
+        raise ValueError(
+            "Windowed replay requires baseline_ref and current_ref with optional forecast_ref"
+        )
     store = FileSystemCAS(Path(args.cas_root))
     baseline_ref = WindowedRateObservationRef.model_validate(selection["baseline_ref"])
     current_ref = WindowedRateObservationRef.model_validate(selection["current_ref"])
     payload = {
         "baseline": read_windowed_rate(store, baseline_ref).model_dump(mode="json"),
         "current": read_windowed_rate(store, current_ref).model_dump(mode="json"),
-        "comparison": compare_windowed_rates(store, baseline_ref, current_ref).model_dump(mode="json"),
+        "comparison": compare_windowed_rates(store, baseline_ref, current_ref).model_dump(
+            mode="json"
+        ),
     }
     if "forecast_ref" in selection:
         forecast_ref = WindowedRateForecastRef.model_validate(selection["forecast_ref"])
@@ -131,6 +158,10 @@ def _run_windowed_replay(args: Namespace) -> tuple[int, str]:
         payload["evaluation"] = evaluate_windowed_rate_forecast(
             store, forecast_ref, current_ref
         ).model_dump(mode="json")
+    return _render_replay_json(args, payload)
+
+
+def _render_replay_json(args: Namespace, payload: dict[str, Any]) -> tuple[int, str]:
     rendered = json.dumps(payload, indent=2, ensure_ascii=False)
     if args.output:
         Path(args.output).write_text(rendered, encoding="utf-8")

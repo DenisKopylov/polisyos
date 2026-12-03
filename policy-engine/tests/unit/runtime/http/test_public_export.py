@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from polisyos.runtime.quality.public_counterexample import PublicCounterexampleOwner
+
 from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, KeyPair, SchemaInfo
 from polisyos.core.artifacts.signing import Ed25519Signer
 from polisyos.core.canon import CanonSpec, from_canonical_bytes
@@ -84,14 +86,22 @@ class _PublicationCase:
     institution: KeyPair
 
     @contextmanager
-    def client(self, *, appointed: bool = True) -> Iterator[TestClient]:
+    def client(
+        self,
+        *,
+        appointed: bool = True,
+        counterexample_factory: (
+            Callable[[GovernedPublicRecordOwner], PublicCounterexampleOwner] | None
+        ) = None,
+        opa_client=None,
+    ) -> Iterator[TestClient]:
         app = create_runtime_api_app(
             cas_root=self.context.cas_root,
             core_runs_root=self.context.cas_root / "runs",
             enable_security_middlewares=True,
             identity_provider=self.provider,
             cell_registry=self.registry,
-            opa_client=_AllowOPA(),
+            opa_client=opa_client or _AllowOPA(),
             container_overrides=RuntimeContainerOverrides(
                 runtime_api_context=self.context,
                 decision_validity_service=self.decision_validity,
@@ -100,6 +110,7 @@ class _PublicationCase:
                     if appointed
                     else UnappointedClaimLedgerOwner(store=self.context.store)
                 ),
+                local_public_counterexample_factory=counterexample_factory,
             ),
         )
         synthetic_owner = (

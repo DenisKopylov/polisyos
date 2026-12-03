@@ -1,0 +1,615 @@
+"""Retain local scientific objections against an exact governed public record."""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING, Annotated, Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    Ed25519Verifier,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+    read_core_json_artifact_bytes,
+    read_core_manifest_profile,
+)
+from polisyos.ir.governance import ConstraintSpec
+from polisyos.scientist.governance.continuous.governed_public_record import (
+    GovernedPublicRecordError,
+)
+from polisyos.scientist.governance.continuous.governed_public_record_contracts import (
+    GovernedPublicCustodyBinding,
+)
+from polisyos.scientist.methods.search.measured_decision import check_measured_hard_bound
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+    from pathlib import Path
+
+    from polisyos.core.artifacts import FileSystemCAS, InputRef
+    from polisyos.scientist.governance.continuous.governed_public_record import (
+        GovernedPublicRecordOwner,
+    )
+
+_RULE = "public-counterexample.coverage.v1"
+_SCOPE = "runtime.public_counterexample_scope"
+_SUBMISSION = "runtime.public_counterexample_submission"
+_REVIEW = "runtime.public_counterexample_review"
+_PRODUCER = ProducerInfo(component=__name__, version="1.0")
+_RecordId = Annotated[str, Field(pattern=r"^gpr_[A-Za-z0-9_-]{32}$")]
+_Token = Annotated[str, Field(pattern=r"^[a-f0-9]{48}$")]
+_Selector = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+_Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
+_Percent = Annotated[int, Field(strict=True, ge=0, le=100)]
+_Count = Annotated[int, Field(strict=True, ge=0, le=4096)]
+_Verdict = Literal["accepted", "rejected", "insufficient"]
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
+
+
+class CounterexampleParticipant(_Record):
+    """Exact authenticated participant named by the locally signed scope."""
+
+    issuer: str = Field(min_length=1, max_length=400)
+    audience: str = Field(min_length=1, max_length=400)
+    subject: str = Field(min_length=1, max_length=400)
+    tenant_id: str = Field(min_length=1, max_length=400)
+    cell_id: str = Field(min_length=1, max_length=400)
+
+
+class PublicCounterexampleScope(_Record):
+    """An appointed local custodian's signed public inputs and reviewer designation."""
+
+    purpose: Literal["local_scientific_counterexample"] = "local_scientific_counterexample"
+    rule_version: Literal["public-counterexample.coverage.v1"] = _RULE
+    binding: GovernedPublicCustodyBinding
+    claim_id: str = Field(min_length=1, max_length=400)
+    public_document_digest: _Digest
+    publication_issuer_id: str
+    scope_issuer_id: str
+    reviewer_id: str
+    reviewer_public_key_pem: str = Field(min_length=1, max_length=4096)
+    participant: CounterexampleParticipant | None = None
+    measure: _Selector
+    territory: _Selector
+    cohort: _Selector
+    covered: tuple[StrictBool, ...] = Field(min_length=1, max_length=4096)
+    baseline_minimum_percent: _Percent
+    permitted_minimum_percents: tuple[_Percent, ...] = Field(min_length=2, max_length=16)
+    submission_limit: Annotated[int, Field(strict=True, ge=1, le=128)] = 32
+    valid_from: AwareDatetime
+    valid_until: AwareDatetime
+
+    @model_validator(mode="after")
+    def _qualify(self) -> PublicCounterexampleScope:
+        if (
+            self.binding.decision_packet_ref.manifest_profile_sha256 is None
+            or self.binding.signature_ref.manifest_profile_sha256 is None
+            or len({self.publication_issuer_id, self.scope_issuer_id, self.reviewer_id}) != 3
+            or not all((self.publication_issuer_id, self.scope_issuer_id, self.reviewer_id))
+            or self.valid_from < self.binding.published_at
+            or self.valid_from >= self.valid_until
+            or self.baseline_minimum_percent not in self.permitted_minimum_percents
+            or self.claim_id not in self.binding.affected_claim_ids
+            or (
+                self.participant is not None
+                and self.participant.subject
+                in {self.publication_issuer_id, self.scope_issuer_id, self.reviewer_id}
+            )
+            or tuple(sorted(set(self.permitted_minimum_percents)))
+            != self.permitted_minimum_percents
+        ):
+            raise ValueError("public_counterexample_scope_invalid")
+        return self
+
+
+class PublicCounterexampleInput(_Record):
+    """A public participant's bounded input and optional reproduced measurement."""
+
+    territory: _Selector
+    cohort: _Selector
+    minimum_percent: _Percent
+    reproduced_count: _Count | None = None
+    reproduced_population: _Count | None = None
+
+    @model_validator(mode="after")
+    def _qualify(self) -> PublicCounterexampleInput:
+        if (self.reproduced_count is None) != (self.reproduced_population is None) or (
+            self.reproduced_count is not None
+            and self.reproduced_population is not None
+            and not self.reproduced_count <= self.reproduced_population
+        ):
+            raise ValueError("public_counterexample_measurement_invalid")
+        return self
+
+
+class PublicCounterexampleView(_Record):
+    """Only the approved public controls and no private packet locators."""
+
+    record_id: _RecordId
+    measure: _Selector
+    territory: _Selector
+    cohort: _Selector
+    baseline_minimum_percent: _Percent
+    permitted_minimum_percents: tuple[_Percent, ...]
+    covered_count: _Count
+    population: _Count
+
+
+class PublicCounterexampleCommand(_Record):
+    """Version-bound values for one authenticated local candidate submission."""
+
+    record_id: _RecordId
+    public_document_digest: _Digest
+    candidate: PublicCounterexampleInput
+
+
+class PublicCounterexampleStatus(_Record):
+    """A public scientific assessment without the receipt secret."""
+
+    record_id: _RecordId
+    rule_version: Literal["public-counterexample.coverage.v1"] = _RULE
+    authority_purpose: Literal["scientific_review_only"] = "scientific_review_only"
+    submitted_at: AwareDatetime
+    minimum_percent: _Percent
+    covered_count: _Count
+    population: _Count
+    status: Literal["submitted", "accepted", "rejected", "insufficient"]
+    reason: str | None = None
+    reviewed_at: AwareDatetime | None = None
+
+
+class PublicCounterexampleReceipt(PublicCounterexampleStatus):
+    """Possession-bound confirmation for the participant."""
+
+    receipt: _Token
+
+
+class _Submission(_Record):
+    scope_ref: ArtifactRef
+    record_id: _RecordId
+    receipt_digest: _Digest
+    input: PublicCounterexampleInput
+    submitted_at: AwareDatetime
+
+
+class _Review(_Record):
+    scope_ref: ArtifactRef
+    submission_ref: ArtifactRef
+    reviewer_id: str
+    required_step: Literal["recompute_selected_coverage_bound"] = (
+        "recompute_selected_coverage_bound"
+    )
+    reviewed_at: AwareDatetime
+    verdict: _Verdict
+    reason: str
+
+
+class PublicCounterexampleUnavailableError(ValueError):
+    """The selected route, input, or receipt is unavailable within public scope."""
+
+
+def _schema(kind: str) -> SchemaInfo:
+    return SchemaInfo(name=f"policyos.{kind}", version="1.0")
+
+
+def _put(
+    store: FileSystemCAS,
+    kind: str,
+    record: BaseModel,
+    inputs: Sequence[InputRef] = (),
+) -> ArtifactRef:
+    return store.put_json(
+        record.model_dump(mode="json"),
+        PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=_schema(kind),
+            producer=_PRODUCER,
+            inputs=list(inputs),
+        ),
+        return_selected_profile=True,
+    )
+
+
+def _load[T: BaseModel](
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    kind: str,
+    model: type[T],
+) -> T:
+    if ref.kind != kind or ref.manifest_profile_sha256 is None:
+        raise PublicCounterexampleUnavailableError(
+            "public_counterexample_exact_artifact_unavailable"
+        )
+    manifest, _ = read_core_manifest_profile(store, ref)
+    if manifest.artifact_schema != _schema(kind) or manifest.producer != _PRODUCER:
+        raise PublicCounterexampleUnavailableError(
+            "public_counterexample_exact_artifact_unavailable"
+        )
+    return model.model_validate_json(read_core_json_artifact_bytes(store, ref))
+
+
+def retain_public_counterexample_scope(
+    store: FileSystemCAS,
+    scope: PublicCounterexampleScope,
+) -> ArtifactRef:
+    """Persist exact scope bytes for signing by the configured scope authority."""
+    scope = PublicCounterexampleScope.model_validate(scope)
+    return _put(store, _SCOPE, scope, _scope_inputs(scope))
+
+
+def _scope_inputs(scope: PublicCounterexampleScope) -> list[InputRef]:
+    return [
+        input_ref_from_artifact_ref(scope.binding.decision_packet_ref, role="published_packet"),
+        input_ref_from_artifact_ref(scope.binding.signature_ref, role="public_signature"),
+    ]
+
+
+def _review_inputs(scope_ref: ArtifactRef, submission_ref: ArtifactRef) -> list[InputRef]:
+    return [
+        input_ref_from_artifact_ref(scope_ref, role="public_scope"),
+        input_ref_from_artifact_ref(submission_ref, role="participant_submission"),
+    ]
+
+
+def _key(value: str) -> str:
+    return "sha256:" + hashlib.sha256(value.encode()).hexdigest()
+
+
+def _approval(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    identity: str,
+    pem: str,
+) -> str:
+    verifier = Ed25519Verifier(strict_identity=True)
+    key_id = verifier.load_trusted_key_pem(pem.encode(), identity=identity)
+    signature = store.verify_signature(ref, verifier)
+    if not signature.ok or signature.key_id != key_id or signature.signer_identity != identity:
+        raise PublicCounterexampleUnavailableError("public_counterexample_signature_unavailable")
+    return key_id
+
+
+def _assess(
+    scope: PublicCounterexampleScope,
+    submission: _Submission,
+) -> tuple[_Verdict, str]:
+    requested = submission.input
+    if requested.reproduced_count is None:
+        return "insufficient", "participant_measurement_unavailable"
+    count, population = sum(scope.covered), len(scope.covered)
+    if (requested.reproduced_count, requested.reproduced_population) != (count, population):
+        return "rejected", "participant_measurement_differs"
+    condition = ConstraintSpec(
+        constraint_id="minimum_coverage",
+        value=Decimal(requested.minimum_percent) / Decimal(100),
+        slot_id="public.coverage",
+        operator=">=",
+    )
+    bound = check_measured_hard_bound(
+        condition,
+        condition,
+        {"public.coverage": Decimal(count) / population},
+        group_matches=True,
+    )
+    if bound.status == "violated":
+        return "accepted", "signed_measurement_below_selected_bound"
+    return "rejected", "selected_bound_satisfied"
+
+
+@dataclass(frozen=True, slots=True)
+class PublicCounterexampleOwner:
+    """Compose one locally appointed scope with live publication and immutable events."""
+
+    publication: GovernedPublicRecordOwner
+    store: FileSystemCAS
+    journal_path: Path
+    scope_ref: ArtifactRef
+    scope_issuer_id: str
+    scope_issuer_public_key_pem: str
+    clock: Callable[[], datetime]
+
+    def _scope(
+        self,
+        record_id: str,
+    ) -> tuple[PublicCounterexampleScope, datetime, frozenset[str]]:
+        now = self.clock()
+        if now.utcoffset() is None:
+            raise PublicCounterexampleUnavailableError("public_counterexample_clock_unavailable")
+        now = now.astimezone(UTC)
+        try:
+            scope = _load(self.store, self.scope_ref, _SCOPE, PublicCounterexampleScope)
+            if (
+                scope.binding.record_id != record_id
+                or scope.scope_issuer_id != self.scope_issuer_id
+                or not scope.valid_from <= now < scope.valid_until
+                or list(self.store.get_manifest(self.scope_ref).inputs) != _scope_inputs(scope)
+            ):
+                raise PublicCounterexampleUnavailableError(
+                    "public_counterexample_scope_unavailable"
+                )
+            scope_key = _approval(
+                self.store,
+                self.scope_ref,
+                identity=self.scope_issuer_id,
+                pem=self.scope_issuer_public_key_pem,
+            )
+            binding = self.publication.resolve_selected_custody_binding(record_id)
+            result = self.publication.verify(record_id)
+        except (GovernedPublicRecordError, KeyError, OSError, ValueError) as exc:
+            raise PublicCounterexampleUnavailableError(
+                "public_counterexample_scope_unavailable"
+            ) from exc
+        record = result.promoted_record
+        if (
+            result.report_authentication != "verified"
+            or result.report_key_status != "trusted"
+            or record is None
+            or result.public_document_digest != scope.public_document_digest
+            or result.issuer_id != scope.publication_issuer_id
+            or scope_key == record.signing_key_id
+            or binding != scope.binding
+        ):
+            raise PublicCounterexampleUnavailableError("public_counterexample_scope_unavailable")
+        return scope, now, frozenset({scope_key, record.signing_key_id})
+
+    def _connection(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.journal_path, timeout=10)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS counterexample_events (
+                    receipt_digest TEXT NOT NULL,
+                    event_kind TEXT NOT NULL CHECK (event_kind IN ('submission', 'review')),
+                    exact_ref TEXT NOT NULL,
+                    PRIMARY KEY (receipt_digest, event_kind)
+                )
+                """
+            )
+        except BaseException:
+            connection.close()
+            raise
+        return connection
+
+    def _append(self, digest: str, kind: str, ref: ArtifactRef) -> None:
+        with closing(self._connection()) as connection, connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO counterexample_events VALUES (?, ?, ?)",
+                (digest, kind, ref.model_dump_json()),
+            )
+            retained = self._event(connection, digest, kind)
+            if retained != ref:
+                raise PublicCounterexampleUnavailableError(
+                    "public_counterexample_conflicting_event"
+                )
+
+    @staticmethod
+    def _event(connection: sqlite3.Connection, digest: str, kind: str) -> ArtifactRef | None:
+        row = connection.execute(
+            "SELECT exact_ref FROM counterexample_events WHERE receipt_digest=? AND event_kind=?",
+            (digest, kind),
+        ).fetchone()
+        return None if row is None else ArtifactRef.model_validate_json(row[0])
+
+    def _events(
+        self,
+        record_id: str,
+        receipt: str,
+    ) -> tuple[_Submission, ArtifactRef, ArtifactRef | None]:
+        if len(receipt) != 48 or any(char not in "0123456789abcdef" for char in receipt):
+            raise PublicCounterexampleUnavailableError("public_counterexample_receipt_unavailable")
+        digest = _key(receipt)
+        with closing(self._connection()) as connection:
+            submission_ref = self._event(connection, digest, "submission")
+            review_ref = self._event(connection, digest, "review")
+        if submission_ref is None:
+            raise PublicCounterexampleUnavailableError("public_counterexample_receipt_unavailable")
+        submission = _load(self.store, submission_ref, _SUBMISSION, _Submission)
+        if (
+            submission.record_id != record_id
+            or submission.scope_ref != self.scope_ref
+            or submission.receipt_digest != digest
+            or list(self.store.get_manifest(submission_ref).inputs)
+            != [input_ref_from_artifact_ref(self.scope_ref, role="public_scope")]
+        ):
+            raise PublicCounterexampleUnavailableError("public_counterexample_receipt_unavailable")
+        return submission, submission_ref, review_ref
+
+    @staticmethod
+    def _admit(
+        scope: PublicCounterexampleScope,
+        submitted: PublicCounterexampleInput,
+    ) -> None:
+        if (submitted.territory, submitted.cohort) != (
+            scope.territory,
+            scope.cohort,
+        ) or submitted.minimum_percent not in scope.permitted_minimum_percents:
+            raise PublicCounterexampleUnavailableError("public_counterexample_input_unavailable")
+
+    @staticmethod
+    def _receipt(
+        scope: PublicCounterexampleScope,
+        submission: _Submission,
+        receipt: str,
+        review: _Review | None,
+    ) -> PublicCounterexampleReceipt:
+        return PublicCounterexampleReceipt(
+            record_id=submission.record_id,
+            receipt=receipt,
+            submitted_at=submission.submitted_at,
+            minimum_percent=submission.input.minimum_percent,
+            covered_count=sum(scope.covered),
+            population=len(scope.covered),
+            status=review.verdict if review is not None else "submitted",
+            reason=review.reason if review is not None else None,
+            reviewed_at=review.reviewed_at if review is not None else None,
+        )
+
+    def view(self, record_id: str) -> PublicCounterexampleView:
+        """Read only the explicitly appointed controls for this published record."""
+        scope, _, _ = self._scope(record_id)
+        return PublicCounterexampleView(
+            record_id=record_id,
+            measure=scope.measure,
+            territory=scope.territory,
+            cohort=scope.cohort,
+            baseline_minimum_percent=scope.baseline_minimum_percent,
+            permitted_minimum_percents=scope.permitted_minimum_percents,
+            covered_count=sum(scope.covered),
+            population=len(scope.covered),
+        )
+
+    def submit(
+        self,
+        record_id: str,
+        submitted: PublicCounterexampleInput,
+    ) -> PublicCounterexampleReceipt:
+        """Record a permitted local what-if as a candidate and issue its receipt."""
+        scope, now, _ = self._scope(record_id)
+        return self._retain_submission(scope, now, submitted)
+
+    def submit_appointed(
+        self,
+        command: PublicCounterexampleCommand,
+        participant: CounterexampleParticipant,
+    ) -> PublicCounterexampleReceipt:
+        """Submit for the independently appointed participant of this exact scope."""
+        scope, now, _ = self._scope(command.record_id)
+        if (
+            scope.participant != participant
+            or scope.public_document_digest != command.public_document_digest
+        ):
+            raise PublicCounterexampleUnavailableError("public_counterexample_scope_unavailable")
+        return self._retain_submission(scope, now, command.candidate)
+
+    def _retain_submission(
+        self,
+        scope: PublicCounterexampleScope,
+        now: datetime,
+        submitted: PublicCounterexampleInput,
+    ) -> PublicCounterexampleReceipt:
+        submitted = PublicCounterexampleInput.model_validate(submitted)
+        self._admit(scope, submitted)
+        receipt = secrets.token_hex(24)
+        submission = _Submission(
+            scope_ref=self.scope_ref,
+            record_id=scope.binding.record_id,
+            receipt_digest=_key(receipt),
+            input=submitted,
+            submitted_at=now,
+        )
+        with closing(self._connection()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            (used,) = connection.execute(
+                "SELECT count(*) FROM counterexample_events WHERE event_kind='submission'",
+            ).fetchone()
+            if used >= scope.submission_limit:
+                raise PublicCounterexampleUnavailableError("public_counterexample_scope_full")
+            ref = _put(
+                self.store,
+                _SUBMISSION,
+                submission,
+                [input_ref_from_artifact_ref(self.scope_ref, role="public_scope")],
+            )
+            connection.execute(
+                "INSERT INTO counterexample_events VALUES (?, 'submission', ?)",
+                (submission.receipt_digest, ref.model_dump_json()),
+            )
+        return self._receipt(scope, submission, receipt, None)
+
+    def prepare_review(self, record_id: str, receipt: str) -> ArtifactRef:
+        """Recompute the result for the appointed reviewer to inspect and sign."""
+        scope, now, _ = self._scope(record_id)
+        submission, ref, _ = self._events(record_id, receipt)
+        self._admit(scope, submission.input)
+        verdict, reason = _assess(scope, submission)
+        review = _Review(
+            scope_ref=self.scope_ref,
+            submission_ref=ref,
+            reviewer_id=scope.reviewer_id,
+            reviewed_at=now,
+            verdict=verdict,
+            reason=reason,
+        )
+        return _put(self.store, _REVIEW, review, _review_inputs(self.scope_ref, ref))
+
+    def _review(
+        self,
+        scope: PublicCounterexampleScope,
+        other_signing_keys: frozenset[str],
+        now: datetime,
+        submission: _Submission,
+        submission_ref: ArtifactRef,
+        review_ref: ArtifactRef,
+    ) -> _Review:
+        review = _load(self.store, review_ref, _REVIEW, _Review)
+        key_id = _approval(
+            self.store,
+            review_ref,
+            identity=scope.reviewer_id,
+            pem=scope.reviewer_public_key_pem,
+        )
+        if (
+            key_id in other_signing_keys
+            or review.reviewer_id != scope.reviewer_id
+            or review.scope_ref != self.scope_ref
+            or review.submission_ref != submission_ref
+            or not scope.valid_from <= submission.submitted_at <= review.reviewed_at <= now
+            or (review.verdict, review.reason) != _assess(scope, submission)
+            or list(self.store.get_manifest(review_ref).inputs)
+            != _review_inputs(self.scope_ref, submission_ref)
+        ):
+            raise PublicCounterexampleUnavailableError("public_counterexample_review_unavailable")
+        return review
+
+    def retain_review(
+        self,
+        record_id: str,
+        receipt: str,
+        review_ref: ArtifactRef,
+    ) -> PublicCounterexampleReceipt:
+        """Append one independently signed versioned review without changing the receipt."""
+        scope, now, other_signing_keys = self._scope(record_id)
+        submission, ref, _ = self._events(record_id, receipt)
+        self._admit(scope, submission.input)
+        review = self._review(scope, other_signing_keys, now, submission, ref, review_ref)
+        self._append(submission.receipt_digest, "review", review_ref)
+        return self._receipt(scope, submission, receipt, review)
+
+    def read(self, record_id: str, receipt: str) -> PublicCounterexampleReceipt:
+        """Reopen this participant's receipt and independently verify any review."""
+        scope, now, other_signing_keys = self._scope(record_id)
+        submission, ref, review_ref = self._events(record_id, receipt)
+        self._admit(scope, submission.input)
+        review = (
+            self._review(scope, other_signing_keys, now, submission, ref, review_ref)
+            if review_ref is not None
+            else None
+        )
+        return self._receipt(scope, submission, receipt, review)
+
+    def read_appointed(
+        self,
+        record_id: str,
+        participant: CounterexampleParticipant,
+        receipt: str | None,
+    ) -> PublicCounterexampleView | PublicCounterexampleReceipt:
+        """Read the local scope or receipt only for the signed appointment's participant."""
+        scope, _, _ = self._scope(record_id)
+        if scope.participant != participant:
+            raise PublicCounterexampleUnavailableError("public_counterexample_scope_unavailable")
+        return self.view(record_id) if receipt is None else self.read(record_id, receipt)

@@ -47,6 +47,7 @@ class RuntimePermission(StrEnum):
     ORGANIZATION_TRANSFER = "organization.transfer"
     PLATFORM_ADMIN = "platform.admin"
     PLATFORM_VIEW = "platform.view"
+    PUBLIC_COUNTEREXAMPLES_PARTICIPATE = "public_counterexamples.participate"
     RUNS_BATCH_READ = "runs.batch.read"
     RUNS_FEEDBACK_EVALUATE = "runs.feedback.evaluate"
     RUNS_HUMAN_DECISIONS_CREATE = "runs.human_decisions.create"

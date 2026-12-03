@@ -1,0 +1,18 @@
+id = "2026-12-03-local-policy-package-mandates"
+title = "Intersect independently signed package mandates and scope party reads"
+type = "added"
+component = "runtime-quality"
+owner = "team-polisyos-runtime"
+summary = "The opt-in policy-package CLI can reopen separately appointed and signed party grants or withdrawals against an exact package and policy edition, recompute common action order and service-slot limits, and answer a signed reader request with only that party's evidence basis."
+change_class = "internal"
+surface_classification = "internal: scientist review-policy-package mandate request and scoped --reader-request read"
+compatibility = "Existing package request and --read selectors keep their prior shapes and outputs. Mandate-profile, grant/withdrawal and reader-request artifacts are opt-in additions."
+migration = "Pin a registrar-signed mandate profile in the local PolicyPackageTrust. Submit exact signed mandate references with source_package_ref, then use an unexpired party-signed reader request with --read."
+api = "The CAS kinds are runtime.quality.policy_package_mandate_profile, runtime.quality.policy_package_mandate, runtime.quality.mandated_policy_package and runtime.quality.policy_package_reader_request."
+limitations = "This local proof uses the L08.06 selected package and standard scoped CAS export/import under the new local mandate format. It does not consume the qualified L03.07 holder-compute receipt/profile as the transport or prove real partner authority; those remain outside this local capability."
+generated_client_compatibility = "not_applicable"
+evidence = [
+  "src/polisyos/runtime/quality/policy_package.py",
+  "tools/ops_runners/_cli_policy_package.py",
+  "tests/integration/runtime_quality/test_policy_package.py",
+]

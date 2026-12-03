@@ -35,6 +35,13 @@ The LANE-01 implementation extends the existing cycle, acquisition and N5
 owners. Current qualification and unfinished integration are recorded in the
 repository's [E02 work plan](../../../../../E02-WORK-PLAN.md).
 
+- [public_counterexample.py](public_counterexample.py) replays the measured
+  coverage condition for an exact governed public release. An explicitly
+  installed local Runtime profile binds a deployment grant and signed scope
+  to the participant. Retained submissions and detached reviewer signatures
+  support fresh receipt reads while the original publication allows access.
+  The assessment carries the purpose `scientific_review_only`.
+
 - `generation_cycle.py` owns candidate evaluation attempts, source-basis
   transitions and current-occurrence projections. A retained historical result
   and a current decision-front occurrence are separate facts.

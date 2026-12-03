@@ -124,6 +124,25 @@ production provenance or empirical calibration.
 
 `ForecastOwnerRequest` preserves the complete selected model and policy `ArtifactRefModel` when the caller supplies those typed refs, including `manifest_profile_sha256`. The owner resolves the requested manifest profile and records that exact profile in report lineage; same-ID sibling profiles are not substituted. The legacy scalar-ID form remains an explicitly unselected/default-manifest lookup and does not attest to an alternate profile.
 
+### Dated issued-forecast replay
+
+`polisyos scientist backtest --dated-replay SELECTION.json --cas-root CAS`
+accepts a `DatedReplaySelection` with exact refs for one issued forecast, a
+preselected prior observation used as the carry-forward baseline, and one
+outcome revision. The three vintage artifacts retain their selected primary
+release captures. The forecast cutoff precedes the target period end and
+gates the issued forecast and baseline.
+The evaluation cutoff separately gates the observed revision. Missing release
+time withholds the affected calculation.
+
+The report distinguishes an issued forecast from the reconstructed comparator
+and records omitted branches and comparison limits. A new observed revision
+produces its own result alongside the original selected report. The command
+uses operator-normalized release times and checks the exact captured inputs.
+Confirm the transcribed times and values against the named publishers. Use the
+report for predictive comparison in the selected scope. Calibration, causal
+assessment, and policy authorization use their respective evidence.
+
 ## Public API
 
 - Forward-chaining CV and scalar bootstrap are public numerical helpers. A

@@ -95,12 +95,14 @@ if TYPE_CHECKING:
         GenericCycleSimulationAdmissionOwner,
         GenericCycleSimulationProfileV1,
     )
+    from polisyos.runtime.quality.public_counterexample import PublicCounterexampleOwner
     from polisyos.runtime.quality.substrate_registry import (
         CatalogServingSourceSelection,
     )
     from polisyos.scientist import BlueprintHTEProfile
     from polisyos.scientist.governance.continuous import (
         GovernedPublicCustodyBinding,
+        GovernedPublicRecordOwner,
         GovernedPublicSignatureObservation,
     )
 
@@ -246,6 +248,9 @@ class RuntimeContainerOverrides:
     public_signature_currentness_reader: (
         Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None] | None
     ) = field(default=None, kw_only=True)
+    local_public_counterexample_factory: (
+        Callable[[GovernedPublicRecordOwner], PublicCounterexampleOwner] | None
+    ) = field(default=None, kw_only=True)
     blueprint_hte_profile: BlueprintHTEProfile | None = field(default=None, kw_only=True)
 
 
@@ -384,6 +389,9 @@ class RuntimeServiceContainer:
     epoch_claim_lifecycle_bridge: EpochClaimLifecycleBridgeService
     control_registry_providers: ControlRegistryProviders
     public_decision_verification_service: PublicDecisionVerificationService
+    public_counterexample_owner: PublicCounterexampleOwner | None = field(
+        default=None, kw_only=True
+    )
     policy_revision_service: PolicyRevisionService | None = field(default=None, kw_only=True)
     candidate_simulation_context_admission_owner: Any | None = None
     generic_cycle_simulation_admission_owner: GenericCycleSimulationAdmissionOwner | None = None
@@ -747,6 +755,25 @@ class RuntimeServiceContainer:
                 is not epoch_claim_lifecycle_bridge
             ):
                 raise ValueError("control_service_owner_runtime_mismatch")
+        public_verification = build_public_decision_verification_service(
+            cas_root=config.cas_root,
+            store=runtime_api_context.store,
+            claim_owner=claim_ledger_owner,
+            custody_observation_reader=overrides.public_signature_currentness_reader,
+        )
+        public_counterexample_owner = None
+        if overrides.local_public_counterexample_factory is not None:
+            from polisyos.runtime.quality.public_counterexample import PublicCounterexampleOwner
+
+            publication = public_verification.governed_owner
+            if deployment_policy.default_profile != "dev" or publication is None:
+                raise ValueError("public_counterexample_local_publication_required")
+            public_counterexample_owner = overrides.local_public_counterexample_factory(publication)
+            if (
+                type(public_counterexample_owner) is not PublicCounterexampleOwner
+                or public_counterexample_owner.publication is not publication
+            ):
+                raise ValueError("public_counterexample_owner_publication_mismatch")
         return cls(
             config=config,
             deployment_policy=deployment_policy,
@@ -777,12 +804,8 @@ class RuntimeServiceContainer:
             claim_ledger_owner=claim_ledger_owner,
             epoch_claim_lifecycle_bridge=epoch_claim_lifecycle_bridge,
             control_registry_providers=control_registry_providers,
-            public_decision_verification_service=build_public_decision_verification_service(
-                cas_root=config.cas_root,
-                store=runtime_api_context.store,
-                claim_owner=claim_ledger_owner,
-                custody_observation_reader=overrides.public_signature_currentness_reader,
-            ),
+            public_decision_verification_service=public_verification,
+            public_counterexample_owner=public_counterexample_owner,
             policy_revision_service=policy_revision_service,
             candidate_simulation_context_admission_owner=candidate_context_owner,
             generic_cycle_simulation_admission_owner=(

@@ -1,0 +1,33 @@
+id = "2026-12-03-l11-o2-research-questions"
+title = "Bind exploratory O2 questions to native measurement value"
+type = "changed"
+component = "runtime-quality"
+owner = "team-polisyos"
+summary = "Commissioned exploratory O2 plans can bind competing mechanisms to a native Scientist measurement-value decision, record its bounded measurement-cost basis, and stop future looks through a signed task-owner receipt while keeping outputs candidate-only."
+evidence = [
+  "src/polisyos/runtime/quality/exploratory_monitoring.py",
+  "tests/integration/runtime_quality/test_l11_exploratory_questions.py",
+]
+compatibility = "Commission, question, and task-owner fields are opt-in; omission preserves legacy O2 plan serialization and existing signed-artifact readback. New commissioned plans require a verified finite commission and native VOI artifacts."
+change_class = "persisted-artifact-format"
+surface_classification = "public_experimental: polisyos.runtime.quality"
+migration = "No migration is needed for existing O2 artifacts. To use commissioned questions, supply two predeclared competing hypotheses per question, native Scientist VOI refs, and an owner-signed bounded commission."
+api = "The native O2 CLI and ledger expose scoped question candidates and exact recomputed VOI and measurement-cost accounting. No typed bridge to POST /api/v1/control/runs/nl is implemented; free-form context does not count as O2 evidence or authorization."
+limitations = "The local deterministic fixture uses a typed MeasurementCostBasis of 9.50 UAH and establishes four preregistered question-opportunities, two unique questions, and two within-stream deduplicated repeats. It includes no supplier-offer quote or independent outcome-usefulness/false-alarm labels; those rates remain not_established."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = []
+runbook_docs = []
+
+[[compatibility_change]]
+id = "o2-commissioned-question-artifact"
+change_class = "persisted-artifact-format"
+impact = "additive"
+surface = "artifact: runtime.quality.exploratory_monitoring_plan"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "Optional commissioned research-question and task-owner fields support native VOI accounting and an immutable stop boundary; legacy signed O2 plan bytes remain readable."
+generated_client_compatibility = "not_applicable"
+migration_docs = []
+runbook_docs = []

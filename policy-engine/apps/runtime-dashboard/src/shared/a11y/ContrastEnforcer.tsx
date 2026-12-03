@@ -349,7 +349,7 @@ export function ContrastEnforcer() {
   return (
     <aside
       aria-live="polite"
-      className="bg-panel text-text border-line shadow-panel fixed right-4 bottom-4 z-[var(--z-toast)] max-w-sm rounded-2xl border p-3 text-xs"
+      className="bg-panel text-text border-line shadow-panel fixed right-4 bottom-4 z-[var(--z-toast)] max-w-sm rounded-2xl border p-3 text-xs [overflow-wrap:anywhere] max-sm:inset-x-4 max-sm:bottom-[calc(1rem+var(--mobile-nav-height,64px)+var(--safe-area-inset-bottom,0px))] max-sm:max-h-[50dvh] max-sm:overflow-y-auto"
       data-a11y-exempt="true"
       data-a11y-exempt-reason="Developer-only accessibility overlay"
       data-a11y-overlay="true"

@@ -1360,8 +1360,10 @@ def test_http_control_route_persists_production_and_replay_proofs(
     client.close()
 
 
+@pytest.mark.parametrize("structured_input", [True, False], ids=["object", "json_string"])
 def test_s2_design_search_real_http_worker_closes_run_bound_case(
     runtime_api_env,
+    structured_input: bool,
 ) -> None:
     from polisyos.core.security.access_scope import AccessScope
     from polisyos.core.security.identity import PolicyOSRole
@@ -1415,6 +1417,7 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
         "X-Tenant-ID": admitted_tenant,
     }
     search_input = _layer2_s2_design_search_input()
+    submitted_input = search_input if structured_input else json.dumps(search_input)
     before = _s2_artifact_census(Path(runtime_api_env["cas_root"]))
     stop_embedded_control_worker(service)
 
@@ -1425,7 +1428,7 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
             "params": {
                 "control_plane_transition": "workspace_loop",
                 "workspace_operation_id": "phase2.refine.layer2_s2_design_search",
-                "layer2_s2_design_search_input": search_input,
+                "layer2_s2_design_search_input": submitted_input,
             },
         },
         headers=headers,
@@ -1456,11 +1459,20 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
 
     assert job_response.status_code == 200
     job = job_response.json()
+    after = _s2_artifact_census(Path(runtime_api_env["cas_root"]))
+    if not structured_input:
+        assert job["state"] == "failed", job
+        assert job["failure"]["phase"] == "s2_design_search_failed"
+        assert job["failure"]["code"] == "s2_design_search_failed_non_authority"
+        assert job["progress"]["approval_projection"]["eligible"] is False
+        assert after == before
+        client.close()
+        return
+
     assert job["state"] == "completed", job
     assert job["progress"]["workspace_operation_id"] == ("phase2.refine.layer2_s2_design_search")
     assert job["progress"]["authority_result"] == "candidate_only"
     assert job["progress"]["approval_projection"]["eligible"] is False
-    after = _s2_artifact_census(Path(runtime_api_env["cas_root"]))
     assert {
         kind: after["typed_artifacts"][kind] - before["typed_artifacts"][kind]
         for kind in before["typed_artifacts"]
@@ -1486,6 +1498,12 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
     assert packet["run"]["tenant_id"] == admitted_tenant
     assert packet["run"]["cell_id"] == admitted_cell
     assert packet["source"]["manifest_ref"] == job["progress"]["manifest_ref"]
+    case_response = client.get(f"/api/v1/runs/{launch['run_id']}/case-inspection", headers=headers)
+    assert case_response.status_code == 200, case_response.text
+    case = case_response.json()
+    assert case["run"]["run_id"] == launch["run_id"]
+    assert case["case_record"] == packet["case_record"]
+    assert case["source"]["manifest_ref"] == packet["source"]["manifest_ref"]
     client.close()
 
 

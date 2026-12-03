@@ -146,7 +146,11 @@ class ExecutionHandoffRequest(_Record):
 
 
 class ExecutionHandoffStep(_Record):
-    """Project a signed instruction atop the selected day of the native program."""
+    """Project a signed instruction with resource context from the native program.
+
+    The capacity-plan source date is `planned_on`. The signed instruction's
+    `allowed_from` and `allowed_until` delimit the half-open execution window.
+    """
 
     instruction: ExecutionInstruction
     planned_on: date

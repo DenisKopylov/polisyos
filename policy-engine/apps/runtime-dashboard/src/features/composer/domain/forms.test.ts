@@ -2,6 +2,7 @@ import {
   buildNaturalLanguageLaunchRequest,
   buildWorkflowLaunchRequest,
   naturalLanguageLaunchSchema,
+  workflowLaunchDraftSchema,
   workflowLaunchSchema,
 } from "./forms";
 
@@ -42,6 +43,68 @@ describe("composer form schemas and mappers", () => {
         country: "UA",
         operator_intent: "Review blockers first",
       },
+    });
+  });
+
+  it("preserves only the explicit S2 input as a JSON object", () => {
+    const inputParam = "layer2_s2_design_search_input";
+    const input = { case_id: "composer-new-case", options: { rounds: 2 } };
+    const rows = [
+      { key: "control_plane_transition", value: "workspace_loop" },
+      {
+        key: "workspace_operation_id",
+        value: "phase2.refine.layer2_s2_design_search",
+      },
+    ];
+    const values = {
+      dataSourceType: "snapshot",
+      dataSourceRef: VALID_ARTIFACT_ID,
+      trinityRef: "",
+      policySpecRef: "",
+      modelSpecRef: "",
+      executionIntent: "",
+      checkpointPolicy: "strict",
+      expectedOutputs: [{ kind: "", description: "" }],
+      governanceConstraints: [{ scope: "", rule: "", severity: "" }],
+      customParams: [
+        ...rows,
+        { key: inputParam, value: JSON.stringify(input) },
+        { key: "run_label", value: '{"name":"district"}' },
+      ],
+    };
+    const context = {
+      locale: "en",
+      preflightEnabled: true,
+      autoMaterializationEnabled: false,
+    };
+
+    expect(
+      buildWorkflowLaunchRequest(workflowLaunchSchema.parse(values), context)
+        .params,
+    ).toMatchObject({ [inputParam]: input, run_label: '{"name":"district"}' });
+
+    for (const value of [undefined, "{", "[]", "null", '"text"']) {
+      const invalid = {
+        ...values,
+        customParams:
+          value === undefined ? rows : [...rows, { key: inputParam, value }],
+      };
+      expect(workflowLaunchSchema.safeParse(invalid).success).toBe(false);
+      expect(workflowLaunchDraftSchema.safeParse(invalid).success).toBe(true);
+    }
+
+    const otherOperation = workflowLaunchSchema.parse({
+      ...values,
+      customParams: [
+        rows[0],
+        { key: "workspace_operation_id", value: "phase2.refine.other" },
+        { key: inputParam, value: JSON.stringify(input) },
+      ],
+    });
+    expect(
+      buildWorkflowLaunchRequest(otherOperation, context).params,
+    ).toMatchObject({
+      [inputParam]: JSON.stringify(input),
     });
   });
 

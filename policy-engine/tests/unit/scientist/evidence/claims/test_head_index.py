@@ -19,6 +19,7 @@ from polisyos.core.artifacts import (
     ArtifactWriteOptions,
     CanonInfo,
     SchemaInfo,
+    profile_bound_ref,
 )
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
@@ -34,6 +35,7 @@ from polisyos.core.contracts.decision_validity import (
     EpochValidityBatchTarget,
     PersistedEpochValidityBatchEvidence,
 )
+from polisyos.core.security import tenant_scope
 from polisyos.scientist.evidence.claims import head_index as head_index_module
 from polisyos.scientist.evidence.claims import lifecycle as claim_lifecycle_module
 from polisyos.scientist.evidence.claims import models as claim_models_module
@@ -1962,7 +1964,9 @@ def test_root_inventory_omission_fails_against_independent_owner_snapshot(
     }
 
 
-def _claim_ledger() -> ClaimLedger:
+def _claim_ledger(
+    *, publishability: ClaimPublishability = ClaimPublishability.INTERNAL_ONLY
+) -> ClaimLedger:
     return ClaimLedger(
         run_id="run-root",
         claims=[
@@ -1972,7 +1976,7 @@ def _claim_ledger() -> ClaimLedger:
                 claim_type=ClaimType.FACTUAL,
                 text="The current Claim root is verified.",
                 support_status=ClaimSupportStatus.SUPPORTED,
-                publishability=ClaimPublishability.INTERNAL_ONLY,
+                publishability=publishability,
                 readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
             )
         ],
@@ -2265,6 +2269,8 @@ def _build_packet_bound_owner_case(
 
 def _unfinalized_packet_owner_case(
     tmp_path: Path,
+    *,
+    publishability: ClaimPublishability = ClaimPublishability.INTERNAL_ONLY,
 ) -> tuple[
     FileSystemCAS,
     _RepositoryClaimLedgerOwner,
@@ -2288,7 +2294,7 @@ def _unfinalized_packet_owner_case(
             artifact_root=store.root,
         ),
     )
-    base_ref = owner.persist_candidate_ledger(ledger=_claim_ledger())
+    base_ref = owner.persist_candidate_ledger(ledger=_claim_ledger(publishability=publishability))
     prepared = owner.prepare_initial_ledger(
         base_claims_ref=base_ref,
         source_artifact_refs=(),
@@ -2336,6 +2342,266 @@ def test_root_inventory_counts_one_default_packet_across_verified_manifest_views
     )
     assert isinstance(result, ClaimLedgerHeadAdvanced)
     assert result.new_head.statement.generation == 0
+
+
+@dataclass(frozen=True, slots=True)
+class _RetainedRootEvidenceIndex:
+    ledger_ref: ArtifactRef
+    evidence_ref: ArtifactRef
+
+    def resolve_for_ledger(self, *, ledger_artifact_ref: ArtifactRef) -> ArtifactRef:
+        assert ledger_artifact_ref == self.ledger_ref
+        return self.evidence_ref
+
+
+def test_selected_default_packet_keeps_exact_root_and_legacy_census(
+    tmp_path: Path,
+) -> None:
+    store, owner, prepared, legacy_ref = _unfinalized_packet_owner_case(
+        tmp_path, publishability=ClaimPublishability.PUBLISHABLE
+    )
+    repository = owner.decision_packets
+    walk = owner.independent_walk
+    assert isinstance(repository, ArtifactStoreDecisionPacketRootRepository)
+    assert isinstance(walk, FilesystemArtifactStoreClaimRootWalk)
+    legacy_snapshot = repository.resolve_owner_snapshot()
+    selected_ref = profile_bound_ref(store, legacy_ref)
+    assert legacy_snapshot.statement.ordered_rows[0].decision_packet_ref == legacy_ref
+    assert selected_ref != legacy_ref
+    assert selected_ref.manifest_profile_sha256 is not None
+
+    advanced = owner.finalize_initial_root(
+        preparation_ref=prepared.preparation_ref,
+        decision_packet_ref=selected_ref,
+    )
+
+    assert isinstance(advanced, ClaimLedgerHeadAdvanced)
+    assert repository.resolve_owner_snapshot() == legacy_snapshot
+    snapshot = owner.resolve_current_for_packet(decision_packet_ref=selected_ref)
+    assert isinstance(snapshot, PacketBoundClaimLedgerSnapshot)
+    assert owner.verify_historical_packet_snapshot(snapshot=snapshot) == snapshot.ledger
+    root = _read_profiled_statement(
+        store=store,
+        record="claim_ledger_root",
+        ref=advanced.new_head.statement.root_receipt_ref,
+        model=ClaimLedgerRootStatement,
+    )
+    assert isinstance(root, ClaimLedgerRootStatement)
+    basis = _read_profiled_statement(
+        store=store,
+        record="claim_ledger_root_basis",
+        ref=root.basis_ref,
+        model=ClaimLedgerRootBasisStatement,
+    )
+    assert isinstance(basis, ClaimLedgerRootBasisStatement)
+    assert basis.decision_packet_ref == selected_ref
+    denominator = _read_profiled_statement(
+        store=store,
+        record="claim_ledger_root_denominator",
+        ref=basis.denominator_receipt_ref,
+        model=ClaimLedgerRootDenominatorReceipt,
+    )
+    assert isinstance(denominator, ClaimLedgerRootDenominatorReceipt)
+    selected_snapshot = _read_profiled_statement(
+        store=store,
+        record="decision_packet_root_snapshot",
+        ref=denominator.owner_snapshot_ref,
+        model=DecisionPacketRootSnapshotStatement,
+    )
+    assert isinstance(selected_snapshot, DecisionPacketRootSnapshotStatement)
+    independent_rows = walk.enumerate_independently(selected_packet_ref=selected_ref)
+    assert selected_snapshot.ordered_rows == independent_rows
+    assert [row.decision_packet_ref for row in independent_rows] == [selected_ref]
+    independent_raw = to_canonical_bytes(
+        [row.model_dump(mode="json", exclude_none=False) for row in independent_rows],
+        CHRONOLOGY_CANON_SPEC,
+    )
+    assert denominator.independent_walk_content_hash == (
+        "sha256:" + hashlib.sha256(independent_raw).hexdigest()
+    )
+    assert denominator.assessments[0].decision_packet_ref == selected_ref
+
+    migrated_owner = replace(
+        owner,
+        head_index_root=tmp_path / "restored-heads",
+        issuance_evidence=_RetainedRootEvidenceIndex(
+            prepared.initial_ledger_ref, root.issuance_evidence_ref
+        ),
+    )
+    (recovered,) = migrated_owner.migrate_legacy_roots()
+    assert isinstance(recovered, ClaimLedgerHeadAdvanced)
+    assert (
+        recovered.new_head.statement.root_receipt_ref
+        == advanced.new_head.statement.root_receipt_ref
+    )
+    assert migrated_owner.verify_historical_packet_snapshot(snapshot=snapshot) == snapshot.ledger
+    assert isinstance(
+        migrated_owner.resolve_current_for_packet(decision_packet_ref=legacy_ref),
+        ClaimLedgerHeadResolutionNonReceipt,
+    )
+
+    selected_path = store._manifest_path_for_ref(
+        selected_ref.artifact_id, selected_ref.manifest_profile_sha256
+    )
+    selected_path.unlink()
+    assert store.verify(legacy_ref).ok
+    denied = owner.verify_historical_packet_snapshot(snapshot=snapshot)
+    assert isinstance(denied, ClaimLedgerHeadResolutionNonReceipt)
+    assert denied.status == "rejected"
+    assert denied.code == "claim_head_content_mismatch"
+
+
+@pytest.mark.parametrize("selected", ["alternate", "missing"])
+def test_selected_packet_root_refuses_unestablished_default_profile(
+    tmp_path: Path,
+    selected: str,
+) -> None:
+    store, owner, prepared, legacy_ref = _unfinalized_packet_owner_case(tmp_path)
+    default_ref = profile_bound_ref(store, legacy_ref)
+    alternate_ref = store.put_bytes(
+        store.get_bytes(legacy_ref),
+        ArtifactWriteOptions(
+            kind=legacy_ref.kind,
+            media_type=legacy_ref.media_type,
+            schema=SchemaInfo(name="fixture.decision-packet", version="2"),
+        ),
+        return_selected_profile=True,
+    )
+    assert alternate_ref.artifact_id == default_ref.artifact_id
+    assert alternate_ref != default_ref
+    assert store.verify(alternate_ref).ok
+    requested = alternate_ref
+    if selected == "missing":
+        requested = default_ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "0" * 64})
+        assert not store.has(requested)
+
+    refused = owner.finalize_initial_root(
+        preparation_ref=prepared.preparation_ref,
+        decision_packet_ref=requested,
+    )
+
+    assert isinstance(refused, ClaimLedgerIssuanceNonReceipt)
+    assert refused.code == (
+        "claim_root_selected_packet_view_not_established"
+        if selected == "alternate"
+        else "claim_root_issuance_content_mismatch"
+    )
+    assert store.verify(default_ref).ok
+    assert isinstance(
+        owner.resolve_current_for_packet(decision_packet_ref=requested),
+        ClaimLedgerHeadResolutionNonReceipt,
+    )
+
+
+def test_stock_packet_producer_issues_the_exact_claim_root(tmp_path: Path) -> None:
+    from tests._helpers.policy_bundle_views import issue_policy_edition
+
+    owner: _RepositoryClaimLedgerOwner | None = None
+
+    def configured_fixture_owner(store: FileSystemCAS) -> _RepositoryClaimLedgerOwner:
+        nonlocal owner
+        policy = _fixture_policy(store)
+        owner = _RepositoryClaimLedgerOwner(
+            store=store,
+            policy_resolver=_FixturePolicyResolver(policy),
+            root_issuer=_FixtureRootIssuer(store),
+            issuance_verifier=_FixtureIssuanceVerifier(store),
+            head_index_root=tmp_path / "heads",
+            decision_packets=ArtifactStoreDecisionPacketRootRepository(
+                store=store, verifier_provenance_ref=policy.verifier_provenance_ref
+            ),
+            independent_walk=FilesystemArtifactStoreClaimRootWalk(
+                store=store, artifact_root=store.root
+            ),
+        )
+        return owner
+
+    tenant_id, cell_id = "fixture-tenant", "fixture-cell"
+    edition = issue_policy_edition(
+        FileSystemCAS(tmp_path / "cas"),
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        run_id="native-exact-claim-root",
+        limited=True,
+        claim_owner_factory=configured_fixture_owner,
+    )
+    packet_ref = ArtifactRef.model_validate(edition.packet.model_dump(mode="python"))
+    assert packet_ref.manifest_profile_sha256 is not None
+    assert owner is not None
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        snapshot = owner.resolve_current_for_packet(decision_packet_ref=packet_ref)
+        assert isinstance(snapshot, PacketBoundClaimLedgerSnapshot), snapshot
+        raw_packet = owner.store.get_bytes(packet_ref)
+        packet = from_canonical_bytes(raw_packet)
+        historical = owner.verify_historical_packet_snapshot(snapshot=snapshot)
+
+    assert snapshot.decision_packet_ref == packet_ref
+    assert (
+        snapshot.decision_packet_content_hash == "sha256:" + hashlib.sha256(raw_packet).hexdigest()
+    )
+    assert packet["claim_ledger_v2_ref"] == str(
+        snapshot.head.statement.ledger_artifact_ref.artifact_id
+    )
+    assert snapshot.ledger.current_claims
+    assert isinstance(historical, ClaimLedgerHeadResolutionNonReceipt), historical
+    assert historical.status == "rejected"
+    assert historical.code == "claim_head_content_mismatch"
+    assert any(
+        claim.publishability is ClaimPublishability.INTERNAL_ONLY
+        for claim in snapshot.ledger.current_claims
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _MismatchedBasisEvidenceIssuer:
+    store: FileSystemCAS
+
+    def issue_exact(
+        self,
+        *,
+        basis_ref: ArtifactRef,
+        basis_content_hash: str,
+        policy: _VerifiedClaimLedgerInitializationPolicy,
+    ) -> ClaimLedgerRootIssuanceEvidence:
+        valid = _FixtureRootIssuer(self.store).issue_exact(
+            basis_ref=basis_ref,
+            basis_content_hash=basis_content_hash,
+            policy=policy,
+        )
+        payload = from_canonical_bytes(self.store.get_bytes(valid.evidence_ref))
+        payload["basis_content_hash"] = "sha256:" + "0" * 64
+        wrong_ref = self.store.put_bytes(
+            to_canonical_bytes(payload, CHRONOLOGY_CANON_SPEC),
+            ArtifactWriteOptions(
+                kind=valid.evidence_ref.kind, media_type=valid.evidence_ref.media_type
+            ),
+        )
+        return valid.model_copy(
+            update={"evidence_ref": wrong_ref, "evidence_content_hash": str(wrong_ref.artifact_id)}
+        )
+
+
+def test_independent_verifier_rejects_exact_packet_root_with_mismatched_evidence(
+    tmp_path: Path,
+) -> None:
+    store, owner, prepared, legacy_ref = _unfinalized_packet_owner_case(tmp_path)
+    owner = replace(owner, root_issuer=_MismatchedBasisEvidenceIssuer(store))
+    selected_ref = profile_bound_ref(store, legacy_ref)
+
+    refused = owner.finalize_initial_root(
+        preparation_ref=prepared.preparation_ref,
+        decision_packet_ref=selected_ref,
+    )
+
+    # The owner persisted the root before the actual independent verifier refused it.
+    assert any(
+        store.get_manifest(artifact_id).kind
+        == head_index_module.c4_profile("claim_ledger_root").kind
+        for artifact_id in store.iter_artifact_ids()
+    )
+    assert isinstance(refused, ClaimLedgerIssuanceNonReceipt)
+    assert refused.code == "claim_root_provenance_untrusted"
+    assert owner.resolve_current(owner_key=prepared.owner_key).code == "claim_head_absent"
 
 
 def test_selected_packet_view_without_default_packet_refuses_root_issuance(

@@ -149,14 +149,33 @@ export default function ArtifactInspector() {
       : queryArtifact,
   );
   const selectedDecisionPacket = isExactDecisionPacketRef(expectedRef);
-  const contentQuery = useArtifactContent(queryArtifact, {
+  const protectedPacket =
+    selectedDecisionPacket &&
+    queryArtifact &&
+    manifestProfileSha256 &&
+    readScope?.permissions.includes("runs.view") &&
+    isRuntimeApiRequestError(manifestQuery.error) &&
+    manifestQuery.error.status === 403 &&
+    manifestQuery.error.code === "authorization_denied"
+      ? {
+          artifact_id: queryArtifact.artifact_id,
+          kind: "scientist.decision_packet",
+          media_type: "application/json",
+          manifest_profile_sha256: manifestProfileSha256,
+        }
+      : null;
+  const genericReadArtifact = protectedPacket ? undefined : queryArtifact;
+  const contentQuery = useArtifactContent(genericReadArtifact, {
     enabled: activeTab === "content" && selectedHistogramRef === null,
     maxBytes: previewLimit,
     ...(selectedDecisionPacket && { candidateCausalPreview: "fallback" }),
   });
-  const schemaQuery = useArtifactSchema(queryArtifact, activeTab === "schema");
+  const schemaQuery = useArtifactSchema(
+    genericReadArtifact,
+    activeTab === "schema",
+  );
   const lineageQuery = useArtifactLineage(
-    queryArtifact,
+    genericReadArtifact,
     activeTab === "lineage",
   );
 
@@ -438,6 +457,21 @@ export default function ArtifactInspector() {
           <p role="alert">{t("pages.artifacts.temporarySelectionRequired")}</p>
         )}
       </Card>
+    );
+  }
+
+  if (protectedPacket) {
+    return (
+      <div className="space-y-4" data-testid="artifact-page">
+        <p
+          className="text-muted font-mono text-xs"
+          data-testid="artifact-reference-selection"
+        >
+          {t("pages.artifacts.requestedReference")}:{" "}
+          {evidenceArtifactRefKey(protectedPacket)}
+        </p>
+        <PolicyBundleView packet={protectedPacket} />
+      </div>
     );
   }
 

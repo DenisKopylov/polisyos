@@ -204,6 +204,10 @@ function renderLaunchRunPage(
         path: "/runs/:runId/overview",
         element: <div>Run detail page</div>,
       },
+      {
+        path: "/runs/new-s2-run/overview",
+        element: <div>New S2 run overview</div>,
+      },
     ],
   });
 }
@@ -1994,6 +1998,7 @@ describe("LaunchRunPage", () => {
     expect(mutate).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
     expect(get).toHaveBeenCalledWith("/api/v1/control/jobs/{job_id}", {
+      cache: "no-store",
       params: { path: { job_id: "job-A" } },
     });
     expect(get).toHaveBeenCalledWith("/api/v1/runs/{run_id}", {
@@ -2663,6 +2668,80 @@ describe("LaunchRunPage", () => {
       expect.any(Object),
     );
     expect(launch).toHaveBeenCalledTimes(1);
+  }, 10_000);
+
+  it("submits the governed S2 input through Workflow Composer and opens the new run overview", async () => {
+    const launch = vi.fn(
+      (_request: unknown, options: { onSuccess: (data: unknown) => void }) =>
+        options.onSuccess({ run_id: "new-s2-run", status: "accepted" }),
+    );
+    useLaunchRunMock.mockReturnValue({ isPending: false, mutate: launch });
+    const user = userEvent.setup();
+    renderLaunchRunPage("/compose?mode=workflow");
+    await user.click(screen.getByTestId("composer-mode-workflow"));
+    await user.click(
+      screen.getByRole("radio", { name: "pages.composer.dataSource.bindings" }),
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("pages.composer.placeholders.sha256"),
+      { target: { value: VALID_ARTIFACT_ID } },
+    );
+    const input = { case_id: "new-design-case", search: { rounds: 2 } };
+    const appendParam = async (row: number, key: string, value: string) => {
+      await user.click(
+        screen.getByRole("button", { name: "pages.composer.addParam" }),
+      );
+      fireEvent.change(
+        screen.getByLabelText(`pages.composer.paramKey ${row}`),
+        {
+          target: { value: key },
+        },
+      );
+      fireEvent.change(
+        screen.getByLabelText(`pages.composer.paramValue ${row}`),
+        {
+          target: { value },
+        },
+      );
+    };
+    await appendParam(1, "control_plane_transition", "workspace_loop");
+    await appendParam(
+      2,
+      "workspace_operation_id",
+      "phase2.refine.layer2_s2_design_search",
+    );
+    const launchButton = screen.getByTestId("composer-launch-workflow");
+    await waitFor(() => expect(launchButton).toBeDisabled());
+    expect(screen.getByText(/layer2_s2_design_search_input/)).toHaveRole(
+      "alert",
+    );
+
+    await appendParam(3, "layer2_s2_design_search_input", "[]");
+    const payload = screen.getByLabelText("pages.composer.paramValue 3");
+    expect(payload).toHaveAttribute("aria-invalid", "true");
+    expect(payload).toHaveAccessibleDescription(
+      /layer2_s2_design_search_input/,
+    );
+    expect(launchButton).toBeDisabled();
+    await user.click(launchButton);
+    expect(launch).not.toHaveBeenCalled();
+
+    fireEvent.change(payload, { target: { value: JSON.stringify(input) } });
+    await waitFor(() => expect(launchButton).toBeEnabled());
+    expect(payload).not.toHaveAttribute("aria-invalid");
+    await user.click(launchButton);
+    expect(launch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mode: "workflow",
+        params: expect.objectContaining({
+          control_plane_transition: "workspace_loop",
+          workspace_operation_id: "phase2.refine.layer2_s2_design_search",
+          layer2_s2_design_search_input: input,
+        }),
+      }),
+      expect.anything(),
+    );
+    expect(await screen.findByText("New S2 run overview")).toBeVisible();
   }, 10_000);
 
   it("submits workflow launches and surfaces runtime API errors", async () => {

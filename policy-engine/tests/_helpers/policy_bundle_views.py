@@ -48,7 +48,10 @@ from tests.unit.scientist.nodes.test_build_policy_output_bundle import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+    from polisyos.scientist.evidence.claims import ClaimLedgerOwnerPort
 
 
 EXPERT_ASSUMPTION = "The structural elasticity assumption is restricted to expert review."
@@ -71,6 +74,7 @@ def issue_policy_edition(
     cell_id: str,
     run_id: str,
     limited: bool,
+    claim_owner_factory: Callable[[FileSystemCAS], ClaimLedgerOwnerPort] | None = None,
 ) -> PolicyEdition:
     """Persist a native bundle, attached decision packet, validity basis, and run."""
     store = store.for_tenant(tenant_id, cell_id)
@@ -83,7 +87,11 @@ def issue_policy_edition(
             tenant_id=tenant_id,
             cell_id=cell_id,
         )
-        owner = build_default_claim_ledger_owner(store=store)
+        owner = (
+            build_default_claim_ledger_owner(store=store)
+            if claim_owner_factory is None
+            else claim_owner_factory(store)
+        )
         context = ClaimCapableExecutionContext(
             store=store, run=run, logger=logging.getLogger(run_id), claim_ledger_owner=owner
         )
@@ -114,7 +122,7 @@ def issue_policy_edition(
                 INPUT_REGISTRY_BUNDLE_REF: registry,
                 INPUT_DATA_SNAPSHOT_REF: data,
             },
-            params={"random_seed": 1, CLAIM_LEDGER_V2_FLAG: False},
+            params={"random_seed": 1, CLAIM_LEDGER_V2_FLAG: claim_owner_factory is not None},
             artifacts_index={
                 ARTIFACT_WELFARE_BUNDLE_REF: welfare,
                 ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF: ambiguity,

@@ -6,6 +6,11 @@ import type { WorkflowRunRequest } from "@/api/hooks/useLaunchRun";
 const checkpointPolicySchema = z.enum(["strict", "lenient", "disabled"]);
 const manifestProfileSha256Pattern = /^sha256:[0-9a-f]{64}$/u;
 const artifactIdPattern = /^sha256:[0-9a-fA-F]{64}$/u;
+const s2DesignSearchOperationId = "phase2.refine.layer2_s2_design_search";
+const s2DesignSearchInputSchema = z.record(z.string(), z.unknown());
+export const S2_DESIGN_SEARCH_INPUT_PARAM = "layer2_s2_design_search_input";
+export const S2_DESIGN_SEARCH_INPUT_ERROR =
+  "pages.artifacts.simulation.viewer.invalidPayload";
 
 const workflowArtifactIdSchema = z
   .string()
@@ -28,6 +33,43 @@ const paramSchema = z.object({
   key: z.string(),
   value: z.string(),
 });
+
+function workflowCustomParams(rows: ParamFormValue[]): Record<string, string> {
+  const params: Record<string, string> = {};
+  for (const { key, value } of rows) {
+    const name = key.trim();
+    if (name) params[name] = value;
+  }
+  return params;
+}
+
+function isS2DesignSearchWorkflow(
+  params: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    params.control_plane_transition === "workspace_loop" &&
+    params.workspace_operation_id === s2DesignSearchOperationId
+  );
+}
+
+function parseS2DesignSearchInput(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the explicit S2 operation lacks its required JSON object. */
+export function hasInvalidS2DesignSearchInput(rows: ParamFormValue[]): boolean {
+  const params = workflowCustomParams(rows);
+  return (
+    isS2DesignSearchWorkflow(params) &&
+    !s2DesignSearchInputSchema.safeParse(
+      parseS2DesignSearchInput(params[S2_DESIGN_SEARCH_INPUT_PARAM] ?? ""),
+    ).success
+  );
+}
 
 const outputSchema = z.object({
   kind: z.string(),
@@ -77,9 +119,17 @@ function validateWorkflowProfileSelection(
   }
 }
 
-export const workflowLaunchSchema = workflowLaunchFieldsSchema.superRefine(
-  validateWorkflowProfileSelection,
-);
+export const workflowLaunchSchema = workflowLaunchFieldsSchema
+  .superRefine(validateWorkflowProfileSelection)
+  .superRefine((values, context) => {
+    if (hasInvalidS2DesignSearchInput(values.customParams)) {
+      context.addIssue({
+        code: "custom",
+        message: S2_DESIGN_SEARCH_INPUT_ERROR,
+        path: ["customParams"],
+      });
+    }
+  });
 
 export const workflowLaunchDraftSchema = workflowLaunchFieldsSchema
   .extend({
@@ -251,6 +301,7 @@ export function buildWorkflowLaunchRequest(
   },
 ): WorkflowRunRequest {
   const validatedValues = workflowLaunchSchema.parse(values);
+  const customParams = workflowCustomParams(validatedValues.customParams);
   const params: Record<string, unknown> = {
     operator_intent: validatedValues.executionIntent.trim() || null,
     expected_outputs: toExpectedOutputSpecs(validatedValues.expectedOutputs),
@@ -262,12 +313,15 @@ export function buildWorkflowLaunchRequest(
       preflight_expected: context.preflightEnabled,
       auto_materialization: context.autoMaterializationEnabled,
     },
+    ...customParams,
   };
 
-  for (const param of validatedValues.customParams) {
-    if (param.key.trim()) {
-      params[param.key.trim()] = param.value;
-    }
+  if (isS2DesignSearchWorkflow(params)) {
+    params[S2_DESIGN_SEARCH_INPUT_PARAM] = s2DesignSearchInputSchema.parse(
+      parseS2DesignSearchInput(
+        customParams[S2_DESIGN_SEARCH_INPUT_PARAM] ?? "",
+      ),
+    );
   }
 
   const sourceArtifactId = validatedValues.dataSourceRef;

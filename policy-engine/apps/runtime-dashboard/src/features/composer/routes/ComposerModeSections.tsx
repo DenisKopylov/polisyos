@@ -54,7 +54,10 @@ import {
   buildNaturalLanguageLaunchRequest,
   buildWorkflowLaunchRequest,
   hasInvalidLimitedRunBudget,
+  hasInvalidS2DesignSearchInput,
   naturalLanguageLaunchSchema,
+  S2_DESIGN_SEARCH_INPUT_ERROR,
+  S2_DESIGN_SEARCH_INPUT_PARAM,
   type NaturalLanguageLaunchFormInputValues,
   type NaturalLanguageLaunchFormValues,
   type ParamFormValue,
@@ -579,6 +582,8 @@ function WorkflowParamList({
   onRemove,
   register,
   removeLabel,
+  s2InputErrorId,
+  s2InputErrorIndex,
   valuePlaceholder,
 }: {
   fields: Array<{ id: string } & ParamFormValue>;
@@ -586,6 +591,8 @@ function WorkflowParamList({
   onRemove: (index: number) => void;
   register: UseFormRegister<WorkflowLaunchFormInputValues>;
   removeLabel: string;
+  s2InputErrorId: string;
+  s2InputErrorIndex: number;
   valuePlaceholder: string;
 }) {
   return (
@@ -618,6 +625,10 @@ function WorkflowParamList({
                 id={valueInputId}
                 {...register(`customParams.${index}.value`)}
                 aria-label={`${valuePlaceholder} ${index + 1}`}
+                {...fieldErrorAttributes(
+                  s2InputErrorId,
+                  index === s2InputErrorIndex,
+                )}
                 placeholder={valuePlaceholder}
                 className="mt-1"
               />
@@ -1753,6 +1764,17 @@ export function WorkflowComposerSection({
     control: form.control,
     name: "customParams",
   });
+  const workflowParamValues = useWatch({
+    control: form.control,
+    name: "customParams",
+  });
+  const s2InputInvalid = hasInvalidS2DesignSearchInput(workflowParamValues);
+  const s2InputErrorId = useId();
+  const s2InputErrorIndex = s2InputInvalid
+    ? workflowParamValues
+        .map(({ key }) => key.trim())
+        .lastIndexOf(S2_DESIGN_SEARCH_INPUT_PARAM)
+    : -1;
   const dataSourceType = useWatch({
     control: form.control,
     name: "dataSourceType",
@@ -2211,8 +2233,20 @@ export function WorkflowComposerSection({
                     onRemove={workflowParams.remove}
                     removeLabel={t("common.remove")}
                     keyPlaceholder={t("pages.composer.paramKey")}
+                    s2InputErrorId={s2InputErrorId}
+                    s2InputErrorIndex={s2InputErrorIndex}
                     valuePlaceholder={t("pages.composer.paramValue")}
                   />
+                  {s2InputInvalid ? (
+                    <p
+                      id={s2InputErrorId}
+                      className="text-danger mt-2 text-xs"
+                      role="alert"
+                    >
+                      {S2_DESIGN_SEARCH_INPUT_PARAM}{" "}
+                      {t(S2_DESIGN_SEARCH_INPUT_ERROR)}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </div>

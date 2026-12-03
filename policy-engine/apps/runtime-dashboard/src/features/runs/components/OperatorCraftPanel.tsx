@@ -422,9 +422,9 @@ export function OperatorCraftPanel({
       </div>
 
       {reviewScope ? (
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           <section
-            className="border-line bg-surface/80 rounded-2xl border p-4"
+            className="border-line bg-surface/80 rounded-2xl border p-4 [overflow-wrap:anywhere]"
             data-testid="evidence-wallet-panel"
           >
             <div className="flex items-start justify-between gap-3">
@@ -482,9 +482,9 @@ export function OperatorCraftPanel({
                 snapshot.walletItems.map((item) => (
                   <div
                     key={item.id}
-                    className="border-line bg-background/55 flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm"
+                    className="border-line bg-background/55 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border px-3 py-2 text-sm"
                   >
-                    <span className="min-w-0 truncate">{item.label}</span>
+                    <span>{item.label}</span>
                     <span className="text-muted font-mono">{item.ref}</span>
                   </div>
                 ))
@@ -497,7 +497,7 @@ export function OperatorCraftPanel({
           </section>
 
           <section
-            className="border-line bg-surface/80 rounded-2xl border p-4"
+            className="border-line bg-surface/80 rounded-2xl border p-4 [overflow-wrap:anywhere]"
             data-testid="reading-onboarding-panel"
           >
             <div className="flex items-start justify-between gap-3">
@@ -562,21 +562,21 @@ export function OperatorCraftPanel({
                         : undefined
                     }
                     className={cn(
-                      "border-line bg-background/55 flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm",
+                      "border-line bg-background/55 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl border px-3 py-2 text-sm",
                       step.completed && "border-accent/20 bg-accent/5",
                     )}
                   >
                     <div className="min-w-0">
-                      <strong className="block truncate">
+                      <strong className="block">
                         {step.id === "checklist_complete"
                           ? t("phase36.onboarding.complete")
                           : t(`phase36.onboarding.step.${step.id}`)}
                       </strong>
-                      <span className="text-muted block truncate font-mono text-xs">
+                      <span className="text-muted block font-mono text-xs">
                         {step.evidenceRef}
                       </span>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <StepBadge completed={step.completed} />
                       {!step.completed ? (
                         <Button

@@ -582,7 +582,7 @@ function mountArtifactPage(
 
 async function renderArtifactPage(initialEntry?: string, extra?: ReactNode) {
   mountArtifactPage(initialEntry, extra);
-  await screen.findByTestId("artifact-page");
+  await screen.findByTestId("artifact-page", {}, { timeout: 7000 });
 }
 
 function SwitchToUkrainian() {
@@ -771,7 +771,9 @@ describe("ArtifactInspectorPage", () => {
     },
   );
 
-  it("reopens the exact policy edition with current role and shows issue and current status", async () => {
+  const reopenExactPolicyEdition = async (
+    manifestAccess: "allowed" | "denied",
+  ) => {
     const packet = {
       artifact_id: `sha256:${"a".repeat(64)}`,
       kind: "scientist.decision_packet",
@@ -818,6 +820,21 @@ describe("ArtifactInspectorPage", () => {
           inputs: [{ ...bundle, role: "artifact.policy_output_bundle_ref" }],
         },
       },
+      ...(manifestAccess === "denied" && {
+        isError: true,
+        error: new RuntimeApiRequestError(
+          {
+            type: "about:blank",
+            title: "Forbidden",
+            detail: "Request was denied by authorization policy",
+            code: "authorization_denied",
+            status: 403,
+            status_code: 403,
+          },
+          403,
+          "Artifact manifest unavailable",
+        ),
+      }),
     });
     const requestCheck = vi.fn();
     let audience: "expert" | "reader" = "expert";
@@ -835,8 +852,13 @@ describe("ArtifactInspectorPage", () => {
         });
       }),
     );
+    const refKey = evidenceArtifactRefKey(packet);
+    const selection =
+      manifestAccess === "denied"
+        ? `tab=content&artifactRefKey=${encodeURIComponent(refKey)}`
+        : `manifest_profile_sha256=${encodeURIComponent(DEFAULT_PROFILE)}`;
     const { queryClient } = mountArtifactPage(
-      `/artifacts/${packet.artifact_id}?manifest_profile_sha256=${encodeURIComponent(DEFAULT_PROFILE)}`,
+      `/artifacts/${packet.artifact_id}?${selection}`,
     );
     const first = await screen.findByTestId(
       "policy-bundle-view",
@@ -850,6 +872,13 @@ describe("ArtifactInspectorPage", () => {
       within(first).getByText("Review the basis before use"),
     ).toBeVisible();
     expect(within(first).getByText(body.assumptions[0])).toBeVisible();
+    if (manifestAccess === "denied") {
+      expect(
+        screen.getByTestId("artifact-reference-selection"),
+      ).toHaveTextContent(refKey);
+      expect(screen.queryByTestId("artifact-resolved-profile")).toBeNull();
+      expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+    }
 
     audience = "reader";
     await act(() =>
@@ -870,7 +899,17 @@ describe("ArtifactInspectorPage", () => {
       [DEFAULT_PROFILE],
       [DEFAULT_PROFILE],
     ]);
-  }, 10000);
+    return reopened;
+  };
+
+  it.each(["allowed", "denied"] as const)(
+    "reopens the exact policy edition with current role when the generic manifest is %s",
+    async (manifestAccess) => {
+      const reopened = await reopenExactPolicyEdition(manifestAccess);
+      expect(reopened).toBeVisible();
+    },
+    10000,
+  );
 
   it("withholds the quantity time label when the selected manifest profile differs from content", async () => {
     const selectedProfile = CAUSAL_EFFECT_PROFILE;

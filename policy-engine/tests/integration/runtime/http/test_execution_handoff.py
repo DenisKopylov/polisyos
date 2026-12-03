@@ -81,6 +81,20 @@ _PUBLISHER = "local-decision-publisher"
 _OPERATOR = "independent-local-grant-operator"
 _ORIGINAL = datetime(2026, 1, 31, 8, 45, tzinfo=UTC)
 _REVISED = _ORIGINAL + timedelta(days=2)
+_WORK_ROWS = (
+    {"record": "case-1", "status": "eligible"},
+    {"record": "case-2", "status": "eligible"},
+    {"record": "case-3", "status": "pending-consent"},
+    {"record": "case-4", "status": "ineligible"},
+)
+_EXCLUSION_RULE = (
+    "Discard a row exactly when its status matches a value in exclusions. "
+    "Keep every other row in input order. "
+)
+_EXECUTION_WINDOW = (
+    "Execute within [allowed_from, allowed_until). "
+    "The planned_on date identifies the source day for the modeled capacity."
+)
 
 # The child process receives only its test credential, delivered bytes and a miniature work set.
 # The inputs deliberately contain an excluded row. No project modules or owner data are available.
@@ -185,7 +199,10 @@ def _instructions(delivery_at: datetime, *, revised: bool) -> tuple[ExecutionIns
         ExecutionInstruction(
             action_id="a",
             accountable_role="eligibility operator",
-            instruction="Select eligible rows and persist the approved list for fulfillment.",
+            instruction=(
+                f"{_EXCLUSION_RULE}Save the selected work-set rows for action b. "
+                f"{_EXECUTION_WINDOW}"
+            ),
             allowed_from=delivery_at + timedelta(hours=1),
             allowed_until=delivery_at + timedelta(hours=3),
             minimum_units=2,
@@ -195,7 +212,10 @@ def _instructions(delivery_at: datetime, *, revised: bool) -> tuple[ExecutionIns
         ExecutionInstruction(
             action_id="b",
             accountable_role="fulfillment operator",
-            instruction="Consume the approved list and prepare the fulfillment register.",
+            instruction=(
+                f"Use the selected rows from action a. {_EXCLUSION_RULE}"
+                f"Write the fulfillment register. {_EXECUTION_WINDOW}"
+            ),
             depends_on=("a",),
             allowed_from=delivery_at + timedelta(days=1, hours=1),
             allowed_until=delivery_at + timedelta(days=1, hours=3),
@@ -224,12 +244,7 @@ def _exercise_recipient(
                         "at": (delivery_at + timedelta(days=1, hours=2)).isoformat()
                     },
                 },
-                "rows": [
-                    {"record": "case-1", "status": "eligible"},
-                    {"record": "case-2", "status": "eligible"},
-                    {"record": "case-3", "status": "pending-consent"},
-                    {"record": "case-4", "status": "ineligible"},
-                ],
+                "rows": _WORK_ROWS,
             }
         ),
         text=True,
@@ -271,12 +286,26 @@ def _source_world(tmp_path: Path, tenant: str) -> _SourceWorld:
     return _SourceWorld(cell, store, trajectory_ref, case.request, case.trust)
 
 
-def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reissue(
+@dataclass(frozen=True)
+class _DeliveredHandoff:
+    """Protected delivery evidence for two signed editions of the same case."""
+
+    store: FileSystemCAS
+    trust: ExecutionHandoffTrust
+    original: ExecutionHandoffRead
+    revised: ExecutionHandoffRead
+    old_receipt: ArtifactDeliveryReceipt
+    new_receipt: ArtifactDeliveryReceipt
+    old_stages: list[dict]
+    new_stages: list[dict]
+
+
+def _deliver_handoff(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Deliver the same append-only case twice and vary substantive institutional facts."""
+) -> _DeliveredHandoff:
+    """Release, download and execute two signed editions using their appointed recipient."""
     journal = LocalArtifactGrantStore(tmp_path / "L10.05-grants.sqlite")
     journal.initialize()
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
@@ -401,6 +430,12 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
         > original.package.steps[0].instruction.allowed_until
     )
     assert revised.package.steps[1].instruction.depends_on == ("a",)
+    assert tuple(step.planned_on for step in revised.package.steps) == tuple(
+        step.planned_on for step in original.package.steps
+    )
+    assert all(
+        step.planned_on < step.instruction.allowed_from.date() for step in revised.package.steps
+    )
     assert all(
         step.planned_people_for_group > 0 and step.shared_operator_minutes > 0
         for step in revised.package.steps
@@ -482,6 +517,7 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
         assert hashlib.sha256(response.content).hexdigest() == package_ref.artifact_id.hex
         trace = _exercise_recipient(response, key, at, perform=perform)
         receipt = ArtifactDeliveryReceipt.model_validate(trace["result"]["receipt"])
+        _DeliveryClock.current = at + timedelta(seconds=1)
         journal.reconcile_receipt(receipt)
         journal.reconcile_receipt(receipt)
         binding, history = journal.read_delivery_history(receipt.delivery_id)
@@ -489,6 +525,13 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
         assert binding.grant.issued_by == _OPERATOR
         assert [event.phase for event in history] == ["prepared", "possibly_started", "confirmed"]
         assert history[-1].receipt == receipt
+        assert (
+            history[0].recorded_at
+            <= history[1].recorded_at
+            <= receipt.observed_at
+            < history[2].recorded_at
+        )
+        (tmp_path / f"{grant_id}.packet.json").write_bytes(response.content)
         (tmp_path / f"{grant_id}.executor.json").write_text(
             json.dumps(trace, indent=2), encoding="utf-8"
         )
@@ -517,14 +560,38 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
             client, original.result_ref, _REVISED, "historical-operator", perform=False
         )
     assert audit_receipt.payload_sha256 == old_receipt.payload_sha256
-    assert audit_receipt.delivery_id != old_receipt.delivery_id
-    assert not audit_stages and audit_receipt.observed_at == new_receipt.observed_at
+    assert len({audit_receipt.delivery_id, old_receipt.delivery_id, new_receipt.delivery_id}) == 3
+    assert not audit_stages
+    assert old_receipt.observed_at < new_receipt.observed_at == audit_receipt.observed_at
     assert [stage["action"] for stage in old_stages] == ["a", "b"]
     assert [stage["action"] for stage in new_stages] == ["a", "b"]
     assert [stage["units"] for stage in old_stages] == [3, 3]
     assert [stage["units"] for stage in new_stages] == [2, 2]
+    assert [[row["record"] for row in stage["rows"]] for stage in old_stages] == [
+        ["case-1", "case-2", "case-3"],
+        ["case-1", "case-2", "case-3"],
+    ]
+    assert [[row["record"] for row in stage["rows"]] for stage in new_stages] == [
+        ["case-1", "case-2"],
+        ["case-1", "case-2"],
+    ]
     assert new_stages[1]["depends_on"] == ["a"]
     assert new_stages[0]["separate_decision"] and new_stages[1]["separate_decision"]
+    (tmp_path / "task-rows.json").write_text(json.dumps(_WORK_ROWS, indent=2), encoding="utf-8")
+    return _DeliveredHandoff(
+        store, trust, original, revised, old_receipt, new_receipt, old_stages, new_stages
+    )
+
+
+def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reissue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Vary substantive institutional facts after delivering two signed editions."""
+    delivered = _deliver_handoff(tmp_path, monkeypatch, capsys)
+    store, trust = delivered.store, delivered.trust
+    recipient = trust.recipient
 
     def assess(
         label: str,
@@ -541,8 +608,8 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
         assessment_trust = trust
         if stages is not None:
             intake_scope = InstitutionalEventScope(
-                tenant_id=tenant,
-                cell_id=cell.cell_id,
+                tenant_id=recipient.tenant_id,
+                cell_id=recipient.cell_id,
                 case_id=packet.case_id,
                 policy_ref=ArtifactRef.model_validate(selected.model_dump(mode="json")),
                 action_id=packet.handoff_id,
@@ -607,11 +674,25 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
         assert proof.review.request.delivery_id == receipt.delivery_id
         return proof
 
-    historic = assess("03-historic-confirmed", original, old_receipt, old_stages)
-    current = assess("04-revised-confirmed", revised, new_receipt, new_stages, reopen=True)
-    delivery_only = assess("05-revised-receipt-alone", revised, new_receipt, None)
+    historic = assess(
+        "03-historic-confirmed", delivered.original, delivered.old_receipt, delivered.old_stages
+    )
+    current = assess(
+        "04-revised-confirmed",
+        delivered.revised,
+        delivered.new_receipt,
+        delivered.new_stages,
+        reopen=True,
+    )
+    delivery_only = assess(
+        "05-revised-receipt-alone", delivered.revised, delivered.new_receipt, None
+    )
     wrong_stage = assess(
-        "06-revised-wrong-stage", revised, new_receipt, new_stages, wrong_stage=True
+        "06-revised-wrong-stage",
+        delivered.revised,
+        delivered.new_receipt,
+        delivered.new_stages,
+        wrong_stage=True,
     )
     assert historic.review and current.review and delivery_only.review and wrong_stage.review
     assert all(
@@ -633,8 +714,8 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
             "07-revised-using-original-receipt",
             ExecutionHandoffRequest(
                 delivery=ExecutionHandoffDelivery(
-                    package_ref=revised.result_ref,
-                    delivery_id=old_receipt.delivery_id,
+                    package_ref=delivered.revised.result_ref,
+                    delivery_id=delivered.old_receipt.delivery_id,
                 ),
             ),
             trust,

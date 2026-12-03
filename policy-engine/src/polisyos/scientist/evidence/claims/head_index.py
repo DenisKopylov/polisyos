@@ -2171,6 +2171,26 @@ def _resolve_decision_packet_claim_ledger(
     return row
 
 
+def _root_census_packet_ref(
+    manifest: artifacts.ArtifactManifest,
+    selected_packet_ref: ArtifactRef | None,
+) -> ArtifactRef:
+    """Pin the requested census member to the observed default manifest profile."""
+
+    if selected_packet_ref is not None and manifest.artifact_id == selected_packet_ref.artifact_id:
+        selected_default = artifacts.artifact_ref_for_manifest(manifest)
+        if selected_default != selected_packet_ref:
+            raise _ClaimRootSelectedPacketViewNotEstablished(
+                "claim_root_selected_packet_view_not_established"
+            )
+        return selected_default
+    return ArtifactRef(
+        artifact_id=manifest.artifact_id,
+        kind=manifest.kind,
+        media_type=manifest.media_type,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ArtifactStoreDecisionPacketRootRepository:
     """Snapshot decision packets selected by each artifact's default manifest.
@@ -2185,7 +2205,13 @@ class ArtifactStoreDecisionPacketRootRepository:
     store: ArtifactStore
     verifier_provenance_ref: ArtifactRef
 
-    def resolve_owner_snapshot(self) -> DecisionPacketRootSnapshot:
+    def resolve_owner_snapshot(
+        self,
+        *,
+        selected_packet_ref: ArtifactRef | None = None,
+    ) -> DecisionPacketRootSnapshot:
+        """Read the full census and qualify its requested default member when selected."""
+
         rows: list[DecisionPacketRootRow] = []
         for artifact_id in sorted(self.store.iter_artifact_ids(), key=str):
             manifest = self.store.get_manifest(artifact_id)
@@ -2193,11 +2219,7 @@ class ArtifactStoreDecisionPacketRootRepository:
                 continue
             row = _packet_root_row(
                 store=self.store,
-                packet_ref=ArtifactRef(
-                    artifact_id=artifact_id,
-                    kind=manifest.kind,
-                    media_type=manifest.media_type,
-                ),
+                packet_ref=_root_census_packet_ref(manifest, selected_packet_ref),
             )
             if row is not None:
                 rows.append(row)
@@ -2267,7 +2289,13 @@ class FilesystemArtifactStoreClaimRootWalk:
                 "claim_root_filesystem_identity_not_established"
             ) from None
 
-    def enumerate_independently(self) -> tuple[DecisionPacketRootRow, ...]:
+    def enumerate_independently(
+        self,
+        *,
+        selected_packet_ref: ArtifactRef | None = None,
+    ) -> tuple[DecisionPacketRootRow, ...]:
+        """Walk all stored manifests and qualify the same default member independently."""
+
         rows: list[DecisionPacketRootRow] = []
         default_packet_ids: set[str] = set()
         selected_packet_view_ids: set[str] = set()
@@ -2289,11 +2317,7 @@ class FilesystemArtifactStoreClaimRootWalk:
                 default_packet_ids.add(artifact_id_text)
                 row = _independent_packet_root_row(
                     store=self.store,
-                    packet_ref=ArtifactRef(
-                        artifact_id=artifact_id,
-                        kind=manifest.kind,
-                        media_type=manifest.media_type,
-                    ),
+                    packet_ref=_root_census_packet_ref(manifest, selected_packet_ref),
                 )
                 if row is not None:
                     rows.append(row)
@@ -2368,6 +2392,29 @@ class RepositoryClaimLedgerRootInventory:
         default_factory=NoClaimLedgerIssuanceEvidenceIndex
     )
 
+    def _basis_matches_censused_packet(
+        self,
+        *,
+        basis_ref: ArtifactRef,
+        censused_ref: ArtifactRef | None,
+    ) -> bool:
+        """Find a retained root through the default census without widening its reads."""
+
+        if basis_ref == censused_ref:
+            return True
+        if (
+            censused_ref is None
+            or censused_ref.manifest_profile_sha256 is not None
+            or basis_ref.manifest_profile_sha256 is None
+            or basis_ref.artifact_id != censused_ref.artifact_id
+            or basis_ref.kind != censused_ref.kind
+            or basis_ref.media_type != censused_ref.media_type
+        ):
+            return False
+        return (
+            artifacts.legacy_default_artifact_id(self.store, basis_ref) == censused_ref.artifact_id
+        )
+
     def _assessment_for(self, row: DecisionPacketRootRow) -> ClaimLedgerRootAssessment:
         evidence_ref = self.issuance_evidence.resolve_for_ledger(
             ledger_artifact_ref=row.ledger_artifact_ref,
@@ -2418,7 +2465,10 @@ class RepositoryClaimLedgerRootInventory:
                 and root.issuance_evidence_ref == evidence_ref
                 and basis.initial_ledger_ref == row.ledger_artifact_ref
                 and basis.initial_ledger_content_hash == row.ledger_raw_cas_hash
-                and basis.decision_packet_ref == row.decision_packet_ref
+                and self._basis_matches_censused_packet(
+                    basis_ref=basis.decision_packet_ref,
+                    censused_ref=row.decision_packet_ref,
+                )
                 and root.root_identity == root.basis_content_hash
                 and root.basis_content_hash == c4_semantic_digest("claim_ledger_root_basis", basis)
             ):
@@ -2456,8 +2506,20 @@ class RepositoryClaimLedgerRootInventory:
 
     def resolve_complete_roots(
         self,
+        *,
+        selected_packet_ref: ArtifactRef | None = None,
     ) -> tuple[ClaimLedgerRootDenominatorReceipt, ArtifactRef, Digest]:
-        snapshot = self.decision_packets.resolve_owner_snapshot()
+        """Reconcile the complete paths while pinning the exact issuance target."""
+
+        # Alternate providers retain their existing read port. Their verified
+        # rows still need to match the other walk and the exact requested ref.
+        decision_packets = self.decision_packets
+        snapshot = (
+            decision_packets.resolve_owner_snapshot(selected_packet_ref=selected_packet_ref)
+            if selected_packet_ref is not None
+            and isinstance(decision_packets, ArtifactStoreDecisionPacketRootRepository)
+            else decision_packets.resolve_owner_snapshot()
+        )
         persisted_snapshot = _read_profiled_statement(
             store=self.store,
             record="decision_packet_root_snapshot",
@@ -2474,7 +2536,13 @@ class RepositoryClaimLedgerRootInventory:
             != snapshot.snapshot_content_hash
         ):
             raise _ClaimRootDenominatorMismatch("claim_root_owner_snapshot_content_mismatch")
-        independent_rows = self.independent_walk.enumerate_independently()
+        independent_walk = self.independent_walk
+        independent_rows = (
+            independent_walk.enumerate_independently(selected_packet_ref=selected_packet_ref)
+            if selected_packet_ref is not None
+            and isinstance(independent_walk, FilesystemArtifactStoreClaimRootWalk)
+            else independent_walk.enumerate_independently()
+        )
         owner_rows = persisted_snapshot.ordered_rows
         if owner_rows != independent_rows:
             raise _ClaimRootDenominatorMismatch("claim_root_denominator_mismatch")
@@ -3677,7 +3745,11 @@ class _RepositoryClaimLedgerOwner:
                 issuance_evidence=self.issuance_evidence,
             )
             denominator, denominator_ref, denominator_content_hash = (
-                inventory.resolve_complete_roots()
+                inventory.resolve_complete_roots(
+                    selected_packet_ref=(
+                        decision_packet_ref if decision_packet_ref.manifest_profile_sha256 else None
+                    ),
+                )
             )
             exact_rows = tuple(
                 assessment

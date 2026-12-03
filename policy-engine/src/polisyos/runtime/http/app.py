@@ -53,6 +53,8 @@ from polisyos.runtime.http.routes.acquisitions import router as acquisitions_rou
 from polisyos.runtime.http.routes.analysis import router as analysis_router
 from polisyos.runtime.http.routes.artifacts import router as artifacts_router
 from polisyos.runtime.http.routes.auth import router as auth_router
+from polisyos.runtime.http.routes.context_candidates import ContextCandidateProfile
+from polisyos.runtime.http.routes.context_candidates import router as context_candidates_router
 from polisyos.runtime.http.routes.control import router as control_router
 from polisyos.runtime.http.routes.debug import router as debug_router
 from polisyos.runtime.http.routes.fabric import router as fabric_router
@@ -71,6 +73,10 @@ from polisyos.runtime.http.routes.registered_sql import router as registered_sql
 from polisyos.runtime.http.routes.review import router as review_router
 from polisyos.runtime.http.routes.runs import router as runs_router
 from polisyos.runtime.http.routes.scenarios import router as scenarios_router
+from polisyos.runtime.http.routes.source_claims import SourceClaimReadProfile
+from polisyos.runtime.http.routes.source_claims import router as source_claims_router
+from polisyos.runtime.http.routes.source_search import SourceSearchProfile
+from polisyos.runtime.http.routes.source_search import router as source_search_router
 from polisyos.runtime.http.routes.temporal import router as temporal_router
 from polisyos.runtime.http.security import RuntimeSecurityConfig, is_fixture_identity_enabled
 from polisyos.runtime.http.services.source_retirement import SourceRetirementService
@@ -161,6 +167,9 @@ def create_runtime_api_app(
     private_source_service: PrivateSourceService | None = None,
     holder_compute_receiver: HolderComputeReceiver | None = None,
     source_retirement: SourceRetirementService | None = None,
+    source_search: SourceSearchProfile | None = None,
+    context_candidates: ContextCandidateProfile | None = None,
+    source_claims: SourceClaimReadProfile | None = None,
 ) -> Any:
     """Create the runtime API app with optional candidate runtime profiles.
 
@@ -186,8 +195,8 @@ def create_runtime_api_app(
     package-resource resolution. ``fastlane_resolution_policy`` is a trusted
     composition setting for candidate-list bounds; requests cannot override it.
 
-    The organization authority, onboarding, and private-source owners are
-    explicit local development composition inputs. They require enforced
+    Organization authority, onboarding, private sources, source search, model context and
+    source claim review are explicit local development inputs. They require enforced
     authenticated security and scoped artifacts.
     """
     if FastAPI is None:
@@ -295,6 +304,9 @@ def create_runtime_api_app(
             private_source_service,
             holder_compute_receiver,
             source_retirement,
+            source_search,
+            context_candidates,
+            source_claims,
         )
     ) and (
         policy_resolver.default_profile != "dev"
@@ -321,6 +333,18 @@ def create_runtime_api_app(
         or source_retirement.cas.root != normalized_cas_root.resolve()
     ):
         raise RuntimeBootstrapError("Source currentness requires the runtime's exact local CAS.")
+    public_root = normalized_cas_root.resolve()
+    restricted_stores = (
+        context_candidates.cas if context_candidates is not None else None,
+        source_claims.store if source_claims is not None else None,
+    )
+    for store in restricted_stores:
+        if store is not None and (
+            public_root.is_relative_to(store.root) or store.root.is_relative_to(public_root)
+        ):
+            raise RuntimeBootstrapError(
+                "Source and model evidence require a separate restricted library."
+            )
     if private_source_service is not None:
         from polisyos.fabric import PrivateSourceService
 
@@ -448,6 +472,9 @@ def create_runtime_api_app(
     app.state.runtime_private_source_service = private_source_service
     app.state.runtime_holder_compute_receiver = holder_compute_receiver
     app.state.source_retirement = source_retirement
+    app.state.runtime_source_search = source_search
+    app.state.runtime_context_candidates = context_candidates
+    app.state.runtime_source_claim_read_profile = source_claims
     runtime_container.install(app)
     if deployment_security is not None:
         register_deployment_security_installation(
@@ -573,6 +600,9 @@ def create_runtime_api_app(
     app.include_router(private_sources_router)
     app.include_router(holder_compute_router)
     app.include_router(organization_onboarding_router)
+    app.include_router(source_search_router)
+    app.include_router(context_candidates_router)
+    app.include_router(source_claims_router)
     if debug_router is not None:
         app.include_router(debug_router)
     if artifacts_router is not None:
@@ -600,6 +630,8 @@ def create_runtime_api_app(
             private_source_service,
             holder_compute_receiver,
             source_retirement,
+            context_candidates,
+            source_claims,
         )
     ):
         app.add_middleware(TemporaryArtifactEgressMiddleware)

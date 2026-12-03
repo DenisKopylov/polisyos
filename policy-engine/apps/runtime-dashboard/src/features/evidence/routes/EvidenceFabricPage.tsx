@@ -16,6 +16,7 @@ import { ConnectorCharacterCards } from "@/features/evidence/components/Connecto
 import DataIntelligencePanel from "@/features/evidence/components/DataIntelligencePanel";
 import { CapabilityDiscoveryPanel } from "@/features/evidence/components/CapabilityDiscoveryPanel";
 import { FreshnessBraidPanel } from "@/features/evidence/components/FreshnessBraidPanel";
+import { OpenSourceSearchPanel } from "@/features/evidence/components/OpenSourceSearchPanel";
 import {
   EVIDENCE_FOCUSES,
   dedupeEvidenceArtifactRefs,
@@ -954,6 +955,7 @@ export default function EvidenceFabric() {
         </Card>
       ) : null}
 
+      <OpenSourceSearchPanel />
       <CapabilityDiscoveryPanel request={capabilitySearchRequest} />
 
       <DataIntelligencePanel

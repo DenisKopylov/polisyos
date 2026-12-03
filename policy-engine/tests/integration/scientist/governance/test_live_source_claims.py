@@ -1,0 +1,478 @@
+"""Native source evidence, separate reviews, scoped claims and historical replay."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
+
+from polisyos.core.artifacts import FileSystemCAS, load_core_json_artifact
+from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
+from polisyos.core.security import (
+    AccessScope,
+    CellRegistry,
+    CellSpec,
+    CellTier,
+    PIIAccessLevel,
+    PolicyOSRole,
+    TenantSpec,
+)
+from polisyos.fabric.docs.library import (
+    DocumentSpan,
+    DocumentTransport,
+    document_representation_sha256,
+    persist_http_document,
+)
+from polisyos.fabric.docs.types import DocSourceSpec
+from polisyos.fabric.ingestion.source_rights import (
+    SignedSourceUseGrant,
+    SignedSourceUseRevocation,
+    SourceDateWindow,
+    SourceHolder,
+    SourceRecipient,
+    SourceRightsJournal,
+    SourceUseGrant,
+    SourceUseRequest,
+    SourceUseRevocation,
+)
+from polisyos.ir.loading.citations import AnchorKind, FragmentLocator
+from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.routes import source_claims as source_claim_routes
+from polisyos.runtime.http.routes.source_claims import (
+    SourceClaimReadProfile,
+    SourceClaimReadSelection,
+)
+from polisyos.scientist.evidence.claims.ledger import _load_claim_ledger
+from polisyos.scientist.evidence.claims.models import (
+    ClaimPublishability,
+    ClaimSupportStatus,
+    ClaimType,
+    ClaimUse,
+)
+from polisyos.scientist.evidence.claims.source_semantics import (
+    CausalEstimate,
+    FactualMeasure,
+    LegalApplicability,
+    ParticipationOccurrence,
+    SourceClaimCandidate,
+    SourceClaimReview,
+    SourceClaimReviewAppointment,
+    SourceClaimTarget,
+    persist_source_claim_candidate,
+    persist_source_claim_projection,
+    persist_source_claim_review,
+    read_scoped_source_claim,
+    read_source_claim,
+)
+from tests.unit.runtime.http.test_runtime_api_authz import (
+    _AllowOPA,
+    _claims,
+    _fixture_bearer,
+    _IdentityProvider,
+)
+
+_WINDOW = SourceDateWindow(start=date(2025, 1, 1), end=date(2025, 12, 31))
+_FACT = FactualMeasure(
+    measure="meter installations",
+    population="low-rise homes",
+    observation_window=_WINDOW,
+    numerator=38,
+    denominator=200,
+    unit="households",
+    direction="level",
+    applicability="municipal census",
+)
+_EFFECT = CausalEstimate(
+    study_design="randomized assignment",
+    identification="identified_within_study",
+    intervention="retrofit",
+    comparison="wait-list",
+    measure="adoption",
+    population="rural homes",
+    observation_window=_WINDOW,
+    horizon_days=90,
+    denominator=400,
+    value="6",
+    unit="percentage points",
+    direction="increase",
+    applicability="winter protocol",
+)
+_LAW = LegalApplicability(
+    instrument="ordinance-7",
+    jurisdiction="test-city",
+    effective_window=_WINDOW,
+    included_group="міські домогосподарства",
+    excluded_group="садові будинки",
+    consequence="право на компенсацію",
+)
+_PARTICIPATION = ParticipationOccurrence(
+    occurrence_id="hearing-27",
+    occurred_on=date(2025, 5, 4),
+    participant_id="Олена Бондар",
+    capacity="учасниця консультації",
+    statement="потребує доступного монтажу",
+)
+_FACT_TEXT = "2025 municipal census: 38 of 200 low-rise homes installed meters."
+_EFFECT_TEXT = (
+    "DOI example/trial, randomized 400 rural homes, retrofit compared with wait-list: "
+    "6 percentage points increase in adoption at 90 days under the 2025 winter protocol."
+)
+_NEARBY_TEXT = (
+    "DOI example/trial, randomized 800 urban shops, retrofit compared with wait-list: "
+    "adoption did not increase at 90 days under the 2025 winter protocol."
+)
+_LAW_TEXT = (
+    "Постанова 7 міста, 2025 рік: міські домогосподарства мають право на компенсацію, "
+    "крім садових будинків."
+)
+_PARTICIPATION_TEXT = (
+    "Консультація 27: учасниця Олена Бондар повідомила, що потребує доступного монтажу."
+)
+
+
+def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
+    now = datetime.now(UTC)
+    cas_root = tmp_path / "cas"
+    store = FileSystemCAS(cas_root)
+    tenant_id = "d7cb6a1c-5a36-4d3d-8da7-4ba22149b967"
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=20)
+    cells = CellRegistry()
+    cells.register_cell(cell)
+    cells.register_tenant(
+        TenantSpec(tenant_id=tenant_id, name="bounded-claims", region=cell.region), cell.cell_id
+    )
+    provider = _IdentityProvider(claims_by_token={})
+    bearer = _fixture_bearer("local-source-claims")
+    identity = _claims(
+        tenant_id=tenant_id,
+        cell_id=cell.cell_id,
+        jti="local-source-claims",
+        roles=frozenset({PolicyOSRole.ADMIN}),
+    )
+    provider.put_claim(bearer, identity)
+    second_bearer = _fixture_bearer("local-source-claims-other")
+    provider.put_claim(second_bearer, identity.model_copy(update={"sub": "other-reader"}))
+    headers = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant_id}
+    recipient = SourceRecipient(tenant_id=tenant_id, cell_id=cell.cell_id, subject=identity.sub)
+    scope = AccessScope(
+        tenant_id=recipient.tenant_id,
+        cell_id=recipient.cell_id,
+        principal_type="user",
+        user_sub=recipient.subject,
+        roles=frozenset({PolicyOSRole.VIEWER}),
+        max_pii_tier=PIIAccessLevel.LOW,
+        mfa_verified=True,
+    )
+    source_keys = {
+        SourceHolder(
+            issuer_id=f"origin-{role}", tenant_id="publisher", cell_id="source"
+        ): Ed25519PrivateKey.generate()
+        for role in ("factual", "causal", "legal", "participation")
+    }
+    rights = SourceRightsJournal(
+        tmp_path / "rights.sqlite3",
+        holder_keys={
+            holder: key.public_key().public_bytes_raw() for holder, key in source_keys.items()
+        },
+    )
+    verifier = Ed25519Verifier()
+    appointments = []
+    signers = {}
+    for holder in source_keys:
+        role = holder.issuer_id.removeprefix("origin-")
+        reviewer = f"reviewer-{role}"
+        key = Ed25519PrivateKey.generate()
+        signers[role] = Ed25519Signer(key)
+        verifier.add_trusted_key(key.public_key(), identity=reviewer)
+        appointments.append(
+            SourceClaimReviewAppointment(
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+                holder_issuer_id=holder.issuer_id,
+                reviewer_id=reviewer,
+                role=role,
+                purpose="bounded-research",
+                audience="internal",
+                valid_until=now + timedelta(days=1),
+            )
+        )
+    grants = {}
+
+    def produce(slug, text, source_type, assertion, observed, *, verdict="support"):
+        holder = next(item for item in source_keys if item.issuer_id == f"origin-{assertion.role}")
+        url = f"https://custody.example/{slug}"
+        data = f"<article><p>{text}</p></article>".encode()
+        document = persist_http_document(
+            cas=store,
+            fact_log_root=tmp_path / "facts",
+            source=DocSourceSpec(
+                canonical_url=url,
+                retrieved_at=now,
+                license="bounded test publication",
+                source_type=source_type,
+                publisher=holder.issuer_id,
+            ),
+            mime="text/html",
+            raw_bytes=data,
+            transport=DocumentTransport(
+                requested_url=url,
+                final_url=url,
+                redirect_chain=(),
+                status_code=200,
+                content_type="text/html",
+                retrieved_at=now,
+                byte_size=len(data),
+                max_bytes=10000,
+            ),
+            attempt=slug,
+        )
+        request = SourceUseRequest(
+            grant_id=slug,
+            source_id=document.representation.doc_source_id,
+            source_sha256=document_representation_sha256(document.representation_ref),
+            purpose="bounded-research",
+            audience="internal",
+            window=_WINDOW,
+        )
+        grant = SourceUseGrant(
+            **request.model_dump(mode="python"),
+            holder=holder,
+            recipient=recipient,
+            effects=("read", "derive", "release", "store"),
+            rights_revision=1,
+            legal_profile="local-research",
+            storage_profile="pinned-source",
+            issued_at=now - timedelta(hours=2),
+            effective_at=now - timedelta(hours=1),
+            expires_at=now + timedelta(days=1),
+        )
+        key = source_keys[holder]
+        grant_id = rights.issue(
+            SignedSourceUseGrant(grant=grant, signature=key.sign(grant.signature_payload()).hex())
+        )
+        grants[slug] = (grant, grant_id, key)
+        normalized = load_core_json_artifact(store, document.representation.normalized_ref)["text"]
+        start = normalized.index(text)
+        span = DocumentSpan(
+            quote=text,
+            locator=FragmentLocator(
+                anchor_kind=AnchorKind.PARAGRAPH,
+                offset_start=start,
+                offset_end=start + len(text),
+            ),
+        )
+        candidate_ref = persist_source_claim_candidate(
+            store,
+            SourceClaimCandidate(
+                claim_id=slug,
+                run_id="local-claim-acceptance",
+                revision=1,
+                assertion=assertion,
+                representation_ref=document.representation_ref,
+                source_request=request,
+                span=span,
+            ),
+            rights=rights,
+            scope=scope,
+        )
+        review_ref = None
+        if verdict is not None:
+            review_ref = persist_source_claim_review(
+                store,
+                SourceClaimReview(
+                    candidate_ref=candidate_ref,
+                    reviewer_id=f"reviewer-{assertion.role}",
+                    verdict=verdict,
+                    observed=observed,
+                ),
+                signer=signers[assertion.role],
+                rights=rights,
+                scope=scope,
+            )
+        return candidate_ref, review_ref
+
+    factual = produce("census", _FACT_TEXT, "official_statistics", _FACT, _FACT)
+    causal = produce("trial", _EFFECT_TEXT, "peer_reviewed_study", _EFFECT, _EFFECT)
+    law = produce("ordinance", _LAW_TEXT, "statute", _LAW, _LAW)
+    participation = produce(
+        "hearing", _PARTICIPATION_TEXT, "participation_record", _PARTICIPATION, _PARTICIPATION
+    )
+    adjacent = produce(
+        "nearby-study",
+        _NEARBY_TEXT,
+        "peer_reviewed_study",
+        _EFFECT,
+        _EFFECT.model_copy(
+            update={
+                "population": "urban shops",
+                "denominator": 800,
+                "value": "0",
+                "direction": "none",
+            }
+        ),
+    )
+    unreviewed = produce("law-unreviewed", _LAW_TEXT, "statute", _LAW, _LAW, verdict=None)
+    opts = {"rights": rights, "scope": scope, "verifier": verifier, "appointments": appointments}
+    reopened = FileSystemCAS(cas_root)
+
+    def read(item):
+        return read_source_claim(reopened, item[0], review_ref=item[1], **opts)
+
+    factual_record, causal_record, legal_record = (read(item) for item in (factual, causal, law))
+    assert [record.claim_type for record in (factual_record, causal_record, legal_record)] == [
+        ClaimType.FACTUAL,
+        ClaimType.CAUSAL,
+        ClaimType.LEGAL,
+    ]
+    assert all(
+        record.publishability is ClaimPublishability.INTERNAL_ONLY
+        and record.support_status is ClaimSupportStatus.SUPPORTED
+        for record in (factual_record, causal_record, legal_record)
+    )
+    assert read(participation).claim_use is ClaimUse.PARTICIPATION_CONTEXT
+    assert read(unreviewed).support_status is ClaimSupportStatus.NOT_EVALUABLE
+    assert read(adjacent).support_status is ClaimSupportStatus.REFUTED
+    assert read((adjacent[0], causal[1])).support_status is ClaimSupportStatus.NOT_EVALUABLE
+    assert read((factual[0], law[1])).support_status is ClaimSupportStatus.NOT_EVALUABLE
+
+    def result(item, target):
+        return read_scoped_source_claim(
+            reopened, item[0], review_ref=item[1], target=target, **opts
+        )
+
+    as_of = date(2025, 6, 1)
+    census = SourceClaimTarget(
+        group="low-rise homes",
+        as_of=as_of,
+        measure="meter installations",
+        applicability="municipal census",
+    )
+    trial = SourceClaimTarget(
+        group="rural homes",
+        as_of=as_of,
+        measure="adoption",
+        applicability="winter protocol",
+        horizon_days=90,
+        intervention="retrofit",
+        comparison="wait-list",
+    )
+    ordinance = SourceClaimTarget(
+        group="міські домогосподарства",
+        as_of=as_of,
+        jurisdiction="test-city",
+        is_member_of_excluded_group=False,
+    )
+    assert result(factual, census).denominator == 200
+    assert result(causal, trial).value == "6"
+    assert result(causal, trial.model_copy(update={"horizon_days": 180})) is None
+    assert result(causal, trial.model_copy(update={"intervention": "replacement"})) is None
+    assert result(adjacent, trial) is None
+    assert result(law, ordinance).consequence == _LAW.consequence
+    assert result(law, ordinance.model_copy(update={"group": "садові будинки"})) is None
+    assert result(law, ordinance.model_copy(update={"is_member_of_excluded_group": True})) is None
+    assert result(law, ordinance.model_copy(update={"is_member_of_excluded_group": None})) is None
+    assert result(participation, trial) is None
+
+    historical_ref = persist_source_claim_projection(
+        reopened, causal[0], review_ref=causal[1], **opts
+    )
+    historical_bytes = reopened.get_bytes(historical_ref)
+    assert _load_claim_ledger(reopened, historical_ref).claims[0] == causal_record
+    profile = SourceClaimReadProfile(
+        store=reopened,
+        rights=rights,
+        verifier=verifier,
+        appointments=tuple(appointments),
+        selections=tuple(
+            SourceClaimReadSelection(
+                tenant_id=recipient.tenant_id,
+                cell_id=recipient.cell_id,
+                subject=recipient.subject,
+                claim_id=claim_id,
+                candidate_ref=pair[0],
+                review_ref=pair[1],
+                target=target,
+                historical_ledger_ref=previous,
+            )
+            for claim_id, pair, target, previous in (
+                ("trial", causal, trial, historical_ref),
+                ("census", factual, census, None),
+                ("ordinance", law, ordinance, None),
+                ("nearby-study", adjacent, trial, None),
+            )
+        ),
+    )
+    runtime_root = tmp_path / "runtime-cas"
+    client = TestClient(
+        create_runtime_api_app(
+            cas_root=runtime_root,
+            core_runs_root=runtime_root / "runs",
+            enable_security_middlewares=True,
+            identity_provider=provider,
+            cell_registry=cells,
+            opa_client=_AllowOPA(),
+            authz_enforce=True,
+            source_claims=profile,
+        )
+    )
+    prefix = "/api/v1/evidence/source-claims"
+    grant, grant_id, key = grants["trial"]
+    withdrawal = SourceUseRevocation(
+        grant_id=grant.grant_id,
+        grant_event_sha256=grant_id,
+        holder=grant.holder,
+        rights_revision=2,
+        reason="publisher-withdrawal",
+        issued_at=datetime.now(UTC),
+    )
+    with client:
+        before = client.get(f"{prefix}/trial", headers=headers)
+        assert before.status_code == 200, before.text
+        assert before.json()["scoped_result"]["value"] == "6"
+        assert before.headers["cache-control"] == "no-store"
+        legal_http = client.get(f"{prefix}/ordinance", headers=headers)
+        assert legal_http.status_code == 200, legal_http.text
+        assert legal_http.json()["scoped_result"]["excluded_group"] == _LAW.excluded_group
+        mismatched_http = client.get(f"{prefix}/nearby-study", headers=headers)
+        assert mismatched_http.status_code == 200, mismatched_http.text
+        assert mismatched_http.json()["claim"]["support_status"] == "refuted"
+        assert mismatched_http.json()["scoped_result"] is None
+        other_reader = client.get(
+            f"{prefix}/trial",
+            headers={**headers, "Authorization": f"Bearer {second_bearer}"},
+        )
+        assert other_reader.status_code == 404
+
+        hidden_candidate = client.get(
+            f"/api/v1/artifacts/{causal[0].artifact_id}/content", headers=headers
+        )
+        assert hidden_candidate.status_code != 200
+        original_recipient_check = source_claim_routes.hold_source_recipient
+
+        def revoke_before_response(*args):
+            rights.revoke(
+                SignedSourceUseRevocation(
+                    revocation=withdrawal, signature=key.sign(withdrawal.signature_payload()).hex()
+                )
+            )
+            return original_recipient_check(*args)
+
+        with monkeypatch.context() as race:
+            race.setattr(source_claim_routes, "hold_source_recipient", revoke_before_response)
+            withheld = client.get(f"{prefix}/trial", headers=headers)
+            assert withheld.status_code == 403, withheld.text
+            assert _EFFECT_TEXT not in withheld.text
+        after = client.get(f"{prefix}/trial", headers=headers)
+        assert after.status_code == 200, after.text
+        assert after.json()["claim"]["support_status"] == "not_evaluable"
+        assert after.json()["scoped_result"] is None
+        assert after.json()["historical_ledger_ref"] == before.json()["historical_ledger_ref"]
+        assert _EFFECT_TEXT not in after.text
+        independent_http = client.get(f"{prefix}/census", headers=headers)
+        assert independent_http.status_code == 200, independent_http.text
+        assert independent_http.json()["scoped_result"]["denominator"] == 200
+    assert result(causal, trial) is None
+    assert read(causal).support_status is ClaimSupportStatus.NOT_EVALUABLE
+    assert read(factual) == factual_record
+    assert reopened.get_bytes(historical_ref) == historical_bytes

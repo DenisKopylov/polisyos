@@ -114,8 +114,10 @@ __all__ = [
     "build_epoch_claim_lifecycle_bridge",
     "build_knowledge_tool_registry",
     "create_traced_gateway_client",
+    "GatewayDispatch",
     "GatewayLLMConfig",
     "GatewayLLMResponse",
+    "GatewayRouteBudget",
     "gateway_cache_reuse_scope",
     "is_llm_simulation_mode_enabled",
     "discover_scientist_nodes",
@@ -308,10 +310,18 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.scientist.orchestration.llm.factory",
         "create_traced_gateway_client",
     ),
+    "GatewayDispatch": (
+        "polisyos.scientist.orchestration.llm.fallback_router",
+        "GatewayDispatch",
+    ),
     "GatewayLLMConfig": ("polisyos.scientist.orchestration.llm.factory", "GatewayLLMConfig"),
     "GatewayLLMResponse": (
         "polisyos.scientist.orchestration.llm.gateway_client",
         "GatewayLLMResponse",
+    ),
+    "GatewayRouteBudget": (
+        "polisyos.scientist.orchestration.llm.dispatch_budget",
+        "GatewayRouteBudget",
     ),
     "gateway_cache_reuse_scope": (
         "polisyos.scientist.orchestration.llm.factory",

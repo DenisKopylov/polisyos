@@ -112,43 +112,53 @@ def mark_source_grant_response(
 ) -> None:
     """Recheck a configured source grant and recipient at outward response delivery."""
     scope = require_source_profile(request, selection)
-    claims = getattr(request.state, "user_claims", None)
-    directory = getattr(request.app.state, "runtime_organization_authority", None)
-    admitted_member = getattr(request.state, "organization_membership", None)
 
     def admit(stack: ExitStack) -> Callable[[], None]:
-        if type(claims) is not UserIdentityClaims or claims.is_expired or not scope.user_sub:
-            raise SourceDeliveryRefusedError("private_source_recipient_expired")
+        check_recipient = hold_source_recipient(request, stack, scope)
         try:
-            if (
-                type(directory) is OrganizationAuthorityLedger
-                and scope.cell_id is not None
-                and directory.applies_to(scope.tenant_id, scope.cell_id)
-            ):
-                current_member = stack.enter_context(
-                    directory.hold_active_subject(scope.tenant_id, scope.cell_id, scope.user_sub)
-                )
-                if type(admitted_member) is not OrganizationMembership or (
-                    admitted_member != current_member
-                ):
-                    raise SourceDeliveryRefusedError("private_source_recipient_changed")
             head = stack.enter_context(owner.rights.admit(scope, selection, effects))
-        except (
-            OrganizationAuthorityDenied,
-            OrganizationAuthorityUnavailable,
-            SourceAccessRefusal,
-        ) as exc:
+        except SourceAccessRefusal as exc:
             raise SourceDeliveryRefusedError("private_source_use_denied") from exc
 
         def require_current_time() -> None:
-            if claims.is_expired:
-                raise SourceDeliveryRefusedError("private_source_recipient_expired")
+            check_recipient()
             if datetime.now(UTC) >= head.grant.expires_at:
                 raise SourceDeliveryRefusedError("private_source_use_expired")
 
         return require_current_time
 
     mark_source_use_delivery(request, admit=admit)
+
+
+def hold_source_recipient(
+    request: Request, stack: ExitStack, scope: AccessScope
+) -> Callable[[], None]:
+    """Hold the authenticated recipient's current membership through source delivery."""
+    claims = getattr(request.state, "user_claims", None)
+    if type(claims) is not UserIdentityClaims or not scope.user_sub:
+        raise SourceDeliveryRefusedError("private_source_recipient_expired")
+
+    def check_recipient() -> None:
+        if claims.is_expired:
+            raise SourceDeliveryRefusedError("private_source_recipient_expired")
+
+    check_recipient()
+    directory = getattr(request.app.state, "runtime_organization_authority", None)
+    if (
+        type(directory) is OrganizationAuthorityLedger
+        and scope.cell_id is not None
+        and directory.applies_to(scope.tenant_id, scope.cell_id)
+    ):
+        admitted_member = getattr(request.state, "organization_membership", None)
+        try:
+            current_member = stack.enter_context(
+                directory.hold_active_subject(scope.tenant_id, scope.cell_id, scope.user_sub)
+            )
+        except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable) as exc:
+            raise SourceDeliveryRefusedError("private_source_use_denied") from exc
+        if type(admitted_member) is not OrganizationMembership or admitted_member != current_member:
+            raise SourceDeliveryRefusedError("private_source_recipient_changed")
+    return check_recipient
 
 
 @router.post(

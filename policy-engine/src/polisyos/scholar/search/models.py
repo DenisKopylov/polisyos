@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -41,12 +41,24 @@ class SearchConstraints(BaseModel):
     blocked_domains: list[str] = Field(default_factory=list)
     source_types: list[str] = Field(default_factory=list)
     recency_days: int | None = Field(default=None, ge=1, le=3650)
+    publication_date_start: date | None = None
+    publication_date_end: date | None = None
     locale: str = "en-US"
     user_location: str | None = None
     allow_private_networks: bool = False
     allowed_content_types: list[str] = Field(
         default_factory=lambda: ["text/html", "text/plain", "application/pdf"],
     )
+
+    @model_validator(mode="after")
+    def _valid_publication_window(self) -> SearchConstraints:
+        if (
+            self.publication_date_start is not None
+            and self.publication_date_end is not None
+            and self.publication_date_start > self.publication_date_end
+        ):
+            raise ValueError("publication_date_window_inverted")
+        return self
 
     @field_validator("allowed_domains", "blocked_domains", "source_types")
     @classmethod
@@ -125,6 +137,11 @@ class WebSearchHit(BaseModel):
     source_type: str = "web"
     published_at: datetime | None = None
     score: float = 0.0
+    underlying_study_id: str | None = None
+    dataset_ids: list[str] = Field(default_factory=list)
+    author_names: list[str] = Field(default_factory=list)
+    institution_names: list[str] = Field(default_factory=list)
+    replication_of_source_id: str | None = None
 
 
 class FetchResult(BaseModel):

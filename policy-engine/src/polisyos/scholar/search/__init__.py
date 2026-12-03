@@ -40,6 +40,7 @@ from .providers import (
     WikipediaOpenSearchProvider,
     reconstruct_openalex_abstract,
 )
+from .public_indexes import CheckNewsHit, CheckNewsSearchProvider, PublicIndexSearchProvider
 from .scoring import (
     anti_seo_score,
     build_source_metadata,
@@ -66,6 +67,8 @@ from .source_binding import (
 __all__ = [
     "BraveSearchProvider",
     "CachedPageRecord",
+    "CheckNewsHit",
+    "CheckNewsSearchProvider",
     "ClaimSupportLink",
     "DeepResearchJobManager",
     "DuckDuckGoHtmlSearchProvider",
@@ -75,6 +78,7 @@ __all__ = [
     "OpenAlexWorksProvider",
     "ProviderAttemptTrace",
     "ProviderFailoverPolicy",
+    "PublicIndexSearchProvider",
     "QueryGraph",
     "QueryNode",
     "ResearchBrief",

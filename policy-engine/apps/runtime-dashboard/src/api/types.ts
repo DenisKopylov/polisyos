@@ -1161,6 +1161,70 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/evidence/context-candidates/{case_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read Evidence Context Candidate
+     * @description Resolve the exact record for the current caller and recheck displayed citations.
+     */
+    get: operations["read_evidence_context_candidate"];
+    put?: never;
+    /**
+     * Produce Evidence Context Candidate
+     * @description Run one selected model attempt and return the exact candidate reference.
+     */
+    post: operations["produce_evidence_context_candidate"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/evidence/source-claims/{claim_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Current Source Claim
+     * @description Recompute the configured source claim and fence evidence through delivery.
+     */
+    get: operations["get_current_source_claim"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/evidence/source-search": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Search Open Evidence Sources
+     * @description Run eligible candidate searches and return the persisted coverage report.
+     */
+    post: operations["search_open_evidence_sources"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/exports/channel-registry": {
     parameters: {
       query?: never;
@@ -3499,6 +3563,22 @@ export interface components {
       /** Unattributed Cost Scalars */
       unattributed_cost_scalars?: components["schemas"]["AgentPipelineUnattributedCostScalar"][];
     };
+    /**
+     * AnchorKind
+     * @description Anchor kind public type.
+     * @enum {string}
+     */
+    AnchorKind:
+      | "article"
+      | "section"
+      | "clause"
+      | "paragraph"
+      | "page"
+      | "table"
+      | "figure"
+      | "heading"
+      | "chunk"
+      | "other";
     /**
      * ApiMeta
      * @description Api meta public type.
@@ -6345,6 +6425,51 @@ export interface components {
       valid_until: string | null;
     };
     /**
+     * CausalEstimate
+     * @description Study estimate for one intervention, contrast and follow-up horizon.
+     */
+    CausalEstimate: {
+      /** Applicability */
+      applicability: string;
+      /** Comparison */
+      comparison: string;
+      /** Denominator */
+      denominator: number;
+      /**
+       * Direction
+       * @enum {string}
+       */
+      direction: "increase" | "decrease" | "none" | "level";
+      /** Horizon Days */
+      horizon_days: number;
+      /**
+       * Identification
+       * @enum {string}
+       */
+      identification:
+        | "identified_within_study"
+        | "association_only"
+        | "unresolved";
+      /** Intervention */
+      intervention: string;
+      /** Measure */
+      measure: string;
+      observation_window: components["schemas"]["SourceDateWindow"];
+      /** Population */
+      population: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "causal";
+      /** Study Design */
+      study_design: string;
+      /** Unit */
+      unit: string;
+      /** Value */
+      value: string;
+    };
+    /**
      * CausalFrontierAreaRecord
      * @description Inline representation of one area-level SAE row.
      */
@@ -6720,12 +6845,168 @@ export interface components {
        */
       schema_version: "policyos.runtime.channel_registry.v1";
     };
+    /**
+     * ClaimFamily
+     * @description Universal policy-design claim family assigned before producer evidence runs.
+     * @enum {string}
+     */
+    ClaimFamily:
+      | "preference"
+      | "lived_experience"
+      | "acceptability"
+      | "legitimacy"
+      | "procedural_fairness"
+      | "implementation_feasibility"
+      | "objection_dissent"
+      | "context_only"
+      | "causal"
+      | "distributional"
+      | "welfare"
+      | "forecast"
+      | "implementation";
     /** @enum {string} */
     ClaimPolarity:
       | "false_accept"
       | "confident_wrong_refusal"
       | "confident_wrong_admission"
       | "conformance_only";
+    /**
+     * ClaimPublishability
+     * @description Whether a claim may leave the current runtime boundary.
+     * @enum {string}
+     */
+    ClaimPublishability:
+      | "draft"
+      | "internal_only"
+      | "review_required"
+      | "publishable"
+      | "blocked";
+    /**
+     * ClaimRecord
+     * @description One typed claim plus its support, counterevidence, and release state.
+     *
+     *     Reference-bearing paths are reconciled against the tracked Claim dependency
+     *     registry by the Claim owner. Adding such a path without a registry row makes
+     *     epoch-to-Claim membership ``not_established``; this model never supplies its
+     *     own completeness authority.
+     */
+    ClaimRecord: {
+      /** Alternative Refs */
+      alternative_refs?: string[];
+      /** Authority Profile Refs */
+      authority_profile_refs?: string[];
+      /** Baseline Refs */
+      baseline_refs?: string[];
+      /** Blocked Reasons */
+      blocked_reasons?: string[];
+      claim_family?: components["schemas"]["ClaimFamily"] | null;
+      /** Claim Id */
+      claim_id: string;
+      claim_type: components["schemas"]["ClaimType"];
+      claim_use?: components["schemas"]["ClaimUse"] | null;
+      /** Comparison Refs */
+      comparison_refs?: string[];
+      /** Concept Spine Refs */
+      concept_spine_refs?: string[];
+      /** Counterevidence Refs */
+      counterevidence_refs?: components["schemas"]["ArtifactRef-Output"][];
+      decomposition_source_class?:
+        | components["schemas"]["ClaimSourceClass"]
+        | null;
+      /** Evidence Refs */
+      evidence_refs?: components["schemas"]["ArtifactRef-Output"][];
+      /** Facet Refs */
+      facet_refs?: string[];
+      /** Metadata */
+      metadata?: {
+        [key: string]: unknown;
+      };
+      /** Method Need Preconditions */
+      method_need_preconditions?: components["schemas"]["MethodNeedPrecondition"][];
+      /** Normalized Subject */
+      normalized_subject?: string | null;
+      /** Obligation Refs */
+      obligation_refs?: string[];
+      provenance_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      publishability: components["schemas"]["ClaimPublishability"];
+      readiness_level: components["schemas"]["DecisionReadiness"];
+      /** Reviewer Refs */
+      reviewer_refs?: components["schemas"]["ArtifactRef-Output"][];
+      /** Run Id */
+      run_id: string;
+      /**
+       * Schema Version
+       * @default 1.0
+       * @constant
+       */
+      schema_version: "1.0";
+      /** Source Attribution */
+      source_attribution?: string[];
+      support_status: components["schemas"]["ClaimSupportStatus"];
+      /** Text */
+      text: string;
+      uncertainty_profile_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
+    };
+    /**
+     * ClaimSourceClass
+     * @description Producer/source class carried by claim-decomposition records.
+     * @enum {string}
+     */
+    ClaimSourceClass:
+      | "deterministic_compiler"
+      | "deterministic_producer"
+      | "governed_rule"
+      | "legal_requirement"
+      | "deterministic_critic"
+      | "producer_blocker"
+      | "historical_failure"
+      | "human_reviewer"
+      | "public_contestation"
+      | "llm_candidate"
+      | "llm_critic"
+      | "llm_drafter";
+    /**
+     * ClaimSupportStatus
+     * @description How well available evidence supports a claim.
+     * @enum {string}
+     */
+    ClaimSupportStatus:
+      | "unsupported"
+      | "weakly_supported"
+      | "supported"
+      | "contested"
+      | "refuted"
+      | "not_evaluable";
+    /**
+     * ClaimType
+     * @description Decision-bearing claim families tracked by the claim spine.
+     * @enum {string}
+     */
+    ClaimType:
+      | "factual"
+      | "causal"
+      | "legal"
+      | "normative"
+      | "forecast"
+      | "distributional"
+      | "welfare"
+      | "implementation"
+      | "source_quality";
+    /**
+     * ClaimUse
+     * @description Purpose boundary for a decomposed claim.
+     * @enum {string}
+     */
+    ClaimUse:
+      | "decision_support"
+      | "method_precondition"
+      | "participation_legitimacy"
+      | "participation_context"
+      | "context-only"
+      | "superiority"
+      | "implementation_readiness";
     /**
      * ClusterOwnershipPayload
      * @description Cluster/cell ownership projection.
@@ -7415,6 +7696,145 @@ export interface components {
       /** Connectors */
       connectors?: components["schemas"]["ConnectorInfo"][];
       meta: components["schemas"]["ApiMeta"];
+    };
+    /**
+     * ContextCalculation
+     * @description Pinned display unit and two quantities for the case's independent difference.
+     */
+    ContextCalculation: {
+      left: components["schemas"]["ContextOperand"];
+      right: components["schemas"]["ContextOperand"];
+      /** Unit */
+      unit: string;
+    };
+    /**
+     * ContextCalculationReading
+     * @description The independently recomputed quantity, alongside its complete operands.
+     */
+    ContextCalculationReading: {
+      /** Difference */
+      difference: string;
+      specification: components["schemas"]["ContextCalculation"];
+    };
+    /**
+     * ContextCandidateReading
+     * @description Scoped reader projection from independently reopened context and saved attempt.
+     */
+    ContextCandidateReading: {
+      audit?: components["schemas"]["ContextModelAudit"] | null;
+      /**
+       * Authoritative For
+       * @default []
+       */
+      authoritative_for: unknown[];
+      /**
+       * Citations
+       * @default []
+       */
+      citations: components["schemas"]["ContextCitation"][];
+      /** Context Sha256 */
+      context_sha256?: string | null;
+      /** Explanation */
+      explanation?: string | null;
+      independent_calculation?:
+        | components["schemas"]["ContextCalculationReading"]
+        | null;
+      loss?: components["schemas"]["ContextLossReading"] | null;
+      /**
+       * Omissions
+       * @default []
+       */
+      omissions: components["schemas"]["_ContextOmission"][];
+      /** Reason */
+      reason?: string | null;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "candidate_unverified" | "blocked";
+    };
+    /**
+     * ContextCitation
+     * @description Independently reopened quotation with exact source edition and locators.
+     */
+    ContextCitation: {
+      /** Canonical Url */
+      canonical_url: string | null;
+      /** Citation Id */
+      citation_id: string;
+      /** Doc Version Id */
+      doc_version_id: string;
+      /** Grant Event Sha256 */
+      grant_event_sha256: string;
+      locator: components["schemas"]["FragmentLocator"];
+      /** Quote */
+      quote: string;
+      representation_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Source Id */
+      source_id: string;
+      /** Source Type */
+      source_type: string | null;
+    };
+    /**
+     * ContextLossReading
+     * @description The validated G6 choice and loss audit references in a scoped reading.
+     */
+    ContextLossReading: {
+      /**
+       * Disposition
+       * @enum {string}
+       */
+      disposition: "exact" | "lossy_but_safe" | "blocked_material_omission";
+      /** Receipt Ref */
+      receipt_ref: string;
+      /** Rejected Choices */
+      rejected_choices: string[];
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "pass" | "blocked";
+    };
+    /**
+     * ContextModelAudit
+     * @description Observed Gateway identity for a bounded model candidate request.
+     */
+    ContextModelAudit: {
+      /** Candidate Sha256 */
+      candidate_sha256?: string | null;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Gateway Request Id */
+      gateway_request_id?: string | null;
+      /** Model */
+      model?: string | null;
+      /** Physical Attempt Id */
+      physical_attempt_id?: string | null;
+      /** Producer Event Id */
+      producer_event_id?: string | null;
+      /** Provider */
+      provider?: string | null;
+      /** Provider Response Id */
+      provider_response_id?: string | null;
+      /**
+       * Rule Version
+       * @default context_candidate.v1
+       * @constant
+       */
+      rule_version: "context_candidate.v1";
+    };
+    /**
+     * ContextOperand
+     * @description A selected quantity to match literally in its independently reopened quote.
+     */
+    ContextOperand: {
+      /** Citation Id */
+      citation_id: string;
+      /** Quantity */
+      quantity: string;
     };
     /**
      * ContinuationBranch
@@ -9374,6 +9794,18 @@ export interface components {
     } & {
       [key: string]: unknown;
     };
+    /**
+     * DecisionReadiness
+     * @description Decision readiness level carried by typed claims and promotion artifacts.
+     * @enum {string}
+     */
+    DecisionReadiness:
+      | "research_artifact"
+      | "analyst_advisory"
+      | "external_briefing"
+      | "simulation_ready"
+      | "recommendation_ready"
+      | "deployment_ready";
     /**
      * DecisionReissuePlan
      * @description Decision reissue plan data model.
@@ -12366,6 +12798,35 @@ export interface components {
       };
     };
     /**
+     * FactualMeasure
+     * @description Factual result with the exact observed scope and denominator.
+     */
+    FactualMeasure: {
+      /** Applicability */
+      applicability: string;
+      /** Denominator */
+      denominator: number;
+      /**
+       * Direction
+       * @enum {string}
+       */
+      direction: "increase" | "decrease" | "none" | "level";
+      /** Measure */
+      measure: string;
+      /** Numerator */
+      numerator: number;
+      observation_window: components["schemas"]["SourceDateWindow"];
+      /** Population */
+      population: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "factual";
+      /** Unit */
+      unit: string;
+    };
+    /**
      * FairnessAuditReportRef
      * @description Reference to a stored validation-stage fairness audit report artifact.
      */
@@ -12943,6 +13404,28 @@ export interface components {
        * @default application/json
        */
       media_type?: string;
+    };
+    /**
+     * FragmentLocator
+     * @description Declarative locator within a specific document version.
+     */
+    FragmentLocator: {
+      anchor_kind: components["schemas"]["AnchorKind"];
+      /** Anchor Path */
+      anchor_path?: string | null;
+      /** Offset End */
+      offset_end?: number | null;
+      /** Offset Start */
+      offset_start?: number | null;
+      /** Page End */
+      page_end?: number | null;
+      /** Page Start */
+      page_start?: number | null;
+      /**
+       * Schema Version
+       * @default 1.0
+       */
+      schema_version: string;
     };
     /**
      * GapClass
@@ -15192,6 +15675,28 @@ export interface components {
       runtime_outcomes: components["schemas"]["ProvingGroundRuntimeOutcomes"];
     };
     /**
+     * LegalApplicability
+     * @description Exact instrument and jurisdiction with an explicit applicability carveout.
+     */
+    LegalApplicability: {
+      /** Consequence */
+      consequence: string;
+      effective_window: components["schemas"]["SourceDateWindow"];
+      /** Excluded Group */
+      excluded_group: string | null;
+      /** Included Group */
+      included_group: string;
+      /** Instrument */
+      instrument: string;
+      /** Jurisdiction */
+      jurisdiction: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "legal";
+    };
+    /**
      * LegalQueryGenerationIntentV1
      * @description Immutable selected embedding-generation inventory supplied for retrieval.
      */
@@ -16124,6 +16629,35 @@ export interface components {
        */
       status: "selected" | "verification_missing" | "invalid";
       vector_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+    };
+    /**
+     * MethodNeedPrecondition
+     * @description Claim-bound method need emitted as a precondition, not a method choice.
+     */
+    MethodNeedPrecondition: {
+      /** Claim Id */
+      claim_id: string;
+      claim_type: components["schemas"]["ClaimType"];
+      /** Facet Refs */
+      facet_refs?: string[];
+      /** Metadata */
+      metadata?: {
+        [key: string]: unknown;
+      };
+      /** Method Need */
+      method_need: string;
+      /** Obligation Refs */
+      obligation_refs?: string[];
+      /** Precondition Id */
+      precondition_id: string;
+      /** Reason */
+      reason: string;
+      /**
+       * Source
+       * @default claim_decomposition
+       * @constant
+       */
+      source: "claim_decomposition";
     };
     /**
      * MethodOutputRef
@@ -17628,6 +18162,235 @@ export interface components {
       } | null;
       /** Version */
       version?: string | null;
+    };
+    /**
+     * OpenSourceAttempt
+     * @description Observation from a specific route, or an explicit unexecuted state.
+     */
+    OpenSourceAttempt: {
+      /**
+       * Candidates
+       * @default []
+       */
+      candidates: components["schemas"]["OpenSourceCandidate"][];
+      /** Date End */
+      date_end?: string | null;
+      /** Date Start */
+      date_start?: string | null;
+      /**
+       * Family
+       * @enum {string}
+       */
+      family:
+        | "academic"
+        | "web"
+        | "catalog"
+        | "legal"
+        | "media"
+        | "social"
+        | "user_source";
+      /** Formulation */
+      formulation:
+        | ("primary" | "synonym" | "translation" | "counterevidence")
+        | null;
+      /** Jurisdiction */
+      jurisdiction?: string | null;
+      /** Locale */
+      locale: string | null;
+      /**
+       * Observed At
+       * Format: date-time
+       */
+      observed_at: string;
+      /**
+       * Provider Attempts
+       * @default []
+       */
+      provider_attempts: components["schemas"]["ProviderAttemptTrace"][];
+      /** Query Index */
+      query_index: number | null;
+      /** Reason */
+      reason: string;
+      /** Released Query */
+      released_query?: string | null;
+      /** Returned Count */
+      returned_count?: number | null;
+      /**
+       * Role
+       * @enum {string}
+       */
+      role:
+        | "empirical_literature"
+        | "background_reference"
+        | "dataset_discovery"
+        | "legal_text_candidate"
+        | "media_report_candidate"
+        | "public_discussion_candidate"
+        | "user_supplied_reference";
+      /** Route */
+      route: string;
+      /** Search Limit */
+      search_limit: number;
+      /**
+       * State
+       * @enum {string}
+       */
+      state:
+        | "hits"
+        | "bounded_no_hit"
+        | "incomplete"
+        | "forbidden"
+        | "unavailable";
+    };
+    /**
+     * OpenSourceCandidate
+     * @description Traceable candidate locator and provider-assigned evidence type.
+     */
+    OpenSourceCandidate: {
+      /** Citation */
+      citation?: string | null;
+      /** Edition Id */
+      edition_id?: string | null;
+      /** Observed Date */
+      observed_date?: string | null;
+      /** Reason */
+      reason: string;
+      /** Source Id */
+      source_id: string;
+      source_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /** Title */
+      title: string;
+      /** Url */
+      url?: string | null;
+    };
+    /**
+     * OpenSourceSearchReport
+     * @description Tenant-scoped, candidate-only search coverage and provenance record.
+     */
+    OpenSourceSearchReport: {
+      /** Attempts */
+      attempts: components["schemas"]["OpenSourceAttempt"][];
+      /**
+       * Authority Purpose
+       * @default candidate_discovery
+       * @constant
+       */
+      authority_purpose: "candidate_discovery";
+      /** Cell Id */
+      cell_id: string | null;
+      /**
+       * Coverage
+       * @enum {string}
+       */
+      coverage: "bounded" | "partial" | "unobserved";
+      /** Missing Variable Count */
+      missing_variable_count: number;
+      /**
+       * Observed At
+       * Format: date-time
+       */
+      observed_at: string;
+      /** Report Id */
+      report_id: string;
+      /**
+       * Schema Version
+       * @default policyos.runtime.open_source_search.v1
+       * @constant
+       */
+      schema_version: "policyos.runtime.open_source_search.v1";
+      /** Tenant Id */
+      tenant_id: string;
+    };
+    /**
+     * OpenSourceSearchRequest
+     * @description Local research question and separately selected source-search variants.
+     */
+    OpenSourceSearchRequest: {
+      /**
+       * Added Source Ids
+       * @default []
+       */
+      added_source_ids?: string[];
+      /** Date End */
+      date_end?: string | null;
+      /** Date Start */
+      date_start?: string | null;
+      /**
+       * Families
+       * @default [
+       *       "academic",
+       *       "web",
+       *       "catalog",
+       *       "legal",
+       *       "media",
+       *       "social"
+       *     ]
+       */
+      families?: (
+        | "academic"
+        | "web"
+        | "catalog"
+        | "legal"
+        | "media"
+        | "social"
+      )[];
+      /** Jurisdiction */
+      jurisdiction?: string | null;
+      /**
+       * Locale
+       * @default en
+       */
+      locale?: string;
+      /**
+       * Max Results
+       * @default 5
+       */
+      max_results?: number;
+      /**
+       * Missing Variables
+       * @default []
+       */
+      missing_variables?: string[];
+      /** Question */
+      question: string;
+      /**
+       * Variants
+       * @default []
+       */
+      variants?: components["schemas"]["OpenSourceSearchVariant"][];
+    };
+    /**
+     * OpenSourceSearchResponse
+     * @description The exact persisted report returned to the authenticated search caller.
+     */
+    OpenSourceSearchResponse: {
+      artifact_ref: components["schemas"]["ArtifactRef-Output"];
+      report: components["schemas"]["OpenSourceSearchReport"];
+    };
+    /**
+     * OpenSourceSearchVariant
+     * @description One selected search projection with a declared relationship to the question.
+     */
+    OpenSourceSearchVariant: {
+      /** Families */
+      families: (
+        | "academic"
+        | "web"
+        | "catalog"
+        | "legal"
+        | "media"
+        | "social"
+      )[];
+      /**
+       * Formulation
+       * @default primary
+       * @enum {string}
+       */
+      formulation?: "primary" | "synonym" | "translation" | "counterevidence";
+      /** Locale */
+      locale: string;
+      /** Query */
+      query: string;
     };
     /**
      * OperatorDiagnostic
@@ -19758,6 +20521,68 @@ export interface components {
       | "normative"
       | "eval_safety"
       | "value";
+    /**
+     * ProviderAttemptTrace
+     * @description Observed outcome for one provider in one ordered query attempt.
+     */
+    ProviderAttemptTrace: {
+      /** Attempt Index */
+      attempt_index: number;
+      /** Constraint Rejection Counts */
+      constraint_rejection_counts?: {
+        [key: string]: number;
+      };
+      /** Eligible Candidate Count */
+      eligible_candidate_count?: number | null;
+      /** Error */
+      error?: "provider_error" | null;
+      /** Error Type */
+      error_type?:
+        | (
+            | "http_status_error"
+            | "timeout_error"
+            | "connection_error"
+            | "request_error"
+            | "provider_contract_error"
+            | "provider_exception"
+          )
+        | null;
+      /** Normalization Rejection Counts */
+      normalization_rejection_counts?: {
+        [key: string]: number;
+      };
+      /**
+       * Outcome
+       * @enum {string}
+       */
+      outcome:
+        | "error"
+        | "returned_hits"
+        | "returned_no_hits"
+        | "all_candidates_filtered";
+      /** Pre Filter Candidate Count */
+      pre_filter_candidate_count?: number | null;
+      /** Provider */
+      provider: string;
+      /** Raw Result Count */
+      raw_result_count?: number | null;
+      /**
+       * Reason
+       * @enum {string}
+       */
+      reason:
+        | "provider_error"
+        | "provider_returned_hits"
+        | "provider_returned_no_hits"
+        | "all_candidates_filtered"
+        | "normalization_rejected_candidates"
+        | "not_established";
+      /**
+       * Returned Hit Count
+       * @default 0
+       */
+      returned_hit_count: number;
+    };
     /**
      * ProvingGroundFixtureIdentity
      * @description Manifest-owned identity for one legacy proving-ground case.
@@ -26612,6 +27437,24 @@ export interface components {
       worker_validation_receipt_ref: string;
     };
     /**
+     * SourceClaimReadResponse
+     * @description Current ledger record and bounded application for the configured audience.
+     */
+    SourceClaimReadResponse: {
+      claim: components["schemas"]["ClaimRecord"];
+      historical_ledger_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
+      /** Scoped Result */
+      scoped_result?:
+        | (
+            | components["schemas"]["FactualMeasure"]
+            | components["schemas"]["CausalEstimate"]
+            | components["schemas"]["LegalApplicability"]
+          )
+        | null;
+    };
+    /**
      * SourceContractRef
      * @description SourceContract v2 identity carried by decision-bearing values.
      */
@@ -27772,6 +28615,16 @@ export interface components {
        * @constant
        */
       media_type: "application/json";
+    };
+    /** _ContextOmission */
+    _ContextOmission: {
+      /** Citation Id */
+      citation_id: string;
+      /**
+       * Reason
+       * @enum {string}
+       */
+      reason: "context_budget_exhausted" | "source_context_partially_selected";
     };
     /**
      * _QualifiedOutcomeOfInterestV3
@@ -34069,6 +34922,355 @@ export interface operations {
       };
       /** @description The selected Core canonical profile is malformed or not byte-conformant. */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  read_evidence_context_candidate: {
+    parameters: {
+      query: {
+        artifact_id: string;
+        manifest_profile_sha256: string;
+      };
+      header?: never;
+      path: {
+        case_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ContextCandidateReading"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  produce_evidence_context_candidate: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        case_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ArtifactRef-Output"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  get_current_source_claim: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        claim_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SourceClaimReadResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  search_open_evidence_sources: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["OpenSourceSearchRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OpenSourceSearchResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
         headers: {
           [name: string]: unknown;
         };

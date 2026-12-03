@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from polisyos.core.contracts.scholar import SourceSpec
 
 if TYPE_CHECKING:
-    from polisyos.fabric.docs import DocSourceSpec
+    from polisyos.fabric.docs import DocSourceSpec, DocumentTransport
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,7 @@ class AcquireResult:
     raw_bytes: bytes
     mime: str
     doc_source: DocSourceSpec
+    transport: DocumentTransport | None = None
 
 
 @dataclass(frozen=True)

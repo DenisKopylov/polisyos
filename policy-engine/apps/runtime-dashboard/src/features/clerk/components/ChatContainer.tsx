@@ -10,6 +10,7 @@ import { useConversationContext } from "../hooks/useConversationContext";
 import { ChatInput } from "./ChatInput";
 import { ChatMessage } from "./ChatMessage";
 import { ClerkFollowUpBar } from "./ClerkFollowUpBar";
+import { ClerkContextCandidate } from "./ClerkContextCandidate";
 import { ExportConversation } from "./ExportConversation";
 import { ConversationHistorySearch } from "./ConversationHistorySearch";
 import { ControlPreAdmissionRecoveryNotice } from "@/features/runs";
@@ -79,6 +80,7 @@ export function ChatContainer() {
         role="log"
         aria-live="polite"
       >
+        <ClerkContextCandidate />
         {messages.length === 0 && (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
             {atlasEnabled ? (

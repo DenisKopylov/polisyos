@@ -1091,6 +1091,27 @@ def _derive_g6_summary_authority_preservation(
     )
 
 
+def build_g6_context_choice_receipt(
+    *,
+    source_ref: str,
+    summary_ref: str,
+    material: CompressionMaterialSet,
+    choices: tuple[OrchestrationChoiceContext, ...],
+) -> CompressionLossReceipt:
+    """Attach the stock G6 choice and PA3 audit to an exact candidate reading."""
+    deltas = build_orchestration_authority_deltas(choices)
+    return build_compression_loss_receipt(
+        receipt_id=f"{summary_ref}/loss",
+        source_ref=source_ref,
+        summary_ref=summary_ref,
+        source_material=material,
+        candidate_summary=material,
+        authority_deltas=deltas.deltas,
+        authority_delta_completeness=deltas.completeness,
+        orchestration_choice_contexts=choices,
+    )
+
+
 def _attach_g6_summary_authority_preservation(
     *,
     prompt_tool_ledger: Layer3G6PromptToolLedgerProjection,

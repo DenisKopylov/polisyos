@@ -103,6 +103,8 @@ class GatewayLLMResponse:
     tool_calls: list[GatewayToolCall] | None = None
     producer_event_id: str | None = None
     producer_settlement: Any | None = None
+    physical_attempt_id: str | None = None
+    physical_payload_sha256: str | None = None
 
 
 class _HTTPError(RuntimeError):
@@ -371,10 +373,11 @@ class GatewayLLMClient:
             for key, value in self.extra_headers.items()
         )
         timeout = caller.get("timeout")
+        request_headers = self._build_request_headers(idempotency_key=uuid.uuid4().hex)
         transport = freeze_wire_object(
             {
                 "url": f"{self.base_url}/chat/completions",
-                "headers": self._build_request_headers(idempotency_key=uuid.uuid4().hex),
+                "headers": request_headers,
                 "generated_retry_nonce": generated_nonce,
                 "timeout_s": float(timeout) if timeout is not None else self.timeout_s,
                 "max_retries": self.max_retries,
@@ -407,7 +410,19 @@ class GatewayLLMClient:
                 successful[-1] if successful else b"",
             )
 
-        return PreparedLLMRequest(identity, execute, wire_payload=payload_bytes)
+        return PreparedLLMRequest(
+            identity,
+            execute,
+            wire_payload=payload_bytes,
+            dispatch_id=next(
+                (
+                    value
+                    for key, value in request_headers.items()
+                    if key.lower() == "x-idempotency-key"
+                ),
+                None,
+            ),
+        )
 
     async def _generate_single_dispatch(
         self, kwargs: dict[str, Any], *, before_dispatch: Callable[[], None]

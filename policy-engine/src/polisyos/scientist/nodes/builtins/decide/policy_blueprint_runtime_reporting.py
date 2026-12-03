@@ -45,6 +45,12 @@ from polisyos.scientist.methods.search.funnel.level5_refutation_governance impor
 )
 from polisyos.scientist.methods.search.funnel.level6_promotion import Level6PromotionStage
 from polisyos.scientist.methods.search.funnel.types import FunnelOutcome
+from polisyos.scientist.methods.search.measurement_voi import (
+    MEASUREMENT_BASIS_REF,
+    MEASUREMENT_COST_REF,
+    MEASUREMENT_EXPERIMENT_REF,
+    append_measurement_decision,
+)
 from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreAdmission,
     ObjectiveScoreStatus,
@@ -1122,6 +1128,13 @@ def finalize_runtime_session(session: _RuntimeSession) -> NodeOutcome:
             "completed": outcome.completed,
             "trace_step_count": len(outcome.trace),
         },
+    )
+    voi_report = append_measurement_decision(
+        ctx.store,
+        voi_report,
+        basis_ref=state.artifacts_index.get(MEASUREMENT_BASIS_REF),
+        experiment_ref=state.artifacts_index.get(MEASUREMENT_EXPERIMENT_REF),
+        cost_ref=state.artifacts_index.get(MEASUREMENT_COST_REF),
     )
     voi_report_ref = owner.persist_voi_run_report(ctx.store, voi_report)
 

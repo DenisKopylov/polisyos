@@ -491,6 +491,25 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async readEvidenceContextCandidate(params) {
+    const path = `/api/v1/evidence/context-candidates/${encodeURIComponent(String(this.readWireParam(params, "case_id", true)))}`;
+    const query = this.buildQuery({
+      ["artifact_id"]: this.readWireParam(params, "artifact_id", true),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async getCurrentSourceClaim(params) {
+    const path = `/api/v1/evidence/source-claims/${encodeURIComponent(String(this.readWireParam(params, "claim_id", true)))}`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async getRuntimeChannelRegistry() {
     const path = `/api/v1/exports/channel-registry`;
     const query = undefined;

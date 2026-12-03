@@ -69,6 +69,35 @@ revision-fenced operations for handoff and emergency revocation. Training
 operator trials persist the invocation and selected source result in the
 existing diagnostic event log.
 
+## Local evidence discovery and model candidates
+
+The evidence search endpoint draws from the native Scholar connectors, Lex
+editions and the runtime dataset catalog. Install a `SourceSearchProfile` on
+`create_runtime_api_app` with the exact tenant and cell pairs, approved public
+queries, and any selected read-only Lex catalog. The endpoint reports the
+outcome of each attempt. A restricted local question stays in the request
+boundary and never becomes an outbound term without an exact public query
+grant. An optional scoped resolver can look up a registered user source ID
+through the native Fabric document library.
+
+The Clerk candidate endpoints consume a server-selected `ContextCandidateProfile`
+with a restricted CAS, current holder-grant journal, and explicit recipient,
+case edition, task role and model for each selection. The development profile
+uses an explicit loopback Gateway. The browser opens
+`/?mode=clerk&candidateCase=<case-id>` for a selected case and passes the exact
+artifact and manifest profile returned by the producer to the reader.
+The typed read shows a bounded candidate, its effective model, omissions,
+source roles, exact quoted editions and any independently recomputed quantity.
+Protected bytes pass through the existing recipient and source-grant delivery
+fence. The selected model step has an empty authority scope.
+
+The scoped source-claim reader loads its exact candidate, signed independent
+review, and optional historical ledger record through an installed
+`SourceClaimReadProfile`. It recomputes the current research result against the
+selected population, time, and purpose. It rechecks source rights, recipient,
+and reviewer appointment at delivery. The historical record remains separate
+from the current claim after a grant changes.
+
 ## Selected candidate causal report
 
 The artifact content GET accepts `candidate_causal_preview=true` with an exact

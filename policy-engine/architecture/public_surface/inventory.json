@@ -989,6 +989,7 @@
         "polisyos.core.security",
         "polisyos.core.trace",
         "polisyos.core.registry",
+        "polisyos.core.run",
         "polisyos.core.run.custody",
         "polisyos.core.run.worker_lifecycle"
       ],
@@ -4924,6 +4925,100 @@
               },
               {
                 "path": "src/polisyos/core/registry/loader.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.core.run",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 9,
+          "known_export_count": 9,
+          "exports": [
+            "ChildOutcomeUnknownError",
+            "ChildRunStartUnknownError",
+            "RunContext",
+            "RunInvocationAttempt",
+            "RunManifest",
+            "TerminalRunRead",
+            "read_run_owner_snapshot",
+            "read_runtime_invocation_attempts",
+            "read_terminal_run"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/core/run/__init__.py",
+          "summary": "Exports run context and manifest models persisted for executable run lifecycles.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/core/run.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/run/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/run/__init__.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 625,
+                "sha256": "22a6ce77bb72796c47d9610fafaa1e2dd1571d70285b72d01d62a2c696d08cae"
+              },
+              {
+                "path": "src/polisyos/core/run",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/run/README.md",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/run/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/run/context.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/run/custody.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/run/manifest.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/run/worker_lifecycle.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -10085,8 +10180,8 @@
         "polisyos.fabric.product_integration"
       ],
       "major_subsystem": true,
-      "export_count": 67,
-      "known_export_count": 67,
+      "export_count": 68,
+      "known_export_count": 68,
       "exports": [
         "AccessRef",
         "AuthoredText",
@@ -10122,6 +10217,7 @@
         "SourceAccessRefusal",
         "SourceContract",
         "SourceContractRef",
+        "SourceDateWindow",
         "SourceEffect",
         "SourceUseRequest",
         "TemporalRef",
@@ -10165,8 +10261,8 @@
         {
           "module": "polisyos.fabric",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 67,
-          "known_export_count": 67,
+          "export_count": 68,
+          "known_export_count": 68,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10202,6 +10298,7 @@
             "SourceAccessRefusal",
             "SourceContract",
             "SourceContractRef",
+            "SourceDateWindow",
             "SourceEffect",
             "SourceUseRequest",
             "TemporalRef",
@@ -10260,8 +10357,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15551,
-                "sha256": "c5a254131a2de1ba0ea3545b71be54675d9e9e9a09606c1b648d3e9d8021962a"
+                "bytes": 15664,
+                "sha256": "2e359ec9c861050c3159c3ee70db6d1eefa764124052dadfaf0ee503c91ed142"
               },
               {
                 "path": "src/polisyos/fabric",
@@ -10443,8 +10540,8 @@
         {
           "module": "polisyos.fabric.api",
           "facade_mode_observed": "eager_exports",
-          "export_count": 67,
-          "known_export_count": 67,
+          "export_count": 68,
+          "known_export_count": 68,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10480,6 +10577,7 @@
             "SourceAccessRefusal",
             "SourceContract",
             "SourceContractRef",
+            "SourceDateWindow",
             "SourceEffect",
             "SourceUseRequest",
             "TemporalRef",
@@ -10557,8 +10655,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15551,
-                "sha256": "c5a254131a2de1ba0ea3545b71be54675d9e9e9a09606c1b648d3e9d8021962a"
+                "bytes": 15664,
+                "sha256": "2e359ec9c861050c3159c3ee70db6d1eefa764124052dadfaf0ee503c91ed142"
               },
               {
                 "path": "src/polisyos/fabric.py",
@@ -10588,8 +10686,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15551,
-                "sha256": "c5a254131a2de1ba0ea3545b71be54675d9e9e9a09606c1b648d3e9d8021962a"
+                "bytes": 15664,
+                "sha256": "2e359ec9c861050c3159c3ee70db6d1eefa764124052dadfaf0ee503c91ed142"
               },
               {
                 "path": "src/polisyos/fabric/api",
@@ -11558,9 +11656,10 @@
         {
           "module": "polisyos.fabric.docs",
           "facade_mode_observed": "eager_exports",
-          "export_count": 17,
-          "known_export_count": 17,
+          "export_count": 25,
+          "known_export_count": 25,
           "exports": [
+            "AuthorizedDocumentSpan",
             "DocChunkOptions",
             "DocChunkResult",
             "DocIngestOptions",
@@ -11574,15 +11673,22 @@
             "DocStructureResult",
             "DocUnsupportedMimeError",
             "DocValidationError",
+            "DocumentCaptureResult",
+            "DocumentSpan",
+            "DocumentTransport",
+            "begin_document_capture",
             "chunk_doc",
+            "document_representation_sha256",
             "ingest_doc_bytes",
             "normalize_doc",
+            "persist_http_document",
+            "read_document_span",
             "structure_doc"
           ],
           "has___getattr__": false,
           "has___dir__": false,
           "source_file": "src/polisyos/fabric/docs/__init__.py",
-          "summary": "Facade for raw-document ingest, normalization, structure, and chunking artifacts.",
+          "summary": "Facade for exact document capture, normalization, structure, and authorized reading.",
           "export_resolution": {
             "complete_verdict": true,
             "finding_coverage": "explicit file-reader operations only",
@@ -11603,8 +11709,8 @@
                 "path": "src/polisyos/fabric/docs/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 1038,
-                "sha256": "f9ed7c5e2ab904daa41fc9e2cd5720e58d078ab511b5d6f74ad33776a5b35936"
+                "bytes": 1504,
+                "sha256": "76c4a4409f14ec66c8a74c94be68c630abf8ca11a395cdd112c56fb5a743a684"
               },
               {
                 "path": "src/polisyos/fabric/docs",
@@ -11644,6 +11750,12 @@
               },
               {
                 "path": "src/polisyos/fabric/docs/ingestion.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/docs/library.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -15031,6 +15143,7 @@
         "polisyos.scientist",
         "polisyos.scientist.adapters",
         "polisyos.scientist.compute",
+        "polisyos.scientist.evidence.claims",
         "polisyos.scientist.governance.continuous",
         "polisyos.scientist.methods.backtesting",
         "polisyos.scientist.methods.research_dag",
@@ -15042,8 +15155,8 @@
         "polisyos.scientist.policy_design"
       ],
       "major_subsystem": true,
-      "export_count": 62,
-      "known_export_count": 62,
+      "export_count": 64,
+      "known_export_count": 64,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -15090,8 +15203,10 @@
         "build_epoch_claim_lifecycle_bridge",
         "build_knowledge_tool_registry",
         "create_traced_gateway_client",
+        "GatewayDispatch",
         "GatewayLLMConfig",
         "GatewayLLMResponse",
+        "GatewayRouteBudget",
         "gateway_cache_reuse_scope",
         "is_llm_simulation_mode_enabled",
         "discover_scientist_nodes",
@@ -15117,8 +15232,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 62,
-          "known_export_count": 62,
+          "export_count": 64,
+          "known_export_count": 64,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -15165,8 +15280,10 @@
             "build_epoch_claim_lifecycle_bridge",
             "build_knowledge_tool_registry",
             "create_traced_gateway_client",
+            "GatewayDispatch",
             "GatewayLLMConfig",
             "GatewayLLMResponse",
+            "GatewayRouteBudget",
             "gateway_cache_reuse_scope",
             "is_llm_simulation_mode_enabled",
             "discover_scientist_nodes",
@@ -15207,8 +15324,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 16276,
-                "sha256": "45ddbf11cb50863ded323dc35e6df4aa94960f5b2c26f3ac8fc57f23ffa3a084"
+                "bytes": 16577,
+                "sha256": "c39c0a020fad041884dd2d32816e49c6be110e8d5024306fabb96510a01fbc9f"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -15525,6 +15642,230 @@
               },
               {
                 "path": "src/polisyos/scientist/compute/runner.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.scientist.evidence.claims",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 91,
+          "known_export_count": 91,
+          "exports": [
+            "CLAIMS_REF_KEY",
+            "CLAIM_LEDGER_KIND",
+            "CLAIM_LEDGER_SCHEMA_NAME",
+            "CLAIM_LEDGER_SCHEMA_VERSION",
+            "CLAIM_LEDGER_V2_FLAG",
+            "CLAIM_LEDGER_V2_KIND",
+            "CLAIM_LEDGER_V2_SCHEMA_NAME",
+            "CLAIM_LEDGER_V2_SCHEMA_VERSION",
+            "CLAIM_LEDGER_AUTHORITY_PURPOSE",
+            "CLAIM_SPINE_FLAG",
+            "FAIL_ON_NAKED_CLAIMS_FLAG",
+            "REQUIRE_LIFECYCLE_EVENTS_FLAG",
+            "AppendOnlyClaimLedger",
+            "AlternativeRecord",
+            "AlternativeRejectionReason",
+            "AlternativeStatus",
+            "BaselineComparisonRecord",
+            "BaselineComparisonStatus",
+            "BaselineRecord",
+            "BaselineType",
+            "CausalEstimate",
+            "ClaimExportAudience",
+            "ClaimFamily",
+            "ClaimFamilyAssignment",
+            "ClaimFieldChange",
+            "ClaimLedgerDiff",
+            "ClaimLedgerExport",
+            "ClaimLedgerExportService",
+            "ClaimLedgerCandidateProjection",
+            "ClaimLedgerExportClaim",
+            "ClaimLedgerHeadResolutionNonReceipt",
+            "ClaimLedgerIssuanceNonReceipt",
+            "ClaimLedgerOwnerKey",
+            "ClaimLedgerOwnerPort",
+            "ClaimLedger",
+            "ClaimLifecycleAction",
+            "ClaimLifecycleEvent",
+            "ClaimPublishability",
+            "ClaimReadinessAssessment",
+            "ClaimRecord",
+            "ClaimSourceClass",
+            "ClaimSupportStatus",
+            "ClaimType",
+            "ClaimUse",
+            "ClaimValidationResult",
+            "ComparisonEvidenceRef",
+            "ComparisonOptionKind",
+            "ComparisonOptionRecord",
+            "ComparisonOptionStatus",
+            "ComparisonProducerFamily",
+            "DominanceStatus",
+            "DominatedFrontierRecord",
+            "FactualMeasure",
+            "LegalApplicability",
+            "MethodNeedPrecondition",
+            "RejectedOptionReasonRecord",
+            "SourceClaimReviewAppointment",
+            "SourceClaimTarget",
+            "UnappointedClaimLedgerOwner",
+            "append_lifecycle_event",
+            "assess_claim_readiness",
+            "baseline_comparison_authority_boundary",
+            "build_default_claim_ledger_owner",
+            "build_initial_append_only_ledger",
+            "claim_by_id",
+            "deterministic_claim_id",
+            "diff_claim_ledgers",
+            "has_decision_bearing_content",
+            "is_claim_spine_enabled",
+            "is_fail_on_naked_claims_enabled",
+            "ledger_has_publication_blockers",
+            "ledger_publishability_counts",
+            "legacy_claim_ledger_status",
+            "lifecycle_event_id",
+            "lifecycle_status_for_ledger",
+            "normalize_claim_readiness",
+            "project_causal_effect_claims",
+            "project_causal_validity_bundle_claims",
+            "project_decision_packet_claims",
+            "project_frontier_runtime_claims",
+            "project_governance_report_claims",
+            "project_policy_artifact_bundle_claims",
+            "read_source_claim_view",
+            "readiness_at_least",
+            "readiness_rank",
+            "source_claim_use_request",
+            "summarize_ledger_readiness",
+            "validate_claim_transition",
+            "validate_claim_ledger_for_publication",
+            "validate_naked_decision_claims",
+            "validate_state_claim_projection"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/scientist/evidence/claims/__init__.py",
+          "summary": "Claim/evidence/readiness spine for Scientist artifacts.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/scientist/evidence/claims.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/__init__.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 6128,
+                "sha256": "68080a0b70913800a649f245dc54ff5746d305e6ab4a5c27c11dd28879e72b8e"
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/audit.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/diff.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/export.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/head_index.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/ledger.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/lifecycle.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/models.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/owner_events.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/posture.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/projections.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/readiness.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/source_semantics.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/evidence/claims/validators.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21584,7 +21925,8 @@
       "readme": "src/polisyos/scholar/README.md",
       "reference_doc": "docs/reference/public-surface.md",
       "supported_entrypoints": [
-        "polisyos.scholar"
+        "polisyos.scholar",
+        "polisyos.scholar.search"
       ],
       "major_subsystem": false,
       "export_count": 30,
@@ -21736,6 +22078,182 @@
               {
                 "path": "src/polisyos/scholar/search",
                 "operation": "is_dir",
+                "status": "present",
+                "result": true
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.scholar.search",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 55,
+          "known_export_count": 55,
+          "exports": [
+            "BraveSearchProvider",
+            "CachedPageRecord",
+            "CheckNewsHit",
+            "CheckNewsSearchProvider",
+            "ClaimSupportLink",
+            "DeepResearchJobManager",
+            "DuckDuckGoHtmlSearchProvider",
+            "FetchResult",
+            "FetchSafetyEvent",
+            "NoHitFrontierRecord",
+            "OpenAlexWorksProvider",
+            "ProviderAttemptTrace",
+            "ProviderFailoverPolicy",
+            "PublicIndexSearchProvider",
+            "QueryGraph",
+            "QueryNode",
+            "ResearchBrief",
+            "ResearchJobCheckpoint",
+            "ResearchJobStatus",
+            "ResearchProgressEvent",
+            "ScholarDeepSearchService",
+            "SearchBudgetControls",
+            "SearchConstraints",
+            "SearchQueryTrace",
+            "SourceBindingResult",
+            "SourceMetadata",
+            "SourceQualitySignal",
+            "SourceSnippet",
+            "UrlFetchCache",
+            "WebEvidenceBundle",
+            "WebSearchHit",
+            "WebSearchProvider",
+            "WikipediaOpenSearchProvider",
+            "anti_seo_score",
+            "apply_adaptive_query_reformulation",
+            "build_research_brief",
+            "build_source_metadata",
+            "compress_page_to_snippets",
+            "detect_conflict_score",
+            "detect_duplicate_source_id",
+            "detect_paywall",
+            "fetch_and_find_in_page",
+            "fetch_open_page",
+            "find_in_page",
+            "lexical_support_score",
+            "plan_query_graph",
+            "reconstruct_openalex_abstract",
+            "sanitize_untrusted_text",
+            "score_search_hit",
+            "source_id_from_url",
+            "source_rank_key",
+            "validate_content_type",
+            "validate_fetch_url",
+            "validate_source_snippet_spans",
+            "validate_web_evidence_source_binding"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/scholar/search/__init__.py",
+          "summary": "Scholar web-search and deep-research package.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/scholar/search.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scholar/search/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/__init__.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 3201,
+                "sha256": "ac200c0264f0474eecf61795b1487614d1affabb119a087378401b6d921c0a21"
+              },
+              {
+                "path": "src/polisyos/scholar/search",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scholar/search/cache.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/fetcher.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/jobs.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/models.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/planner.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/providers.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/public_indexes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/scoring.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/security.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/service.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/source_binding.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               }

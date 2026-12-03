@@ -173,6 +173,7 @@ supported_entrypoints = [
   "polisyos.core.trace",
 
   "polisyos.core.registry",
+  "polisyos.core.run",
   "polisyos.core.run.custody",
   "polisyos.core.run.worker_lifecycle",
 ]
@@ -308,6 +309,7 @@ supported_entrypoints = [
   "polisyos.scientist",
   "polisyos.scientist.adapters",
   "polisyos.scientist.compute",
+  "polisyos.scientist.evidence.claims",
   "polisyos.scientist.governance.continuous",
   "polisyos.scientist.methods.backtesting",
   "polisyos.scientist.methods.research_dag",
@@ -373,7 +375,7 @@ facade_mode = "lazy_facade"
 owner = "team-polisyos"
 readme = "src/polisyos/scholar/README.md"
 reference_doc = "docs/reference/public-surface.md"
-supported_entrypoints = ["polisyos.scholar"]
+supported_entrypoints = ["polisyos.scholar", "polisyos.scholar.search"]
 major_subsystem = false
 notes = "Topic enrichment service facade; API is user-facing but still evolving."
 

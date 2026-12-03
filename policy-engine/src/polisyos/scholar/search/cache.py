@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from polisyos.core.artifacts import artifact_ref_for_manifest
 from polisyos.core.artifacts.manifest import ArtifactRef, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.scholar.search.models import FetchResult
@@ -137,7 +138,7 @@ class UrlFetchCache:
                 ),
             )
             artifact_id = str(ref.artifact_id)
-            raw_artifact_ref = ref
+            raw_artifact_ref = artifact_ref_for_manifest(self._cas.get_manifest(ref))
 
         if (
             artifact_id is not None

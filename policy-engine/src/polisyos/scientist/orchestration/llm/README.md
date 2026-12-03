@@ -30,6 +30,8 @@ execution, fallback routing, prompt caching, and registry model profiles for con
 - `GatewayLLMConfig`
 - `TracedLLMClient`, `LLMClientProtocol`
 - `create_traced_gateway_client(...)`
+- `polisyos.scientist.GatewayDispatch` and `polisyos.scientist.GatewayRouteBudget` for
+  trusted per-route admission and durable provider accounting in Runtime.
 - `prompt_cache.PreparedCacheRequest`, `prompt_cache.prepare_cached_request(...)`
 - `prepared_request.PreparedCallValues`, `prepared_request.prepare_call_values(...)`
 

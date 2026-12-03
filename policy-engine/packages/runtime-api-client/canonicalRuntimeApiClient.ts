@@ -84,6 +84,8 @@ export type AgentPipelineUnattributedCostScalar =
 export type AgentPipelineView =
   RuntimeApiComponents["schemas"]["AgentPipelineView"];
 
+export type AnchorKind = RuntimeApiComponents["schemas"]["AnchorKind"];
+
 export type ApiMeta = RuntimeApiComponents["schemas"]["ApiMeta"];
 
 export type AppointmentPosture =
@@ -397,6 +399,8 @@ export type CapabilityRealityPayload =
 export type CapabilityTimeSemantics =
   RuntimeApiComponents["schemas"]["CapabilityTimeSemantics"];
 
+export type CausalEstimate = RuntimeApiComponents["schemas"]["CausalEstimate"];
+
 export type CausalFrontierAreaRecord =
   RuntimeApiComponents["schemas"]["CausalFrontierAreaRecord"];
 
@@ -436,7 +440,24 @@ export type ChannelRegistryEntry =
 export type ChannelRegistryResponse =
   RuntimeApiComponents["schemas"]["ChannelRegistryResponse"];
 
+export type ClaimFamily = RuntimeApiComponents["schemas"]["ClaimFamily"];
+
 export type ClaimPolarity = RuntimeApiComponents["schemas"]["ClaimPolarity"];
+
+export type ClaimPublishability =
+  RuntimeApiComponents["schemas"]["ClaimPublishability"];
+
+export type ClaimRecord = RuntimeApiComponents["schemas"]["ClaimRecord"];
+
+export type ClaimSourceClass =
+  RuntimeApiComponents["schemas"]["ClaimSourceClass"];
+
+export type ClaimSupportStatus =
+  RuntimeApiComponents["schemas"]["ClaimSupportStatus"];
+
+export type ClaimType = RuntimeApiComponents["schemas"]["ClaimType"];
+
+export type ClaimUse = RuntimeApiComponents["schemas"]["ClaimUse"];
 
 export type ClusterOwnershipPayload =
   RuntimeApiComponents["schemas"]["ClusterOwnershipPayload"];
@@ -513,6 +534,26 @@ export type ConnectorInfo = RuntimeApiComponents["schemas"]["ConnectorInfo"];
 
 export type ConnectorsListResponse =
   RuntimeApiComponents["schemas"]["ConnectorsListResponse"];
+
+export type ContextCalculation =
+  RuntimeApiComponents["schemas"]["ContextCalculation"];
+
+export type ContextCalculationReading =
+  RuntimeApiComponents["schemas"]["ContextCalculationReading"];
+
+export type ContextCandidateReading =
+  RuntimeApiComponents["schemas"]["ContextCandidateReading"];
+
+export type ContextCitation =
+  RuntimeApiComponents["schemas"]["ContextCitation"];
+
+export type ContextLossReading =
+  RuntimeApiComponents["schemas"]["ContextLossReading"];
+
+export type ContextModelAudit =
+  RuntimeApiComponents["schemas"]["ContextModelAudit"];
+
+export type ContextOperand = RuntimeApiComponents["schemas"]["ContextOperand"];
 
 export type ContinuationBranchInput =
   RuntimeApiComponents["schemas"]["ContinuationBranch-Input"];
@@ -703,6 +744,9 @@ export type DecisionPacketOutlineEntry =
 
 export type DecisionPacketPreview =
   RuntimeApiComponents["schemas"]["DecisionPacketPreview"];
+
+export type DecisionReadiness =
+  RuntimeApiComponents["schemas"]["DecisionReadiness"];
 
 export type DecisionReissuePlan =
   RuntimeApiComponents["schemas"]["DecisionReissuePlan"];
@@ -977,6 +1021,8 @@ export type FabricSourceScorecardsResponse =
 export type FabricTrustBatchResponse =
   RuntimeApiComponents["schemas"]["FabricTrustBatchResponse"];
 
+export type FactualMeasure = RuntimeApiComponents["schemas"]["FactualMeasure"];
+
 export type FairnessAuditReportRef =
   RuntimeApiComponents["schemas"]["FairnessAuditReportRef"];
 
@@ -1040,6 +1086,9 @@ export type FoundryExecutionInputBasisRef =
 
 export type FoundryInputBindingsRef =
   RuntimeApiComponents["schemas"]["FoundryInputBindingsRef"];
+
+export type FragmentLocator =
+  RuntimeApiComponents["schemas"]["FragmentLocator"];
 
 export type GapClass = RuntimeApiComponents["schemas"]["GapClass"];
 
@@ -1225,6 +1274,9 @@ export type Layer3HealthMetricsPayload =
 export type LegacyProvingGroundPayload =
   RuntimeApiComponents["schemas"]["LegacyProvingGroundPayload"];
 
+export type LegalApplicability =
+  RuntimeApiComponents["schemas"]["LegalApplicability"];
+
 export type LegalQueryGenerationIntentV1 =
   RuntimeApiComponents["schemas"]["LegalQueryGenerationIntentV1"];
 
@@ -1313,6 +1365,9 @@ export type MethodMetricCandidateScore =
 
 export type MethodMetricProjectionResponse =
   RuntimeApiComponents["schemas"]["MethodMetricProjectionResponse"];
+
+export type MethodNeedPrecondition =
+  RuntimeApiComponents["schemas"]["MethodNeedPrecondition"];
 
 export type MethodOutputRef =
   RuntimeApiComponents["schemas"]["MethodOutputRef"];
@@ -1467,6 +1522,24 @@ export type ObservationalRunInput =
 
 export type ObservationalRunMethodSelection =
   RuntimeApiComponents["schemas"]["ObservationalRunMethodSelection"];
+
+export type OpenSourceAttempt =
+  RuntimeApiComponents["schemas"]["OpenSourceAttempt"];
+
+export type OpenSourceCandidate =
+  RuntimeApiComponents["schemas"]["OpenSourceCandidate"];
+
+export type OpenSourceSearchReport =
+  RuntimeApiComponents["schemas"]["OpenSourceSearchReport"];
+
+export type OpenSourceSearchRequest =
+  RuntimeApiComponents["schemas"]["OpenSourceSearchRequest"];
+
+export type OpenSourceSearchResponse =
+  RuntimeApiComponents["schemas"]["OpenSourceSearchResponse"];
+
+export type OpenSourceSearchVariant =
+  RuntimeApiComponents["schemas"]["OpenSourceSearchVariant"];
 
 export type OperatorDiagnostic =
   RuntimeApiComponents["schemas"]["OperatorDiagnostic"];
@@ -1656,6 +1729,9 @@ export type PromotionDecisionResponse =
 
 export type PromotionObligationClass =
   RuntimeApiComponents["schemas"]["PromotionObligationClass"];
+
+export type ProviderAttemptTrace =
+  RuntimeApiComponents["schemas"]["ProviderAttemptTrace"];
 
 export type ProvingGroundFixtureIdentity =
   RuntimeApiComponents["schemas"]["ProvingGroundFixtureIdentity"];
@@ -2164,6 +2240,9 @@ export type SourceAdmissionReceipt =
 export type SourceBlockedConfidenceLedgerRiskSpendPacket =
   RuntimeApiComponents["schemas"]["SourceBlockedConfidenceLedgerRiskSpendPacket"];
 
+export type SourceClaimReadResponse =
+  RuntimeApiComponents["schemas"]["SourceClaimReadResponse"];
+
 export type SourceContractRef =
   RuntimeApiComponents["schemas"]["SourceContractRef"];
 
@@ -2292,6 +2371,9 @@ export type WorkflowStressObjectiveIntent =
 
 export type _BuildIdentityArtifactSelection =
   RuntimeApiComponents["schemas"]["_BuildIdentityArtifactSelection"];
+
+export type _ContextOmission =
+  RuntimeApiComponents["schemas"]["_ContextOmission"];
 
 export type _QualifiedOutcomeOfInterestV3 =
   RuntimeApiComponents["schemas"]["_QualifiedOutcomeOfInterestV3"];
@@ -3196,6 +3278,43 @@ export class RuntimeApiClient {
       ["artifact_id"]: this.readWireParam(params, "artifact_id"),
     });
     return this.request<SimulationResultCandidateResponse>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async readEvidenceContextCandidate(params: {
+    case_id: string;
+    artifact_id: string;
+    manifest_profile_sha256: string;
+  }): Promise<ContextCandidateReading> {
+    const path = `/api/v1/evidence/context-candidates/${encodeURIComponent(String(this.readWireParam(params, "case_id", true)))}`;
+    const query = this.buildQuery({
+      ["artifact_id"]: this.readWireParam(params, "artifact_id", true),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request<ContextCandidateReading>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async getCurrentSourceClaim(params: {
+    claim_id: string;
+  }): Promise<SourceClaimReadResponse> {
+    const path = `/api/v1/evidence/source-claims/${encodeURIComponent(String(this.readWireParam(params, "claim_id", true)))}`;
+    const query = undefined;
+    return this.request<SourceClaimReadResponse>(
       "GET",
       path,
       query,

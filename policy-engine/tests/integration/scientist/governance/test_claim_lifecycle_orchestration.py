@@ -2,22 +2,49 @@
 
 from __future__ import annotations
 
-import pytest
+from datetime import UTC, datetime
 
-from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, artifact_ref_for_manifest
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactWriteOptions,
+    SignatureVerificationStatus,
+    artifact_ref_for_manifest,
+    input_ref_from_artifact_ref,
+)
+from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.contracts.decision_validity import (
     DecisionValidityEnvelope,
     DecisionValidityEvaluation,
     DecisionValidityStatus,
 )
+from polisyos.core.run.context import RunContext
 from polisyos.core.security import tenant_scope
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.runtime.http.container import RuntimeContainerOverrides
 from polisyos.runtime.http.dependencies import build_runtime_api_context
+from polisyos.runtime.quality.epoch_validity_cascade import resolve_advisory_perturbation_event
+from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
 from polisyos.scientist.evidence.claims.export import ClaimExportAudience, ClaimLedgerExport
 from polisyos.scientist.evidence.claims.head_index import UnappointedClaimLedgerOwner
 from polisyos.scientist.evidence.claims.lifecycle import ClaimLifecycleAction
+from polisyos.scientist.evidence.claims.models import (
+    ClaimLedger,
+    ClaimPublishability,
+    ClaimRecord,
+    ClaimSupportStatus,
+    ClaimType,
+)
+from polisyos.scientist.evidence.decision_readiness import DecisionReadiness
+from polisyos.scientist.governance.continuous.invalidation import (
+    EvidenceValidityEvent,
+    governance_event_from_evidence_validity,
+    persist_evidence_validity_event,
+)
 from polisyos.scientist.governance.continuous.lifecycle_bridge import load_lifecycle_bridge_result
+from polisyos.scientist.governance.continuous.monitors import persist_governance_monitor_event
 from tests._helpers.runtime_http import _record_fixture_owner
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
@@ -26,6 +53,7 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
     _fixture_bearer,
     _install_bound_test_step_up,
 )
+from tests.unit.scientist.evidence.claims.test_head_index import _initialize_owner_from_ledger
 from tests.unit.scientist.governance.continuous.test_owner_event_producer import (
     _build_owner_event_case,
     _requested_case,
@@ -165,6 +193,147 @@ def test_monitor_event_persists_claim_supersession_without_in_place_edit(http_ow
         assert again.owner_event_outcome.new_head == current
         with tenant_scope(None, tenant_id=tenant, cell_id=cell_id):
             assert store.get_bytes(prepared.initial_ledger_ref.artifact_id) == old_bytes
+
+
+def test_scholarly_retraction_targets_only_the_bound_claim_and_preserves_history(
+    http_owner_case,
+) -> None:
+    """Use a publisher-signed local retraction on the ordinary Epoch monitor path."""
+    context, case = http_owner_case
+    store, owner, _, _, old_monitor, successor_ref = case
+    journal_id = "local-scholarly-publisher"
+    article = store.put_bytes(
+        b"Local article 2025-01. Shared-cohort estimate for group A.",
+        ArtifactWriteOptions(kind="scholar.article_snapshot", media_type="text/plain"),
+        return_selected_profile=True,
+    )
+    independent = store.put_bytes(
+        b"Local article 2025-02. Independent dataset for group B.",
+        ArtifactWriteOptions(kind="scholar.article_snapshot", media_type="text/plain"),
+        return_selected_profile=True,
+    )
+
+    def claim(claim_id, ref):
+        return ClaimRecord(
+            claim_id=claim_id,
+            run_id="scholarly-retraction-probe",
+            claim_type=ClaimType.CAUSAL,
+            text=f"Scoped estimate from {claim_id}.",
+            support_status=ClaimSupportStatus.SUPPORTED,
+            publishability=ClaimPublishability.PUBLISHABLE,
+            readiness_level=DecisionReadiness.ANALYST_ADVISORY,
+            evidence_refs=[ref],
+        )
+
+    independent_claim = claim("independent-estimate", independent)
+    prepared, packet_ref, initial = _initialize_owner_from_ledger(
+        owner=owner,
+        store=store,
+        ledger=ClaimLedger(
+            run_id="scholarly-retraction-probe",
+            claims=[claim("retracted-estimate", article), independent_claim],
+            source_artifact_refs=[article, independent],
+        ),
+    )
+    original = store.get_bytes(prepared.initial_ledger_ref)
+    published_at = datetime.now(UTC)
+    confirmation = store.put_json(
+        {
+            "publisher": journal_id,
+            "event": "retraction",
+            "published_at": published_at.isoformat(),
+            "article_ref": article.model_dump(mode="json"),
+        },
+        ArtifactWriteOptions(
+            kind="scholar.publisher_retraction",
+            media_type="application/json",
+            inputs=[input_ref_from_artifact_ref(article, role="retracted_article")],
+        ),
+        return_selected_profile=True,
+    )
+    key = Ed25519PrivateKey.generate()
+    publisher = Ed25519Signer(key)
+    verifier = Ed25519Verifier()
+    verifier.add_trusted_key(key.public_key(), identity=journal_id)
+    store.sign_artifact(confirmation, publisher, signer_identity=journal_id)
+    assert (
+        store.verify_signature(confirmation, verifier, strict_identity=True).status
+        is SignatureVerificationStatus.VALID
+    )
+    retraction = persist_evidence_validity_event(
+        store,
+        EvidenceValidityEvent(
+            event_id="publisher-retraction-2025-01",
+            event_class="retraction",
+            source_event_ref=confirmation,
+            evidence_line_ref=article,
+            claim_ref=prepared.initial_ledger_ref,
+            claim_id="retracted-estimate",
+            publication_ref=packet_ref,
+            reason="The publisher retracted the estimate after an invalid sample was confirmed.",
+            logic_relation="changed",
+            occurred_at=published_at,
+        ),
+    )
+    monitor = persist_governance_monitor_event(
+        store,
+        governance_event_from_evidence_validity(persisted=retraction).model_copy(
+            update={"observed_epoch_ref": old_monitor.event.observed_epoch_ref}
+        ),
+    )
+    fixture = (context, (store, owner, prepared, initial, monitor, successor_ref))
+    client, bearer, tenant, cell_id = _http_client(fixture, owner=owner)
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell_id):
+        registry = store.put_json(
+            {"purpose": "bounded retraction test"},
+            ArtifactWriteOptions(kind="fixture.registry_bundle", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        run = RunContext.start(
+            store=store,
+            registry_bundle=registry,
+            run_id="R_scholarly_retraction_probe",
+            tenant_id=tenant,
+            cell_id=cell_id,
+        )
+        run.add_output(artifact_ref_for_manifest(store.get_manifest(packet_ref)))
+        run.finalize()
+    context.run_index.refresh(force=True)
+    packet_path = f"/api/v1/control/decision-packets/{packet_ref.artifact_id}/decision-validity"
+    headers = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant}
+    with client:
+        prior = client.get(packet_path, headers=headers)
+        assert prior.status_code == 200, prior.text
+        assert prior.json()["status"] == "active"
+        posted = _post_monitor(client, bearer, tenant, monitor.event_ref)
+        bridged = _read_http_bridge(store, posted, tenant_id=tenant, cell_id=cell_id)
+        assert [row.claim_id for row in bridged.transition_records] == ["retracted-estimate"]
+        assert bridged.public_revision_state.unaffected_claim_ids == ["independent-estimate"]
+        assert bridged.updated_ledger.events[-1].action is ClaimLifecycleAction.REVIEW_REQUIRED
+        assert (
+            next(
+                item
+                for item in bridged.updated_ledger.current_claims
+                if item.claim_id == independent_claim.claim_id
+            )
+            == independent_claim
+        )
+        current = client.get(packet_path, headers=headers)
+        assert current.status_code == 200, current.text
+        assert current.json()["status"] == "review_required"
+        assert (
+            current.headers["x-policyos-export-projection-hash"]
+            != prior.headers["x-policyos-export-projection-hash"]
+        )
+        with tenant_scope(None, tenant_id=tenant, cell_id=cell_id):
+            advisory = resolve_advisory_perturbation_event(
+                store=store, ref=ArtifactRef.model_validate(posted.json()["advisory_event_ref"])
+            )
+            assert advisory.source_class == "retraction"
+            assert advisory.event_kind == "withdraw"
+            assert store.get_bytes(prepared.initial_ledger_ref) == original
+            before = _load_append_only_claim_ledger(store, prepared.initial_ledger_ref)
+            assert bridged.updated_ledger.events[:-1] == before.events
 
 
 def test_default_http_supersession_request_preserves_unappointed_owner_limit(

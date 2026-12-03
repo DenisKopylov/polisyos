@@ -6,7 +6,8 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime as _datetime
 from typing import Any, ClassVar, Protocol, TypeGuard, TypeVar
@@ -296,6 +297,9 @@ _HTTP_BASE_URL_KEY: _ConnectionStateKey[str] = _ConnectionStateKey("base_url", _
 _HTTP_SESSION_KEY: _ConnectionStateKey[aiohttp.ClientSession | None] = _ConnectionStateKey(
     "session", _is_optional_client_session
 )
+_HTTP_OWNED_SESSION_KEY: _ConnectionStateKey[aiohttp.ClientSession | None] = _ConnectionStateKey(
+    "_http_owned_session", _is_optional_client_session
+)
 _HTTP_SESSION_LOCK_KEY: _ConnectionStateKey[asyncio.Lock] = _ConnectionStateKey(
     "_session_lock", _is_asyncio_lock
 )
@@ -462,21 +466,40 @@ class HTTPConnectorBase[DataT](BaseConnector[DataT]):
     _READ_CHUNK_SIZE: ClassVar[int] = 64 * 1024
 
     async def connect(self, config: ConnectionConfig) -> ConnectionHandle:
+        """Initialize a connection with lazy allocation of an owned session."""
         handle = self._create_handle(config)
         handle._set_typed_state(_HTTP_BASE_URL_KEY, config.url or self._BASE_URL)
         handle._set_typed_state(_HTTP_SESSION_KEY, None)
+        handle._set_typed_state(_HTTP_OWNED_SESSION_KEY, None)
         handle._set_typed_state(_HTTP_SESSION_LOCK_KEY, asyncio.Lock())
         handle._set_typed_state(_HTTP_JSON_EXECUTOR_KEY, None)
         handle._set_typed_state(_HTTP_JSON_EXECUTOR_CONFIG_KEY, None)
         return handle
 
+    @asynccontextmanager
+    async def open_connection(
+        self, config: ConnectionConfig, *, session: aiohttp.ClientSession | None = None
+    ) -> AsyncIterator[ConnectionHandle]:
+        """Release connector-owned resources when the caller finishes or is canceled."""
+        if session is not None and session.closed:
+            raise ValueError("caller HTTP session is closed")
+        handle = await self.connect(config)
+        try:
+            if session is not None:
+                handle._set_typed_state(_HTTP_SESSION_KEY, session)
+            yield handle
+        finally:
+            await self.disconnect(handle)
+
     async def disconnect(self, handle: ConnectionHandle) -> None:
+        """Dispose only the session allocated by this connector handle."""
         lock = self._session_lock(handle)
         async with lock:
-            session = handle._read_typed_state_or_default(_HTTP_SESSION_KEY, None)
+            session = handle._read_typed_state_or_default(_HTTP_OWNED_SESSION_KEY, None)
             if session is not None and not session.closed:
                 await session.close()
             handle._set_typed_state(_HTTP_SESSION_KEY, None)
+            handle._set_typed_state(_HTTP_OWNED_SESSION_KEY, None)
         handle._set_typed_state(_HTTP_JSON_EXECUTOR_KEY, None)
         handle._set_typed_state(_HTTP_JSON_EXECUTOR_CONFIG_KEY, None)
 
@@ -506,6 +529,7 @@ class HTTPConnectorBase[DataT](BaseConnector[DataT]):
                 timeout = aiohttp.ClientTimeout(total=handle.config.timeout_seconds)
                 session = aiohttp.ClientSession(timeout=timeout)
                 handle._set_typed_state(_HTTP_SESSION_KEY, session)
+                handle._set_typed_state(_HTTP_OWNED_SESSION_KEY, session)
             return session
 
     def _session_lock(self, handle: ConnectionHandle) -> asyncio.Lock:

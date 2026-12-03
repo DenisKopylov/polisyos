@@ -4,7 +4,7 @@
 source bytes into normalized document artifacts, structure metadata, chunks,
 and world events.
 
-Last updated: 2026-04-17.
+Last updated: 2026-12-03.
 
 ## Supported facade
 
@@ -46,6 +46,29 @@ chunk artifacts that downstream claim extraction can consume.
 | `DocIngestOptions`, `DocNormalizeOptions`, `DocStructureOptions`, `DocChunkOptions` | Stage-specific pipeline controls.                                                                |
 | `DocIngestResult`, `DocNormalizeResult`, `DocStructureResult`, `DocChunkResult`     | Result wrappers carrying artifact ids and world-event ids.                                       |
 | `DocPipelineError` and related errors                                               | Typed failure surface for unsupported MIME, invalid payloads, and incomplete stage dependencies. |
+
+## Exact HTTP capture and reuse
+
+The configured URL path in Scholar calls the native pinned HTTP transport and
+passes the original response bytes to Fabric. [The document library](./library.py)
+retains the exact raw and normalization manifest profiles with a version, response
+status, ETag when supplied, and ingest event. The capture frontier is keyed to
+tenant, cell and canonical source. A later attempt fences an older in-flight
+writer. Historical representation references still resolve their original bytes.
+
+The digital PDF profile preserves one-based pages and layout text offsets for
+simple rows of digitally encoded tables. Its window is 25 pages. A PDF beyond
+the window, with a page lacking extractable text, or with a parser failure retains
+its successful HTTP receipt and an explicit format limitation. OCR and
+reconstruction of complex table semantics are outside this profile.
+
+Reuse checks the holder-signed grant for the exact selected representation
+profile, purpose, audience, recipient, and effect. The reader checks the
+persisted provenance and recomputes the normalization and quote position from
+the preserved raw bytes. The internal model effect and outward release require
+their respective permission. Configured publisher and source-type annotations
+carry provenance within the representation. Whether the holder is competent
+for a substantive claim belongs to the claim verifier.
 
 ## Depends On / Depended On By
 

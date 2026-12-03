@@ -21,7 +21,7 @@ from polisyos.core.llm.traced_client import (
     _ManagedDirectProducerTransport,
 )
 
-from .fallback_router import EndpointConfig, FallbackRouter
+from .fallback_router import EndpointConfig, FallbackRouter, GatewayDispatch
 from .gateway_client import GatewayLLMClient
 from .prompt_cache import (
     CacheReusePrincipal,
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
+    from .dispatch_budget import GatewayRouteBudget
     from .prompt_cache import CacheReuseAuthorizer, CacheReuseGuard
 
 
@@ -208,6 +209,22 @@ def _current_producer_begin_executor[T](
     operation: Callable[[], T],
 ) -> T:
     return _execute_scope_ticket(scope, operation, bounded=True)
+
+
+def _admit_scoped_gateway_dispatch(
+    scope: _GatewayCacheReuseScope,
+    admit_route: Callable[[GatewayDispatch], None] | None,
+    dispatch: GatewayDispatch,
+) -> None:
+    if not dispatch.primary and admit_route is None:
+        raise LLMSettlementOwnershipError("producer_gateway_alternate_route_not_admitted")
+    operation = partial(admit_route, dispatch) if admit_route is not None else lambda: None
+    try:
+        _current_producer_admission(scope, operation)
+    except LLMSettlementOwnershipError:
+        raise
+    except Exception as exc:
+        raise LLMSettlementOwnershipError("producer_gateway_dispatch_refused") from exc
 
 
 def _direct_producer_transport(
@@ -407,6 +424,10 @@ def create_traced_gateway_client(
     require_reuse_authorization: bool = False,
     producer_settlement_store: Any | None = None,
     producer_budget_key: str = "run",
+    dispatch_admission: Callable[[GatewayDispatch], None] | None = None,
+    allow_simulation: bool = True,
+    extra_headers: Mapping[str, str] | None = None,
+    route_budgets: Mapping[str, GatewayRouteBudget] | None = None,
 ) -> TracedLLMClient | None:
     """Create traced LLM client from env-backed gateway config."""
     reuse_scope = _GATEWAY_CACHE_REUSE_SCOPE.get()
@@ -421,7 +442,7 @@ def create_traced_gateway_client(
         producer_settlement_store = reuse_scope.settlement_store
         producer_budget_key = f"nl-run:{run_id}"
         reuse_guard = partial(_current_cache_reuse_admission, reuse_scope)
-    if is_llm_simulation_mode_enabled():
+    if allow_simulation and route_budgets is None and is_llm_simulation_mode_enabled():
         simulated_model_ids = tuple(dict.fromkeys((model_name, *DEFAULT_SIMULATED_MODEL_IDS)))
         raw_client: (
             SimulatedGatewayLLMClient | CachingLLMClient | FallbackRouter | GatewayLLMClient
@@ -495,7 +516,37 @@ def create_traced_gateway_client(
     default_plugins: tuple[dict[str, Any], ...] = ()
     if cfg.enable_privacy_sanitization_plugin:
         default_plugins = ({"id": "privacy-sanitization"},)
-    if cfg.fallback_urls:
+    dispatch_unknown = None
+    if route_budgets is not None:
+        if producer_settlement_store is not None:
+            raise LLMSettlementOwnershipError("gateway_route_budget_spend_owner_conflict")
+        budget_by_route = dict(route_budgets)
+        if set(budget_by_route) != {cfg.base_url, *cfg.fallback_urls}:
+            raise ValueError("gateway_route_budget_configuration_mismatch")
+        source_admission = dispatch_admission
+
+        def admit_budgeted_dispatch(dispatch: GatewayDispatch) -> None:
+            if source_admission is not None:
+                source_admission(dispatch)
+            elif not dispatch.primary:
+                raise LLMSettlementOwnershipError("producer_gateway_alternate_route_not_admitted")
+            budget_by_route[dispatch.url].admit(dispatch)
+
+        def retain_unknown_charge(dispatch: GatewayDispatch) -> None:
+            try:
+                budget_by_route[dispatch.url].mark_unknown(dispatch)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise LLMSettlementOwnershipError(
+                    "gateway_route_unknown_outcome_unavailable"
+                ) from exc
+
+        dispatch_admission = admit_budgeted_dispatch
+        dispatch_unknown = retain_unknown_charge
+    if cfg.fallback_urls or dispatch_admission is not None:
+        if reuse_scope is not None:
+            dispatch_admission = partial(
+                _admit_scoped_gateway_dispatch, reuse_scope, dispatch_admission
+            )
         endpoints = [
             EndpointConfig(
                 url=cfg.base_url,
@@ -523,7 +574,12 @@ def create_traced_gateway_client(
                 for index, url in enumerate(cfg.fallback_urls)
             ],
         ]
-        raw_client = FallbackRouter(endpoints)
+        raw_client = FallbackRouter(
+            endpoints,
+            extra_headers=dict(extra_headers) if extra_headers is not None else None,
+            dispatch_admission=dispatch_admission,
+            dispatch_unknown=dispatch_unknown,
+        )
     else:
         raw_client = GatewayLLMClient(
             base_url=cfg.base_url,
@@ -534,6 +590,7 @@ def create_traced_gateway_client(
             provider_hint=resolved_provider,
             preset=cfg.default_preset,
             default_plugins=[dict(plugin) for plugin in default_plugins],
+            extra_headers=dict(extra_headers) if extra_headers is not None else None,
         )
     if cfg.cache_maxsize > 0 and cfg.cache_ttl_s > 0:
         raw_client = CachingLLMClient(

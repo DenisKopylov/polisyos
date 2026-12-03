@@ -32,6 +32,7 @@ class VOIDecisionType(str, Enum):
     HUMAN_ESCALATION = "human_escalation"
     ADVERSARIAL_CHALLENGE = "adversarial_challenge"
     STOP_SEARCH = "stop_search"
+    MEASUREMENT = "measurement"
 
 
 class VOIDecisionRecord(BaseModel):

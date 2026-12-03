@@ -1,0 +1,494 @@
+"""Exercise the served representations and the fresh Fabric exact-use reader."""
+
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from threading import Event, Thread
+from typing import TYPE_CHECKING
+
+import aiohttp
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from pypdf import PdfWriter
+from pypdf.generic import ContentStream, DecodedStreamObject, DictionaryObject, NameObject
+
+from polisyos.core.artifacts import FileSystemCAS, load_core_json_artifact
+from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.canon import content_hash
+from polisyos.core.contracts.scholar import SourceSpec
+from polisyos.core.security import AccessScope, PIIAccessLevel, PolicyOSRole
+from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest
+from polisyos.fabric.connectors.sources.ckan_catalog import CKANCatalogConnector
+from polisyos.fabric.connectors.types import FetchError
+from polisyos.fabric.docs.library import (
+    DocumentSpan,
+    current_document_ref,
+    document_representation_sha256,
+    read_document_span,
+)
+from polisyos.fabric.ingestion.source_rights import (
+    SignedSourceUseGrant,
+    SignedSourceUseRevocation,
+    SourceAccessRefusal,
+    SourceDateWindow,
+    SourceHolder,
+    SourceRecipient,
+    SourceRightsJournal,
+    SourceUseGrant,
+    SourceUseRequest,
+    SourceUseRevocation,
+)
+from polisyos.ir.loading.citations import AnchorKind, FragmentLocator
+from polisyos.scholar.discover.http_fetch import capture_url_document
+from polisyos.scholar.orchestrator.errors import ScholarAcquireError
+from polisyos.scholar.search.models import SearchConstraints
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
+
+    from polisyos.fabric.docs.library import DocumentCaptureResult
+
+_QUOTE = "18 kg per 100 households"
+_HTML = f"<html><p>Metered demand: {_QUOTE}</p></html>".encode()
+
+
+def _pdf(*page_contents: tuple[tuple[str, int, int], ...]) -> bytes:
+    writer = PdfWriter()
+    for rows in page_contents:
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        operations = [f"BT /F1 12 Tf 1 0 0 1 {x} {y} Tm ({value}) Tj ET" for value, x, y in rows]
+        stream = DecodedStreamObject()
+        stream.set_data("\n".join(operations).encode())
+        page.replace_contents(ContentStream(stream, writer))
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+_cover = (("Measurements and methodology", 72, 720),)
+_table = (
+    ("Indicator", 72, 720),
+    ("Reported value", 300, 720),
+    ("Metered demand", 72, 690),
+    (_QUOTE, 300, 690),
+)
+
+
+@contextmanager
+def _serve(
+    responses: dict[str, tuple[bytes, str, str]],
+    *,
+    pause: tuple[str, Event, Event] | None = None,
+    status: int = 200,
+) -> Iterator[str]:
+    class FixtureHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body, mime, etag = responses[self.path]
+            if pause and etag == pause[0]:
+                pause[1].set()
+                if not pause[2].wait(timeout=10):
+                    self.send_error(503)
+                    return
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("ETag", etag)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def _capture(*, url: str, cas: FileSystemCAS, tmp_path: Path) -> DocumentCaptureResult:
+    return capture_url_document(
+        SourceSpec(
+            kind="url",
+            canonical_url=url,
+            url=url,
+            license="local acceptance fixture",
+            props={"publisher": "Municipal Data Office", "source_type": "official_statistics"},
+        ),
+        cas=cas,
+        fact_log_root=tmp_path / "facts",
+        timeout_s=6,
+        user_agent="polisyos-l04-local",
+        max_bytes=1_000_000,
+        constraints=SearchConstraints(allow_private_networks=True, allowed_domains=["127.0.0.1"]),
+    )
+
+
+def _rights_fixture(
+    tmp_path: Path,
+) -> tuple[Ed25519PrivateKey, SourceRightsJournal, SourceHolder, SourceRecipient, AccessScope]:
+    holder = SourceHolder(issuer_id="statistics-office", tenant_id="publisher", cell_id="web")
+    recipient = SourceRecipient(tenant_id="research", cell_id="analysis", subject="reader")
+    scope = AccessScope(
+        tenant_id=recipient.tenant_id,
+        cell_id=recipient.cell_id,
+        principal_type="user",
+        user_sub=recipient.subject,
+        roles=frozenset({PolicyOSRole.VIEWER}),
+        max_pii_tier=PIIAccessLevel.LOW,
+        mfa_verified=True,
+    )
+    key = Ed25519PrivateKey.generate()
+    rights = SourceRightsJournal(
+        tmp_path / "rights.sqlite3",
+        holder_keys={holder: key.public_key().public_bytes_raw()},
+    )
+    return key, rights, holder, recipient, scope
+
+
+def _request(
+    capture: DocumentCaptureResult, *, purpose: str, audience: str, grant: str
+) -> SourceUseRequest:
+    return SourceUseRequest(
+        grant_id=grant,
+        source_id=capture.representation.doc_source_id,
+        source_sha256=document_representation_sha256(capture.representation_ref),
+        purpose=purpose,
+        audience=audience,
+        window=SourceDateWindow(start=date(2024, 1, 1), end=date(2024, 12, 31)),
+    )
+
+
+def _grant(
+    request: SourceUseRequest,
+    *,
+    key: Ed25519PrivateKey,
+    rights: SourceRightsJournal,
+    holder: SourceHolder,
+    recipient: SourceRecipient,
+    expired: bool = False,
+) -> str:
+    now = datetime.now(UTC)
+    grant = SourceUseGrant(
+        **request.model_dump(mode="python"),
+        holder=holder,
+        recipient=recipient,
+        effects=("read", "derive", "release"),
+        rights_revision=1,
+        legal_profile="publication-consent",
+        storage_profile="versioned-source",
+        issued_at=now - timedelta(days=3),
+        effective_at=now - timedelta(days=2),
+        expires_at=now + timedelta(days=-1 if expired else 1),
+    )
+    return rights.issue(
+        SignedSourceUseGrant(grant=grant, signature=key.sign(grant.signature_payload()).hex())
+    )
+
+
+def _span(cas: FileSystemCAS, capture: DocumentCaptureResult, *, page: int | None) -> DocumentSpan:
+    text = load_core_json_artifact(cas, capture.representation.normalized_ref)["text"]
+    start = text.index(_QUOTE)
+    return DocumentSpan(
+        locator=FragmentLocator(
+            anchor_kind=AnchorKind.TABLE if page else AnchorKind.PARAGRAPH,
+            page_start=page,
+            page_end=page,
+            offset_start=start,
+            offset_end=start + len(_QUOTE),
+        ),
+        quote=_QUOTE,
+    )
+
+
+@pytest.mark.integration
+def test_exact_http_html_and_pdf_have_independent_current_reuse(tmp_path: Path) -> None:
+    original_pdf = _pdf(_cover, _table)
+    fixture = {
+        "/docs/report": (_HTML, "text/html", '"html-1"'),
+        "/stats/versioned.pdf": (original_pdf, "application/pdf", '"pdf-1"'),
+    }
+    cas = FileSystemCAS(tmp_path / "cas")
+    key, rights, holder, recipient, scope = _rights_fixture(tmp_path)
+    with _serve(fixture) as url:
+        html = _capture(url=url + "/docs/report", cas=cas, tmp_path=tmp_path)
+        pdf = _capture(url=url + "/stats/versioned.pdf", cas=cas, tmp_path=tmp_path)
+        fixture["/stats/versioned.pdf"] = (
+            _pdf((("Revised methodology", 72, 720),), _table),
+            "application/pdf",
+            '"pdf-2"',
+        )
+        updated = _capture(url=url + "/stats/versioned.pdf", cas=cas, tmp_path=tmp_path)
+        assert current_document_ref(cas, url + "/stats/versioned.pdf") == updated.representation_ref
+
+    fresh = FileSystemCAS(tmp_path / "cas")
+    assert fresh.get_bytes(pdf.representation.raw_ref) == original_pdf
+    assert fresh.get_bytes(updated.representation.raw_ref) == fixture["/stats/versioned.pdf"][0]
+    assert pdf.representation.doc_version_id != updated.representation.doc_version_id
+    assert pdf.representation.transport.etag == '"pdf-1"'
+    assert updated.representation.transport.etag == '"pdf-2"'
+    assert pdf.representation.transport.status_code == 200
+
+    html_use = _request(html, purpose="research", audience="research-team", grant="html")
+    pdf_use = _request(pdf, purpose="statistics", audience="review-team", grant="pdf")
+    html_span, pdf_span = _span(fresh, html, page=None), _span(fresh, pdf, page=2)
+    _grant(html_use, key=key, rights=rights, holder=holder, recipient=recipient)
+    read_html = read_document_span(
+        cas=fresh,
+        rights=rights,
+        scope=scope,
+        request=html_use,
+        representation_ref=html.representation_ref,
+        span=html_span,
+    )
+    assert read_html.quote == _QUOTE
+    with pytest.raises(SourceAccessRefusal, match="document_exact_representation_mismatch"):
+        read_document_span(
+            cas=fresh,
+            rights=rights,
+            scope=scope,
+            request=html_use,
+            representation_ref=pdf.representation_ref,
+            span=pdf_span,
+        )
+    with pytest.raises(SourceAccessRefusal, match="source_grant_unknown"):
+        read_document_span(
+            cas=fresh,
+            rights=rights,
+            scope=scope,
+            request=pdf_use,
+            representation_ref=pdf.representation_ref,
+            span=pdf_span,
+        )
+
+    pdf_event = _grant(pdf_use, key=key, rights=rights, holder=holder, recipient=recipient)
+    kwargs = {
+        "cas": fresh,
+        "rights": rights,
+        "scope": scope,
+        "request": pdf_use,
+        "representation_ref": pdf.representation_ref,
+        "span": pdf_span,
+    }
+    read_pdf = read_document_span(**kwargs)
+    assert read_pdf.quote == read_html.quote == _QUOTE
+    assert "Metered demand" in read_pdf.context
+    assert "Reported value" in read_pdf.context
+    assert "Measurements and methodology" not in read_pdf.context
+    assert read_pdf.locator.page_start == 2
+    assert read_pdf.raw_sha256 == content_hash(original_pdf, prefix=True)
+    assert read_pdf.grant_event_sha256 == pdf_event
+    assert (read_pdf.purpose, read_pdf.audience) == ("statistics", "review-team")
+    assert read_pdf.recipient == recipient
+    assert read_pdf.publisher == "Municipal Data Office"
+
+    for field in ("audience", "purpose"):
+        with pytest.raises(SourceAccessRefusal, match="source_grant_request_mismatch"):
+            read_document_span(
+                **(kwargs | {"request": pdf_use.model_copy(update={field: "wrong"})})
+            )
+    with pytest.raises(SourceAccessRefusal, match="source_grant_recipient_mismatch"):
+        read_document_span(**(kwargs | {"scope": replace(scope, tenant_id="wrong-tenant")}))
+    with pytest.raises(SourceAccessRefusal, match="document_exact_representation_mismatch"):
+        read_document_span(**(kwargs | {"representation_ref": updated.representation_ref}))
+    ref = pdf.representation_ref
+    alternate_profile = fresh.put_json(
+        load_core_json_artifact(fresh, ref),
+        PutOptions(kind=ref.kind, media_type=ref.media_type),
+        return_selected_profile=True,
+    )
+    assert alternate_profile.artifact_id == ref.artifact_id
+    assert alternate_profile.manifest_profile_sha256 != ref.manifest_profile_sha256
+    with pytest.raises(SourceAccessRefusal, match="document_exact_representation_mismatch"):
+        read_document_span(**(kwargs | {"representation_ref": alternate_profile}))
+    with pytest.raises(SourceAccessRefusal, match="source_grant_effect_forbidden"):
+        read_document_span(**kwargs, effect="model")
+    wrong_page = pdf_span.locator.model_copy(update={"page_start": 1, "page_end": 1})
+    with pytest.raises(SourceAccessRefusal, match="document_page_mismatch"):
+        read_document_span(
+            **(kwargs | {"span": pdf_span.model_copy(update={"locator": wrong_page})})
+        )
+    with pytest.raises(SourceAccessRefusal, match="document_quote_mismatch"):
+        read_document_span(
+            **(kwargs | {"span": pdf_span.model_copy(update={"quote": "18 kg per 10 households"})})
+        )
+    expired = pdf_use.model_copy(update={"grant_id": "expired"})
+    _grant(expired, key=key, rights=rights, holder=holder, recipient=recipient, expired=True)
+    with pytest.raises(SourceAccessRefusal, match="source_grant_expired"):
+        read_document_span(**(kwargs | {"request": expired}))
+    revocation = SourceUseRevocation(
+        grant_id=pdf_use.grant_id,
+        grant_event_sha256=pdf_event,
+        holder=holder,
+        rights_revision=2,
+        reason="withdrawn",
+        issued_at=datetime.now(UTC),
+    )
+    rights.revoke(
+        SignedSourceUseRevocation(
+            revocation=revocation,
+            signature=key.sign(revocation.signature_payload()).hex(),
+        )
+    )
+    with pytest.raises(SourceAccessRefusal, match="source_grant_revoked"):
+        read_document_span(**kwargs)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("pages", "reason"),
+    [
+        ((_cover,) * 25 + (_table,), "pdf_page_limit"),
+        ((_cover, ()), "pdf_page_without_text"),
+    ],
+)
+def test_successful_http_exposes_unusable_pdf_to_the_real_reader(
+    tmp_path: Path, pages: tuple[tuple[tuple[str, int, int], ...], ...], reason: str
+) -> None:
+    data = _pdf(*pages)
+    cas = FileSystemCAS(tmp_path / "cas")
+    with _serve({"/limited.pdf": (data, "application/pdf", '"limited"')}) as url:
+        capture = _capture(url=url + "/limited.pdf", cas=cas, tmp_path=tmp_path)
+    assert capture.status == "limited"
+    assert capture.representation.transport.status_code == 200
+    assert capture.representation.format_error == reason
+    assert capture.representation.normalized_ref is None
+    assert cas.get_bytes(capture.representation.raw_ref) == data
+    key, rights, holder, recipient, scope = _rights_fixture(tmp_path)
+    request = _request(capture, purpose="research", audience="review", grant="limited")
+    _grant(request, key=key, rights=rights, holder=holder, recipient=recipient)
+    span = DocumentSpan(
+        quote=_QUOTE,
+        locator=FragmentLocator(
+            anchor_kind=AnchorKind.TABLE,
+            page_start=26,
+            page_end=26,
+            offset_start=0,
+            offset_end=len(_QUOTE),
+        ),
+    )
+    with pytest.raises(SourceAccessRefusal, match=reason):
+        read_document_span(
+            cas=cas,
+            rights=rights,
+            scope=scope,
+            request=request,
+            representation_ref=capture.representation_ref,
+            span=span,
+        )
+
+
+@pytest.mark.integration
+def test_native_slow_old_response_cannot_replace_a_completed_new_capture(tmp_path: Path) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    old = (_HTML, "text/html", '"slow-old"')
+    new = (_HTML.replace(b"18 kg", b"23 kg"), "text/html", '"current-new"')
+    responses = {"/revised": old}
+    started, resume = Event(), Event()
+    with _serve(responses, pause=('"slow-old"', started, resume)) as root:
+        url = root + "/revised"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            slow = pool.submit(_capture, url=url, cas=cas, tmp_path=tmp_path)
+            assert started.wait(timeout=4)
+            responses["/revised"] = new
+            try:
+                completed = _capture(url=url, cas=cas, tmp_path=tmp_path)
+            finally:
+                resume.set()
+            historical = slow.result(timeout=6)
+        assert completed.publication == "current"
+        assert historical.publication == "superseded"
+        assert (
+            current_document_ref(FileSystemCAS(tmp_path / "cas"), url)
+            == completed.representation_ref
+        )
+        assert cas.get_bytes(historical.representation.raw_ref) == old[0]
+        assert cas.get_bytes(completed.representation.raw_ref) == new[0]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("borrow_shared", [False, True])
+async def test_stock_http_connector_releases_only_its_own_session(
+    tmp_path: Path, borrow_shared: bool
+) -> None:
+    source = tmp_path / "catalog.json"
+    body = b'{"success":true,"result":{"resources":[{"id":"sample","format":"CSV"}]}}'
+    source.write_bytes(body)
+    good = "/api/3/action/package_show?id=sample"
+    invalid = "/api/3/action/package_show?id=invalid"
+    waiting = "/api/3/action/package_show?id=waiting"
+    responses = {
+        good: (source.read_bytes(), "application/json", '"sample"'),
+        invalid: (b'{"success":true,"result":{}}', "application/json", '"invalid"'),
+        waiting: (source.read_bytes(), "application/json", '"waiting"'),
+    }
+    started, resume = Event(), Event()
+    connector = CKANCatalogConnector()
+    sessions: list[aiohttp.ClientSession] = []
+    with _serve(responses, pause=('"waiting"', started, resume)) as host:
+        config = ConnectionConfig(url=host, max_retries=1)
+        async with aiohttp.ClientSession() as shared:
+            borrowed = shared if borrow_shared else None
+
+            async def fetch(name: str) -> int | None:
+                async with connector.open_connection(config, session=borrowed) as handle:
+                    sessions.append(await connector._get_session(handle))
+                    result = await connector.fetch(handle, FetchRequest(dataset_id=name))
+                    return result.row_count
+
+            assert await fetch("sample") == 1
+            with pytest.raises(FetchError, match="not found"):
+                await fetch("invalid")
+            cancelled = asyncio.create_task(fetch("waiting"))
+            try:
+                assert await asyncio.to_thread(started.wait, 4)
+                cancelled.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await cancelled
+            finally:
+                resume.set()
+
+            if borrow_shared:
+                assert sessions == [shared, shared, shared]
+                assert not shared.closed
+                assert await fetch("sample") == 1
+                async with shared.get(host + good) as response:
+                    assert await response.read() == body
+            else:
+                assert len(set(sessions)) == 3
+                assert all(session.closed for session in sessions)
+            assert source.read_bytes() == body
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("status", [206, 304])
+def test_partial_http_response_cannot_publish_a_document(tmp_path: Path, status: int) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    fixture = {"/partial": (_HTML if status == 206 else b"", "text/html", '"partial"')}
+    with _serve(fixture, status=status) as host:
+        url = host + "/partial"
+        with pytest.raises(ScholarAcquireError):
+            _capture(url=url, cas=cas, tmp_path=tmp_path)
+        assert current_document_ref(cas, url) is None

@@ -679,8 +679,10 @@ def test_scholar_web_bundle_adapter_discounts_same_family_without_duplicate_flag
             "dependence_basis": "source_family_independence_tag",
             "raw_source_count": 2,
             "effective_source_count": 1,
+            "ancestry_status": "unknown",
         }
     ]
+    assert report["support_links"][0]["effective_support_count"] == 0
     assert {row["source_id"]: row["independence_score"] for row in report["source_scoring"]} == {
         "literature:working-paper": 0.5,
         "literature:journal-version": 0.5,

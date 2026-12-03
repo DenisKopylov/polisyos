@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from polisyos.core.artifacts import FileSystemCAS, PutOptions
+from polisyos.core.llm import LLMSettlementOwnershipError
 from polisyos.core.llm.cache_settlement import (
     CacheFlightRegistration,
     CacheSettlementSession,
@@ -240,6 +241,81 @@ class _Tracer:
 class _Metrics:
     def record_llm_call(self, **_kwargs: object) -> None:
         return None
+
+
+@pytest.mark.asyncio
+async def test_managed_gateway_cache_requires_current_scope_and_rule(tmp_path: Path) -> None:
+    """Preserve physical identity on a changed rule and refuse a revoked live scope."""
+    run_id = "managed-gateway-cache"
+    budget_key = f"nl-run:{run_id}"
+    owner = _SnapshotOwner(tmp_path / "snapshot-cas")
+    ledger = FileBudgetLedger(tmp_path / "ledger.json")
+    middleware = BudgetMiddleware(
+        BudgetState(limits={budget_key: BudgetLimit(key=budget_key, max_usd=Decimal("1"))}),
+        ledger=ledger,
+    )
+    binding = BudgetLedgerProducerRunBinding(
+        run_id=run_id,
+        control_job_id="managed-gateway-job",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="fixture-profile",
+    )
+    with _principal("tenant-a"):
+        generation = owner.metadata("tenant-a")
+    physical_attempts: list[str] = []
+
+    def verify_current_use() -> None:
+        if "tenant-a" not in owner.active_tenants:
+            raise LLMSettlementOwnershipError("fixture_source_use_revoked")
+
+    with (
+        _local_gateway() as (url, requests, requests_lock),
+        middleware.producer_run_binding_scope(binding, control_job_attempt=1),
+        _principal("tenant-a"),
+        _gateway_cache_reuse_scope(
+            authorizer=owner,
+            principal=CacheReusePrincipal(
+                "spiffe://fixture/factory-cache-owner", "tenant-a", "scope-a"
+            ),
+            context=generation["cache_reuse"],
+            cache=InMemoryPromptCache(),
+            run_id=run_id,
+            settlement_store=middleware,
+            reuse_guard=lambda operation: operation(),
+            validate_admission=verify_current_use,
+        ),
+    ):
+        client = create_traced_gateway_client(
+            model_name="fixture-model",
+            config=GatewayLLMConfig(base_url=url, api_key="", max_retries=0),
+            dispatch_admission=lambda attempt: physical_attempts.append(attempt.attempt_id),
+        )
+        assert client is not None
+
+        async def read() -> Any:
+            return await client.generate(
+                user="Read current case only.", temperature=0, metadata=generation
+            )
+
+        try:
+            initial = await read()
+            cached = await read()
+            assert initial.content == cached.content and len(physical_attempts) == 1
+            assert initial.physical_attempt_id == cached.physical_attempt_id
+            owner.epochs["tenant-a"] = "grant-a-rule-2"
+            refreshed = await read()
+            assert refreshed.physical_attempt_id != initial.physical_attempt_id
+            assert len(physical_attempts) == 2
+            owner.active_tenants.remove("tenant-a")
+            with pytest.raises(LLMSettlementOwnershipError, match="fixture_source_use_revoked"):
+                await read()
+            with requests_lock:
+                assert len(requests) == 2
+        finally:
+            await client.aclose()
+    records = tuple(ledger.snapshot().producer_settlements.values())
+    assert [record.cost_origin for record in records].count("reuse") == 1
 
 
 @pytest.mark.asyncio

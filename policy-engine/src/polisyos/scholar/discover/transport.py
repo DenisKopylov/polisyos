@@ -46,6 +46,9 @@ class RawFetchResult:
     content_type: str
     headers: dict[str, str]
     redirect_chain: list[str]
+    status_code: int
+    content_lengths: tuple[str, ...]
+    transfer_encodings: tuple[str, ...]
 
 
 def fetch_raw(
@@ -115,6 +118,9 @@ def _fetch_raw_with_target(
             content_type=content_type,
             headers=headers,
             redirect_chain=list(redirect_chain),
+            status_code=response.getcode(),
+            content_lengths=tuple(response.headers.get_all("Content-Length", ())),
+            transfer_encodings=tuple(response.headers.get_all("Transfer-Encoding", ())),
         )
 
 

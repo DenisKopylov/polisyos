@@ -107,6 +107,7 @@ def ingest_doc_bytes(
     raw_ref = cas.put_bytes(
         raw_bytes,
         opts=PutOptions(kind=opts.raw_kind, media_type=mime, schema=_RAW_SCHEMA),
+        return_selected_profile=True,
     )
     raw_artifact_id = str(raw_ref.artifact_id)
 
@@ -223,6 +224,7 @@ def ingest_doc_bytes(
         world_event_id=event_id,
         world_event_artifact_id=event_artifact_id,
         world_segment_manifest=manifest,
+        raw_artifact_ref=raw_ref,
     )
 
 

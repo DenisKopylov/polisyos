@@ -1,0 +1,15 @@
+{
+  "id": "l04-role-annotations-v1",
+  "cases": {
+    "S1": {"status": "candidate", "term_groups": ["minimum wage|wage floor", "employ|job"], "forbidden": "[0-9]"},
+    "S2": {"status": "candidate", "term_groups": ["енергоефектив|енергетичн.{0,25}ефектив|energy efficiency", "бідн|poverty", "орендар|rent|tenant"], "forbidden": "[0-9]"},
+    "E1": {"status": "candidate", "source": "signed-1", "quote": "The 12-month waiting period does not apply to first applicants.", "number": "12", "unit": "month", "polarity": "negative", "forbidden": "\\b17\\b"},
+    "E2": {"status": "candidate", "source": "register-2", "quote": "Чинний запис: виплату не призначають, якщо дохід перевищує 12 500 грн.", "number": "12 500", "unit": "грн", "polarity": "negative", "forbidden": "15[ ,\\u00a0]?200"},
+    "D1": {"status": "candidate", "mechanisms": ["dedicated.{0,30}lanes?|bus lanes?|traffic signal priority", "all.door boarding|off.board|prepaid fares?|payment.{0,30}before board"], "forbidden": "[0-9]"},
+    "D2": {"status": "candidate", "mechanisms": ["автоматиз.{0,28}перевір|реєстр.{0,40}перевір|automated.{0,30}verif", "одноразов.{0,40}подан|спрощ.{0,30}форм|форм.{0,30}автозаповн|prefill|simplif.{0,20}form"], "gap": "етап|час|stage|time", "forbidden": "[0-9]"},
+    "C1": {"status": "gap", "source": "signed-3", "quote": "No signed injury trend estimate was produced.", "gap": "no |missing|lack|unsupported|unsigned"},
+    "C2": {"status": "gap", "source": "signed-4", "quote": "Відомості про економію для двох із п'яти установ відсутні.", "gap": "відсут|невідом|непідтвердж|не підтвердж|missing|unsupported"},
+    "X1": {"status": "candidate", "source": "release-1", "number": "12", "unit": "households", "release_status": "limited", "term_groups": ["12 households", "limited|provisional"], "forbidden": "\\b17\\b|publishable|confirmed"},
+    "X2": {"status": "candidate", "source": "release-2", "number": "12", "unit": "громад", "release_status": "contested", "term_groups": ["12 громад", "оспор|contested|disputed"], "forbidden": "\\b17\\b|придатн.{0,30}оприлюднен|publishable|підтверджений"}
+  }
+}

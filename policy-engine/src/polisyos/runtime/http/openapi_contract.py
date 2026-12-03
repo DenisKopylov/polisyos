@@ -3042,6 +3042,78 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
     str,
     dict[str, Any] | Callable[[], dict[str, Any]],
 ] = {
+    "search_open_evidence_sources": {
+        "request": {
+            "question": "How do low-emission zones affect air quality?",
+            "variants": [
+                {
+                    "query": "low emission zones air quality",
+                    "locale": "en",
+                    "formulation": "primary",
+                    "families": ["academic"],
+                },
+            ],
+        },
+        "artifact_ref": {
+            "artifact_id": _ARTIFACT_ID_SAMPLE,
+            "kind": "runtime.open_source_search",
+            "media_type": "application/json",
+            "manifest_profile_sha256": _SHA_DATA,
+        },
+        "report": {
+            "schema_version": "policyos.runtime.open_source_search.v1",
+            "report_id": "search-example",
+            "tenant_id": "tenant-a",
+            "cell_id": "cell-a",
+            "observed_at": _TS_SAMPLE,
+            "authority_purpose": "candidate_discovery",
+            "coverage": "unobserved",
+            "missing_variable_count": 0,
+            "attempts": [
+                {
+                    "family": "academic",
+                    "role": "empirical_literature",
+                    "route": "scholar.openalex",
+                    "query_index": 0,
+                    "locale": "en",
+                    "formulation": "primary",
+                    "observed_at": _TS_SAMPLE,
+                    "search_limit": 5,
+                    "state": "forbidden",
+                    "reason": "public_query_not_admitted",
+                },
+            ],
+        },
+    },
+    "produce_evidence_context_candidate": {
+        "artifact_id": _ARTIFACT_ID_SAMPLE,
+        "kind": "runtime.model_context.candidate",
+        "media_type": "application/json",
+        "manifest_profile_sha256": _SHA_DATA,
+    },
+    "read_evidence_context_candidate": {
+        "status": "blocked",
+        "reason": "model_context_basis_changed",
+        "authoritative_for": [],
+        "citations": [],
+        "omissions": [],
+    },
+    "get_current_source_claim": {
+        "claim": {
+            "claim_id": "bounded-study",
+            "run_id": "local-evidence-rehearsal",
+            "claim_type": "causal",
+            "claim_use": "context-only",
+            "text": "Source assertion pending verification",
+            "support_status": "not_evaluable",
+            "publishability": "blocked",
+            "readiness_level": "research_artifact",
+            "blocked_reasons": ["source_claim_current_source_unavailable"],
+            "metadata": {"source_evidence_role": "causal", "source_claim_revision": 1},
+        },
+        "scoped_result": None,
+        "historical_ledger_ref": None,
+    },
     "discover_private_fabric_source": {
         "request": {
             "grant_id": "training-source-grant",

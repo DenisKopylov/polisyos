@@ -11,7 +11,12 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
-from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    InputRef,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.foundry.methods.selection_history import (
@@ -1951,18 +1956,26 @@ def voi_run_report_inputs(
     inputs: list[InputRef] = []
     seen: set[tuple[str, str]] = set()
 
-    def add(ref: ArtifactRef, role: str) -> None:
+    def add(ref: ArtifactRef, role: str, *, selected: bool = False) -> None:
         key = (str(ref.artifact_id), role)
         if key in seen:
             return
         seen.add(key)
-        inputs.append(InputRef(artifact_id=ref.artifact_id, role=role))
+        inputs.append(
+            input_ref_from_artifact_ref(ref, role=role)
+            if selected
+            else InputRef(artifact_id=ref.artifact_id, role=role)
+        )
 
     if report.shadow_baseline_ref is not None:
         add(report.shadow_baseline_ref, "shadow_baseline")
     for decision_index, decision in enumerate(report.decisions):
         for ref_index, ref in enumerate(decision.input_refs):
-            add(ref, f"voi_decision[{decision_index}].input[{ref_index}]")
+            add(
+                ref,
+                f"voi_decision[{decision_index}].input[{ref_index}]",
+                selected=decision.decision_type is VOIDecisionType.MEASUREMENT,
+            )
     return inputs
 
 
@@ -1974,6 +1987,11 @@ def persist_voi_run_report(
 ) -> ArtifactRef:
     """Persist a VOIRunReport as a first-class Scientist CAS artifact."""
 
+    selected_write = (
+        {"return_selected_profile": True}
+        if any(row.decision_type is VOIDecisionType.MEASUREMENT for row in report.decisions)
+        else {}
+    )
     return store.put_json(
         report,
         PutOptions(
@@ -1986,6 +2004,7 @@ def persist_voi_run_report(
             inputs=list(inputs) if inputs is not None else voi_run_report_inputs(report),
         ),
         canon_spec=CanonSpec(forbid_floats=False),
+        **selected_write,
     )
 
 

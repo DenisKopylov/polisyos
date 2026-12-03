@@ -1710,6 +1710,67 @@
     },
     "evidence": {
       "title": "Evidence Fabric",
+      "sourceSearch": {
+        "title": "Search for evidence",
+        "question": "Research question",
+        "language": "Search language code",
+        "jurisdiction": "Jurisdiction code",
+        "dateStart": "From date",
+        "dateEnd": "Through date",
+        "options": "Search options",
+        "scopeNote": "External routes run only approved public queries. Add variants to control wording, translations and counterevidence.",
+        "missingVariables": "Missing variable IDs, comma-separated",
+        "sourceIds": "Registered source IDs, comma-separated",
+        "variant": "Query variant {number}",
+        "query": "Search terms",
+        "families": "Source families",
+        "addVariant": "Add query variant",
+        "removeVariant": "Remove variant",
+        "search": "Search sources",
+        "pending": "Searching…",
+        "invalidRequest": "Check the question, dates, IDs and selected routes. Use up to 16 distinct routes.",
+        "unavailable": "Source search is unavailable in this workspace.",
+        "requestError": "The search report could not be loaded. Try again.",
+        "report": "Exact search report",
+        "countObserved": "Returned {count} · limit {limit}",
+        "countUnobserved": "Result count unobserved",
+        "coverage": {
+          "bounded": "Bounded coverage · {count} selected routes",
+          "partial": "Partial coverage · {count} selected routes",
+          "unobserved": "Coverage unobserved · {count} selected routes"
+        },
+        "family": {
+          "academic": "Academic indexes",
+          "web": "Web references",
+          "catalog": "Dataset catalog",
+          "legal": "Legal corpus",
+          "media": "News media",
+          "social": "Public discussions"
+        },
+        "formulation": {
+          "label": "Formulation",
+          "primary": "Primary",
+          "synonym": "Alternative wording",
+          "translation": "Translation",
+          "counterevidence": "Counterevidence"
+        },
+        "role": {
+          "empirical_literature": "Empirical literature",
+          "background_reference": "Background reference",
+          "dataset_discovery": "Dataset candidate",
+          "legal_text_candidate": "Legal text candidate",
+          "user_supplied_reference": "User-supplied reference",
+          "media_report_candidate": "Media report candidate",
+          "public_discussion_candidate": "Public discussion candidate"
+        },
+        "state": {
+          "hits": "Candidates found",
+          "bounded_no_hit": "No match in the checked scope",
+          "incomplete": "Incomplete results",
+          "forbidden": "Search not authorized",
+          "unavailable": "Source unavailable"
+        }
+      },
       "heroTitle": "Resolve, bind, promote",
       "contextTitle": "Evidence context for run {runId}",
       "subtitle": "Resolve, discover, preview, and promote evidence with or without a bound run context.",
@@ -3262,6 +3323,26 @@
     "exportMarkdown": "Markdown",
     "exportJson": "JSON",
     "exportText": "Text",
+    "contextCandidate": {
+      "title": "Evidence context candidate",
+      "request": "Run selected model",
+      "loading": "Reading current evidence context…",
+      "unavailable": "The selected candidate is unavailable in this session.",
+      "unverified": "Unverified model candidate",
+      "blocked": "Candidate blocked",
+      "nextStep": "Review the source rights and selected context before retrying.",
+      "excluded": "Context limitations",
+      "contextLimit": "Excluded by the context limit",
+      "selectedExcerpt": "Only the selected excerpt was included",
+      "sources": "Verified quotations",
+      "calculation": "Independently checked calculation",
+      "contextAudit": "Context selection audit",
+      "complete": "The audit retained all required material.",
+      "partial": "The audit kept the required material and recorded exclusions.",
+      "materialOmission": "The audit detected missing required material.",
+      "source": "Source",
+      "audit": "Model attempt and context version"
+    },
     "structured": {
       "keyFactors": "Key factors",
       "sources": "Sources"

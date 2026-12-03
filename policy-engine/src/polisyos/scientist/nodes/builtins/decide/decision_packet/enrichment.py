@@ -33,6 +33,12 @@ from polisyos.scientist.governance.human_review.oversight_policy import (
     human_review_section,
     validate_human_reviewed_readiness,
 )
+from polisyos.scientist.methods.search.measurement_voi import (
+    MEASUREMENT_BASIS_REF,
+    MEASUREMENT_COST_REF,
+    MEASUREMENT_EXPERIMENT_REF,
+    read_measurement_decision,
+)
 from polisyos.scientist.methods.search.voi_scheduler import load_voi_run_report
 from polisyos.scientist.nodes.builtins.decide._decision_packet_contracts import (
     _ClaimLedgerAttachment,
@@ -402,7 +408,7 @@ def _build_voi_section(
         )
         if decision.mandatory_gate_overrides:
             mandatory_gate_override_count += 1
-    return {
+    projection: dict[str, object] = {
         "status": "available",
         "voi_run_report_ref": str(ref.artifact_id),
         "calibration_status": report.calibration_status,
@@ -417,6 +423,20 @@ def _build_voi_section(
         "action_counts": action_counts,
         "mandatory_gate_override_count": mandatory_gate_override_count,
     }
+    measurement = read_measurement_decision(
+        ctx.store,
+        report,
+        report_ref=ref,
+        run_id=ctx.run.run_manifest.run_id,
+        selected_inputs={
+            key: artifacts_index[key]
+            for key in (MEASUREMENT_BASIS_REF, MEASUREMENT_EXPERIMENT_REF, MEASUREMENT_COST_REF)
+            if key in artifacts_index
+        },
+    )
+    if measurement is not None:
+        projection["measurement"] = measurement.model_dump(mode="json")
+    return projection
 
 
 def _build_continuous_governance_section(

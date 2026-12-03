@@ -71,6 +71,8 @@ class PreparedLLMRequest:
     # The actual owner may expose its detached request body for a narrower
     # materialization profile. It is never logged or included in a repr.
     wire_payload: bytes | None = field(default=None, repr=False, compare=False)
+    # Separate from cache identity so a physical retry key never grants reuse.
+    dispatch_id: str | None = field(default=None, repr=False, compare=False)
 
     def admits(self, result: PreparedLLMResult) -> bool:
         """Admit only a result from the exact prepared successful request."""

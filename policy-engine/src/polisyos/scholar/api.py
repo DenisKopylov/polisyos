@@ -194,6 +194,10 @@ class ScholarService:
         """Return the latest persisted partial/completed evidence bundle."""
         return self._job_manager(store).get_snapshot(job_id)
 
+    def read_current_support(self, store: ArtifactStore, job_id: str) -> dict[str, Any]:
+        """Replay Scholar support from the completed job and exact fetched evidence."""
+        return self._job_manager(store).read_current_support(job_id)
+
     async def wait(self, store: ArtifactStore, job_id: str) -> ResearchJobStatus:
         """Wait for a background deep-research job to finish."""
         return await self._job_manager(store).wait(job_id)

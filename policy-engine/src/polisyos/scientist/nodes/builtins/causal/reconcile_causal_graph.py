@@ -71,6 +71,10 @@ from polisyos.ir.registry.refs import (
 from polisyos.scientist.cross_graph.compiler import (
     _verify_fragment_bundle_alignment_with_governance,
 )
+from polisyos.scientist.governance.judge_output_binding import (
+    CAUSAL_JUDGE_BINDING,
+    attach_candidate_judge_reading,
+)
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_ALIGNMENT_REPORT_REF,
@@ -113,6 +117,7 @@ _SPEC = NodeSpec(
     state_reads=[
         f"artifacts_index.{ARTIFACT_LITERATURE_PRIOR_REF}",
         f"artifacts_index.{ARTIFACT_CAUSAL_METHOD_RESULT_REF}",
+        f"artifacts_index.{CAUSAL_JUDGE_BINDING}",
         "params.data_causal_graph",
         "params.llm_structural_hints",
         "params.scm_fragment_refs",
@@ -973,11 +978,20 @@ class ReconcileCausalGraphNode:
                 if graph_ref is not None
                 else "SCM fragment composition evaluated; see composition certificate for blocking reasons."
             )
-            return NodeOutcome(
+            outcome = NodeOutcome(
                 status="ok",
                 state=new_state,
                 artifacts=artifacts,
                 events=[NodeEvent(level="info", message=message)],
+            )
+            if graph_ref is None:
+                return outcome
+            return attach_candidate_judge_reading(
+                ctx.run,
+                outcome,
+                basis=graph_ref,
+                kind="ir.causal_graph_model",
+                binding_ref=state.artifacts_index.get(CAUSAL_JUDGE_BINDING),
             )
 
         try:
@@ -1124,7 +1138,7 @@ class ReconcileCausalGraphNode:
             str(item) for item in result.get("warnings", [])
         ]
 
-        return NodeOutcome(
+        outcome = NodeOutcome(
             status="ok",
             state=new_state,
             artifacts=[graph_ref],
@@ -1137,6 +1151,13 @@ class ReconcileCausalGraphNode:
                     ),
                 )
             ],
+        )
+        return attach_candidate_judge_reading(
+            ctx.run,
+            outcome,
+            basis=graph_ref,
+            kind="ir.causal_graph_model",
+            binding_ref=state.artifacts_index.get(CAUSAL_JUDGE_BINDING),
         )
 
 

@@ -69,6 +69,29 @@ view withholds the packet claim while retaining an otherwise valid score-only ro
 This manifest-view binding establishes no external authority, unit, calibration, or
 scientific adequacy.
 
+### Prospective measurement decisions
+
+The blueprint runtime can carry `measurement_decision_basis_ref`,
+`measurement_experiment_ref`, and `measurement_cost_basis_ref` in its selected
+artifact index. The Scientist producer accepts exact CAS views for these inputs
+and appends one advisory record to the run's `VOIRunReport`. The decision packet
+reopens the selected inputs and recomputes `voi.measurement`. A stale or altered
+ledger record withholds the measurement request while retaining the recomputed
+current comparison.
+
+The bounded solver considers finite, explicitly weighted states and observations.
+Every alternative must pass its legal and affected-group bounds before comparison.
+Value schedules remain independent. Gross EVSI conditions on timely delivery and
+uses the same admissible actions as EVPI. Net value discounts by the declared
+on-time probability and deducts all bound costs, including late-branch costs. The
+arrival law assumes timing is independent of the state and signal. The reader
+withholds request ranking on absent or incompatible cost and access inputs.
+The reader rejects shared recorded source ancestry. Empirical independence and
+calibration remain conditions on the supplied signal law.
+Exact-scope inputs and resulting handoffs are conditional recommendations.
+Positive value grants no spending, source collection, legal, claim or release
+authority.
+
 ## Candidate identity and evaluated input
 
 A bare candidate is its full JSON-native dictionary: key spelling alone never

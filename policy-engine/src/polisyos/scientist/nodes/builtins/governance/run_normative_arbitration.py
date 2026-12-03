@@ -48,6 +48,10 @@ from polisyos.ir.governance.problem_frame import (
 )
 from polisyos.ir.registry.refs import DistributionalReportRef
 from polisyos.ir.trinity import load_trinity_bundle_artifact
+from polisyos.scientist.governance.judge_output_binding import (
+    NORMATIVE_JUDGE_BINDING,
+    attach_candidate_judge_reading,
+)
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DISTRIBUTIONAL_REPORT_REF,
@@ -146,6 +150,7 @@ _SPEC = NodeSpec(
         f"artifacts_index.{ARTIFACT_SIMULATION_RESULT_REF}",
         f"artifacts_index.{ARTIFACT_METRICS_REF}",
         f"artifacts_index.{ARTIFACT_DISTRIBUTIONAL_REPORT_REF}",
+        f"artifacts_index.{NORMATIVE_JUDGE_BINDING}",
         f"reports_index.{REPORT_LEGAL_REPORT_REF}",
     ],
     state_writes=[f"artifacts_index.{ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF}"],
@@ -400,7 +405,7 @@ class RunNormativeArbitrationNode:
         new_state = branch_state(state, write_paths=_SPEC.state_writes).state
         new_state.artifacts_index[ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF] = result_ref
         event_level = "warn" if warnings else "info"
-        return NodeOutcome(
+        outcome = NodeOutcome(
             status="ok",
             state=new_state,
             artifacts=[result_ref],
@@ -413,6 +418,13 @@ class RunNormativeArbitrationNode:
                     ),
                 )
             ],
+        )
+        return attach_candidate_judge_reading(
+            ctx.run,
+            outcome,
+            basis=result_ref,
+            kind="ir.normative_arbitration_result",
+            binding_ref=state.artifacts_index.get(NORMATIVE_JUDGE_BINDING),
         )
 
 

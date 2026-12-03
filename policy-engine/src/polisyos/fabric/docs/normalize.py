@@ -13,7 +13,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import InputRef, SchemaInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    InputRef,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.backends import BackendDispatcher, BackendNotAvailableError
 from polisyos.fabric.world import (
@@ -39,6 +44,7 @@ from polisyos.ir.world.event import (
 )
 from polisyos.ir.world.ids import world_event_id_from_payload
 
+from .backends.pdf import PDF_TEXT_PAGE_LIMIT, DocPdfExtractionError, extract_pdf_pages
 from .backends.text_html import normalize_html_visible_text_v1
 from .backends.text_plain import normalize_plain_text_v1
 from .errors import DocUnsupportedMimeError, DocValidationError
@@ -102,6 +108,46 @@ def _normalize_text(text: str, options: DocNormalizeOptions) -> str:
     return text
 
 
+def _normalized_document_payload(
+    raw_bytes: bytes, mime: str, options: DocNormalizeOptions
+) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "schema_version": "1.0",
+        "algorithm": "normalize_v1",
+        "input_mime": mime,
+        "options": asdict(options),
+    }
+    if mime == "application/pdf":
+        extracted = extract_pdf_pages(raw_bytes)
+        if extracted.limit_code:
+            raise DocPdfExtractionError(extracted.limit_code)
+        pages = [_normalize_text(page, options) for page in extracted.pages]
+        page_offsets: list[dict[str, int]] = []
+        offset = 0
+        for page_number, page in enumerate(pages, start=1):
+            page_offsets.append({"page": page_number, "start": offset, "end": offset + len(page)})
+            offset += len(page) + 1
+        normalized_text = "\n".join(pages)
+        payload.update(
+            algorithm="pdf_text_layout_v1",
+            parser_version=extracted.parser_version,
+            page_limit=PDF_TEXT_PAGE_LIMIT,
+            page_offsets=page_offsets,
+        )
+    else:
+        try:
+            normalizer = _TEXT_NORMALIZER_DISPATCHER.resolve(mime)
+        except BackendNotAvailableError as exc:
+            raise DocUnsupportedMimeError(f"unsupported mime type: {mime}") from exc
+        normalized_text = _normalize_text(normalizer(_decode_bytes(raw_bytes, options)), options)
+    payload["text"] = normalized_text
+    payload["stats"] = {
+        "char_count": len(normalized_text),
+        "line_count": normalized_text.count("\n") + (1 if normalized_text else 0),
+    }
+    return payload
+
+
 def _load_json_artifact(cas: FileSystemCAS, artifact_id: str) -> dict[str, object]:
     from polisyos.core.artifacts import load_core_json_artifact
 
@@ -133,6 +179,7 @@ def normalize_doc(
     fact_log_root: Path,
     doc_meta_artifact_id: str,
     options: DocNormalizeOptions | None = None,
+    selected_raw_ref: ArtifactRef | None = None,
     segment_name: str | None = None,
 ) -> DocNormalizeResult:
     """Convert a raw document artifact into normalized text and updated ``DocMeta`` metadata.
@@ -142,6 +189,7 @@ def normalize_doc(
         fact_log_root: Fact-log root for emitted ``DocMeta`` and world-event facts.
         doc_meta_artifact_id: Artifact id of the document metadata row produced by ingest.
         options: Optional decoding order, whitespace policy, and output kind settings.
+        selected_raw_ref: Exact raw manifest selected during acquisition, when available.
         segment_name: Optional world segment name.
 
     Returns:
@@ -154,30 +202,20 @@ def normalize_doc(
     opts = options or DocNormalizeOptions()
 
     meta = _load_doc_meta(cas, doc_meta_artifact_id)
-    raw_bytes = cas.get_bytes(ArtifactID.model_validate(meta.raw_ref))
+    if selected_raw_ref is None:
+        raw_id = ArtifactID.model_validate(meta.raw_ref)
+        raw_bytes = cas.get_bytes(raw_id)
+        inputs = [InputRef(artifact_id=raw_id, role="raw_ref")]
+    else:
+        if (
+            str(selected_raw_ref.artifact_id) != meta.raw_ref
+            or selected_raw_ref.media_type != meta.mime
+        ):
+            raise DocValidationError("selected raw representation does not match document metadata")
+        raw_bytes = cas.get_bytes(selected_raw_ref)
+        inputs = [input_ref_from_artifact_ref(selected_raw_ref, role="raw_ref")]
+    payload = _normalized_document_payload(raw_bytes, meta.mime, opts)
 
-    decoded = _decode_bytes(raw_bytes, opts)
-    try:
-        normalizer = _TEXT_NORMALIZER_DISPATCHER.resolve(meta.mime)
-    except BackendNotAvailableError as exc:
-        raise DocUnsupportedMimeError(f"unsupported mime type: {meta.mime}") from exc
-    extracted = normalizer(decoded)
-
-    normalized_text = _normalize_text(extracted, opts)
-    stats = {
-        "char_count": len(normalized_text),
-        "line_count": normalized_text.count("\n") + (1 if normalized_text else 0),
-    }
-    payload = {
-        "schema_version": "1.0",
-        "algorithm": "normalize_v1",
-        "input_mime": meta.mime,
-        "text": normalized_text,
-        "stats": stats,
-        "options": asdict(opts),
-    }
-
-    inputs = [InputRef(artifact_id=ArtifactID.model_validate(meta.raw_ref), role="raw_ref")]
     normalized_ref = cas.put_json(
         payload,
         opts=PutOptions(
@@ -186,6 +224,7 @@ def normalize_doc(
             schema=_NORMALIZED_SCHEMA,
             inputs=inputs,
         ),
+        return_selected_profile=True,
     )
     normalized_artifact_id = str(normalized_ref.artifact_id)
 
@@ -274,6 +313,7 @@ def normalize_doc(
         world_event_id=event_id,
         world_event_artifact_id=event_artifact_id,
         world_segment_manifest=manifest,
+        normalized_artifact_ref=normalized_ref,
     )
 
 

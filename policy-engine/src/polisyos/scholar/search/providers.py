@@ -364,11 +364,13 @@ class OpenAlexWorksProvider:
         user_agent: str = "polisyos-scholar-search/1.0",
         rate_limiter: OpenAlexRateLimiter | None = None,
         retry_policy: RetryPolicy | None = None,
+        strict_recipient: bool = False,
     ) -> None:
         self._endpoint = endpoint.rstrip("/")
         self._mailto = mailto.strip()
         self._user_agent = user_agent
         self._rate_limiter = rate_limiter or OpenAlexRateLimiter()
+        self._strict_recipient = strict_recipient
         self._retry_policy = retry_policy or RetryPolicy(
             max_attempts=3,
             base_delay=0.25,
@@ -472,7 +474,8 @@ class OpenAlexWorksProvider:
             "Accept": "application/json",
             "User-Agent": _openalex_user_agent(self._user_agent, self._mailto),
         }
-        payload = await _read_openalex_url_text(
+        read = _read_strict_openalex_url_text if self._strict_recipient else _read_openalex_url_text
+        payload = await read(
             url,
             headers=headers,
             timeout_s=timeout_s,
@@ -493,6 +496,12 @@ class OpenAlexWorksProvider:
             work_url = _coerce_http_url(item.get("id"))
             if work_url is None:
                 excluded.append((rank - 1, "work_id_invalid"))
+                continue
+            if (
+                self._strict_recipient
+                and re.fullmatch(r"https://openalex\.org/W[0-9]+", work_url) is None
+            ):
+                excluded.append((rank - 1, "work_id_not_canonical"))
                 continue
             title = str(item.get("display_name") or item.get("title") or "").strip()
             abstract = reconstruct_openalex_abstract(item.get("abstract_inverted_index"))
@@ -598,9 +607,11 @@ class WikipediaOpenSearchProvider:
         *,
         endpoint: str = "https://en.wikipedia.org/w/api.php",
         user_agent: str = "polisyos-scholar-search/1.0",
+        strict_recipient: bool = False,
     ) -> None:
         self._endpoint = endpoint
         self._user_agent = user_agent
+        self._strict_recipient = strict_recipient
 
     async def search(
         self,
@@ -634,18 +645,19 @@ class WikipediaOpenSearchProvider:
             "format": "json",
             "utf8": "1",
         }
-        payload = await _read_url_text(
+        read = _read_strict_url_text if self._strict_recipient else _read_url_text
+        payload = await read(
             f"{self._endpoint}?{urllib.parse.urlencode(params)}",
             headers={"User-Agent": self._user_agent},
             timeout_s=timeout_s,
         )
         decoded = json.loads(payload or "{}")
-        search_hits = []
-        if isinstance(decoded, dict):
-            query_payload = decoded.get("query")
-            if isinstance(query_payload, dict):
-                search_hits = query_payload.get("search", [])
-        raw_result_count = len(search_hits) if isinstance(search_hits, list) else None
+        query_payload = decoded.get("query") if isinstance(decoded, dict) else None
+        search_hits = query_payload.get("search") if isinstance(query_payload, dict) else None
+        if not isinstance(search_hits, list):
+            raise ValueError("wikipedia_provider_result_population_invalid")
+        raw_result_count = len(search_hits)
+        endpoint = urllib.parse.urlsplit(self._endpoint)
         normalization_rejections: Counter[str] = Counter()
         hits: list[WebSearchHit] = []
         for rank, item in enumerate(search_hits, start=1):
@@ -657,9 +669,15 @@ class WikipediaOpenSearchProvider:
             if page_id is None or not title:
                 normalization_rejections["result_missing_page_id_or_title"] += 1
                 continue
-            target_url = (
-                f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
-            )
+            if self._strict_recipient:
+                if type(page_id) is not int or page_id <= 0:
+                    normalization_rejections["result_page_id_invalid"] += 1
+                    continue
+                target_url = f"{endpoint.scheme}://{endpoint.netloc}/?curid={page_id}"
+            else:
+                target_url = (
+                    f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title.replace(' ', '_'))}"
+                )
             hits.append(
                 WebSearchHit(
                     url=target_url,
@@ -799,6 +817,15 @@ def _filter_hits_with_diagnostics(
         if constraints.source_types and hit.source_type not in constraints.source_types:
             rejections["source_type_not_allowed"] += 1
             continue
+        start, end = constraints.publication_date_start, constraints.publication_date_end
+        if start is not None or end is not None:
+            if hit.published_at is None:
+                rejections["publication_date_unknown"] += 1
+                continue
+            published = hit.published_at.date()
+            if (start is not None and published < start) or (end is not None and published > end):
+                rejections["publication_date_outside_window"] += 1
+                continue
         eligible.append(hit)
 
     # The legacy loop returns at most max_results hits; for zero/negative limits
@@ -890,9 +917,14 @@ def _openalex_filters(constraints: SearchConstraints) -> list[str]:
     language = constraints.locale.split("-", 1)[0].strip().lower()
     if language:
         filters.append(f"language:{language}")
+    start = constraints.publication_date_start
     if constraints.recency_days is not None:
-        since = datetime.now(UTC) - timedelta(days=int(constraints.recency_days))
-        filters.append(f"from_publication_date:{since.date().isoformat()}")
+        since = (datetime.now(UTC) - timedelta(days=int(constraints.recency_days))).date()
+        start = max(start, since) if start is not None else since
+    if start is not None:
+        filters.append(f"from_publication_date:{start.isoformat()}")
+    if constraints.publication_date_end is not None:
+        filters.append(f"to_publication_date:{constraints.publication_date_end.isoformat()}")
     return filters
 
 
@@ -980,6 +1012,40 @@ async def _read_openalex_url_text(
     async def _read_once() -> str:
         await rate_limiter.acquire()
         return await _read_url_text(url, headers=headers, timeout_s=timeout_s)
+
+    return await retry_policy.execute(_read_once)
+
+
+async def _read_strict_url_text(url: str, *, headers: dict[str, str], timeout_s: float) -> str:
+    async with (
+        httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout_s),
+            follow_redirects=False,
+            trust_env=False,
+            headers=headers,
+        ) as client,
+        client.stream("GET", url) as response,
+    ):
+        response.raise_for_status()
+        body = bytearray()
+        async for part in response.aiter_bytes(chunk_size=65_536):
+            if len(body) + len(part) > 2_000_000:
+                raise ValueError("search_provider_response_exceeds_limit")
+            body.extend(part)
+        return body.decode("utf-8")
+
+
+async def _read_strict_openalex_url_text(
+    url: str,
+    *,
+    headers: dict[str, str],
+    timeout_s: float,
+    rate_limiter: OpenAlexRateLimiter,
+    retry_policy: RetryPolicy,
+) -> str:
+    async def _read_once() -> str:
+        await rate_limiter.acquire()
+        return await _read_strict_url_text(url, headers=headers, timeout_s=timeout_s)
 
     return await retry_policy.execute(_read_once)
 

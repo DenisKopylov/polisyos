@@ -11,6 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from polisyos.core.artifacts import (
+    artifact_ref_for_manifest,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+)
 from polisyos.core.artifacts.async_store import (
     AsyncArtifactStoreAdapter,  # noqa: F401 - legacy monkeypatch surface
     ensure_async_artifact_store,
@@ -18,7 +23,7 @@ from polisyos.core.artifacts.async_store import (
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
-from polisyos.core.canon import CanonSpec
+from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts import (
     BoundedLivenessConfig,
     bounded_liveness_config_from_mapping,
@@ -37,6 +42,7 @@ from polisyos.scholar.search.models import (
     SearchConstraints,
     WebEvidenceBundle,
 )
+from polisyos.scholar.search.source_binding import validate_web_evidence_source_binding
 from polisyos.scholar_requirement import (
     ScholarSupportRequirementSpec,
     normalize_scholar_support_requirement_specs,
@@ -174,8 +180,6 @@ class DeepResearchJobManager:
 
     def get_snapshot(self, job_id: str) -> WebEvidenceBundle | None:
         """Return the latest partial/completed bundle for a job without awaiting a live task."""
-        from polisyos.core.artifacts import load_core_json_artifact
-
         status = self.get_status(job_id)
         if status.result_bundle is not None:
             return status.result_bundle
@@ -187,6 +191,60 @@ class DeepResearchJobManager:
         )
         checkpoint = ResearchJobCheckpoint.model_validate(payload)
         return checkpoint.bundle
+
+    def read_current_support(self, job_id: str) -> dict[str, Any]:
+        """Reopen a completed job's exact source snapshots and replay its support."""
+        status = self.get_status(job_id)
+        if (
+            status.status != "completed"
+            or not status.checkpoint_artifact_id
+            or not status.scholar_academic_evidence_artifact_id
+        ):
+            raise ValueError("scholar_support_job_incomplete")
+        report_manifest = self._cas.get_manifest(status.scholar_academic_evidence_artifact_id)
+        report_ref = artifact_ref_for_manifest(report_manifest)
+        checkpoint_manifest = self._cas.get_manifest(status.checkpoint_artifact_id)
+        checkpoint_ref = artifact_ref_for_manifest(checkpoint_manifest)
+        if (
+            report_manifest.kind != "scholar.academic_evidence"
+            or checkpoint_manifest.kind != "scholar.web_research_checkpoint"
+            or report_manifest.inputs
+            != [input_ref_from_artifact_ref(checkpoint_ref, role="research_checkpoint")]
+        ):
+            raise ValueError("scholar_support_checkpoint_unbound")
+        report = load_core_json_artifact(self._cas, report_ref)
+        checkpoint = ResearchJobCheckpoint.model_validate(
+            load_core_json_artifact(self._cas, checkpoint_ref)
+        )
+        if checkpoint.job_id != job_id or checkpoint.status != "completed":
+            raise ValueError("scholar_support_checkpoint_mismatch")
+        binding = validate_web_evidence_source_binding(
+            checkpoint.bundle, cas=self._cas, require_all_sources=True
+        )
+        if (
+            not binding.passed
+            or binding.warnings
+            or any(
+                source.raw_artifact_ref is None
+                or source.raw_artifact_ref.manifest_profile_sha256 is None
+                for source in checkpoint.bundle.sources
+                if source.fetch_status in {"ok", "cached"} and not source.paywalled
+            )
+        ):
+            raise ValueError("scholar_support_source_binding_unverified")
+        replay = build_scholar_academic_evidence_report_from_web_bundle(
+            scholar_evidence_ref=_bundle_runtime_ref(checkpoint.bundle, suffix="academic-evidence"),
+            bundle=checkpoint.bundle,
+            corpus_snapshot_ref=_bundle_runtime_ref(checkpoint.bundle, suffix="corpus-snapshot"),
+            lineage_ref=_bundle_runtime_ref(checkpoint.bundle, suffix="lineage"),
+            runtime_event_ref=f"event://scholar/deep-research/{job_id}/academic-evidence",
+            as_of=report["freshness"]["as_of"],
+            requirement_specs=checkpoint.requirement_specs,
+        )
+        spec = CanonSpec(forbid_floats=False)
+        if to_canonical_bytes(report, spec) != to_canonical_bytes(replay, spec):
+            raise ValueError("scholar_support_dependency_replay_mismatch")
+        return replay
 
     async def wait(
         self,
@@ -296,11 +354,6 @@ class DeepResearchJobManager:
                 progress_callback=_on_progress,
                 resume_bundle=resume_bundle,
             )
-            scholar_evidence_ref = await self._persist_scholar_academic_evidence_async(
-                bundle,
-                job_id=job_id,
-                requirement_specs=scholar_requirements,
-            )
             checkpoint_ref = await self._persist_checkpoint_async(
                 ResearchJobCheckpoint(
                     job_id=job_id,
@@ -314,6 +367,12 @@ class DeepResearchJobManager:
                     progress_events=progress_events,
                 )
             )
+            scholar_evidence_ref = await self._persist_scholar_academic_evidence_async(
+                bundle,
+                job_id=job_id,
+                checkpoint_ref=checkpoint_ref,
+                requirement_specs=scholar_requirements,
+            )
             record.status = ResearchJobStatus(
                 job_id=job_id,
                 status="completed",
@@ -326,11 +385,6 @@ class DeepResearchJobManager:
             self._persist_status_index()
             return bundle
         except Exception as exc:
-            scholar_evidence_ref = await self._persist_scholar_academic_evidence_async(
-                bundle_for_checkpoint,
-                job_id=job_id,
-                requirement_specs=scholar_requirements,
-            )
             checkpoint_ref = await self._persist_checkpoint_async(
                 ResearchJobCheckpoint(
                     job_id=job_id,
@@ -344,6 +398,12 @@ class DeepResearchJobManager:
                     progress_events=progress_events,
                     error=str(exc),
                 )
+            )
+            scholar_evidence_ref = await self._persist_scholar_academic_evidence_async(
+                bundle_for_checkpoint,
+                job_id=job_id,
+                checkpoint_ref=checkpoint_ref,
+                requirement_specs=scholar_requirements,
             )
             record.status = ResearchJobStatus(
                 job_id=job_id,
@@ -364,7 +424,7 @@ class DeepResearchJobManager:
             checkpoint.bundle._validated_schema_1_1_candidate().model_dump(mode="python")
         )
         persistable_checkpoint = ResearchJobCheckpoint.model_validate(checkpoint_payload)
-        return await self._async_cas.put_json(
+        ref = await self._async_cas.put_json(
             persistable_checkpoint.model_dump(mode="json", exclude_none=True),
             ArtifactWriteOptions(
                 kind="scholar.web_research_checkpoint",
@@ -374,12 +434,14 @@ class DeepResearchJobManager:
             ),
             canon_spec=CanonSpec(forbid_floats=False),
         )
+        return artifact_ref_for_manifest(await self._async_cas.get_manifest(ref))
 
     async def _persist_scholar_academic_evidence_async(
         self,
         bundle: WebEvidenceBundle,
         *,
         job_id: str,
+        checkpoint_ref: ArtifactRef,
         requirement_specs: list[ScholarSupportRequirementSpec] | None = None,
     ) -> ArtifactRef:
         persistable_bundle = bundle._validated_schema_1_1_candidate()
@@ -403,6 +465,7 @@ class DeepResearchJobManager:
                     version=SCHOLAR_ACADEMIC_EVIDENCE_SCHEMA_VERSION,
                 ),
                 producer=ProducerInfo(component="polisyos.scholar.search.jobs", version="1.0.0"),
+                inputs=[input_ref_from_artifact_ref(checkpoint_ref, role="research_checkpoint")],
             ),
             canon_spec=CanonSpec(forbid_floats=False),
         )

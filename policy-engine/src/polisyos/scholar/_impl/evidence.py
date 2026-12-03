@@ -15,6 +15,8 @@ from polisyos.scholar_requirement import (
 SCHOLAR_ACADEMIC_EVIDENCE_SCHEMA_VERSION = "policyos.scholar.academic_evidence.v1"
 SCHOLAR_ACADEMIC_EVIDENCE_REF_KEY = "scholar_evidence_ref"
 SCHOLAR_ACADEMIC_EVIDENCE_FILENAME = "scholar_academic_evidence.json"
+_DEPENDENCY_RULE = "scholar-study-dataset.v1"
+_MODEL_SOURCE_TYPES = frozenset({"model_output", "llm_candidate", "llm_critic", "llm_drafter"})
 
 _RUNTIME_PROVENANCE_KINDS = frozenset(
     {
@@ -164,13 +166,24 @@ def build_scholar_academic_evidence_report_from_web_bundle(
     bundle_id = _text(payload.get("bundle_id")) or "scholar-web-evidence-bundle"
     as_of_date = _date_from(as_of) or datetime.now(UTC).date()
     relevance_by_source = _max_relevance_by_source(snippets)
-    independence_tags = _source_family_tags_from_sources(sources)
+    selected_raw_sources = [
+        source
+        for source in sources
+        if (_text(source.get("fetch_status")) or "ok") not in {"blocked", "error"}
+    ]
+    independence_tags = _source_family_tags_from_sources(selected_raw_sources)
     selected_sources = [
         {
             "source_id": source_id,
             "source_family": _text(source.get("source_type")) or "web",
+            "domain": _text(source.get("domain")),
             "source_family_independence_tag": independence_tags[source_id],
             "underlying_study_id": independence_tags[source_id],
+            "declared_study_id": _declared_study_id(source),
+            "content_sha256": _text(source.get("content_sha256")),
+            "lineage_parent_artifact_id": _text(source.get("lineage_parent_artifact_id")),
+            "raw_artifact_ref": source.get("raw_artifact_ref"),
+            "quality_score": _float(source.get("quality_score")) or 0.0,
             "publication_tier": _publication_tier_from_source(source),
             "dataset_ids": _text_list(source.get("dataset_ids")),
             "author_names": _text_list(source.get("author_names")),
@@ -185,9 +198,8 @@ def build_scholar_academic_evidence_report_from_web_bundle(
             "url": _text(source.get("url")),
             "title": _text(source.get("title")),
         }
-        for source in sources
+        for source in selected_raw_sources
         if (source_id := _source_id(source))
-        and (_text(source.get("fetch_status")) or "ok") not in {"blocked", "error"}
     ]
     family_counts = _source_family_counts(
         selected_sources,
@@ -220,7 +232,7 @@ def build_scholar_academic_evidence_report_from_web_bundle(
                 family_counts=family_counts,
             ),
         }
-        for source in sources
+        for source in selected_sources
         if (source_id := _source_id(source))
     ]
     citation_rows = [
@@ -310,6 +322,7 @@ def build_scholar_academic_evidence_report_from_web_bundle(
             "knowledge_bundle_ref": bundle_id,
             "corpus_snapshot_ref": corpus_snapshot_ref,
             "lineage_ref": lineage_ref,
+            "source_dependency_rule": _DEPENDENCY_RULE,
         },
         selected_sources=selected_sources,
         rejected_sources=rejected_sources,
@@ -534,6 +547,27 @@ def normalize_scholar_academic_evidence_report(
                 "Every selected academic or grey-literature source must carry an independence tag.",
                 next_action="Mark selected Scholar sources with source-family independence tags.",
                 refs=sorted(dict.fromkeys(missing_independence)),
+            )
+        )
+
+    corpus_lineage = _mapping(report.get("corpus_lineage"))
+    dependency_rule = corpus_lineage.get("source_dependency_rule")
+    if dependency_rule != _DEPENDENCY_RULE and (
+        dependency_rule is not None or any("declared_study_id" in row for row in selected_sources)
+    ):
+        issues.append(
+            _issue(
+                "policy_design_scholar_dependency_rule_unresolved",
+                "Scholar source ancestry must use a recognized dependency rule.",
+                next_action="Replay Scholar evidence with the current dependency rule.",
+            )
+        )
+    if dependency_rule == _DEPENDENCY_RULE:
+        issues.extend(
+            _fresh_dependency_issues(
+                selected_sources,
+                support_links=support_links,
+                independence_tags=independence_tags,
             )
         )
 
@@ -1168,12 +1202,12 @@ def _freshness_score(age_days: int | None, *, max_source_age_days: int) -> float
 
 def _source_family_tag(source: Mapping[str, Any]) -> str:
     return (
-        _text(source.get("underlying_study_id"))
+        _declared_study_id(source)
         or _text(source.get("content_sha256"))
         or ":".join(
             item
             for item in (
-                _text(source.get("source_type")) or "web",
+                _text(source.get("source_type")) or _text(source.get("source_family")) or "web",
                 _text(source.get("domain")) or "unknown_domain",
                 _source_id(source) or "unknown_source",
             )
@@ -1182,23 +1216,98 @@ def _source_family_tag(source: Mapping[str, Any]) -> str:
     )
 
 
-def _source_family_tags_from_sources(sources: Sequence[Mapping[str, Any]]) -> dict[str, str]:
-    base_tags: dict[str, str] = {}
-    by_source_id: dict[str, Mapping[str, Any]] = {}
-    for source in sources:
-        source_id = _source_id(source)
-        if not source_id:
-            continue
-        by_source_id[source_id] = source
-        base_tags[source_id] = _source_family_tag(source)
+def _declared_study_id(source: Mapping[str, Any]) -> str | None:
+    field = "declared_study_id" if "declared_study_id" in source else "underlying_study_id"
+    value = _text(source.get(field))
+    if value == _text(source.get("content_sha256")):
+        # Historical web bundles copied the page digest into underlying_study_id.
+        return None
+    return value
 
-    tags: dict[str, str] = {}
+
+def _has_study_ancestry(source: Mapping[str, Any]) -> bool:
+    return not _is_model_source(source) and bool(
+        _declared_study_id(source) or _text_list(source.get("dataset_ids"))
+    )
+
+
+def _is_model_source(source: Mapping[str, Any]) -> bool:
+    source_type = _text(source.get("source_type")) or _text(source.get("source_family"))
+    return source_type in _MODEL_SOURCE_TYPES
+
+
+def _source_family_tags_from_sources(sources: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    by_source_id = {source_id: source for source in sources if (source_id := _source_id(source))}
+    parents = {source_id: source_id for source_id in by_source_id}
+    representative_by_lineage: dict[tuple[str, str], str] = {}
+
+    def root(source_id: str) -> str:
+        while source_id != parents[source_id]:
+            parents[source_id] = parents[parents[source_id]]
+            source_id = parents[source_id]
+        return source_id
+
     for source_id, source in by_source_id.items():
-        canonical_source_id = _text(source.get("duplicate_of_source_id"))
-        tags[source_id] = (
-            base_tags.get(canonical_source_id or "") or canonical_source_id or base_tags[source_id]
+        keys = [("duplicate", source_id)]
+        if _has_study_ancestry(source):
+            keys.extend(("dataset", value) for value in _text_list(source.get("dataset_ids")))
+            if (study_id := _declared_study_id(source)) is not None:
+                keys.append(("study", study_id))
+        for kind, value in (
+            ("content", _text(source.get("content_sha256"))),
+            ("duplicate", _text(source.get("duplicate_of_source_id"))),
+        ):
+            if value is not None:
+                keys.append((kind, value.removeprefix("sha256:") if kind == "content" else value))
+        if (prior := _text(source.get("lineage_parent_artifact_id"))) is not None:
+            keys.append(("content", prior.removeprefix("sha256:")))
+        for key in keys:
+            previous = representative_by_lineage.setdefault(key, source_id)
+            left, right = sorted((root(source_id), root(previous)))
+            parents[right] = left
+
+    tags_by_root: dict[str, list[str]] = {}
+    for source_id, source in by_source_id.items():
+        tags_by_root.setdefault(root(source_id), []).append(_source_family_tag(source))
+    return {source_id: min(tags_by_root[root(source_id)]) for source_id in by_source_id}
+
+
+def _fresh_dependency_issues(
+    sources: Sequence[Mapping[str, Any]],
+    *,
+    support_links: Sequence[Mapping[str, Any]],
+    independence_tags: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    recomputed_tags = _source_family_tags_from_sources(sources)
+    counts = _effective_support_by_claim(
+        support_links=support_links,
+        selected_sources=sources,
+        independence_tags=recomputed_tags,
+    )
+    if (
+        independence_tags == recomputed_tags
+        and all(
+            _source_dependence_key(source, {}) == recomputed_tags.get(_source_id(source) or "")
+            for source in sources
         )
-    return tags
+        and all(
+            (
+                link.get("raw_support_count"),
+                link.get("effective_support_count"),
+                link.get("independence_status"),
+            )
+            == counts.get(_claim_id(link) or "")
+            for link in support_links
+        )
+    ):
+        return []
+    return [
+        _issue(
+            "policy_design_scholar_dependency_replay_mismatch",
+            "Scholar source clusters or support counts disagree with their ancestry.",
+            next_action="Recompute the report from the same Scholar retrieval snapshots.",
+        )
+    ]
 
 
 def _source_family_counts(
@@ -1375,7 +1484,9 @@ def _dependence_records_from_sources(
     records: list[dict[str, Any]] = []
     for key, source_ids in sorted(source_ids_by_key.items()):
         raw_count = len(source_ids)
-        effective_count = 1 if raw_count > 1 else raw_count
+        known = any(_has_study_ancestry(sources_by_id[source_id]) for source_id in source_ids)
+        # Historical byte-level mirror reports show one distinct document family.
+        effective_count = int(known or raw_count > 1)
         record = {
             "record_id": f"dependence:{key}",
             "source_ids": source_ids,
@@ -1385,6 +1496,8 @@ def _dependence_records_from_sources(
             "raw_source_count": raw_count,
             "effective_source_count": effective_count,
         }
+        if not known:
+            record["ancestry_status"] = "unknown"
         if include_collapse_reasons:
             record["independence_ref"] = f"scholar-independence-ref:{key}"
             record["collapse_reasons"] = _collapse_reasons_for_sources(
@@ -1464,23 +1577,33 @@ def _effective_support_by_claim(
     support_links: Sequence[Mapping[str, Any]],
     selected_sources: Sequence[Mapping[str, Any]],
     independence_tags: Mapping[str, str],
-) -> dict[str, tuple[int, int]]:
+) -> dict[str, tuple[int, int, str]]:
     selected_by_id = {
         source_id: source for source in selected_sources if (source_id := _source_id(source))
     }
-    counts: dict[str, tuple[int, int]] = {}
+    counts: dict[str, tuple[int, int, str]] = {}
     for link in support_links:
         claim_id = _claim_id(link)
         if not claim_id:
             continue
-        source_ids = _text_list(link.get("source_ids"))
-        raw_count = len(source_ids)
+        source_ids = set(_text_list(link.get("source_ids"))) & selected_by_id.keys()
         dependence_keys = {
-            _source_dependence_key(selected_by_id.get(source_id, {}), independence_tags)
+            independence_tags[source_id]
             for source_id in source_ids
-            if source_id in selected_by_id
+            if source_id in independence_tags and _has_study_ancestry(selected_by_id[source_id])
         }
-        counts[claim_id] = (raw_count, len(dependence_keys))
+        empirical = [
+            selected_by_id[source_id]
+            for source_id in source_ids
+            if not _is_model_source(selected_by_id[source_id])
+        ]
+        if any(not _has_study_ancestry(row) for row in empirical):
+            status = "overlap_unknown"
+        elif dependence_keys:
+            status = "declared_ancestry_resolved"
+        else:
+            status = "no_empirical_support"
+        counts[claim_id] = (len(source_ids), len(dependence_keys), status)
     return counts
 
 
@@ -1488,21 +1611,28 @@ def _support_link_with_requirement_counts(
     link: Mapping[str, Any],
     *,
     requirements_by_claim: Mapping[str, ScholarSupportRequirementSpec],
-    effective_support_by_claim: Mapping[str, tuple[int, int]],
+    effective_support_by_claim: Mapping[str, tuple[int, int, str]],
 ) -> dict[str, Any]:
     payload = dict(link)
     claim_id = _claim_id(link)
     if not claim_id:
         return payload
-    requirement = requirements_by_claim.get(claim_id)
-    if requirement is None:
-        return payload
-    raw_count, effective_count = effective_support_by_claim.get(claim_id, (0, 0))
+    raw_count, effective_count, independence_status = effective_support_by_claim.get(
+        claim_id, (0, 0, "no_empirical_support")
+    )
     payload.update(
         {
             "raw_support_count": raw_count,
             "effective_support_count": effective_count,
             "effective_independence_breadth": effective_count,
+            "independence_status": independence_status,
+        }
+    )
+    requirement = requirements_by_claim.get(claim_id)
+    if requirement is None:
+        return payload
+    payload.update(
+        {
             "required_replication_count": requirement.required_replication_count,
             "required_independence_breadth": requirement.required_independence_breadth,
             "requirement_status": "satisfied"
@@ -1685,9 +1815,12 @@ def _collapse_reasons_for_sources(
         return []
     rows = [sources_by_id[source_id] for source_id in source_ids if source_id in sources_by_id]
     reasons: list[str] = []
-    if _shared_value(rows, "underlying_study_id") or _shared_value(rows, "study_id"):
+    if len(studies := [value for row in rows if (value := _declared_study_id(row))]) > len(
+        set(studies)
+    ):
         reasons.append("shared_underlying_study")
-    if _shared_sequence_value(rows, "dataset_ids") or _shared_value(rows, "dataset_id"):
+    datasets = [value for row in rows for value in set(_text_list(row.get("dataset_ids")))]
+    if len(datasets) > len(set(datasets)) or _shared_value(rows, "dataset_id"):
         reasons.append("shared_dataset")
     if _shared_sequence_value(rows, "author_names"):
         reasons.append("shared_author_pool")

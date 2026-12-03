@@ -73,3 +73,20 @@ uv run pytest tests/unit/scientist/governance/test_pass_registry.py tests/unit/s
 ## Current report admission
 
 A persisted `GovernanceReport` remains readable as historical evidence. Decision consumers use it as current only after `resolve_current_governance_report(...)` finds the exact successful RunGovernance output, verifies the captured in-process builtin identity, and recomputes the full source maps passed to the selected validation pipeline. The engine's terminal-state receipt lets the reader distinguish its exact report/research-DAG finalization writes from a later source mutation. This is source-currentness, not a claim that arbitrary dynamic validator code, external law, or an issuer is attested. Schema-1 and unbound reports remain loadable but are not current by inference.
+
+## Candidate judge review
+
+An active Core run owner can call
+[`produce_candidate_judge_binding`](judge_output_binding.py) after the native
+arbitration or graph reconciliation result enters the run output trace. The
+call requires an explicit local Gateway and a current owner callback admitting
+the selected basis. It stores the actual response bytes and records the model,
+provider response identifier, producer event and rule on the exact binding.
+The owner supplies that binding to the next node execution using
+`normative_arbitration_judge_binding_ref` or `causal_graph_judge_binding_ref`.
+
+The node recomputes its ordinary result and emits a separate
+`scientist.candidate_judge_reading` with an empty authority scope. Missing
+outputs, foreign inputs and stale references yield an unresolved review.
+The current run trace and selected artifact profiles govern native audit
+readback. The selected local profile covers results up to 16 KiB.

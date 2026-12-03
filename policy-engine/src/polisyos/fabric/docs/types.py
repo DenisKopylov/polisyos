@@ -16,6 +16,7 @@ from .errors import DocValidationError
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from polisyos.core.artifacts import ArtifactRef
     from polisyos.ir.loading.fact_log import FactSegmentManifest
 
 
@@ -114,6 +115,7 @@ class DocIngestResult:
     world_event_id: str
     world_event_artifact_id: str
     world_segment_manifest: FactSegmentManifest
+    raw_artifact_ref: ArtifactRef | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,7 @@ class DocNormalizeResult:
     world_event_id: str
     world_event_artifact_id: str
     world_segment_manifest: FactSegmentManifest
+    normalized_artifact_ref: ArtifactRef | None = None
 
 
 @dataclass(frozen=True)

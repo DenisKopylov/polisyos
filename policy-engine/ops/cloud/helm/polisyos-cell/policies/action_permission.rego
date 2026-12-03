@@ -117,6 +117,7 @@ action_contracts := {
 	"evidence.discover": {
 		"runtime.capability_discovery.search": {"tenant_collection"},
 		"runtime.evidence.discover": {"request_bound"},
+		"runtime.evidence.source_search": {"tenant_collection"},
 		"runtime.fabric.private_source.discover": {"request_bound"},
 	},
 	"evidence.preview": {"runtime.evidence.preview": {"request_bound"}},
@@ -162,6 +163,7 @@ action_contracts := {
 	"runs.human_decisions.create": {"runtime.run.human_decision": {"ownership_verified"}},
 	"runs.launch": {
 		"runtime.evidence.candidate_experiment.reuse": {"request_bound"},
+		"runtime.evidence.context_candidate.create": {"tenant_collection"},
 		"runtime.evidence.model_input.use": {"request_bound"},
 		"runtime.evidence.model_input.use.terminal_custody": {"request_bound"},
 		"runtime.run_collection": {"tenant_collection"},
@@ -172,6 +174,8 @@ action_contracts := {
 	"runs.review": {
 		"runtime.acquisition_route": {"tenant_collection"},
 		"runtime.case_inspection": {"tenant_collection"},
+		"runtime.evidence.context_candidate.read": {"tenant_collection"},
+		"runtime.evidence.source_claim.read": {"tenant_collection"},
 		"runtime.governed_projection.confidence_ledger_risk_spend": {"tenant_collection"},
 		"runtime.governed_projection.depth_n_cycle_board": {"tenant_collection"},
 		"runtime.run.epoch_staleness": {"ownership_verified"},
@@ -240,6 +244,22 @@ protected_resource_paths := {
 	"runtime.fabric.private_source.discover": {
 		"method": "POST",
 		"patterns": {"^/api/v1/fabric/private-sources/discover$"},
+	},
+	"runtime.evidence.source_search": {
+		"method": "POST",
+		"patterns": {"^/api/v1/evidence/source-search$"},
+	},
+	"runtime.evidence.context_candidate.create": {
+		"method": "POST",
+		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+$"},
+	},
+	"runtime.evidence.context_candidate.read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+$"},
+	},
+	"runtime.evidence.source_claim.read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/evidence/source-claims/[^/]+$"},
 	},
 	"runtime.fabric.holder_compute.receive": {
 		"method": "POST",

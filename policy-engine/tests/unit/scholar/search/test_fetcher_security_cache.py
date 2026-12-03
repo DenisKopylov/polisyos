@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+from email.message import Message
 
 import pytest
 
@@ -29,22 +30,19 @@ def _disable_environment_proxy_for_direct_transport_tests(monkeypatch):
     )
 
 
-class _FakeHeaders(dict):
-    def get(self, key, default=None):
-        return super().get(key, default)
-
-    def items(self):
-        return super().items()
-
-
 class _FakeResponse:
     def __init__(self, body: bytes, *, url="https://example.gov/report", content_type="text/html"):
         self._body = body
         self.url = url
-        self.headers = _FakeHeaders({"Content-Type": content_type, "ETag": "abc"})
+        self.headers = Message()
+        self.headers["Content-Type"] = content_type
+        self.headers["ETag"] = "abc"
 
-    def read(self, limit):
-        return self._body[:limit]
+    def getcode(self) -> int:
+        return 200
+
+    def read(self, limit: int) -> bytes:
+        return self._body if limit < 0 else self._body[:limit]
 
     def __enter__(self):
         return self

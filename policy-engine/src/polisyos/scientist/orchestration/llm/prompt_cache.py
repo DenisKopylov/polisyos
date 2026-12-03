@@ -249,6 +249,8 @@ class _CacheReuseGatewayResponse(GatewayLLMResponse):
             raw=response.raw,
             tool_calls=response.tool_calls,
             producer_event_id=response.producer_event_id,
+            physical_attempt_id=response.physical_attempt_id,
+            physical_payload_sha256=response.physical_payload_sha256,
         )
         self._polisyos_cache_hit = True
         self._polisyos_cache_key = cache_key

@@ -66,6 +66,15 @@ automatic cascade from source staleness to reissue.
 
 Full reference: [docs/reference/lex/](../../../../docs/reference/lex/index.md)
 
+`corpus_review.py` owns a scoped read of the selected corpus profile, source
+segments, and their applicable version and dependency coverage. It persists the
+review through the NormPack owner and reopens it against the selected trust profile.
+The result describes that input profile and source coverage; it does not establish
+that the profile is a complete or currently authoritative statement of law. The
+local command is `uv run polisyos lex review-corpus`. Use `--request` with
+`--cas-root` and `--trust` to produce a review, or `--read` with the same CAS and
+trust options to reopen its selected artifact.
+
 ## Current State
 
 - Package files: follow the source tree at `src/polisyos/lex/normpack/`.

@@ -1,0 +1,208 @@
+"""Connect the local Lex and Scientist package review commands to their owners."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import argparse
+
+    from pydantic import BaseModel
+
+    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+
+
+def add_review_arguments(parser: argparse.ArgumentParser, *, trusted: bool = True) -> None:
+    """Use the same request and exact artifact options for all package reviews."""
+    parser.set_defaults(policy_package_review=True)
+    parser.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
+    choice = parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--request", type=Path, help="Exact review request JSON")
+    choice.add_argument("--read", type=Path, help="Selected review artifact ref JSON")
+    if trusted:
+        parser.add_argument("--trust", type=Path, required=True, help="Local review trust JSON")
+    else:
+        parser.add_argument(
+            "--expected-request", type=Path, help="Pinned request JSON for selected readback"
+        )
+
+
+def _selected_input[Request: BaseModel](
+    args: argparse.Namespace, request_type: type[Request]
+) -> Request | ArtifactRef:
+    from polisyos.core.artifacts import ArtifactRef
+
+    if args.request is not None:
+        return request_type.model_validate_json(args.request.read_bytes())
+    return ArtifactRef.model_validate_json(args.read.read_bytes())
+
+
+def _verify_source(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.data_forge.read_api.legal import (
+        LegalSourceRelationRequest,
+        LegalSourceTrust,
+        persist_legal_source_relation,
+        read_legal_source_relation,
+    )
+
+    trust = LegalSourceTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, LegalSourceRelationRequest)
+    if isinstance(selected, LegalSourceRelationRequest):
+        selected = persist_legal_source_relation(store, selected, trust=trust)
+    return read_legal_source_relation(store, selected, trust=trust)
+
+
+def _review_corpus(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.lex import (
+        LegalCorpusReviewRequest,
+        LegalCorpusTrust,
+        execute_legal_corpus_review,
+        read_legal_corpus_review,
+    )
+
+    trust = LegalCorpusTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, LegalCorpusReviewRequest)
+    if isinstance(selected, LegalCorpusReviewRequest):
+        selected = execute_legal_corpus_review(store, selected, trust=trust)
+    return read_legal_corpus_review(store, selected, trust=trust)
+
+
+def _check_action(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.runtime.quality.legal_action_applicability import (
+        LegalActionApplicabilityRequest,
+        LegalActionTrust,
+        execute_legal_action_applicability,
+        read_legal_action_applicability,
+    )
+
+    trust = LegalActionTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, LegalActionApplicabilityRequest)
+    if isinstance(selected, LegalActionApplicabilityRequest):
+        selected = execute_legal_action_applicability(store, selected, trust=trust)
+    return read_legal_action_applicability(store, selected, trust=trust)
+
+
+def _compare_editions(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.lex import (
+        LegalCorpusTrust,
+        LegalEditionComparisonRequest,
+        compare_legal_editions,
+        read_legal_edition_comparison,
+    )
+
+    trust = LegalCorpusTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, LegalEditionComparisonRequest)
+    if isinstance(selected, LegalEditionComparisonRequest):
+        selected = compare_legal_editions(store, selected, trust=trust)
+    return read_legal_edition_comparison(store, selected, trust=trust)
+
+
+def _compare_amendments(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.lex import LegalCorpusTrust
+    from polisyos.runtime.quality.legal_amendment_search import (
+        LegalAmendmentSearchRequest,
+        execute_legal_amendment_search,
+        read_legal_amendment_search,
+    )
+
+    trust = LegalCorpusTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, LegalAmendmentSearchRequest)
+    if isinstance(selected, LegalAmendmentSearchRequest):
+        selected = execute_legal_amendment_search(store, selected, trust=trust)
+    return read_legal_amendment_search(store, selected, trust=trust)
+
+
+def _compare_delivery(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.runtime.quality.policy_delivery_incidence import (
+        PolicyDeliveryRequest,
+        execute_policy_delivery_incidence,
+        read_policy_delivery_incidence,
+    )
+    from polisyos.scientist.policy_design import CurrentPolicyTrust
+
+    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, PolicyDeliveryRequest)
+    if isinstance(selected, PolicyDeliveryRequest):
+        selected = execute_policy_delivery_incidence(store, selected, trust=trust)
+    return read_policy_delivery_incidence(store, selected, trust=trust)
+
+
+def _review_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.runtime.quality.policy_package import (
+        PolicyPackageRequest,
+        PolicyPackageTrust,
+        execute_policy_package,
+        read_policy_package,
+    )
+
+    trust = PolicyPackageTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, PolicyPackageRequest)
+    if isinstance(selected, PolicyPackageRequest):
+        selected = execute_policy_package(store, selected, trust=trust)
+    return read_policy_package(store, selected, trust=trust)
+
+
+def _compare_trajectories(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.runtime.quality.policy_trajectory import (
+        PolicyTrajectoryRequest,
+        PolicyTrajectoryTrust,
+        execute_policy_trajectory,
+        read_policy_trajectory,
+    )
+
+    trust = PolicyTrajectoryTrust.model_validate_json(args.trust.read_bytes())
+    selected = _selected_input(args, PolicyTrajectoryRequest)
+    if isinstance(selected, PolicyTrajectoryRequest):
+        selected = execute_policy_trajectory(store, selected, trust=trust)
+    return read_policy_trajectory(store, selected, trust=trust)
+
+
+def _recompute_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.runtime.quality.package_recompute import (
+        PackageRecomputeRequest,
+        execute_package_recompute,
+        read_package_recompute,
+    )
+
+    selected = _selected_input(args, PackageRecomputeRequest)
+    if isinstance(selected, PackageRecomputeRequest):
+        expected = selected
+        selected = execute_package_recompute(store, expected)
+    else:
+        expected = PackageRecomputeRequest.model_validate_json(args.expected_request.read_bytes())
+    return read_package_recompute(store, selected, expected_request=expected)
+
+
+def run_package_review(args: argparse.Namespace) -> int:
+    """Run or reopen the selected review and emit only the owner's JSON readback."""
+    from polisyos.core.artifacts import FileSystemCAS
+
+    store = FileSystemCAS(args.cas_root)
+    command = args.lex_command if args.command == "lex" else args.scientist_command
+    with redirect_stdout(sys.stderr):
+        match command:
+            case "verify-source-relation":
+                result = _verify_source(args, store)
+            case "review-corpus":
+                result = _review_corpus(args, store)
+            case "check-action-applicability":
+                result = _check_action(args, store)
+            case "compare-legal-editions":
+                result = _compare_editions(args, store)
+            case "compare-legal-amendments":
+                result = _compare_amendments(args, store)
+            case "compare-policy-delivery":
+                result = _compare_delivery(args, store)
+            case "review-policy-package":
+                result = _review_package(args, store)
+            case "compare-policy-trajectories":
+                result = _compare_trajectories(args, store)
+            case "recompute-policy-package":
+                result = _recompute_package(args, store)
+            case _:
+                raise ValueError(f"Unknown package review command: {command}")
+    sys.stdout.write(result.model_dump_json(indent=2) + "\n")
+    return 0

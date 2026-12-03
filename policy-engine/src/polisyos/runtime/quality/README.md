@@ -2006,3 +2006,43 @@ actual physical-work ledger. The reader receives no current action handle;
 current lease and action admission remain with the coordinator. Original
 source/profile identity and current world/profile selection are separate, and
 none of these historical joins establishes empirical truth or current rights.
+
+## Legal and package assessment owners
+
+The lane-local assessment modules keep distinct evidence inputs and calculations
+under their canonical owners. `legal_action_applicability.py` evaluates a selected
+action against the supplied competence, authority, time, notice, and review records.
+`legal_amendment_search.py` compares the supplied project and norm amendment paths
+through the existing policy-design execution and evaluation owners.
+`policy_delivery_incidence.py` accounts for delivery groups, schedule constraints,
+incumbent obligations, and monetary postings. `policy_package.py` composes selected
+legal applicability and delivery evidence for joint package feasibility.
+`policy_trajectory.py` compares dated implementation schedules and switching
+conditions. `package_recompute.py` checks full and selective package calculations
+using the existing Foundry non-parametric causal model engine for the declared service-slot
+profile. A fresh read checks the exact retained boundary and the shared capacity
+result. Assessments carry the selected local candidate scope. External acts and
+publication require their corresponding authorized workflows.
+
+The `polisyos lex` and `polisyos scientist` commands route through the owning producer
+and return the owner's JSON readback. The eight trust-backed commands accept either
+`--request REQUEST.json --cas-root CAS --trust TRUST.json` to produce and reopen an
+assessment, or `--read REF.json --cas-root CAS --trust TRUST.json` to reopen a
+selected artifact. Their canonical owners are listed below.
+
+| Command | Owner |
+| --- | --- |
+| `lex verify-source-relation` | `data_forge.domains.legal.source_relation` |
+| `lex review-corpus` | `lex.normpack.corpus_review` |
+| `lex check-action-applicability` | `runtime.quality.legal_action_applicability` |
+| `lex compare-legal-editions` | `lex.legal_evaluation.edition_comparison` |
+| `scientist compare-legal-amendments` | `runtime.quality.legal_amendment_search` |
+| `scientist compare-policy-delivery` | `runtime.quality.policy_delivery_incidence` |
+| `scientist review-policy-package` | `runtime.quality.policy_package` |
+| `scientist compare-policy-trajectories` | `runtime.quality.policy_trajectory` |
+| `scientist recompute-policy-package` | `runtime.quality.package_recompute` |
+
+Package recomputation reads with
+`--read REF.json --cas-root CAS --expected-request REQUEST.json`; request mode uses
+`--request REQUEST.json --cas-root CAS`. Run these commands from the product root
+with `uv run polisyos`.

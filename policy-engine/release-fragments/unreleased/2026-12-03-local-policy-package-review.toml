@@ -1,0 +1,20 @@
+id = "2026-12-03-local-policy-package-review"
+title = "Replay local legal and policy package reviews"
+type = "added"
+component = "runtime"
+owner = "team-runtime-quality"
+summary = "The Lex and Scientist CLI expose scoped reviews of selected sources, actions, editions, amendments, delivery, package composition, trajectories, and recomputation. Each command can reopen an exact selected artifact under its declared input and trust conditions."
+change_class = "python-public-api"
+surface_classification = "Additive polisyos CLI, Lex facade, and supported Core, Fabric and Data Forge entrypoints"
+compatibility = "Existing CLI commands and the legacy multilingual receipt reader retain their interfaces. New commands accept an exact request or an exact artifact reference."
+migration = "Use the command and trust inputs documented in the runtime quality README. The recomputation reader also requires the expected request."
+limitations = "Historical source-text verification, controlled local legal evaluations, simulations, and finite recomputation carry their own scoped conclusions. Publication and external execution require separate authorized workflows."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/quality/README.md"]
+evidence = [
+  "src/polisyos/runtime/quality/README.md",
+  "src/polisyos/lex/normpack/README.md",
+  "src/polisyos/lex/legal_evaluation/README.md",
+  "tools/ops_runners/_cli_policy_package.py",
+]

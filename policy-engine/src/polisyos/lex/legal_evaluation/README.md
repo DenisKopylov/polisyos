@@ -59,6 +59,14 @@ between legal constraints and causal transportability constraints.
 
 Full reference: [docs/reference/lex/](../../../../docs/reference/lex/index.md)
 
+`edition_comparison.py` evaluates supplied cases against exact selected NormPack
+editions and reports the resulting branch comparison with its source and scope
+bindings. It uses the existing NormPack and legal-evaluation owners. The comparison
+is bounded by those inputs and does not establish a general legal conclusion or
+publication authority. Run it locally with `uv run polisyos lex compare-legal-editions`,
+supplying either `--request` or `--read` together with `--cas-root` and the selected
+`--trust` profile.
+
 ## Current State
 
 - Last updated: 2026-10-14

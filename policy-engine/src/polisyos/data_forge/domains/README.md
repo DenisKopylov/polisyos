@@ -25,6 +25,17 @@ remains `polisyos.data_forge.read_api.ukraine`.
 
 ## Internal Layout
 
+The legal domain's `legal/source_relation.py` owner verifies a signed reviewer
+attestation against a selected Fabric document representation, its exact source
+version, publisher endpoint, source-use grant, and quoted text. Its receipt supports
+the selected source text in the declared local profile. It does not establish a
+complete legal claim, legal effect, institutional authority, or publication
+permission. Runtime consumers reach the refusal and disposition contracts through
+`polisyos.data_forge.read_api.legal`. The local verification command is
+`uv run polisyos lex verify-source-relation`; request mode uses `--request`,
+`--cas-root`, and `--trust`, and readback mode uses `--read` with the same CAS and
+trust profile.
+
 | Path | Role |
 | --- | --- |
 | `academic/` | Academic literature and knowledge build pipelines. |

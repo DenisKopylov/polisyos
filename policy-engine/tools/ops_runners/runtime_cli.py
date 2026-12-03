@@ -130,6 +130,16 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch_core("._cli_lex", "_cmd_lex_normpack_build", args)
     if args.command == "lex" and args.lex_command == "impact":
         return _dispatch_core("._cli_lex", "_cmd_lex_impact", args)
+    if getattr(args, "policy_package_review", False):
+        from tools.ops_runners._cli_policy_package import run_package_review
+
+        if (
+            args.command == "scientist"
+            and args.scientist_command == "recompute-policy-package"
+            and (args.expected_request is not None) != (args.read is not None)
+        ):
+            parser.error("recompute-policy-package requires --expected-request with --read only")
+        return run_package_review(args)
     if args.command == "scientist" and args.scientist_command == "burn-in":
         return _cmd_scientist_burn_in(args)
     if args.command == "scientist" and args.scientist_command in {
@@ -1471,6 +1481,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     cmd_lex = components.add_parser("lex")
     lex_sub = cmd_lex.add_subparsers(dest="lex_command")
+    from tools.ops_runners._cli_policy_package import add_review_arguments
+
+    for command, summary in (
+        ("verify-source-relation", "Verify an exact legal text rendition and its permitted use"),
+        ("review-corpus", "Verify selected legal sources and read corpus coverage"),
+        ("check-action-applicability", "Read competence, valid periods and transition conditions"),
+        ("compare-legal-editions", "Compare exact legal editions and scoped interpretations"),
+    ):
+        add_review_arguments(lex_sub.add_parser(command, help=summary))
     normpack = lex_sub.add_parser("normpack")
     normpack_sub = normpack.add_subparsers(dest="lex_normpack_command")
     build_normpack = normpack_sub.add_parser("build")
@@ -1503,6 +1522,19 @@ def _build_parser() -> argparse.ArgumentParser:
 
     cmd_scientist = components.add_parser("scientist")
     scientist_sub = cmd_scientist.add_subparsers(dest="scientist_command")
+    for command, summary in (
+        ("compare-legal-amendments", "Compare exact program, act and mixed amendments"),
+        ("compare-policy-delivery", "Read group-level delivery, resources and cash balances"),
+        ("review-policy-package", "Read joint feasibility and the executable package remainder"),
+        ("compare-policy-trajectories", "Read implementation schedules and switching conditions"),
+    ):
+        add_review_arguments(scientist_sub.add_parser(command, help=summary))
+    add_review_arguments(
+        scientist_sub.add_parser(
+            "recompute-policy-package", help="Verify full and selective package calculations"
+        ),
+        trusted=False,
+    )
 
     blind_replay = scientist_sub.add_parser("n5-blind-replay")
     blind_replay.add_argument("--action", required=True, help="Candidate-only blind action JSON")

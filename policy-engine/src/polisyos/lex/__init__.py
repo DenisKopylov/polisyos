@@ -25,6 +25,12 @@ __all__ = [
     "LegalConstraint",
     "LegalConstraintBridge",
     "LegalConstraintSet",
+    "LegalCorpusRead",
+    "LegalCorpusReviewRequest",
+    "LegalCorpusTrust",
+    "LegalEditionCase",
+    "LegalEditionComparisonRead",
+    "LegalEditionComparisonRequest",
     "LegalEvaluationRequest",
     "LegalKnowledgeGraph",
     "LegalReportRef",
@@ -66,17 +72,52 @@ __all__ = [
     "build_legal_authority_requirement_artifact",
     "build_normative_applicability_report",
     "build_runtime_normative_applicability_report",
+    "compare_legal_editions",
     "diff_norm_packs",
+    "evaluate_legal_edition_case",
     "evaluate_legality",
     "evaluate_transport_constraints",
+    "execute_legal_corpus_review",
     "is_transport_blocked",
     "lex_evidence_from_fabric_decision_data",
     "propose_changes",
+    "read_legal_corpus_review",
+    "read_legal_edition_comparison",
     "resolve_active_version",
     "run_legal_benchmark",
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    # selected legal review
+    "LegalCorpusRead": ("polisyos.lex.normpack.corpus_review", "LegalCorpusRead"),
+    "LegalCorpusReviewRequest": ("polisyos.lex.normpack.corpus_review", "LegalCorpusReviewRequest"),
+    "LegalCorpusTrust": ("polisyos.lex.normpack.corpus_review", "LegalCorpusTrust"),
+    "execute_legal_corpus_review": (
+        "polisyos.lex.normpack.corpus_review",
+        "execute_legal_corpus_review",
+    ),
+    "read_legal_corpus_review": ("polisyos.lex.normpack.corpus_review", "read_legal_corpus_review"),
+    "LegalEditionCase": ("polisyos.lex.legal_evaluation.edition_comparison", "LegalEditionCase"),
+    "LegalEditionComparisonRead": (
+        "polisyos.lex.legal_evaluation.edition_comparison",
+        "LegalEditionComparisonRead",
+    ),
+    "LegalEditionComparisonRequest": (
+        "polisyos.lex.legal_evaluation.edition_comparison",
+        "LegalEditionComparisonRequest",
+    ),
+    "compare_legal_editions": (
+        "polisyos.lex.legal_evaluation.edition_comparison",
+        "compare_legal_editions",
+    ),
+    "evaluate_legal_edition_case": (
+        "polisyos.lex.legal_evaluation.edition_comparison",
+        "evaluate_legal_edition_case",
+    ),
+    "read_legal_edition_comparison": (
+        "polisyos.lex.legal_evaluation.edition_comparison",
+        "read_legal_edition_comparison",
+    ),
     # contracts
     "ChangeProposalRef": ("polisyos.core.contracts.lex", "ChangeProposalRef"),
     "LegalEvaluationRequest": ("polisyos.core.contracts.lex", "LegalEvaluationRequest"),
@@ -333,6 +374,24 @@ if TYPE_CHECKING:
     from polisyos.lex.knowledge.search import (
         LegalKnowledgeGraph as LegalKnowledgeGraph,
     )
+    from polisyos.lex.legal_evaluation.edition_comparison import (
+        LegalEditionCase as LegalEditionCase,
+    )
+    from polisyos.lex.legal_evaluation.edition_comparison import (
+        LegalEditionComparisonRead as LegalEditionComparisonRead,
+    )
+    from polisyos.lex.legal_evaluation.edition_comparison import (
+        LegalEditionComparisonRequest as LegalEditionComparisonRequest,
+    )
+    from polisyos.lex.legal_evaluation.edition_comparison import (
+        compare_legal_editions as compare_legal_editions,
+    )
+    from polisyos.lex.legal_evaluation.edition_comparison import (
+        evaluate_legal_edition_case as evaluate_legal_edition_case,
+    )
+    from polisyos.lex.legal_evaluation.edition_comparison import (
+        read_legal_edition_comparison as read_legal_edition_comparison,
+    )
     from polisyos.lex.legal_evaluation.transport_constraints import (
         ConstraintSeverity as ConstraintSeverity,
     )
@@ -365,6 +424,17 @@ if TYPE_CHECKING:
     )
     from polisyos.lex.normpack.applicability_report import (
         build_runtime_normative_applicability_report as build_runtime_normative_applicability_report,
+    )
+    from polisyos.lex.normpack.corpus_review import LegalCorpusRead as LegalCorpusRead
+    from polisyos.lex.normpack.corpus_review import (
+        LegalCorpusReviewRequest as LegalCorpusReviewRequest,
+    )
+    from polisyos.lex.normpack.corpus_review import LegalCorpusTrust as LegalCorpusTrust
+    from polisyos.lex.normpack.corpus_review import (
+        execute_legal_corpus_review as execute_legal_corpus_review,
+    )
+    from polisyos.lex.normpack.corpus_review import (
+        read_legal_corpus_review as read_legal_corpus_review,
     )
     from polisyos.lex.normpack.types import (
         ActiveVersionResult as ActiveVersionResult,

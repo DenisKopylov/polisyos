@@ -146,7 +146,25 @@ if TYPE_CHECKING:
         LegalCandidateTrustTier as LegalCandidateTrustTier,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
+        LegalCitationTarget as LegalCitationTarget,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourceHolderKey as LegalSourceHolderKey,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourceLevel as LegalSourceLevel,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourcePublisher as LegalSourcePublisher,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourceRelationAttestation as LegalSourceRelationAttestation,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceRelationDisposition as LegalSourceRelationDisposition,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourceRelationReceipt as LegalSourceRelationReceipt,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceRelationRefusal as LegalSourceRelationRefusal,
@@ -155,13 +173,31 @@ if TYPE_CHECKING:
         LegalSourceRelationRefusalCode as LegalSourceRelationRefusalCode,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourceRelationRequest as LegalSourceRelationRequest,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceRelationStatus as LegalSourceRelationStatus,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
         LegalSourceRelationVerificationMissingError as LegalSourceRelationVerificationMissingError,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourceScope as LegalSourceScope,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        LegalSourceTrust as LegalSourceTrust,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
         current_legal_source_relation_disposition as current_legal_source_relation_disposition,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        persist_legal_source_attestation as persist_legal_source_attestation,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        persist_legal_source_relation as persist_legal_source_relation,
+    )
+    from polisyos.data_forge.domains.legal.source_relation import (
+        read_legal_source_relation as read_legal_source_relation,
     )
     from polisyos.data_forge.domains.legal.source_relation import (
         require_legal_source_relation_verification as require_legal_source_relation_verification,

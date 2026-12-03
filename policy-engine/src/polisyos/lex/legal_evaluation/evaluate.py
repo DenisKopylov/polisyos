@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from polisyos.common.logger import get_logger
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import InputRef, SchemaInfo
+from polisyos.core.artifacts.manifest import InputRef, SchemaInfo, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.components import ComponentId
 from polisyos.core.contracts.lex import (
@@ -124,13 +124,9 @@ def _load_trinity_bundle_refs(
                 name="polisyos.ir.PolicySpec",
                 version=trinity_bundle.policy_spec.schema_version,
             ),
-            inputs=[
-                InputRef(
-                    artifact_id=ArtifactID.model_validate(artifact_id),
-                    role="trinity_bundle",
-                )
-            ],
+            inputs=[input_ref_from_artifact_ref(trinity_bundle_ref, role="trinity_bundle")],
         ),
+        return_selected_profile=True,
     )
     model_ref = cas.put_json(
         trinity_bundle.model_spec.model_dump(mode="python"),
@@ -141,17 +137,13 @@ def _load_trinity_bundle_refs(
                 name="polisyos.ir.ModelSpec",
                 version=trinity_bundle.model_spec.schema_version,
             ),
-            inputs=[
-                InputRef(
-                    artifact_id=ArtifactID.model_validate(artifact_id),
-                    role="trinity_bundle",
-                )
-            ],
+            inputs=[input_ref_from_artifact_ref(trinity_bundle_ref, role="trinity_bundle")],
         ),
+        return_selected_profile=True,
     )
     return (
-        PolicySpecRef(artifact_id=policy_ref.artifact_id),
-        ModelSpecRef(artifact_id=model_ref.artifact_id),
+        PolicySpecRef.model_validate(policy_ref.model_dump()),
+        ModelSpecRef.model_validate(model_ref.model_dump()),
     )
 
 
@@ -221,30 +213,22 @@ def _report_inputs(
     metrics_artifact_id: str | None,
 ) -> list[InputRef]:
     inputs: list[InputRef] = [
-        InputRef(
-            artifact_id=ArtifactID.model_validate(str(policy_spec_ref.artifact_id)),
-            role="policy_spec",
-        ),
-        InputRef(
-            artifact_id=ArtifactID.model_validate(str(request.simulation_result_ref.artifact_id)),
-            role="simulation_result",
-        ),
-        InputRef(
-            artifact_id=ArtifactID.model_validate(str(request.norm_pack_ref.artifact_id)),
-            role="norm_pack",
-        ),
+        input_ref_from_artifact_ref(policy_spec_ref, role="policy_spec"),
+        input_ref_from_artifact_ref(request.simulation_result_ref, role="simulation_result"),
+        input_ref_from_artifact_ref(request.norm_pack_ref, role="norm_pack"),
     ]
+    if request.trinity_bundle_ref is not None and (
+        request.trinity_bundle_ref.manifest_profile_sha256 is not None
+    ):
+        inputs.append(
+            input_ref_from_artifact_ref(request.trinity_bundle_ref, role="trinity_bundle")
+        )
     if metrics_artifact_id is not None:
         inputs.append(
             InputRef(artifact_id=ArtifactID.model_validate(metrics_artifact_id), role="metrics")
         )
     if model_spec_ref is not None:
-        inputs.append(
-            InputRef(
-                artifact_id=ArtifactID.model_validate(str(model_spec_ref.artifact_id)),
-                role="model_spec",
-            )
-        )
+        inputs.append(input_ref_from_artifact_ref(model_spec_ref, role="model_spec"))
     return inputs
 
 
@@ -355,8 +339,9 @@ def evaluate_legality_impl(
                 metrics_artifact_id=str(context.simulation_result.metrics_ref.artifact_id),
             ),
         ),
+        return_selected_profile=True,
     )
-    report_ref = LegalReportRef(artifact_id=report_ref_payload.artifact_id)
+    report_ref = LegalReportRef.model_validate(report_ref_payload.model_dump())
 
     proposal_refs = propose_changes_impl(
         cas=cas,

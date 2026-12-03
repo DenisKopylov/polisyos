@@ -3986,10 +3986,12 @@
         {
           "module": "polisyos.core.governance",
           "facade_mode_observed": "eager_exports",
-          "export_count": 5,
-          "known_export_count": 5,
+          "export_count": 7,
+          "known_export_count": 7,
           "exports": [
+            "ExpressionSecurityError",
             "ProfileLevel",
+            "SafeExpressionEvaluator",
             "ValidationProfile",
             "LegalPass",
             "PassContext",
@@ -4019,8 +4021,8 @@
                 "path": "src/polisyos/core/governance/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 662,
-                "sha256": "f349bab60158cc9b4174d736ad99914e89bd81c95b0d4b5fbbe9c9e5065f2817"
+                "bytes": 847,
+                "sha256": "f599d0279ef492bb2b807fa67c5a6178bcbca5b1062706f45d9ee35a2f53c041"
               },
               {
                 "path": "src/polisyos/core/governance",
@@ -5174,8 +5176,8 @@
         "polisyos.ir.world"
       ],
       "major_subsystem": true,
-      "export_count": 546,
-      "known_export_count": 546,
+      "export_count": 549,
+      "known_export_count": 549,
       "exports": [
         "GATE_REQUEST_SCHEMA_VERSION",
         "SLOT_ID_PATTERN",
@@ -5317,6 +5319,7 @@
         "EstimationStatus",
         "EvidenceBundleRef",
         "EvidenceSourceKind",
+        "ExogenousSpec",
         "ExplanationBundleRef",
         "ExposureMappingType",
         "FailureSeverity",
@@ -5559,6 +5562,7 @@
         "StrategicSCMRef",
         "StructuralCausalModelSpec",
         "StructuralCausalModelSpecRef",
+        "StructuralEquation",
         "SubgroupDistributionComparison",
         "SubgroupEffect",
         "SuccessCriterion",
@@ -5695,6 +5699,7 @@
         "persist_hte_point_result",
         "persist_hte_refusal_diagnostic",
         "persist_hte_result_v2",
+        "persist_ncm_spec",
         "persist_ncm_spec_selected_view",
         "persist_negative_certificate",
         "persist_ordinal_poverty_report",
@@ -5733,8 +5738,8 @@
         {
           "module": "polisyos.ir",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 546,
-          "known_export_count": 546,
+          "export_count": 549,
+          "known_export_count": 549,
           "exports": [
             "GATE_REQUEST_SCHEMA_VERSION",
             "SLOT_ID_PATTERN",
@@ -5876,6 +5881,7 @@
             "EstimationStatus",
             "EvidenceBundleRef",
             "EvidenceSourceKind",
+            "ExogenousSpec",
             "ExplanationBundleRef",
             "ExposureMappingType",
             "FailureSeverity",
@@ -6118,6 +6124,7 @@
             "StrategicSCMRef",
             "StructuralCausalModelSpec",
             "StructuralCausalModelSpecRef",
+            "StructuralEquation",
             "SubgroupDistributionComparison",
             "SubgroupEffect",
             "SuccessCriterion",
@@ -6254,6 +6261,7 @@
             "persist_hte_point_result",
             "persist_hte_refusal_diagnostic",
             "persist_hte_result_v2",
+            "persist_ncm_spec",
             "persist_ncm_spec_selected_view",
             "persist_negative_certificate",
             "persist_ordinal_poverty_report",
@@ -6307,8 +6315,8 @@
                 "path": "src/polisyos/ir/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 77085,
-                "sha256": "eb9642ca53c840ad8f6f394a1ba548993a3271addbdad5dd2dfe150e0ac1d778"
+                "bytes": 77379,
+                "sha256": "92f2f47eefc6e6af20b1c497fb22dc6873cc53e1fe72c4c9a55aeb78ca82ca10"
               },
               {
                 "path": "src/polisyos/ir",
@@ -11661,8 +11669,8 @@
         {
           "module": "polisyos.fabric.docs",
           "facade_mode_observed": "eager_exports",
-          "export_count": 25,
-          "known_export_count": 25,
+          "export_count": 28,
+          "known_export_count": 28,
           "exports": [
             "AuthorizedDocumentSpan",
             "DocChunkOptions",
@@ -11679,8 +11687,11 @@
             "DocUnsupportedMimeError",
             "DocValidationError",
             "DocumentCaptureResult",
+            "DocumentRepresentation",
             "DocumentSpan",
             "DocumentTransport",
+            "SourceHolder",
+            "SourceRecipient",
             "begin_document_capture",
             "chunk_doc",
             "document_representation_sha256",
@@ -11714,8 +11725,8 @@
                 "path": "src/polisyos/fabric/docs/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 1504,
-                "sha256": "76c4a4409f14ec66c8a74c94be68c630abf8ca11a395cdd112c56fb5a743a684"
+                "bytes": 1688,
+                "sha256": "86a4986006376d8c5ed3e097bacbce2bc44b3bdb5f3ebaa772a800842b82c953"
               },
               {
                 "path": "src/polisyos/fabric/docs",
@@ -12110,8 +12121,8 @@
         "polisyos.foundry.validation"
       ],
       "major_subsystem": true,
-      "export_count": 35,
-      "known_export_count": 35,
+      "export_count": 36,
+      "known_export_count": 36,
       "exports": [
         "DependencyProfileResolutionFailure",
         "EmbedderProtocol",
@@ -12142,6 +12153,7 @@
         "persist_legal_subject_annotations",
         "persist_legal_subject_membership_source",
         "produce_legal_subject_spine",
+        "read_legal_correspondence_result",
         "recognize_legal_correspondence",
         "select_method_candidates_for_requirements",
         "validate_mechanism_params",
@@ -12158,8 +12170,8 @@
         {
           "module": "polisyos.foundry",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 35,
-          "known_export_count": 35,
+          "export_count": 36,
+          "known_export_count": 36,
           "exports": [
             "DependencyProfileResolutionFailure",
             "EmbedderProtocol",
@@ -12190,6 +12202,7 @@
             "persist_legal_subject_annotations",
             "persist_legal_subject_membership_source",
             "produce_legal_subject_spine",
+            "read_legal_correspondence_result",
             "recognize_legal_correspondence",
             "select_method_candidates_for_requirements",
             "validate_mechanism_params",
@@ -12221,8 +12234,8 @@
                 "path": "src/polisyos/foundry/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 11069,
-                "sha256": "d5d653621fcbf33372b790961380713429dc079efc7fba8271faf5ecf6a994e3"
+                "bytes": 11304,
+                "sha256": "225e4bfcc5c211050209f121f73b29ee9123f59b0eccd5c721c7c6274a085885"
               },
               {
                 "path": "src/polisyos/foundry",
@@ -21190,6 +21203,18 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/legal_action_applicability.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/legal_amendment_search.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/limited_research_outcome.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21370,6 +21395,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/package_recompute.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/performance_budget.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21383,6 +21414,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/policy_benchmarking.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/policy_delivery_incidence.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21406,7 +21443,19 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/policy_package.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/policy_target_reachability.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/policy_trajectory.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21699,8 +21748,8 @@
         "polisyos.lex.knowledge"
       ],
       "major_subsystem": true,
-      "export_count": 62,
-      "known_export_count": 62,
+      "export_count": 73,
+      "known_export_count": 73,
       "exports": [
         "ActiveVersionResult",
         "ActiveVersionStrategy",
@@ -21715,6 +21764,12 @@
         "LegalConstraint",
         "LegalConstraintBridge",
         "LegalConstraintSet",
+        "LegalCorpusRead",
+        "LegalCorpusReviewRequest",
+        "LegalCorpusTrust",
+        "LegalEditionCase",
+        "LegalEditionComparisonRead",
+        "LegalEditionComparisonRequest",
         "LegalEvaluationRequest",
         "LegalKnowledgeGraph",
         "LegalReportRef",
@@ -21756,12 +21811,17 @@
         "build_legal_authority_requirement_artifact",
         "build_normative_applicability_report",
         "build_runtime_normative_applicability_report",
+        "compare_legal_editions",
         "diff_norm_packs",
+        "evaluate_legal_edition_case",
         "evaluate_legality",
         "evaluate_transport_constraints",
+        "execute_legal_corpus_review",
         "is_transport_blocked",
         "lex_evidence_from_fabric_decision_data",
         "propose_changes",
+        "read_legal_corpus_review",
+        "read_legal_edition_comparison",
         "resolve_active_version",
         "run_legal_benchmark"
       ],
@@ -21774,8 +21834,8 @@
         {
           "module": "polisyos.lex",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 62,
-          "known_export_count": 62,
+          "export_count": 73,
+          "known_export_count": 73,
           "exports": [
             "ActiveVersionResult",
             "ActiveVersionStrategy",
@@ -21790,6 +21850,12 @@
             "LegalConstraint",
             "LegalConstraintBridge",
             "LegalConstraintSet",
+            "LegalCorpusRead",
+            "LegalCorpusReviewRequest",
+            "LegalCorpusTrust",
+            "LegalEditionCase",
+            "LegalEditionComparisonRead",
+            "LegalEditionComparisonRequest",
             "LegalEvaluationRequest",
             "LegalKnowledgeGraph",
             "LegalReportRef",
@@ -21831,12 +21897,17 @@
             "build_legal_authority_requirement_artifact",
             "build_normative_applicability_report",
             "build_runtime_normative_applicability_report",
+            "compare_legal_editions",
             "diff_norm_packs",
+            "evaluate_legal_edition_case",
             "evaluate_legality",
             "evaluate_transport_constraints",
+            "execute_legal_corpus_review",
             "is_transport_blocked",
             "lex_evidence_from_fabric_decision_data",
             "propose_changes",
+            "read_legal_corpus_review",
+            "read_legal_edition_comparison",
             "resolve_active_version",
             "run_legal_benchmark"
           ],
@@ -21864,8 +21935,8 @@
                 "path": "src/polisyos/lex/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 16426,
-                "sha256": "ca0048da96a5add62de58c452805aa64e7c9429657ac77c83252dd3272f864cd"
+                "bytes": 19474,
+                "sha256": "e48c12aec9b62a0206ae049a0c1b11497480169cee3d1646cc38359b61393d5a"
               },
               {
                 "path": "src/polisyos/lex",
@@ -24050,8 +24121,8 @@
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
@@ -24093,8 +24164,8 @@
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
@@ -24124,8 +24195,8 @@
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/academic",
@@ -24467,8 +24538,8 @@
         {
           "module": "polisyos.data_forge.read_api.legal",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 61,
-          "known_export_count": 61,
+          "export_count": 73,
+          "known_export_count": 73,
           "exports": [
             "BatchConfig",
             "CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION",
@@ -24482,6 +24553,7 @@
             "LEGAL_SOURCE_RELATION_REFUSAL",
             "LEGAL_SOURCE_RELATION_REFUSAL_CODE",
             "LegalCandidateTrustTier",
+            "LegalCitationTarget",
             "LegalKnowledgeGraphFact",
             "LegalRuntimeMaterialError",
             "LegalRuntimeMaterialHandle",
@@ -24490,11 +24562,19 @@
             "LegalShadowArtifact",
             "LegalShadowBundle",
             "LegalShadowDiff",
+            "LegalSourceHolderKey",
+            "LegalSourceLevel",
+            "LegalSourcePublisher",
+            "LegalSourceRelationAttestation",
             "LegalSourceRelationDisposition",
+            "LegalSourceRelationReceipt",
             "LegalSourceRelationRefusal",
             "LegalSourceRelationRefusalCode",
+            "LegalSourceRelationRequest",
             "LegalSourceRelationStatus",
             "LegalSourceRelationVerificationMissingError",
+            "LegalSourceScope",
+            "LegalSourceTrust",
             "LegalStageManifest",
             "NPADocument",
             "ProgressTracker",
@@ -24525,7 +24605,10 @@
             "load_lex_shadow_bundle",
             "load_provision_index",
             "load_version_index",
+            "persist_legal_source_attestation",
+            "persist_legal_source_relation",
             "provision_embedding_text",
+            "read_legal_source_relation",
             "require_legal_source_relation_verification",
             "resolve_active_version",
             "resolve_embedding_generation",
@@ -24556,8 +24639,8 @@
                 "path": "src/polisyos/data_forge/read_api/legal.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14052,
-                "sha256": "3f485e81accaf44fb3c96a3d13cd5cdba4503eeb373543b2b0e9f62fdfabcca8"
+                "bytes": 15660,
+                "sha256": "19f0db3367ec93ea8a306eccbe2dd06c5b0938e92b551d0c26abc7ed2737eb65"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
@@ -24575,8 +24658,8 @@
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
@@ -24589,37 +24672,6 @@
                 "operation": "is_file",
                 "status": "absent",
                 "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_lazy.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_lazy.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_lazy.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
@@ -24649,8 +24701,39 @@
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/legal",
@@ -24792,8 +24875,8 @@
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
@@ -24811,8 +24894,8 @@
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 28942,
-                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+                "bytes": 30574,
+                "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/ukraine",

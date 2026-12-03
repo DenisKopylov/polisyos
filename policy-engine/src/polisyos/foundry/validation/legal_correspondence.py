@@ -136,6 +136,7 @@ def _persist(
             producer=artifacts.ProducerInfo(component=producer, version=epoch),
             inputs=inputs,
         ),
+        return_selected_profile=True,
     )
 
 
@@ -204,8 +205,8 @@ def bind_legal_subject_annotations(
         store,
         source,
         inputs=[
-            artifacts.InputRef(
-                artifact_id=declaration_ref.artifact_id, role="subject_annotation_declaration"
+            artifacts.input_ref_from_artifact_ref(
+                declaration_ref, role="subject_annotation_declaration"
             )
         ],
     )
@@ -345,8 +346,8 @@ def produce_legal_subject_spine(
         epoch=_SPINE_EPOCH,
         producer=_PRODUCER,
         inputs=[
-            artifacts.InputRef(artifact_id=lever_source_ref.artifact_id, role="lever_membership"),
-            artifacts.InputRef(artifact_id=norm_source_ref.artifact_id, role="norm_membership"),
+            artifacts.input_ref_from_artifact_ref(lever_source_ref, role="lever_membership"),
+            artifacts.input_ref_from_artifact_ref(norm_source_ref, role="norm_membership"),
         ],
     )
 
@@ -418,10 +419,10 @@ def recognize_legal_correspondence(
         spine = _load(store, ref, kind=_SPINE_KIND, epoch=_SPINE_EPOCH, model=_LegalSubjectSpine)
         lever, norm, ids, producers = _sources(store, spine.lever_source_ref, spine.norm_source_ref)
         manifest = store.get_manifest(ref)
-        if {(str(item.artifact_id), item.role) for item in manifest.inputs} != {
-            (str(spine.lever_source_ref.artifact_id), "lever_membership"),
-            (str(spine.norm_source_ref.artifact_id), "norm_membership"),
-        } or spine.synthetic != (lever.synthetic or norm.synthetic):
+        if manifest.inputs != [
+            artifacts.input_ref_from_artifact_ref(spine.lever_source_ref, role="lever_membership"),
+            artifacts.input_ref_from_artifact_ref(spine.norm_source_ref, role="norm_membership"),
+        ] or spine.synthetic != (lever.synthetic or norm.synthetic):
             raise ValueError("legal_subject_spine_binding_mismatch")
         if request.proposal_content_hash in ids or request.proposal_producer_ref in producers:
             return result(
@@ -473,15 +474,38 @@ def persist_legal_correspondence_result(
     recomputed = recognize_legal_correspondence(store, result.submitted_source, result.request)
     if result != recomputed:
         raise ValueError("legal_subject_result_recomputation_mismatch")
-    inputs = (
+    return _persist(
+        store,
+        result,
+        kind=_RESULT_KIND,
+        epoch=_RESULT_EPOCH,
+        producer=_PRODUCER,
+        inputs=_result_inputs(result),
+    )
+
+
+def _result_inputs(result: LegalCorrespondenceResult) -> list[artifacts.InputRef]:
+    return (
         []
         if result.source_ref is None
-        else [
-            artifacts.InputRef(
-                artifact_id=result.source_ref.artifact_id, role="legal_subject_source"
-            )
-        ]
+        else [artifacts.input_ref_from_artifact_ref(result.source_ref, role="legal_subject_source")]
     )
-    return _persist(
-        store, result, kind=_RESULT_KIND, epoch=_RESULT_EPOCH, producer=_PRODUCER, inputs=inputs
+
+
+def read_legal_correspondence_result(
+    store: artifacts.ArtifactStore, ref: artifacts.ArtifactRef
+) -> LegalCorrespondenceResult:
+    """Verify and recompute the exact source-relative comparison without granting authority."""
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("legal_subject_selected_result_required")
+    result = _load(
+        store, ref, kind=_RESULT_KIND, epoch=_RESULT_EPOCH, model=LegalCorrespondenceResult
     )
+    manifest = store.get_manifest(ref)
+    if (
+        manifest.producer != artifacts.ProducerInfo(component=_PRODUCER, version=_RESULT_EPOCH)
+        or manifest.inputs != _result_inputs(result)
+        or result != recognize_legal_correspondence(store, result.submitted_source, result.request)
+    ):
+        raise ValueError("legal_subject_result_recomputation_mismatch")
+    return result

@@ -13,13 +13,13 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ## Summary
 
 - Total IR types: `1693`.
-- Public/root-or-package facade types: `705`.
+- Public/root-or-package facade types: `707`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
 
 | Package | Export count |
 | ------- | ------------ |
-| `polisyos.ir` | 549 |
+| `polisyos.ir` | 552 |
 | `polisyos.ir.analytics` | 342 |
 | `polisyos.ir.kernel` | 81 |
 | `polisyos.ir.loading` | 12 |
@@ -31,7 +31,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Section | Type count | Public types | Snapshot-backed |
 | ------- | ---------- | ------------ | ---------------- |
-| `analytics` | 1045 | 357 | 46 |
+| `analytics` | 1045 | 359 | 46 |
 | `artifacts` | 30 | 3 | 0 |
 | `governance` | 99 | 27 | 8 |
 | `kernel` | 60 | 54 | 0 |
@@ -15004,9 +15004,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.ncm.ExogenousSpec` { #polisyos-ir-analytics-ncm-exogenousspec }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `root_facade`
 - Current version: `1.0`
-- Exported from: —
+- Exported from: `polisyos.ir:ExogenousSpec`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
@@ -15077,9 +15077,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.ncm.StructuralEquation` { #polisyos-ir-analytics-ncm-structuralequation }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `root_facade`
 - Current version: `1.0`
-- Exported from: —
+- Exported from: `polisyos.ir:StructuralEquation`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —

@@ -421,6 +421,54 @@ LEGAL_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.data_forge.domains.legal.source_relation",
         "require_legal_source_relation_verification",
     ),
+    "LegalCitationTarget": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalCitationTarget",
+    ),
+    "LegalSourceHolderKey": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourceHolderKey",
+    ),
+    "LegalSourceLevel": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourceLevel",
+    ),
+    "LegalSourcePublisher": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourcePublisher",
+    ),
+    "LegalSourceRelationAttestation": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourceRelationAttestation",
+    ),
+    "LegalSourceRelationReceipt": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourceRelationReceipt",
+    ),
+    "LegalSourceRelationRequest": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourceRelationRequest",
+    ),
+    "LegalSourceScope": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourceScope",
+    ),
+    "LegalSourceTrust": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "LegalSourceTrust",
+    ),
+    "persist_legal_source_attestation": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "persist_legal_source_attestation",
+    ),
+    "persist_legal_source_relation": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "persist_legal_source_relation",
+    ),
+    "read_legal_source_relation": (
+        "polisyos.data_forge.domains.legal.source_relation",
+        "read_legal_source_relation",
+    ),
     "BatchConfig": ("polisyos.data_forge.domains.legal.batch.config", "BatchConfig"),
     "EmbeddingGenerationRef": ("polisyos.data_forge.kernel.embeddings", "EmbeddingGenerationRef"),
     "LEGAL_EMBEDDING_PROJECTION_RULE_VERSION": (

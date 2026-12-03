@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from itertools import cycle, islice
 from typing import TYPE_CHECKING, Literal
 
 from polisyos.core.artifacts import (
@@ -102,7 +103,10 @@ def district_funding_policy(identifier: str, *actions: InterventionSpec) -> Poli
 
 
 def _produce_baseline(
-    root: Path, incomes: tuple[float, ...], channel: Literal["counter", "online"]
+    root: Path,
+    incomes: tuple[float, ...],
+    channel: Literal["counter", "online"],
+    opening_balance: float = 8.0,
 ) -> tuple[FileSystemCAS, ArtifactRef, CurrentPolicyTrust]:
     import pytest
 
@@ -174,12 +178,12 @@ def _produce_baseline(
                 **wm.FABRIC_PAYLOAD,
                 "agents": {
                     **{
-                        key: value[: len(incomes)]
+                        key: list(islice(cycle(value), len(incomes)))
                         for key, value in wm.FABRIC_PAYLOAD["agents"].items()
                     },
                     "income": list(incomes),
                 },
-                "government_balance": 8.0,
+                "government_balance": opening_balance,
             },
         )
         world = _compile_world(root, store, snapshot, _EARLY_AT)
@@ -209,6 +213,7 @@ def build_candidate_mechanism_case(
     *,
     retained_baseline: Path | None = None,
     incomes: tuple[float, ...] = (2.0,),
+    opening_balance: float = 8.0,
     additional_objectives: tuple[dict[str, object], ...] = (),
     channel: Literal["counter", "online"] | None = None,
     operator_kinds: tuple[str, ...] = ("tax_subsidy", "income_tax"),
@@ -218,9 +223,11 @@ def build_candidate_mechanism_case(
 
     root.mkdir(parents=True, exist_ok=True)
     if retained_baseline is None:
-        if len(incomes) not in (1, 2):
-            raise ValueError("local candidate case fixture supports one or two model rows")
-        store, baseline_ref, trust = _produce_baseline(root, incomes, channel or "counter")
+        if not incomes:
+            raise ValueError("local candidate case fixture requires model rows")
+        store, baseline_ref, trust = _produce_baseline(
+            root, incomes, channel or "counter", opening_balance
+        )
     else:
         store = FileSystemCAS(retained_baseline / "cas")
         baseline_ref = TemporalPolicyBaselineRead.model_validate_json(

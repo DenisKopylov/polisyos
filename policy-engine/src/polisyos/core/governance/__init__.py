@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from .legal.ast_policy import SecurityError as ExpressionSecurityError
+from .legal.backends import SafeExpressionEvaluator
 from .profiles import ProfileLevel, ValidationProfile
 
 __all__ = [
+    "ExpressionSecurityError",
     "ProfileLevel",
+    "SafeExpressionEvaluator",
     "ValidationProfile",
 ]
 

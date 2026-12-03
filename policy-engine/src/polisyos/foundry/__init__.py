@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         persist_legal_subject_annotations,
         persist_legal_subject_membership_source,
         produce_legal_subject_spine,
+        read_legal_correspondence_result,
         recognize_legal_correspondence,
     )
     from polisyos.foundry.welfare.social_weight_provenance import (
@@ -88,6 +89,7 @@ __all__ = [
     "persist_legal_subject_annotations",
     "persist_legal_subject_membership_source",
     "produce_legal_subject_spine",
+    "read_legal_correspondence_result",
     "recognize_legal_correspondence",
     "select_method_candidates_for_requirements",
     "validate_mechanism_params",
@@ -215,6 +217,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "produce_legal_subject_spine": (
         "polisyos.foundry.validation.legal_correspondence",
         "produce_legal_subject_spine",
+    ),
+    "read_legal_correspondence_result": (
+        "polisyos.foundry.validation.legal_correspondence",
+        "read_legal_correspondence_result",
     ),
     "recognize_legal_correspondence": (
         "polisyos.foundry.validation.legal_correspondence",

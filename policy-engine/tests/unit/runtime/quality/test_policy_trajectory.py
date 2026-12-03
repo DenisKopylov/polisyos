@@ -1,0 +1,602 @@
+"""Exercise the signed finite trajectory through the ordinary subprocess reader."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import TYPE_CHECKING
+
+import pytest
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    Ed25519Signer,
+    KeyPair,
+    PutOptions,
+    artifact_ref_identity_key,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.contracts import (
+    CompileRequest,
+    ExecPlan,
+    ExecuteRequest,
+    FoundryExecConfig,
+    FoundryInputBindingsRef,
+    ProgramGraph,
+)
+from polisyos.foundry import compile as compile_foundry
+from polisyos.foundry.execute import admit_execution_source, load_state_snapshot
+from polisyos.ir.governance import (
+    ORDERED_POLICY_SPEC_SCHEMA_VERSION,
+    InterventionSpec,
+    MechanismBinding,
+    PolicySpec,
+    ScheduleSpec,
+)
+from polisyos.ir.trinity import load_trinity_bundle_artifact, persist_trinity_bundle_artifact
+from polisyos.runtime.quality.legal_action_applicability import (
+    LegalActionTarget,
+    execute_legal_action_applicability,
+    read_legal_action_applicability,
+)
+from polisyos.runtime.quality.policy_delivery_incidence import (
+    DeliveryCapacityBucket,
+    PolicyDeliveryCapacity,
+    persist_policy_delivery_capacity,
+)
+from polisyos.runtime.quality.policy_trajectory import (
+    PolicyTrajectoryRead,
+    PolicyTrajectoryRequest,
+    PolicyTrajectoryTrust,
+    TrajectoryAlternative,
+    TrajectoryCohort,
+    TrajectoryCommitment,
+    TrajectoryHistory,
+    TrajectoryObservation,
+    TrajectorySwitch,
+    execute_policy_trajectory,
+    persist_trajectory_history,
+    persist_trajectory_observation,
+    read_policy_trajectory,
+)
+from polisyos.runtime.quality.temporal_policy_baseline import (
+    execute_temporal_policy_baseline,
+    read_temporal_policy_baseline,
+)
+from polisyos.runtime.quality.world_model_record import (
+    load_world_model_record,
+    world_model_artifact_views,
+)
+from polisyos.scientist.policy_design.schema import (
+    PolicyCandidateSchema,
+    TargetPopulationSpec,
+    persist_policy_candidate_schema,
+)
+from tests._helpers.candidate_mechanism_registry import _produce_baseline
+from tests._helpers.legal_action_applicability import (
+    LEGAL_OWNER,
+    LEGAL_SCOPE,
+    build_legal_action_fixture,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.runtime.quality.policy_trajectory import TrajectoryPlan
+    from polisyos.runtime.quality.temporal_policy_baseline import TemporalPolicyBaselineRead
+
+_START = date(2026, 1, 31)
+_MIDDLE = date(2026, 2, 1)
+_SWITCH = date(2026, 2, 2)
+_SETTLEMENT = date(2026, 2, 3)
+_END = _START + timedelta(days=365)
+_EARLY = datetime(2026, 1, 31, 8, tzinfo=UTC)
+_REVIEW = datetime(2026, 2, 1, 12, tzinfo=UTC)
+_OBSERVER = "controlled-local-duty-observer"
+
+
+def _compile_rollout(
+    store: FileSystemCAS,
+    baseline: TemporalPolicyBaselineRead,
+    identifier: str,
+    *,
+    second_start: int,
+    last_channel: str,
+    stop_after_pilot: bool = False,
+) -> tuple[TrajectoryAlternative, ArtifactRef]:
+    world = load_world_model_record(store, baseline.request.world_ref)
+    views = world_model_artifact_views(world)
+    plan = validate_core_model_json_artifact(ExecPlan, store, baseline.request.exec_plan_ref)
+    graph = validate_core_model_json_artifact(ProgramGraph, store, plan.program_ref)
+    ir = ensure_ir_artifact_store(store)
+    template = load_trinity_bundle_artifact(ir, graph.ir_ref)
+    actions = (
+        ("a", "priority", 0, "counter", ".125"),
+        ("b", "standard", second_start, "counter", ".25"),
+        ("c", "residents", 2, last_channel, ".375"),
+    )
+    if stop_after_pilot:
+        actions = (("a", "priority", 1, "counter", ".125"),)
+    policy = PolicySpec(
+        schema_version=ORDERED_POLICY_SPEC_SCHEMA_VERSION,
+        policy_id=identifier,
+        global_schedule=ScheduleSpec(start_step=0, duration_steps=1) if stop_after_pilot else None,
+        interventions=[
+            InterventionSpec.model_validate(
+                {
+                    "intervention_id": action,
+                    "kind": "tax_subsidy",
+                    "target": {"kind": "predicate", "field": "id", "operator": "==", "value": 0},
+                    "schedule": {"start_step": start, "duration_steps": 1},
+                    "priority": priority,
+                    "target_population_type": group,
+                    "target_region_ids": ["north"],
+                    "measurement_expectations": {"delivery_channel": channel},
+                    "params": {"rate": Decimal(rate)},
+                }
+            )
+            for priority, (action, group, start, channel, rate) in enumerate(actions)
+        ],
+        mechanism_bindings=[
+            MechanismBinding(
+                binding_id=f"{action}_rollout",
+                mechanism_id="tax_subsidy",
+                intervention_ids=[action],
+            )
+            for action, *_ in actions
+        ],
+    )
+    trinity = template.model_copy(update={"policy_spec": policy})
+    candidate = persist_policy_candidate_schema(
+        store,
+        PolicyCandidateSchema(
+            candidate_id=identifier,
+            trinity_bundle=trinity,
+            target_population=TargetPopulationSpec(
+                population_id=world.population_scope,
+                description="Selected local duty roster serving three observed cohorts.",
+            ),
+        ),
+        inputs=[
+            input_ref_from_artifact_ref(views.data_snapshot_ref, role="world_model_data_snapshot"),
+            input_ref_from_artifact_ref(views.registry_bundle_ref, role="world_model_registry"),
+        ],
+        return_selected_profile=True,
+    )
+    trinity_ref = persist_trinity_bundle_artifact(
+        ir, trinity, inputs=[input_ref_from_artifact_ref(candidate, role="policy_candidate")]
+    )
+    compiled = compile_foundry(
+        store,
+        CompileRequest(
+            input_kind="trinity",
+            policy_ref=trinity_ref,
+            registry_bundle_ref=views.registry_bundle_ref,
+            return_selected_profile=True,
+        ),
+    )
+    assert compiled.ok and compiled.exec_plan_ref, compiled.notes
+    return (
+        TrajectoryAlternative(
+            id=identifier,
+            channels={action: channel for action, _, _, channel, _ in actions},
+            execution=ExecuteRequest(
+                exec_plan_ref=compiled.exec_plan_ref,
+                registry_bundle_ref=views.registry_bundle_ref,
+                input_bindings_ref=FoundryInputBindingsRef.model_validate(
+                    views.input_bindings_ref.model_dump(mode="python")
+                ),
+                exec_config=FoundryExecConfig(max_steps=1, seed=23, deterministic=True),
+                return_selected_profile=True,
+            ),
+        ),
+        ArtifactRef.model_validate(trinity_ref.model_dump()),
+    )
+
+
+def _sign(store: FileSystemCAS, key: KeyPair, ref: ArtifactRef) -> ArtifactRef:
+    store.sign_artifact(ref, Ed25519Signer(key.private_key), signer_identity=_OBSERVER)
+    return ref
+
+
+def _cli(
+    root: Path,
+    store: FileSystemCAS,
+    trust_path: Path,
+    payload: PolicyTrajectoryRequest | ArtifactRef,
+    name: str,
+) -> PolicyTrajectoryRead:
+    mode = "request" if isinstance(payload, PolicyTrajectoryRequest) else "read"
+    body = root / f"{name}.{mode}.json"
+    body.write_text(payload.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    process = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "tools.ops_runners.runtime_cli",
+            "scientist",
+            "compare-policy-trajectories",
+            "--cas-root",
+            str(store.root),
+            "--trust",
+            str(trust_path),
+            "--" + mode,
+            str(body),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    (root / f"{name}.stderr.txt").write_text(process.stderr, encoding="utf-8")
+    assert process.returncode == 0, process.stderr
+    (root / f"{name}.output.json").write_text(process.stdout, encoding="utf-8")
+    return PolicyTrajectoryRead.model_validate_json(process.stdout)
+
+
+def _controlled_history(
+    store: FileSystemCAS, baseline: TemporalPolicyBaselineRead, baseline_ref: ArtifactRef
+) -> TrajectoryHistory:
+    capacity = persist_policy_delivery_capacity(
+        store,
+        PolicyDeliveryCapacity(
+            case_id=baseline.case_id,
+            district=baseline.request.scope.district,
+            revision="selected-counter-and-remote-roster",
+            buckets=tuple(
+                DeliveryCapacityBucket(
+                    start_on=day,
+                    until_on=day + timedelta(days=1),
+                    channel=channel,
+                    slots=gross,
+                    incumbent_slots=incumbents,
+                    operator_minutes_per_delivery=minutes,
+                )
+                for day in (_START, _MIDDLE, _SWITCH)
+                for channel, gross, incumbents, minutes in (
+                    ("counter", 12, 2, 15),
+                    ("remote", 7, 0, 5),
+                )
+            ),
+        ),
+    )
+    return TrajectoryHistory(
+        case_id=baseline.case_id,
+        scope=baseline.request.scope,
+        jurisdiction=LEGAL_SCOPE.jurisdiction,
+        start_on=_START,
+        until_on=_END,
+        complete_through=_END - timedelta(days=1),
+        available_at=_EARLY - timedelta(days=1),
+        currency=baseline.currency_unit,
+        world_ref=baseline.request.world_ref,
+        capacity_ref=capacity,
+        capacity_basis="observed_local_ledger",
+        incumbent_ref=baseline_ref,
+        cohorts=tuple(
+            TrajectoryCohort(
+                id=action,
+                release_action=action,
+                group=group,
+                territory="north",
+                people=people,
+                eligible_on=_MIDDLE if action == "c" else ready,
+                first_ready_on=ready,
+                due_on=due,
+            )
+            for action, group, people, ready, due in (
+                ("a", "priority", 8, _START, _START),
+                ("b", "standard", 6, _START, _MIDDLE),
+                ("c", "residents", 7, _SWITCH, _SWITCH),
+            )
+        ),
+        commitments=(
+            TrajectoryCommitment(
+                id="incumbent-vendor",
+                group="resident",
+                incurred_on=_START - timedelta(days=1),
+                due_on=_SWITCH,
+                amount_minor=1200,
+            ),
+            TrajectoryCommitment(
+                id="second-shift",
+                group="standard",
+                release_action="b",
+                due_on=_SETTLEMENT,
+                amount_minor=500,
+            ),
+        ),
+        maximum_wait_days=0,
+        signal_id="independent-counter-pressure",
+        switch_requirement_id="notice_rule",
+        switch_purpose=LEGAL_SCOPE.purpose,
+        switch_recipient=LEGAL_SCOPE.recipient,
+        switch_audience=LEGAL_SCOPE.audience,
+        change_cost_minor=200,
+    )
+
+
+def _full_path(path: TrajectoryPlan) -> tuple[tuple, ...]:
+    return tuple(
+        (
+            row.on,
+            row.started_actions,
+            tuple((part.cohort_id, part.channel, part.people) for part in row.delivery),
+            row.waiting_people,
+            row.used_slots,
+            row.operator_minutes,
+            row.cost_minor,
+        )
+        for row in path.calendar[:4]
+    )
+
+
+def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) -> None:
+    """Traverse all selected arms, then change actual observation and authority conditions."""
+    store, opening_ref, incumbent_trust = _produce_baseline(tmp_path, (8.0, 16.0), "counter")
+    initial_baseline = read_temporal_policy_baseline(store, opening_ref, trust=incumbent_trust)
+    baseline_ref = execute_temporal_policy_baseline(
+        store,
+        initial_baseline.request.model_copy(update={"until_on": _END}),
+        trust=incumbent_trust,
+    )
+    baseline = read_temporal_policy_baseline(store, baseline_ref, trust=incumbent_trust)
+    mass, _ = _compile_rollout(
+        store, baseline, "simultaneous", second_start=0, last_channel="counter"
+    )
+    staged, staged_source = _compile_rollout(
+        store, baseline, "staged", second_start=1, last_channel="counter"
+    )
+    adapted, adapted_source = _compile_rollout(
+        store, baseline, "adapted", second_start=1, last_channel="remote"
+    )
+    stopped, _ = _compile_rollout(
+        store,
+        baseline,
+        "stop_after_pilot",
+        second_start=1,
+        last_channel="counter",
+        stop_after_pilot=True,
+    )
+    history = _controlled_history(store, baseline, baseline_ref)
+    observer = KeyPair.generate()
+    history_ref = _sign(store, observer, persist_trajectory_history(store, history))
+    observation = TrajectoryObservation(
+        history_ref=history_ref,
+        source_kind="observation",
+        signal_id=history.signal_id,
+        measured_at=_EARLY - timedelta(hours=1),
+        received_at=_REVIEW - timedelta(hours=4),
+        verified_at=_REVIEW - timedelta(hours=3),
+        lower=72,
+        upper=76,
+    )
+    observation_ref = _sign(store, observer, persist_trajectory_observation(store, observation))
+    switch_target = LegalActionTarget(
+        step_id="c", policy_ref=adapted_source, requirement_id="notice_rule", scope=LEGAL_SCOPE
+    )
+    neighbor = switch_target.model_copy(update={"policy_ref": staged_source})
+    legal = build_legal_action_fixture(
+        store,
+        targets=(switch_target, neighbor),
+        as_of=_SWITCH,
+        known_at=_REVIEW,
+        tmp_path=tmp_path / "controlled-legal-sources",
+    )
+    trust = PolicyTrajectoryTrust(
+        incumbent=incumbent_trust,
+        legal=legal.trust,
+        history_owner=_OBSERVER,
+        history_key_pem=observer.public_pem().decode(),
+    )
+    trust_path = tmp_path / "trust.json"
+    trust_path.write_text(trust.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    opening = PolicyTrajectoryRequest(
+        history_ref=history_ref,
+        as_of=_EARLY,
+        alternatives=(mass, staged, adapted, stopped),
+        initial_id="staged",
+        switching=TrajectorySwitch(
+            target_id="adapted",
+            earliest_on=_SWITCH,
+            decision_deadline=_REVIEW + timedelta(hours=11),
+            threshold=70,
+        ),
+        observation_refs=(observation_ref,),
+        legal_ref=legal.ref,
+    )
+    first = _cli(tmp_path, store, trust_path, opening, "opening")
+    assert first.selected_id == "staged"
+    assert first.decision.reasons == ("signpost_unavailable_at_decision",)
+    assert first.decision.observation is None
+    assert first.capacity_ref == history.capacity_ref
+    simultaneous, staggered, precomputed_adapted, stop_path = first.plans
+    assert [path.plan_status for path in first.plans] == [
+        "infeasible",
+        "feasible",
+        "feasible",
+        "infeasible",
+    ]
+    assert simultaneous.limitations == ("waiting_or_access_limit_exceeded",)
+    assert [path.total_available_slots for path in first.plans] == [51, 51, 51, 51]
+    assert [path.maximum_observed_wait_days for path in first.plans] == [1, 0, 0, 0]
+    assert [path.peak_used_slots for path in first.plans] == [12, 10, 10, 10]
+    assert [path.peak_operator_minutes for path in first.plans] == [150, 120, 120, 120]
+    assert len({artifact_ref_identity_key(path.native_result_ref) for path in first.plans}) == 4
+    for path in first.plans:
+        assert len(path.calendar) == 365
+        assert path.calendar[-1].on == _END - timedelta(days=1)
+        assert all(
+            row.new_slots == row.incumbent_slots == row.used_slots == row.cost_minor == 0
+            and not row.started_actions
+            and not row.delivery
+            for row in path.calendar[4:]
+        )
+    actual_opening_income = []
+    for path in first.plans:
+        native = admit_execution_source(store, path.native_result_ref)
+        state_ref = native.simulation_result.state_snapshot_ref
+        assert state_ref is not None
+        state = load_state_snapshot(store, snapshot_ref=state_ref)
+        actual_opening_income.append(float(state.agents.income[0]))
+    assert actual_opening_income == [11.25, 9.0, 9.0, 9.0]
+    assert first.incumbent_ref == baseline_ref
+    assert first.incumbent_scope == baseline.request.scope
+    assert first.incumbent_last_confirmed == baseline.last_confirmed
+    assert first.incumbent_conditional_estimate == baseline.conditional_current_estimate
+    assert first.incumbent_periods == tuple(
+        (entry.start_on, entry.until_on, entry.rule_edition.rule_ref) for entry in baseline.periods
+    )
+    assert _full_path(simultaneous) == (
+        (_START, ("a", "b"), (("a", "counter", 8), ("b", "counter", 2)), 4, 12, 150, 0),
+        (_MIDDLE, (), (("b", "counter", 4),), 0, 6, 60, 0),
+        (_SWITCH, ("c",), (("c", "counter", 7),), 0, 9, 105, 1200),
+        (_SETTLEMENT, (), (), 0, 0, 0, 500),
+    )
+    assert _full_path(staggered) == (
+        (_START, ("a",), (("a", "counter", 8),), 0, 10, 120, 0),
+        (_MIDDLE, ("b",), (("b", "counter", 6),), 0, 8, 90, 0),
+        (_SWITCH, ("c",), (("c", "counter", 7),), 0, 9, 105, 1200),
+        (_SETTLEMENT, (), (), 0, 0, 0, 500),
+    )
+    assert stop_path.remaining_by_cohort == {"a": 0, "b": 6, "c": 7}
+    assert stop_path.calendar[0].started_actions == ("a",)
+    assert stop_path.calendar[0].delivery[0].served_on == _START
+    assert stop_path.incurred_cost_minor == 1200
+    assert stop_path.calendar[2].cost_minor == 1200
+    assert stop_path.first_start_reversible
+    assert not simultaneous.first_start_reversible and staggered.first_start_reversible
+    assert staggered.calendar[1].delivery[0].access_wait_days == 1
+    assert staggered.calendar[2].delivery[0].access_wait_days == 1
+    assert staggered.timely_access_by_group == {
+        "priority": (8, 8),
+        "standard": (6, 6),
+        "residents": (7, 7),
+    }
+    assert staggered.program_ref == staged_source
+    assert precomputed_adapted.program_ref == adapted_source
+
+    revision = opening.model_copy(update={"as_of": _REVIEW, "previous_ref": first.result_ref})
+    second = _cli(tmp_path, store, trust_path, revision, "transition")
+    assert second.selected_id == "adapted"
+    assert second.decision.state == "modeled_switch"
+    assert second.decision.effective_on == _SWITCH
+    assert second.decision.selected_observation_ref == observation_ref
+    assert second.decision.selected_legal_ref == legal.ref
+    assert second.decision.external_legal_owner == LEGAL_OWNER
+    assert second.decision.observation == observation
+    assert second.incumbent_periods == first.incumbent_periods
+    assert second.incumbent_conditional_estimate == first.incumbent_conditional_estimate
+    assert second.decision.retained_commitments == history.commitments
+    assert _full_path(second.selected_path) == (
+        (_START, ("a",), (("a", "counter", 8),), 0, 10, 120, 0),
+        (_MIDDLE, ("b",), (("b", "counter", 6),), 0, 8, 90, 0),
+        (_SWITCH, ("c",), (("c", "remote", 7),), 0, 9, 35, 1400),
+        (_SETTLEMENT, (), (), 0, 0, 0, 500),
+    )
+    assert second.selected_path.incurred_cost_minor - first.selected_path.incurred_cost_minor == 200
+    assert _cli(tmp_path, store, trust_path, second.result_ref, "fresh-transition") == second
+    assert _cli(tmp_path, store, trust_path, first.result_ref, "fresh-opening") == first
+
+    blocked = _cli(
+        tmp_path, store, trust_path, revision.model_copy(update={"legal_ref": None}), "no-act"
+    )
+    assert blocked.decision.reasons == ("switching_authority_unestablished",)
+    assert blocked.decision.selected_observation_ref == observation_ref
+    assert blocked.selected_id == "staged"
+    assert blocked.selected_path == first.selected_path
+
+    neighbor_authority = execute_legal_action_applicability(
+        store, legal.request.model_copy(update={"targets": (neighbor,)}), trust=legal.trust
+    )
+    unrelated = read_legal_action_applicability(store, neighbor_authority, trust=legal.trust)
+    assert unrelated.actions[0].status == "admissible"
+    wrong_revision = revision.model_copy(update={"legal_ref": neighbor_authority})
+    wrong = execute_policy_trajectory(store, wrong_revision, trust=trust)
+    wrong_read = read_policy_trajectory(store, wrong, trust=trust)
+    assert wrong_read.decision.reasons == ("switching_authority_unestablished",)
+    assert wrong_read.selected_path == first.selected_path
+    (tmp_path / "neighbor-authority.output.json").write_text(
+        wrong_read.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+
+    noisy = observation.model_copy(
+        update={"measured_at": _REVIEW - timedelta(hours=6), "lower": 68, "upper": 73}
+    )
+    noisy_ref = _sign(store, observer, persist_trajectory_observation(store, noisy))
+    noisy_request = revision.model_copy(update={"observation_refs": (observation_ref, noisy_ref)})
+    noisy_result = _cli(tmp_path, store, trust_path, noisy_request, "noisy")
+    assert noisy_result.decision.reasons == ("signpost_interval_crosses_threshold",)
+    assert noisy_result.decision.selected_observation_ref == noisy_ref
+    assert noisy_result.selected_path == first.selected_path
+
+    forecast = observation.model_copy(update={"source_kind": "forecast"})
+    forecast_ref = _sign(store, observer, persist_trajectory_observation(store, forecast))
+    forecast_request = revision.model_copy(
+        update={"observation_refs": (forecast_ref,), "previous_ref": None}
+    )
+    foreseen = execute_policy_trajectory(store, forecast_request, trust=trust)
+    forecast_read = read_policy_trajectory(store, foreseen, trust=trust)
+    assert forecast_read.decision.reasons == ("forecast_or_latent_signpost",)
+    assert forecast_read.selected_id == first.selected_id
+    assert _full_path(forecast_read.selected_path) == _full_path(first.selected_path)
+    (tmp_path / "forecast.output.json").write_text(
+        forecast_read.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+
+    incomplete = history.model_copy(
+        update={
+            "incumbent_ref": None,
+            "capacity_basis": "planned_capacity",
+            "complete_through": _MIDDLE,
+        }
+    )
+    incomplete_ref = _sign(store, observer, persist_trajectory_history(store, incomplete))
+    incomplete_signpost = observation.model_copy(update={"history_ref": incomplete_ref})
+    incomplete_signpost_ref = _sign(
+        store, observer, persist_trajectory_observation(store, incomplete_signpost)
+    )
+    incomplete_request = revision.model_copy(
+        update={
+            "history_ref": incomplete_ref,
+            "alternatives": (staged, adapted),
+            "observation_refs": (incomplete_signpost_ref,),
+            "previous_ref": None,
+        }
+    )
+    incomplete_result = execute_policy_trajectory(store, incomplete_request, trust=trust)
+    incomplete_read = read_policy_trajectory(store, incomplete_result, trust=trust)
+    assert incomplete_read.decision.reasons == ("operating_basis_unestablished",)
+    assert incomplete_read.selected_path.plan_status == "conditional"
+    assert set(incomplete_read.selected_path.limitations) == {
+        "capacity_planned_only",
+        "end_of_horizon_censoring",
+        "incumbent_scope_unestablished",
+    }
+    assert incomplete_read.incumbent_scope is None
+    (tmp_path / "incomplete-basis.output.json").write_text(
+        incomplete_read.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
+
+    receipt_manifest = store.get_manifest(second.result_ref)
+    rebound = store.put_json(
+        load_core_json_artifact(store, second.result_ref),
+        PutOptions(
+            kind=second.result_ref.kind,
+            media_type=second.result_ref.media_type,
+            schema=receipt_manifest.artifact_schema,
+            producer=receipt_manifest.producer,
+            inputs=receipt_manifest.inputs[:-1],
+        ),
+        return_selected_profile=True,
+    )
+    assert rebound.artifact_id == second.result_ref.artifact_id
+    assert rebound.manifest_profile_sha256 != second.result_ref.manifest_profile_sha256
+    with pytest.raises(ValueError, match="trajectory_receipt_selected_lineage_mismatch"):
+        read_policy_trajectory(store, rebound, trust=trust)

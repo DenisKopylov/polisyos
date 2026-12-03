@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from polisyos.fabric.ingestion.source_rights import SourceHolder, SourceRecipient
+
 from .chunking import chunk_doc
 from .errors import (
     DocNotReadyError,
@@ -13,6 +15,7 @@ from .ingestion import ingest_doc_bytes
 from .library import (
     AuthorizedDocumentSpan,
     DocumentCaptureResult,
+    DocumentRepresentation,
     DocumentSpan,
     DocumentTransport,
     begin_document_capture,
@@ -50,8 +53,11 @@ __all__ = [
     "DocUnsupportedMimeError",
     "DocValidationError",
     "DocumentCaptureResult",
+    "DocumentRepresentation",
     "DocumentSpan",
     "DocumentTransport",
+    "SourceHolder",
+    "SourceRecipient",
     "begin_document_capture",
     "chunk_doc",
     "document_representation_sha256",

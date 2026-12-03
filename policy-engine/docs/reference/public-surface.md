@@ -88,18 +88,18 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
 | `polisyos.core` | `public_stable` | `lazy_facade` | 136 | `team-polisyos` | `src/polisyos/core/README.md` |
-| `polisyos.ir` | `public_stable` | `lazy_facade` | 546 | `team-polisyos` | `src/polisyos/ir/README.md` |
+| `polisyos.ir` | `public_stable` | `lazy_facade` | 549 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 68 | `team-polisyos` | `src/polisyos/fabric/README.md` |
-| `polisyos.foundry` | `public_stable` | `lazy_facade` | 35 | `team-polisyos` | `src/polisyos/foundry/README.md` |
+| `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 64 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
-| `polisyos.lex` | `public_stable` | `lazy_facade` | 62 | `team-polisyos` | `src/polisyos/lex/README.md` |
+| `polisyos.lex` | `public_stable` | `lazy_facade` | 73 | `team-polisyos` | `src/polisyos/lex/README.md` |
 | `polisyos.scholar` | `public_experimental` | `lazy_facade` | 30 | `team-polisyos` | `src/polisyos/scholar/README.md` |
 | `polisyos.data_forge` | `public_experimental` | `lazy_facade` | 49 | `team-data-forge` | `src/polisyos/data_forge/README.md` |
 | `polisyos.berl` | `public_experimental` | `eager_exports` | 16 | `team-scientist` | `src/polisyos/berl/README.md` |
@@ -385,7 +385,7 @@ timestamps
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
 | `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 48 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
-| `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
+| `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 7 |
 | `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 33 |
 | `polisyos.core.llm.cache_settlement` | `src/polisyos/core/llm/cache_settlement.py` | `eager_exports` | 8 |
 | `polisyos.core.observability` | `src/polisyos/core/observability/__init__.py` | `eager_exports` | 25 |
@@ -2051,10 +2051,12 @@ resolve_certified_derivation
 - Facade: `eager_exports`
 - Summary: Exports governance validation profiles shared by runtime and control-plane checks.
 
-<details><summary>Entrypoint exports (5)</summary>
+<details><summary>Entrypoint exports (7)</summary>
 
 ```text
+ExpressionSecurityError
 ProfileLevel
+SafeExpressionEvaluator
 ValidationProfile
 LegalPass
 PassContext
@@ -2558,7 +2560,7 @@ security
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 546 |
+| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 549 |
 | `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 342 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
@@ -2578,7 +2580,7 @@ security
 - Facade: `lazy_facade`
 - Summary: Expose the stable IR contract surface through a lazy package facade.
 
-<details><summary>Entrypoint exports (546)</summary>
+<details><summary>Entrypoint exports (549)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
@@ -2721,6 +2723,7 @@ EstimandASTRef
 EstimationStatus
 EvidenceBundleRef
 EvidenceSourceKind
+ExogenousSpec
 ExplanationBundleRef
 ExposureMappingType
 FailureSeverity
@@ -2963,6 +2966,7 @@ StrategicResponseSpecsBundle
 StrategicSCMRef
 StructuralCausalModelSpec
 StructuralCausalModelSpecRef
+StructuralEquation
 SubgroupDistributionComparison
 SubgroupEffect
 SuccessCriterion
@@ -3099,6 +3103,7 @@ persist_hte_outcome
 persist_hte_point_result
 persist_hte_refusal_diagnostic
 persist_hte_result_v2
+persist_ncm_spec
 persist_ncm_spec_selected_view
 persist_negative_certificate
 persist_ordinal_poverty_report
@@ -4269,7 +4274,7 @@ world_event_id_from_payload
 
 </details>
 
-<details><summary>Supported exports (546)</summary>
+<details><summary>Supported exports (549)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
@@ -4412,6 +4417,7 @@ EstimandASTRef
 EstimationStatus
 EvidenceBundleRef
 EvidenceSourceKind
+ExogenousSpec
 ExplanationBundleRef
 ExposureMappingType
 FailureSeverity
@@ -4654,6 +4660,7 @@ StrategicResponseSpecsBundle
 StrategicSCMRef
 StructuralCausalModelSpec
 StructuralCausalModelSpecRef
+StructuralEquation
 SubgroupDistributionComparison
 SubgroupEffect
 SuccessCriterion
@@ -4790,6 +4797,7 @@ persist_hte_outcome
 persist_hte_point_result
 persist_hte_refusal_diagnostic
 persist_hte_result_v2
+persist_ncm_spec
 persist_ncm_spec_selected_view
 persist_negative_certificate
 persist_ordinal_poverty_report
@@ -5148,7 +5156,7 @@ write_participation_requirement_bundle
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `eager_exports` | conditional (41/59) |
-| `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 25 |
+| `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 28 |
 | `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 21 |
 | `polisyos.fabric.product_integration` | `src/polisyos/fabric/product_integration/__init__.py` | `eager_exports` | 3 |
@@ -5726,7 +5734,7 @@ write_world_snapshot
 - Facade: `eager_exports`
 - Summary: Facade for exact document capture, normalization, structure, and authorized reading.
 
-<details><summary>Entrypoint exports (25)</summary>
+<details><summary>Entrypoint exports (28)</summary>
 
 ```text
 AuthorizedDocumentSpan
@@ -5744,8 +5752,11 @@ DocStructureResult
 DocUnsupportedMimeError
 DocValidationError
 DocumentCaptureResult
+DocumentRepresentation
 DocumentSpan
 DocumentTransport
+SourceHolder
+SourceRecipient
 begin_document_capture
 chunk_doc
 document_representation_sha256
@@ -5928,7 +5939,7 @@ world
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.foundry` | `src/polisyos/foundry/__init__.py` | `lazy_facade` | 35 |
+| `polisyos.foundry` | `src/polisyos/foundry/__init__.py` | `lazy_facade` | 36 |
 | `polisyos.foundry.api` | `src/polisyos/foundry/api.py` | `eager_exports` | 3 |
 | `polisyos.foundry.compile` | `src/polisyos/foundry/compile/__init__.py` | `lazy_facade` | 7 |
 | `polisyos.foundry.coupling` | `src/polisyos/foundry/coupling/__init__.py` | `lazy_facade` | 20 |
@@ -5950,7 +5961,7 @@ world
 - Facade: `lazy_facade`
 - Summary: Expose the stable Foundry compile/execute entrypoints behind lazy imports.
 
-<details><summary>Entrypoint exports (35)</summary>
+<details><summary>Entrypoint exports (36)</summary>
 
 ```text
 DependencyProfileResolutionFailure
@@ -5982,6 +5993,7 @@ persist_legal_correspondence_result
 persist_legal_subject_annotations
 persist_legal_subject_membership_source
 produce_legal_subject_spine
+read_legal_correspondence_result
 recognize_legal_correspondence
 select_method_candidates_for_requirements
 validate_mechanism_params
@@ -7034,7 +7046,7 @@ recognize_legal_correspondence
 
 </details>
 
-<details><summary>Supported exports (35)</summary>
+<details><summary>Supported exports (36)</summary>
 
 ```text
 DependencyProfileResolutionFailure
@@ -7066,6 +7078,7 @@ persist_legal_correspondence_result
 persist_legal_subject_annotations
 persist_legal_subject_membership_source
 produce_legal_subject_spine
+read_legal_correspondence_result
 recognize_legal_correspondence
 select_method_candidates_for_requirements
 validate_mechanism_params
@@ -10297,7 +10310,7 @@ write_authority_envelope_json_schema
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.lex` | `src/polisyos/lex/__init__.py` | `lazy_facade` | 62 |
+| `polisyos.lex` | `src/polisyos/lex/__init__.py` | `lazy_facade` | 73 |
 | `polisyos.lex.knowledge` | `src/polisyos/lex/knowledge/__init__.py` | `lazy_facade` | 15 |
 
 #### `polisyos.lex`
@@ -10306,7 +10319,7 @@ write_authority_envelope_json_schema
 - Facade: `lazy_facade`
 - Summary: Stable Lex facade for runtime legal evaluation, NormPack assembly, and interventions.
 
-<details><summary>Entrypoint exports (62)</summary>
+<details><summary>Entrypoint exports (73)</summary>
 
 ```text
 ActiveVersionResult
@@ -10322,6 +10335,12 @@ InterventionKnobSpec
 LegalConstraint
 LegalConstraintBridge
 LegalConstraintSet
+LegalCorpusRead
+LegalCorpusReviewRequest
+LegalCorpusTrust
+LegalEditionCase
+LegalEditionComparisonRead
+LegalEditionComparisonRequest
 LegalEvaluationRequest
 LegalKnowledgeGraph
 LegalReportRef
@@ -10363,12 +10382,17 @@ build_legal_authority_report
 build_legal_authority_requirement_artifact
 build_normative_applicability_report
 build_runtime_normative_applicability_report
+compare_legal_editions
 diff_norm_packs
+evaluate_legal_edition_case
 evaluate_legality
 evaluate_transport_constraints
+execute_legal_corpus_review
 is_transport_blocked
 lex_evidence_from_fabric_decision_data
 propose_changes
+read_legal_corpus_review
+read_legal_edition_comparison
 resolve_active_version
 run_legal_benchmark
 ```
@@ -10403,7 +10427,7 @@ search_legal_knowledge
 
 </details>
 
-<details><summary>Supported exports (62)</summary>
+<details><summary>Supported exports (73)</summary>
 
 ```text
 ActiveVersionResult
@@ -10419,6 +10443,12 @@ InterventionKnobSpec
 LegalConstraint
 LegalConstraintBridge
 LegalConstraintSet
+LegalCorpusRead
+LegalCorpusReviewRequest
+LegalCorpusTrust
+LegalEditionCase
+LegalEditionComparisonRead
+LegalEditionComparisonRequest
 LegalEvaluationRequest
 LegalKnowledgeGraph
 LegalReportRef
@@ -10460,12 +10490,17 @@ build_legal_authority_report
 build_legal_authority_requirement_artifact
 build_normative_applicability_report
 build_runtime_normative_applicability_report
+compare_legal_editions
 diff_norm_packs
+evaluate_legal_edition_case
 evaluate_legality
 evaluate_transport_constraints
+execute_legal_corpus_review
 is_transport_blocked
 lex_evidence_from_fabric_decision_data
 propose_changes
+read_legal_corpus_review
+read_legal_edition_comparison
 resolve_active_version
 run_legal_benchmark
 ```
@@ -10657,7 +10692,7 @@ validate_web_evidence_source_binding
 | `polisyos.data_forge.read_api` | `src/polisyos/data_forge/read_api/__init__.py` | `lazy_facade` | 30 |
 | `polisyos.data_forge.read_api.academic` | `src/polisyos/data_forge/read_api/academic.py` | `lazy_facade` | 110 |
 | `polisyos.data_forge.read_api.catalog` | `src/polisyos/data_forge/read_api/catalog.py` | `lazy_facade` | 180 |
-| `polisyos.data_forge.read_api.legal` | `src/polisyos/data_forge/read_api/legal.py` | `lazy_facade` | 61 |
+| `polisyos.data_forge.read_api.legal` | `src/polisyos/data_forge/read_api/legal.py` | `lazy_facade` | 73 |
 | `polisyos.data_forge.read_api.ukraine` | `src/polisyos/data_forge/read_api/ukraine.py` | `lazy_facade` | 75 |
 
 #### `polisyos.data_forge`
@@ -11087,7 +11122,7 @@ verify_local_source_rights
 - Facade: `lazy_facade`
 - Summary: Runtime-safe read and material-owner API for Legal Data Forge artifacts.
 
-<details><summary>Entrypoint exports (61)</summary>
+<details><summary>Entrypoint exports (73)</summary>
 
 ```text
 BatchConfig
@@ -11102,6 +11137,7 @@ LEGAL_RUNTIME_MATERIAL_RULE_VERSION
 LEGAL_SOURCE_RELATION_REFUSAL
 LEGAL_SOURCE_RELATION_REFUSAL_CODE
 LegalCandidateTrustTier
+LegalCitationTarget
 LegalKnowledgeGraphFact
 LegalRuntimeMaterialError
 LegalRuntimeMaterialHandle
@@ -11110,11 +11146,19 @@ LegalSearchBenchmarkCase
 LegalShadowArtifact
 LegalShadowBundle
 LegalShadowDiff
+LegalSourceHolderKey
+LegalSourceLevel
+LegalSourcePublisher
+LegalSourceRelationAttestation
 LegalSourceRelationDisposition
+LegalSourceRelationReceipt
 LegalSourceRelationRefusal
 LegalSourceRelationRefusalCode
+LegalSourceRelationRequest
 LegalSourceRelationStatus
 LegalSourceRelationVerificationMissingError
+LegalSourceScope
+LegalSourceTrust
 LegalStageManifest
 NPADocument
 ProgressTracker
@@ -11145,7 +11189,10 @@ load_doc_source_props
 load_lex_shadow_bundle
 load_provision_index
 load_version_index
+persist_legal_source_attestation
+persist_legal_source_relation
 provision_embedding_text
+read_legal_source_relation
 require_legal_source_relation_verification
 resolve_active_version
 resolve_embedding_generation

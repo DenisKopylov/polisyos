@@ -6,25 +6,34 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from polisyos.core.artifacts import (
     ArtifactRef,
     ProducerInfo,
     PutOptions,
     SchemaInfo,
+    artifact_ref_for_manifest,
+    artifact_ref_identity_key,
     input_ref_from_artifact_ref,
+    read_core_manifest_profile,
     validate_core_model_json_artifact,
 )
 from polisyos.core.contracts import (
     ExecPlan,
     ExecuteRequest,
     ExecuteResult,
+    FoundryExecutionInputBasis,
+    MethodExecutionBundle,
     ProgramGraph,
     ProgramGraphRef,
     SimulationResultRef,
 )
-from polisyos.foundry.execute import admit_execution_source, execute
+from polisyos.foundry.execute import (
+    admit_execution_source,
+    execute,
+    resolve_program_graph_actuation,
+)
 from polisyos.pdc import (
     CompositionCertificate,
     FrontierSnapshot,
@@ -55,6 +64,13 @@ class _Participant(BaseModel):
     node_id: str
     plan_index: _Index
     selected_rows: tuple[_Index, ...] | None
+
+    @field_validator("selected_rows")
+    @classmethod
+    def _ordered_rows(cls, value: tuple[int, ...] | None) -> tuple[int, ...] | None:
+        if value is not None and value != tuple(sorted(set(value))):
+            raise ValueError("composition_native_mask_rows_not_distinct")
+        return value
 
 
 class ExecutedComposition(BaseModel):
@@ -171,18 +187,23 @@ def _describe(
 ) -> ExecutedComposition:
     admitted = admit_execution_source(store, result_ref)
     basis = admitted.basis
-    if basis is None or basis.effective_step != 0 or basis.request.actuation_selection_ref:
-        raise ValueError("composition_fixed_full_native_step_required")
+    if basis is None or basis.effective_step != 0 or basis.execution_mode != "single_step":
+        raise ValueError("composition_fixed_native_step_required")
     plan = validate_core_model_json_artifact(ExecPlan, store, basis.exec_plan_ref)
-    graph = validate_core_model_json_artifact(ProgramGraph, store, basis.program_graph_ref)
-    apply_nodes = {
-        node.node_id
-        for node in graph.nodes
-        if node.op is not None and node.op.op_kind == "apply_mechanism"
-    }
+    if basis.actuation_selection_ref is not None:
+        apply_nodes = _selected_apply_nodes(store, basis, result_ref, plan)
+    else:
+        graph = validate_core_model_json_artifact(ProgramGraph, store, basis.program_graph_ref)
+        apply_nodes = {
+            node.node_id
+            for node in graph.nodes
+            if node.op is not None and node.op.op_kind == "apply_mechanism"
+        }
+        if not apply_nodes:
+            raise ValueError("composition_native_apply_nodes_missing")
     required = tuple((index, node) for index, node in enumerate(plan.order) if node in apply_nodes)
     observed = tuple((row.plan_index, row.node_id) for row in participants)
-    if not required or len(required) != len(apply_nodes) or observed != required:
+    if len(required) != len(apply_nodes) or observed != required:
         raise ValueError("composition_active_native_participant_denominator_mismatch")
     return ExecutedComposition(
         result_ref=result_ref,
@@ -195,6 +216,54 @@ def _describe(
             else None
         ),
     )
+
+
+def _selected_apply_nodes(
+    store: FileSystemCAS,
+    basis: FoundryExecutionInputBasis,
+    result_ref: SimulationResultRef,
+    plan: ExecPlan,
+) -> set[str]:
+    """Bind actual active and skipped occurrences to the complete selected plan."""
+    selection = basis.actuation_selection_ref
+    if selection is None:
+        raise ValueError("composition_selected_actuation_missing")
+    resolved = resolve_program_graph_actuation(
+        store,
+        program_ref=basis.program_graph_ref,
+        exec_plan_ref=basis.exec_plan_ref,
+        actuation_selection_ref=selection,
+    )
+    captures = [
+        edge for edge in store.get_manifest(result_ref).inputs if edge.role == "method_execution"
+    ]
+    if len(captures) != 1 or captures[0].manifest_profile_sha256 is None:
+        raise ValueError("composition_selected_occurrence_capture_missing")
+    (source,) = captures
+    manifest, _ = read_core_manifest_profile(
+        store, source.artifact_id, manifest_profile_sha256=source.manifest_profile_sha256
+    )
+    capture = validate_core_model_json_artifact(
+        MethodExecutionBundle, store, artifact_ref_for_manifest(manifest)
+    )
+    if (
+        artifact_ref_identity_key(capture.program_graph_ref)
+        != artifact_ref_identity_key(basis.program_graph_ref)
+        or artifact_ref_identity_key(capture.exec_plan_ref)
+        != artifact_ref_identity_key(basis.exec_plan_ref)
+        or [edge for edge in manifest.inputs if edge.role == "actuation_selection"]
+        != [input_ref_from_artifact_ref(selection, role="actuation_selection")]
+        or len({row.invocation_id for row in capture.occurrences}) != 1
+        or tuple((row.plan_index, row.node_id) for row in capture.occurrences)
+        != tuple(enumerate(plan.order))
+    ):
+        raise ValueError("composition_selected_occurrence_source_mismatch")
+    statuses = {row.node_id: row.status for row in capture.occurrences}
+    if any(statuses[node] != "succeeded" for node in resolved.active_apply_node_ids) or any(
+        statuses[node] != "skipped" for node in resolved.inactive_apply_node_ids
+    ):
+        raise ValueError("composition_selected_occurrence_status_mismatch")
+    return set(resolved.active_apply_node_ids)
 
 
 def _joint_certificate(

@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import partial
 from hashlib import sha256
 from inspect import getsource
 from pathlib import Path
@@ -429,13 +430,38 @@ class PaidMethodJobExecutor:
                 require_settled=False,
             )
             settlement_digest = _receipt_digest(receipt)
-            settled = self._ledger.settle_compute(
+            settle = partial(
+                self._ledger.settle_compute,
                 event_id,
                 request_digest,
                 settlement_digest,
                 tariff.fixed_charge_usd,
                 selected_receipt_ref=receipt_ref,
             )
+            try:
+                settled = settle()
+            except BudgetLedgerSettlementOutcomeUnknownError as exc:
+                if (
+                    control_job_attempt is None
+                    or (exc.event_id, exc.payload_digest) != (event_id, settlement_digest)
+                ):
+                    raise
+                self._require_owner_resource()
+                current_attempt = self._budget_owner.current_control_job_attempt_for(
+                    self._run_binding
+                )
+                if current_attempt != control_job_attempt:
+                    raise
+                reread_receipt = validate_core_model_json_artifact(
+                    MethodJobComputeReceiptV2, self._fresh_reader(), receipt_ref
+                )
+                if _receipt_digest(reread_receipt) != settlement_digest:
+                    raise PaidMethodJobUnresolvedError(
+                        "methodjob_compute_selected_receipt_changed"
+                    )
+                # Confirm or finish the same receipt under its original producer scope.
+                with self._budget_owner._hold_live_producer_run_binding(self._run_binding):
+                    settled = settle()
             verified = self._replay_settled(
                 settled,
                 tariff=tariff,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar
@@ -9,6 +10,7 @@ from typing import Any, ClassVar
 import pytest
 
 from polisyos.core.artifacts import (
+    ArtifactRef,
     ArtifactWriteOptions,
     ProducerInfo,
     SchemaInfo,
@@ -37,7 +39,9 @@ from polisyos.scientist.methods.autotune.paid_methodjob import (
 )
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerComputeReservation,
     BudgetLedgerProducerRunBinding,
+    BudgetLedgerSnapshot,
     FileBudgetLedger,
 )
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
@@ -376,6 +380,121 @@ def test_lost_methodjob_ack_is_unknown_and_never_retried(
     assert len(records) == 1
     assert records[0].status == "unknown"
     assert records[0].selected_receipt_ref is None
+    assert physical_calls == 1
+
+
+@pytest.mark.parametrize(
+    "loss", ["transient", "persistent", "expired", "new_attempt", "changed_receipt"]
+)
+def test_methodjob_continues_only_exact_live_settlement_after_precommit_loss(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    loss: str,
+) -> None:
+    from polisyos.scientist.compute.runner import run_job
+
+    make_executor, inputs, binding, budget_state, ledger_path, ledger, owner = _fixture(
+        tmp_path
+    )
+    physical_calls = 0
+    proposed: list[BudgetLedgerComputeReservation] = []
+    persist = ledger._persist_snapshot
+    changed_receipt_reads = 0
+
+    def dispatch(*args: Any, **kwargs: Any) -> JobResult:
+        nonlocal physical_calls
+        physical_calls += 1
+        return run_job(*args, **kwargs)
+
+    with ExitStack() as scopes:
+        scopes.enter_context(owner.producer_run_binding_scope(binding, control_job_attempt=1))
+
+        def lose_before_settlement(snapshot: BudgetLedgerSnapshot) -> BudgetLedgerSnapshot:
+            record = next(iter(snapshot.compute_reservations.values()))
+            if record.status != "settled":
+                return persist(snapshot)
+            proposed.append(record)
+            if len(proposed) > 1 and loss == "transient":
+                return persist(snapshot)
+            if len(proposed) == 1 and loss == "expired":
+                scopes.close()
+            if len(proposed) == 1 and loss == "new_attempt":
+                scopes.enter_context(owner.producer_run_binding_scope(binding, control_job_attempt=2))
+            if len(proposed) == 1 and loss == "changed_receipt":
+                selected_ref = record.selected_receipt_ref
+                assert selected_ref is not None
+                get_bytes = FileSystemCAS.get_bytes
+
+                def change_after_storage_verifies(
+                    store: FileSystemCAS, selector: ArtifactRef
+                ) -> bytes:
+                    nonlocal changed_receipt_reads
+                    raw = get_bytes(store, selector)
+                    if (
+                        isinstance(selector, ArtifactRef)
+                        and selector.artifact_id == selected_ref.artifact_id
+                        and selector.manifest_profile_sha256 == selected_ref.manifest_profile_sha256
+                    ):
+                        changed_receipt_reads += 1
+                        return raw + b" "
+                    return raw
+
+                monkeypatch.setattr(FileSystemCAS, "get_bytes", change_after_storage_verifies)
+            raise OSError("controlled failure before settling a verified receipt")
+
+        monkeypatch.setattr(ledger, "_persist_snapshot", lose_before_settlement)
+        if loss == "transient":
+            outcome = make_executor().run_once(**inputs, run_job=dispatch)
+            assert outcome.newly_charged_usd == Decimal("0.125")
+            assert outcome.receipt_ref == proposed[0].selected_receipt_ref
+        else:
+            with pytest.raises(
+                PaidMethodJobUnresolvedError, match="settlement_or_receipt_unresolved"
+            ) as error:
+                make_executor().run_once(**inputs, run_job=dispatch)
+            if loss == "changed_receipt":
+                assert "canon_profile_selected_payload_identity_mismatch" in str(
+                    error.value.__cause__
+                )
+                assert changed_receipt_reads == 1
+
+    if loss in {"transient", "persistent"}:
+        assert len(proposed) == 2
+        assert proposed[0] == proposed[1]
+    else:
+        assert len(proposed) == 1
+    assert proposed[0].selected_receipt_ref is not None
+
+    reopened_ledger = FileBudgetLedger(ledger_path)
+    reopened_owner = BudgetMiddleware(budget_state, ledger=reopened_ledger)
+    snapshot = reopened_ledger.snapshot()
+    event_id = proposed[0].event_id
+    record = snapshot.compute_reservations[event_id]
+    fresh_executor = make_executor(selected_ledger=reopened_ledger, selected_owner=reopened_owner)
+    if loss == "transient":
+        assert record == proposed[0]
+        assert set(snapshot.spend_receipts) == {event_id}
+        assert snapshot.state.spent[record.key] == Decimal("0.125")
+        assert snapshot.state.reserved[record.key] == 0
+        receipt = PaidMethodJobExecutor.read_receipt_for_control_attempt(
+            record,
+            store=FileSystemCAS.open_existing_read_only(inputs["cas_root"]),
+            fresh_store_factory=lambda: FileSystemCAS.open_existing_read_only(inputs["cas_root"]),
+            producer_settlement_store=reopened_owner,
+            run_binding=binding,
+            control_job_attempt=1,
+        )
+        assert receipt.fixed_charge_usd == Decimal("0.125")
+        assert fresh_executor.run_once(**inputs, run_job=dispatch).newly_charged_usd == 0
+    else:
+        assert record.status == "unknown"
+        assert record.actual_amount is None
+        assert record.selected_receipt_ref is None
+        assert snapshot.spend_receipts == {}
+        assert snapshot.state.reserved[record.key] == Decimal("0.125")
+        with reopened_owner.producer_run_binding_scope(binding, control_job_attempt=3):
+            with pytest.raises(PaidMethodJobUnresolvedError, match="outcome_unresolved"):
+                fresh_executor.run_once(**inputs, run_job=dispatch)
     assert physical_calls == 1
 
 

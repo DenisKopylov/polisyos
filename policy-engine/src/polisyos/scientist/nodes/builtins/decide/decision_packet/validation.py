@@ -34,6 +34,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_LOWERED_IR_REF,
     ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF,
     ARTIFACT_TRANSPORTABILITY_RESULT_REF,
+    INPUT_DECISION_CUSTODY_ASSIGNMENT_REF,
     INPUT_TRINITY_BUNDLE_REF,
     REPORT_COMPILE_REPORT_REF,
     REPORT_LINK_REPORT_REF,
@@ -52,6 +53,9 @@ from polisyos.scientist.validation.epoch_certificate_issuance import (
 )
 from polisyos.scientist.validation.epoch_certificate_issuance import (
     PersistedEpochCertificateIssuancePreparation as __PersistedEpochCertificateIssuancePreparation__,
+)
+from polisyos.scientist.validation.local_decision_custody import (
+    read_local_decision_custody_assignment,
 )
 
 logger = get_logger(__name__)
@@ -337,26 +341,31 @@ def _build_decision_validity_envelope(
             separators=(",", ":"),
         )
     )
-    decision_lineage_key = content_hash(
-        json.dumps(
-            {
-                "trinity_bundle_ref": _path_get(
-                    packet_payload, ("inputs", INPUT_TRINITY_BUNDLE_REF)
-                ),
-                "policy_summary": packet_payload.get("policy_summary"),
-                "intervention_count": packet_payload.get("intervention_count"),
-                "target_context_fingerprint": target_context_fingerprint,
-                "normative_frame": normative_frame_payload,
-                "normative_policy": normative_policy,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
+    decision_lineage_key = policy_fingerprint
+    custody_assignment_ref = state.inputs.get(INPUT_DECISION_CUSTODY_ASSIGNMENT_REF)
+    if custody_assignment_ref is not None:
+        run = ctx.run.run_manifest
+        if (
+            run.execution_profile != "dev"
+            or run.run_id != state.run_id
+            or not run.tenant_id
+            or not run.cell_id
+        ):
+            raise ValueError("local_decision_custody_run_profile_mismatch")
+        assignment = read_local_decision_custody_assignment(
+            ctx.store,
+            custody_assignment_ref,
+            run_id=run.run_id,
+            tenant_id=run.tenant_id,
+            cell_id=run.cell_id,
         )
-    )
+        decision_lineage_key = assignment.lineage_key()
 
     return DecisionValidityEnvelope(
+        schema_version="1.1" if custody_assignment_ref is not None else "1.0",
         decision_lineage_key=decision_lineage_key,
         policy_fingerprint=policy_fingerprint,
+        custody_assignment_ref=custody_assignment_ref,
         source_context_fingerprint=source_context_fingerprint,
         target_context_fingerprint=target_context_fingerprint,
         normative_basis=normative_basis,

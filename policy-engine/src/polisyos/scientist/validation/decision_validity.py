@@ -80,6 +80,10 @@ from polisyos.core.security.tenant_context import (
 from polisyos.scientist.orchestration.engine.operational_monitoring import (
     get_operational_monitor,
 )
+from polisyos.scientist.validation.local_decision_custody import (
+    LocalDecisionCustodyAssignment,
+    read_local_decision_custody_assignment,
+)
 from polisyos.scientist.validation.source_admission_owner import (
     _RegisteredSourceAdmissionOwner,
 )
@@ -166,6 +170,10 @@ class _DecisionLineageState(BaseModel):
     )
     evaluation_ref: str | None = None
     updated_at: datetime = Field(default_factory=utc_now)
+    custody_revision: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    custody_effective_at: datetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class _DecisionDependencyIndex(BaseModel):
@@ -1997,6 +2005,35 @@ class DecisionValidityService:
                 or predecessor.owner.selected_packet_ref != head.selected_head_packet_ref
             ):
                 raise ValueError("decision_validity_lineage_head_owner_not_established")
+        custody = self._read_registration_assignment(
+            envelope, selected_packet_ref=selected_packet_ref, owner_scope=owner_scope
+        )
+        if custody is not None:
+            if (
+                head is not None
+                and head.head_packet_ref == packet_ref
+                and head.custody_revision == custody.revision
+                and head.custody_effective_at == custody.effective_at
+            ):
+                return self.read_current_projection(packet_ref)
+            if head is None:
+                if custody.revision != 1:
+                    raise ValueError("decision_validity_expected_head_not_established")
+            elif (
+                head.custody_revision is None
+                or head.custody_effective_at is None
+                or custody.revision != head.custody_revision + 1
+                or custody.effective_at < head.custody_effective_at
+            ):
+                raise ValueError("local_decision_custody_revision_mismatch")
+            if (
+                expected_head_packet_ref is not None
+                and expected_head_packet_ref != custody.predecessor_packet_ref
+            ):
+                raise ValueError("local_decision_custody_predecessor_mismatch")
+            expected_head_packet_ref = custody.predecessor_packet_ref
+        elif head is not None and head.custody_revision is not None:
+            raise ValueError("local_decision_custody_assignment_required")
         if expected_head_packet_ref is not None:
             if head is None or head.selected_head_packet_ref is None or selected_packet_ref is None:
                 raise ValueError("decision_validity_expected_head_not_established")
@@ -2048,6 +2085,38 @@ class DecisionValidityService:
             ),
         )
         packet_state = self._state.load_packet(packet_ref)
+        if supersedes_ref and supersedes_ref != packet_ref and custody is not None:
+            assignment_ref = envelope.custody_assignment_ref
+            assert assignment_ref is not None
+            assert selected_packet_ref is not None
+            assert custody.predecessor_packet_ref is not None
+            event_key = f"local_decision_custody:{assignment_ref.artifact_id}"
+            self._mark_superseded(
+                packet_ref=supersedes_ref,
+                superseded_by_ref=packet_ref,
+                lineage_key=envelope.decision_lineage_key,
+                custody_event=DecisionDependencyEvent(
+                    event_id=event_key,
+                    dedupe_key=event_key,
+                    occurred_at=custody.effective_at,
+                    trigger_type=DecisionTriggerType.SUPERSEDED,
+                    status=DecisionValidityStatus.SUPERSEDED,
+                    reason=custody.reason,
+                    source_ref=str(assignment_ref.artifact_id),
+                    payload={
+                        "assignment_ref": assignment_ref.model_dump(mode="json"),
+                        "authority_purpose": custody.authority_purpose,
+                        "issued_at": custody.issued_at.isoformat(),
+                        "rule_version": custody.rule_version,
+                        "revision": custody.revision,
+                        "superseded_by_ref": packet_ref,
+                        "predecessor_packet_ref": custody.predecessor_packet_ref.model_dump(
+                            mode="json"
+                        ),
+                        "successor_packet_ref": selected_packet_ref.model_dump(mode="json"),
+                    },
+                ),
+            )
         self._state.save_lineage(
             _DecisionLineageState(
                 decision_lineage_key=envelope.decision_lineage_key,
@@ -2055,10 +2124,12 @@ class DecisionValidityService:
                 selected_head_packet_ref=selected_packet_ref,
                 evaluation_ref=packet_state.evaluation_ref if packet_state is not None else None,
                 updated_at=utc_now(),
+                custody_revision=custody.revision if custody is not None else None,
+                custody_effective_at=custody.effective_at if custody is not None else None,
             ),
             owner_scope=owner_scope,
         )
-        if supersedes_ref and supersedes_ref != packet_ref:
+        if supersedes_ref and supersedes_ref != packet_ref and custody is None:
             self._mark_superseded(
                 packet_ref=supersedes_ref,
                 superseded_by_ref=packet_ref,
@@ -2071,6 +2142,31 @@ class DecisionValidityService:
                 monitoring_contract_ref=monitoring_contract_ref,
             )
         return evaluation
+
+    def _read_registration_assignment(
+        self,
+        envelope: DecisionValidityEnvelope,
+        *,
+        selected_packet_ref: ArtifactRef | None,
+        owner_scope: _DecisionOwnerScope | None,
+    ) -> LocalDecisionCustodyAssignment | None:
+        ref = envelope.custody_assignment_ref
+        if ref is None:
+            return None
+        if selected_packet_ref is None or owner_scope is None or not owner_scope[1]:
+            raise ValueError("local_decision_custody_packet_scope_required")
+        packet = read_core_json_artifact(self._store, selected_packet_ref).value
+        if not isinstance(packet, dict) or _load_envelope(packet) != envelope:
+            raise ValueError("local_decision_custody_packet_envelope_mismatch")
+        run_id = packet.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("local_decision_custody_run_required")
+        custody = read_local_decision_custody_assignment(
+            self._store, ref, run_id=run_id, tenant_id=owner_scope[0], cell_id=owner_scope[1]
+        )
+        if envelope.decision_lineage_key != custody.lineage_key():
+            raise ValueError("local_decision_custody_lineage_mismatch")
+        return custody
 
     @_owner_transactional
     def ensure_evaluation(
@@ -2570,8 +2666,19 @@ class DecisionValidityService:
         packet_ref: str,
         superseded_by_ref: str,
         lineage_key: str,
+        custody_event: DecisionDependencyEvent | None = None,
     ) -> DecisionValidityEvaluation:
         current = self.ensure_evaluation(packet_ref)
+        state = self._state.load_packet(packet_ref)
+        if state is None:
+            raise ValueError("decision_validity_predecessor_missing")
+        if custody_event is not None and any(
+            transition.triggered_by_event_id == custody_event.event_id
+            for transition in state.transition_history
+        ):
+            if state.superseded_by_ref != superseded_by_ref:
+                raise ValueError("local_decision_custody_supersession_conflict")
+            return current
         trigger = DecisionTriggerRecord(
             trigger_type=DecisionTriggerType.SUPERSEDED,
             status=DecisionValidityStatus.SUPERSEDED,
@@ -2579,24 +2686,29 @@ class DecisionValidityService:
             source_ref=superseded_by_ref,
             details={"superseded_by_ref": superseded_by_ref},
         )
+        scoped_triggers = _trigger_records_from_event(custody_event) if custody_event else []
+        status = DecisionValidityStatus.SUPERSEDED
+        if custody_event is not None:
+            status = _max_status(current.status, status)
         updated = current.model_copy(
             update={
-                "status": DecisionValidityStatus.SUPERSEDED,
+                "status": status,
                 "evaluated_at": utc_now(),
-                "reasons": _dedupe_strings([*current.reasons, trigger.reason]),
-                "triggers": _dedupe_trigger_records([*current.triggers, trigger]),
-                "review_required": False,
-                "recommended_action": _recommended_action(DecisionValidityStatus.SUPERSEDED),
+                "reasons": _dedupe_strings(
+                    [*current.reasons, trigger.reason, *(row.reason for row in scoped_triggers)]
+                ),
+                "triggers": _dedupe_trigger_records([*current.triggers, trigger, *scoped_triggers]),
+                "review_required": _is_review_required_status(status),
+                "recommended_action": _recommended_action(status),
                 "superseded_by_ref": superseded_by_ref,
                 "decision_lineage_key": lineage_key,
             }
         )
-        state = self._state.load_packet(packet_ref)
-        sticky = list(state.sticky_triggers) if state is not None else []
         self._persist_evaluation(
             packet_ref=packet_ref,
             evaluation=updated,
-            sticky_triggers=sticky,
+            sticky_triggers=_dedupe_trigger_records([*state.sticky_triggers, *scoped_triggers]),
+            custody_event=custody_event,
         )
         return updated
 
@@ -2609,6 +2721,7 @@ class DecisionValidityService:
         monitoring_contract_ref: str | None = None,
         return_selected_profile: bool = False,
         packet_owner: _DecisionPacketOwner | None = None,
+        custody_event: DecisionDependencyEvent | None = None,
     ) -> ArtifactRef:
         packet_artifact_id = ArtifactID.model_validate(packet_ref)
         options = ArtifactWriteOptions(
@@ -2631,6 +2744,27 @@ class DecisionValidityService:
         dependency_keys = list(evaluation.dependency_keys)
         if state is not None and not dependency_keys:
             dependency_keys = list(state.dependency_keys)
+        events = list(state.lifecycle_events) if state is not None else []
+        transitions = list(state.transition_history) if state is not None else []
+        last_transition_at = state.last_transition_at if state is not None else None
+        if custody_event is not None:
+            assert state is not None
+            events = _dedupe_events([*events, custody_event])
+            last_transition_at = custody_event.recorded_at
+            transitions.append(
+                DecisionValidityTransition(
+                    transition_id=f"decision_transition_{uuid.uuid4().hex[:12]}",
+                    packet_ref=packet_ref,
+                    decision_lineage_key=evaluation.decision_lineage_key,
+                    previous_status=state.current_status,
+                    current_status=evaluation.status,
+                    reason=custody_event.reason,
+                    occurred_at=last_transition_at,
+                    triggered_by_event_id=custody_event.event_id,
+                    evaluation_ref=str(evaluation_ref.artifact_id),
+                    review_required=evaluation.review_required,
+                )
+            )
         packet_state = _DecisionPacketState(
             packet_ref=packet_ref,
             decision_lineage_key=evaluation.decision_lineage_key,
@@ -2657,10 +2791,10 @@ class DecisionValidityService:
                 state.latest_compare_report_ref if state is not None else None
             ),
             latest_reissue_plan_ref=(state.latest_reissue_plan_ref if state is not None else None),
-            lifecycle_events=list(state.lifecycle_events) if state is not None else [],
-            transition_history=list(state.transition_history) if state is not None else [],
+            lifecycle_events=events,
+            transition_history=transitions,
             lifecycle_jobs=list(state.lifecycle_jobs) if state is not None else [],
-            last_transition_at=state.last_transition_at if state is not None else None,
+            last_transition_at=last_transition_at,
             hte_transition_evaluations=(
                 state.hte_transition_evaluations if state is not None else {}
             ),
@@ -3183,7 +3317,11 @@ class DecisionValidityService:
             status = _max_status(status, trigger.status)
 
         if superseded_by_ref:
-            status = DecisionValidityStatus.SUPERSEDED
+            status = (
+                _max_status(status, DecisionValidityStatus.SUPERSEDED)
+                if envelope.custody_assignment_ref is not None
+                else DecisionValidityStatus.SUPERSEDED
+            )
             superseded_reason = f"superseded_by:{superseded_by_ref}"
             reasons = _dedupe_strings([*reasons, superseded_reason])
             triggers = _dedupe_trigger_records(

@@ -48,6 +48,22 @@ witness. The real decision-packet builder invokes this port before and after per
 owns the concrete complete-basis resolver and admission index. A missing resolver persists a typed
 nonreceipt, and arbitrary invocation labels cannot become a semantic-epoch dependency.
 
+## Signed local decision history
+
+A scoped `dev` run can provide `decision_custody_assignment_ref` in its workflow inputs. Set
+`POLISYOS_LOCAL_DECISION_CUSTODY_PROFILE` to a trusted JSON configuration with schema version
+`1.0`, execution profile `dev`, the assigning system, its Ed25519 public key PEM, the allowed
+tenant/cell pairs and the rule version. The assigning system signs the selected-profile
+`scientist.decision_custody_assignment` CAS artifact with its own key and signer identity.
+
+The DecisionPacket carries that exact assignment ref. The qualified assigning-system subject
+keeps a stable lineage across separate runs. Revision numbers advance by one against the
+previous packet's exact CAS view. The prior packet stays byte-identical. Its lifecycle records
+the signed restriction reason, effective time, issue time and local record time. A later
+revision also preserves existing withdrawal and revocation restrictions. The usual Runtime
+decision-validity reader projects the lifecycle for the authenticated tenant and cell.
+Artifact disclosure uses its own purpose-specific authorization.
+
 ## Common Commands
 
 Run from the repository root (`policy-engine/`).

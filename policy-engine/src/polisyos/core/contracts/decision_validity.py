@@ -144,6 +144,9 @@ class DecisionValidityEnvelope(BaseModel):
     built_at: datetime = Field(default_factory=_utc_now)
     decision_lineage_key: str
     policy_fingerprint: str
+    custody_assignment_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     source_context_fingerprint: str | None = None
     target_context_fingerprint: str | None = None
     normative_basis: DecisionBasisSection = Field(default_factory=DecisionBasisSection)

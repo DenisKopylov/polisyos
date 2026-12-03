@@ -1802,7 +1802,7 @@ def _bind_resolved_selector_batch(
                 "A run-bound lineage batch requires aligned selected_artifact_refs",
                 code="authorization_binding_profile_list_required",
             )
-        run = ctx.run_index.get_run(canonical_run_id)
+        run = ctx.run_index.get_run_metadata(canonical_run_id)
         if selected_refs is not None and any(ref is not None for ref in selected_refs):
             try:
                 run_packet = ctx.lineage.selected_decision_packet_ref_for_run(run)
@@ -1972,7 +1972,7 @@ def _bind_candidate_target(
         selectors.append((spec.path_parameter, _canonical_json(canonical_parent)))
         if spec.resource_kind == "runtime.run.scenario.candidate":
             try:
-                run = ctx.run_index.get_run(canonical_parent)
+                run = ctx.run_index.get_run_metadata(canonical_parent)
             except (KeyError, TypeError, ValueError) as exc:
                 raise forbidden(
                     "Scenario parent changed during authorization binding",
@@ -2208,7 +2208,7 @@ def _resolve_method_execution_indexed_run(
     used_control_alias = False
     completed_nl_binding: _OwnedRunBinding | None = None
     try:
-        indexed_run = ctx.run_index.get_run(run_id)
+        indexed_run = ctx.run_index.get_run_metadata(run_id)
     except KeyError, TypeError, ValueError:
         control = resolve_control_service(request)
         resolve_binding = getattr(control, "_resolve_observational_method_core_run_binding", None)
@@ -2256,7 +2256,7 @@ def _resolve_method_execution_indexed_run(
         core_run_id, control_job_id = binding
         try:
             ctx.run_index.refresh(force=True)
-            indexed_run = ctx.run_index.get_run(core_run_id)
+            indexed_run = ctx.run_index.get_run_metadata(core_run_id)
             if completed_nl_binding is None:
                 confirmed_binding = resolve_binding(
                     control_run_id=run_id,
@@ -2593,7 +2593,7 @@ def _resolve_owned_run(
 ) -> tuple[str, str]:
     run_id = _required_string(value, field_name="run_id")
     try:
-        run = ctx.run_index.get_run(run_id)
+        run = ctx.run_index.get_run_metadata(run_id)
     except (KeyError, TypeError, ValueError) as exc:
         raise forbidden(
             "Run resource could not be resolved",
@@ -2622,11 +2622,11 @@ def _resolve_owned_run_for_binding(
     """Resolve a Core run or one completed NL Control alias for DS9 routes."""
     run_id = _required_string(value, field_name="run_id")
     try:
-        run = ctx.run_index.get_run(run_id)
+        run = ctx.run_index.get_run_metadata(run_id)
     except (KeyError, TypeError, ValueError):
         try:
             ctx.run_index.refresh(force=True)
-            run = ctx.run_index.get_run(run_id)
+            run = ctx.run_index.get_run_metadata(run_id)
         except (KeyError, TypeError, ValueError):
             return _resolve_completed_nl_control_alias(
                 request,
@@ -2700,7 +2700,7 @@ def _resolve_completed_nl_control_alias(
                 cell_id=scope.cell_id,
             )
             ctx.run_index.refresh(force=True)
-            indexed = ctx.run_index.get_run(terminal.run_id)
+            indexed = ctx.run_index.get_run_metadata(terminal.run_id)
         details = indexed.details
         indexed_manifest = details.manifest_ref
         if (

@@ -733,7 +733,7 @@ def test_tenant_boundary_metric_records_only_verified_mismatches(
         )
     _registry, reader, provider = _install_in_memory_tenant_boundary_registry(monkeypatch, client)
     run_index = client.app.state.runtime_api_ctx.run_index
-    original_get_run = run_index.get_run
+    original_get_run = run_index.get_run_metadata
     unscoped_run_id = str(runtime_api_env["core_run_id"])
     indexed_run = original_get_run(unscoped_run_id)
     unscoped_run = replace(
@@ -746,7 +746,7 @@ def test_tenant_boundary_metric_records_only_verified_mismatches(
             return unscoped_run
         return original_get_run(candidate_run_id)
 
-    monkeypatch.setattr(run_index, "get_run", get_run_with_unscoped_fixture)
+    monkeypatch.setattr(run_index, "get_run_metadata", get_run_with_unscoped_fixture)
     try:
         with client:
             run_mismatch_id = str(runtime_api_env["cross_tenant_run_id"])
@@ -814,7 +814,11 @@ def test_tenant_boundary_metric_records_only_verified_mismatches(
             ("tenant-boundary-run-mismatch", tenant_a, tenant_b),
             ("tenant-boundary-artifact-mismatch", tenant_b, tenant_a),
         ):
-            events = _persisted_access_events(runtime_api_env, request_id=request_id)
+            events = [
+                entry
+                for entry in _persisted_access_events(runtime_api_env, request_id=request_id)
+                if entry.get("resource_kind") in {"runtime.run", "runtime.artifact"}
+            ]
             assert len(events) == 1
             assert events[0]["tenant_id"] == requester_tenant
             assert owner_tenant not in json.dumps(events[0])
@@ -847,7 +851,7 @@ def test_unscoped_run_ownership_denial_is_persisted(
     request_id = "unscoped-run-ownership-denial"
     run_id = runtime_api_env["core_run_id"]
     run_index = client.app.state.runtime_api_ctx.run_index
-    original_get_run = run_index.get_run
+    original_get_run = run_index.get_run_metadata
     indexed_run = original_get_run(run_id)
     unscoped_run = replace(
         indexed_run,
@@ -859,7 +863,7 @@ def test_unscoped_run_ownership_denial_is_persisted(
             return unscoped_run
         return original_get_run(candidate_run_id)
 
-    monkeypatch.setattr(run_index, "get_run", get_unscoped_run)
+    monkeypatch.setattr(run_index, "get_run_metadata", get_unscoped_run)
     with client:
         response = client.get(
             f"/api/v1/runs/{run_id}",
@@ -872,7 +876,11 @@ def test_unscoped_run_ownership_denial_is_persisted(
 
     assert response.status_code == 403, response.json()
     assert response.json()["code"] == "run_tenant_unscoped"
-    events = _persisted_access_events(runtime_api_env, request_id=request_id)
+    events = [
+        entry
+        for entry in _persisted_access_events(runtime_api_env, request_id=request_id)
+        if entry.get("resource_kind") == "runtime.run"
+    ]
     assert len(events) == 1
     event = events[0]
     assert event["tenant_id"] == runtime_api_env["tenant_a"]

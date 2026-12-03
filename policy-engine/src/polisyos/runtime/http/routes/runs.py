@@ -8795,8 +8795,9 @@ if router is not None:
         runs = []
         source_kinds: list[SourceKind] = []
         for run_id in body.run_ids:
-            run = ctx.run_index.get_run(run_id)
+            run = ctx.run_index.get_run_metadata(run_id)
             enforce_run_tenant_access(request, ctx=ctx, run=run)
+            run = ctx.run_index.with_current_validity(run)
             runs.append(run.details)
             source_kinds.append(_as_source_kind(run.source_kind))
         record_data_access_audit(
@@ -9442,6 +9443,7 @@ if router is not None:
             allow_completed_nl_alias=True,
         )
         enforce_run_tenant_access(request, ctx=ctx, run=run)
+        run = ctx.run_index.with_current_validity(run)
         temporal_scope = _resolve_temporal_scope(
             ctx,
             run,

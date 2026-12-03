@@ -2778,7 +2778,9 @@ def test_action_permission_dependency_is_load_bearing(runtime_api_env) -> None:
     )
 
 
-def test_owned_run_batch_is_bound_before_opa(runtime_api_env) -> None:
+def test_owned_run_batch_is_bound_before_opa(
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     opa = _CaptureOPA()
     claims_bearer = _fixture_bearer("bound-run-batch")
     client, cell, provider = _build_secure_client(
@@ -2795,6 +2797,15 @@ def test_owned_run_batch_is_bound_before_opa(runtime_api_env) -> None:
             roles=frozenset({PolicyOSRole.VIEWER}),
         ),
     )
+    index = client.app.state.runtime_api_ctx.run_index
+    read_validity = index.with_current_validity
+    decisions_before_validity_read: list[int] = []
+
+    def record_read(run):
+        decisions_before_validity_read.append(len(opa.inputs))
+        return read_validity(run)
+
+    monkeypatch.setattr(index, "with_current_validity", record_read)
 
     response = client.post(
         "/api/v1/runs/batch",
@@ -2807,6 +2818,7 @@ def test_owned_run_batch_is_bound_before_opa(runtime_api_env) -> None:
 
     assert response.status_code == 200
     assert len(opa.inputs) == 1
+    assert decisions_before_validity_read == [1]
     authz_input = opa.inputs[0]
     assert authz_input.resource_tenant_id == runtime_api_env["tenant_a"]
     assert authz_input.resource_kind == "runtime.run.batch.ownership_verified"

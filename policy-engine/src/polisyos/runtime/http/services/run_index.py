@@ -223,7 +223,7 @@ class RunIndexService:
             page_entries = entries[offset : offset + page_limit]
             try:
                 page_items = [
-                    self._with_current_validity(self._record_for_entry(entry, snapshot))
+                    self.with_current_validity(self._record_for_entry(entry, snapshot))
                     for entry in page_entries
                 ]
             except KeyError:
@@ -247,10 +247,14 @@ class RunIndexService:
         raise RuntimeError("run_index_generation_changed_during_list")
 
     def get_run(self, run_id: str) -> IndexedRunRecord:
-        """Return one indexed run snapshot.
+        """Return an indexed run with current decision validity when visible."""
+        return self.with_current_validity(self.get_run_metadata(run_id))
+
+    def get_run_metadata(self, run_id: str) -> IndexedRunRecord:
+        """Return persisted run metadata for ownership resolution before authorization.
 
         Raises:
-            KeyError: If `run_id` is unknown after refreshing the cache.
+            KeyError: If the run is unknown after refreshing the cache.
         """
         self.refresh()
         snapshot = self._snapshot
@@ -259,10 +263,10 @@ class RunIndexService:
             self._record_cache_event(operation="lookup_run", outcome="miss")
             raise KeyError(run_id)
         self._record_cache_event(operation="lookup_run", outcome="hit")
-        return self._with_current_validity(self._record_for_entry(entry, snapshot))
+        return self._record_for_entry(entry, snapshot)
 
-    def _with_current_validity(self, record: IndexedRunRecord) -> IndexedRunRecord:
-        """Overlay owner validity on every read, independently of run-directory cache state."""
+    def with_current_validity(self, record: IndexedRunRecord) -> IndexedRunRecord:
+        """Overlay the current validity visible to the active owner."""
 
         if record.decision_packet_ref is None:
             return record

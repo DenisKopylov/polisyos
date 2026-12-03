@@ -106,7 +106,7 @@ def _recheck_optional_run_owner(
 
     try:
         context = get_runtime_api_context(request)
-        run = context.run_index.get_run(run_id)
+        run = context.run_index.get_run_metadata(run_id)
         enforce_run_tenant_access(request, ctx=context, run=run)
     except RuntimeHTTPError as exc:
         if exc.code in {"run_tenant_mismatch", "run_tenant_unscoped"}:

@@ -158,6 +158,10 @@ def test_run_index_reads_scoped_decision_validity_only_for_current_owner(runtime
     assert (indexed.details.tenant_id, indexed.details.cell_id) == (tenant_id, cell_id)
     assert indexed.summary.decision_validity_status is None
 
+    metadata = _with_runtime_api_owner(runtime_api_env, cold_index.get_run_metadata, run_id)
+    assert metadata.details.tenant_id == tenant_id
+    assert metadata.summary.decision_validity_status is None
+
     owned = _with_runtime_api_owner(runtime_api_env, cold_index.get_run, run_id)
     assert owned.summary.decision_validity_status == DecisionValidityStatus.ACTIVE
     with tenant_scope(None, tenant_id=tenant_id, cell_id="cell-other"):

@@ -16,10 +16,12 @@ from typing import Any
 from polisyos.runtime.quality.installed_depth_owner import (
     InstalledDepthOwnerError,
     SignedOwnerManifest,
+    installed_owner_history_member,
 )
 
 _FAMILY = "policy-design-case-layer3-gy-depth-n-universality-contract"
 _SELECTOR = "tools/quality/validation/check_layer3_gy_depth_n_universality_contract.py"
+_HISTORY_SELECTOR = "tools/quality/validation/check_layer3_gy_second_domain_pack.py"
 _REGISTRY = "architecture/generated_artifacts.toml"
 _OUTPUT = "OUTPUT_PATH"
 _UPSTREAM = "_UPSTREAM_PATHS"
@@ -78,13 +80,18 @@ def _literal_path(node: ast.AST, assignments: dict[str, ast.expr]) -> str:
     return value
 
 
-def _declared_members(selector: bytes, registry: bytes) -> list[str]:
+def _assignments(selector: bytes) -> dict[str, ast.expr]:
     assignments: dict[str, ast.expr] = {}
     for statement in ast.parse(selector).body:
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
             name = statement.targets[0]
             if isinstance(name, ast.Name):
                 assignments[name.id] = statement.value
+    return assignments
+
+
+def _declared_members(selector: bytes, registry: bytes) -> list[str]:
+    assignments = _assignments(selector)
     output = _literal_path(assignments[_OUTPUT], assignments)
     reissue = _literal_path(assignments[_REISSUE], assignments)
     upstream = assignments[_UPSTREAM]
@@ -134,9 +141,21 @@ def _release_source(args: argparse.Namespace) -> tuple[str, str, str]:
 def _stage(args: argparse.Namespace) -> dict[str, Any]:
     commit, tree, data_key = _release_source(args)
     selector_oid, selector = _git_blob(args.checkout, commit, _SELECTOR)
+    history_selector_oid, history_selector = _git_blob(args.checkout, commit, _HISTORY_SELECTOR)
     _, registry = _git_blob(args.checkout, commit, _REGISTRY)
     declared = _declared_members(selector, registry)
-    selected = sorted(set(declared) | set(args.member))
+    history = _assignments(history_selector)
+    proof_commit = _literal_path(history["N10A_PROOF_HEAD_COMMIT"], history)
+    if not _GIT_ID.fullmatch(proof_commit):
+        raise ValueError("native historical selector requires a full Git commit identity")
+    _git(args.checkout, "merge-base", "--is-ancestor", proof_commit, commit)
+    selected = {name: (commit, name) for name in set(declared) | set(args.member)}
+    for name in ("PACK_OUTPUT", "CENSUS_OUTPUT"):
+        path = _literal_path(history[name], history)
+        relative = installed_owner_history_member(proof_commit, path)
+        if relative in selected:
+            raise ValueError(f"historical member cannot be overridden: {relative}")
+        selected[relative] = (proof_commit, path)
     record: dict[str, Any] = {
         "schema": "polisyos.installed-depth-n-data-manifest.v1",
         "scope": "local_installed_depth_n_freeze_input",
@@ -154,6 +173,12 @@ def _stage(args: argparse.Namespace) -> dict[str, Any]:
                 "sha256": _sha256(selector),
                 "git_blob": selector_oid,
             },
+            "native_history_selector": {
+                "path": _HISTORY_SELECTOR,
+                "sha256": _sha256(history_selector),
+                "git_blob": history_selector_oid,
+                "proof_commit": proof_commit,
+            },
             "declared_paths": declared,
             "explicit_additions": sorted(set(args.member) - set(declared)),
             "unresolved_by_construction": ["native_runtime_reads_outside_selected_members"],
@@ -164,12 +189,17 @@ def _stage(args: argparse.Namespace) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".n10-data-") as scratch:
         staged = Path(scratch) / "result"
         staged.mkdir()
-        for name in selected:
-            oid, body = _git_blob(args.checkout, commit, name)
+        for name, (revision, source_path) in sorted(selected.items()):
+            oid, body = _git_blob(args.checkout, revision, source_path)
             member = staged / "data" / name
             member.parent.mkdir(parents=True, exist_ok=True)
             member.write_bytes(body)
-            record["members"][name] = {"sha256": _sha256(body), "bytes": len(body), "git_blob": oid}
+            record["members"][name] = {
+                "sha256": _sha256(body),
+                "bytes": len(body),
+                "git_blob": oid,
+                "git_commit": revision,
+            }
         raw = json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False).encode() + b"\n"
         (staged / "data-manifest.json").write_bytes(raw)
         target.mkdir()

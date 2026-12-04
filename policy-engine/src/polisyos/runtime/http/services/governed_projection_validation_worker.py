@@ -938,13 +938,17 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
 
                 try:
                     inputs = InstalledDepthOwnerInput.model_validate(raw_installed)
+                    raw_workspace = request.get("installed_owner_workspace")
                     if inputs.repository_root.resolve() != root:
                         issues.append("installed_owner_data_root_mismatch")
+                    elif not isinstance(raw_workspace, str) or not raw_workspace:
+                        issues.append("installed_owner_workspace_missing")
                     else:
                         installed = scopes.enter_context(
                             installed_universality_owner(
                                 inputs,
                                 worker_file=Path(__file__).resolve(),
+                                workspace_root=Path(raw_workspace),
                             )
                         )
                         result["bound_installed_owner"] = dict(installed.identity)

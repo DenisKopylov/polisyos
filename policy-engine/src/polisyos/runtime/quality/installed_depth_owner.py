@@ -116,6 +116,22 @@ class VerifiedInstalledDepthOwner:
     artifacts: Mapping[str, str]
     identity: Mapping[str, str]
 
+    def read_history(self, commit: str, name: str) -> str:
+        """Read one exact proof-head source selected by the signed data publisher."""
+        relative = installed_owner_history_member(commit, name)
+        expected = self.artifacts.get(relative)
+        if expected is None:
+            raise InstalledDepthOwnerError("installed_owner_historical_member_missing")
+        raw = _file_under(self.repository_root, relative).read_bytes()
+        if f"file:sha256:{_sha(raw)}" != expected:
+            raise InstalledDepthOwnerError("installed_owner_historical_member_mismatch")
+        return raw.decode()
+
+
+def installed_owner_history_member(commit: str, name: str) -> str:
+    """Address an immutable proof-head input separately from its current source."""
+    return f"owner-history/{commit}/{name}"
+
 
 def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
@@ -143,6 +159,23 @@ def _matches(raw: bytes, entry: object) -> bool:
         and type(entry.get("bytes")) is int
         and len(raw) == entry["bytes"]
         and _sha(raw) == entry.get("sha256")
+    )
+
+
+def _matches_file(file: Path, entry: object) -> bool:
+    if not isinstance(entry, dict) or type(entry.get("bytes")) is not int:
+        return False
+    with file.open("rb") as source:
+        before = os.fstat(source.fileno())
+        if before.st_size != entry["bytes"]:
+            return False
+        actual = hashlib.file_digest(source, "sha256").hexdigest()
+        after = os.fstat(source.fileno())
+    return (
+        before.st_size == after.st_size
+        and before.st_mtime_ns == after.st_mtime_ns
+        and before.st_ctime_ns == after.st_ctime_ns
+        and actual == entry.get("sha256")
     )
 
 
@@ -249,8 +282,7 @@ def verify_installed_depth_owner(
             raise InstalledDepthOwnerError("installed_owner_data_members_missing")
         artifacts = {}
         for name, member in members.items():
-            raw = _file_under(root, name).read_bytes()
-            if not _matches(raw, member):
+            if not _matches_file(_file_under(root, name), member):
                 raise InstalledDepthOwnerError("installed_owner_data_member_mismatch")
             artifacts[name] = f"file:sha256:{member['sha256']}"
         return VerifiedInstalledDepthOwner(

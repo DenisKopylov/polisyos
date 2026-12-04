@@ -1300,6 +1300,27 @@ def _owner_validation_environment(repository_root: Path) -> dict[str, str]:
     return environment
 
 
+def _installed_owner_scratch_parent(
+    environment: Mapping[str, str], protected_roots: tuple[Path, Path]
+) -> Path:
+    candidates = (
+        environment.get("TMPDIR"),
+        environment.get("TEMP"),
+        environment.get("TMP"),
+        "/tmp",  # noqa: S108 - TemporaryDirectory creates a private child here.
+    )
+    for raw in candidates:
+        if not raw or not Path(raw).is_absolute():
+            continue
+        try:
+            parent = Path(raw).resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if parent.is_dir() and not any(parent.is_relative_to(root) for root in protected_roots):
+            return parent
+    raise OSError("No disjoint scratch parent for installed Depth-N validation")
+
+
 def _run_owner_validation(
     *,
     repository_root: Path,
@@ -1386,6 +1407,7 @@ def _run_owner_validation(
         worker_path = Path(__file__).with_name("governed_projection_validation_worker.py")
         environment = _owner_validation_environment(resolved_root)
         argv = [sys.executable]
+        scratch_parent = None
         if installed_depth_owner is None:
             source_root = Path(__file__).resolve().parents[4]
             python_paths = [str(source_root), str(source_root.parent)]
@@ -1410,14 +1432,26 @@ def _run_owner_validation(
                 return _owner_bridge_failure(loaded, "installed_owner_data_root_mismatch")
             request["installed_depth_owner"] = installed_depth_owner.model_dump(mode="json")
             argv.extend(("-I", "-B"))
+            try:
+                scratch_parent = _installed_owner_scratch_parent(
+                    environment, (installation.repository_root, installation.owner_file.parents[3])
+                )
+            except OSError:
+                return _owner_bridge_failure(loaded, "installed_owner_workspace_unavailable")
         try:
             with ExitStack() as resources:
-                if installed_depth_owner is not None:
+                if scratch_parent is not None:
                     # The signed wheel contains source. Do not load an ambient .pyc for it.
-                    cache_root = resources.enter_context(
-                        TemporaryDirectory(prefix="polisyos-depth-owner-")
-                    )
-                    argv.extend(("-X", f"pycache_prefix={cache_root}"))
+                    scratch = Path(
+                        resources.enter_context(
+                            TemporaryDirectory(prefix="polisyos-depth-owner-", dir=scratch_parent)
+                        )
+                    ).resolve()
+                    workspace = scratch / "workspace"
+                    workspace.mkdir()
+                    request["installed_owner_workspace"] = str(workspace)
+                    environment.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(workspace)))
+                    argv.extend(("-X", f"pycache_prefix={scratch / 'bytecode'}"))
                 completed = subprocess.run(  # noqa: S603 - fixed interpreter and worker argv
                     [*argv, str(worker_path)],
                     cwd=repository_root,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,17 +19,28 @@ if TYPE_CHECKING:
         InstalledDepthOwnerInput,
         VerifiedInstalledDepthOwner,
     )
+    from polisyos.runtime.quality.world_model_record import WorldModelRecord
 
 __all__ = [
     "CgSubstrateUnavailableError",
     "WrongInterpreterResolvedError",
     "assert_repository_interpreter",
     "assert_universality_preflight",
+    "installed_universality_history",
     "installed_universality_owner",
+    "installed_universality_world_model",
     "resolve_universality_owner_root",
 ]
 
-_INSTALLED_OWNER: ContextVar[VerifiedInstalledDepthOwner | None] = ContextVar(
+
+@dataclass(slots=True)
+class _InstalledUniversalityScope:
+    verified: VerifiedInstalledDepthOwner
+    workspace_root: Path
+    composed_world: WorldModelRecord | None = None
+
+
+_INSTALLED_OWNER: ContextVar[_InstalledUniversalityScope | None] = ContextVar(
     "installed_universality_owner",
     default=None,
 )
@@ -116,12 +128,22 @@ def installed_universality_owner(
     inputs: InstalledDepthOwnerInput,
     *,
     worker_file: Path,
+    workspace_root: Path,
 ) -> Iterator[VerifiedInstalledDepthOwner]:
     """Activate the signed installation for this isolated owner invocation."""
-    from polisyos.runtime.quality.installed_depth_owner import verify_installed_depth_owner
+    from polisyos.runtime.quality.installed_depth_owner import (
+        InstalledDepthOwnerError,
+        verify_installed_depth_owner,
+    )
 
     verified = verify_installed_depth_owner(inputs, worker_file=worker_file)
-    token = _INSTALLED_OWNER.set(verified)
+    workspace = workspace_root.resolve(strict=True)
+    protected = (verified.repository_root, verified.owner_file.parents[3])
+    if not workspace_root.is_absolute() or not workspace.is_dir():
+        raise InstalledDepthOwnerError("installed_owner_workspace_invalid")
+    if any(workspace.is_relative_to(root) or root.is_relative_to(workspace) for root in protected):
+        raise InstalledDepthOwnerError("installed_owner_workspace_overlaps_input")
+    token = _INSTALLED_OWNER.set(_InstalledUniversalityScope(verified, workspace))
     try:
         yield verified
     finally:
@@ -136,12 +158,45 @@ def resolve_universality_owner_root(owner_file: Path) -> Path:
         root = owner.parents[3]
         assert_universality_preflight(root)
         return root
-    if installed.owner_file != owner:
+    if installed.verified.owner_file != owner:
         from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerError
 
         raise InstalledDepthOwnerError("installed_owner_module_origin_mismatch")
     _require_grounding_backend()
-    return installed.repository_root
+    return installed.verified.repository_root
+
+
+def _installed_scope(data_root: Path) -> _InstalledUniversalityScope | None:
+    scope = _INSTALLED_OWNER.get()
+    if scope is not None and scope.verified.repository_root != data_root.resolve():
+        from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerError
+
+        raise InstalledDepthOwnerError("installed_owner_data_root_mismatch")
+    return scope
+
+
+def installed_universality_world_model(data_root: Path) -> WorldModelRecord | None:
+    """Build the signed-input world once in this worker's disjoint scratch."""
+    scope = _installed_scope(data_root)
+    if scope is None:
+        return None
+    if scope.composed_world is None:
+        from polisyos.runtime.quality.intervention_substrate import (
+            production_composed_world_model_record,
+        )
+
+        scope.composed_world = production_composed_world_model_record(
+            scope.verified.repository_root,
+            workspace_dir=scope.workspace_root,
+            production_data_root=scope.verified.repository_root,
+        )
+    return scope.composed_world
+
+
+def installed_universality_history(data_root: Path, commit: str, path: str) -> str | None:
+    """Resolve the installed proof-head bytes from signed data, when selected."""
+    scope = _installed_scope(data_root)
+    return scope.verified.read_history(commit, path) if scope is not None else None
 
 
 def _require_grounding_backend() -> GroundingBackendAvailability:

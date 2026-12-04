@@ -47,6 +47,7 @@ import duckdb
 from pydantic import TypeAdapter
 
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
+from tools.quality.validation.universality_preflight import installed_universality_history
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT / "src") not in sys.path:
@@ -5709,7 +5710,14 @@ def _validate_cycle_substrate_registry(
     query = _mapping(owner_queries.get("l2_selected_levers"))
     chosen = str(pack.get("selected_domain") or "")
     try:
-        historical_query = _historical_n10a_l2_query_evidence(root.resolve().as_posix())
+        installed_query = installed_universality_history(
+            root, N10A_PROOF_HEAD_COMMIT, CENSUS_OUTPUT
+        )
+        historical_query = (
+            _historical_n10a_l2_query_evidence(root.resolve().as_posix())
+            if installed_query is None
+            else _parse_historical_n10a_l2_query_evidence(installed_query)
+        )
         canonical_source_ref = "repo://" + _repo_relative_mounted_evidence_path(
             root / DEFAULT_L2_SCHOLAR_KG_PATH,
             root,
@@ -6857,13 +6865,11 @@ def _historical_task_changed_paths(
     return sorted(paths)
 
 
-@lru_cache(maxsize=4)
-def _historical_n10a_pack_json(repo_root: str) -> str:
-    """Read the immutable N10a proof-head pack once per checkout."""
-
+def _historical_n10a_git_json(repo_root: str, output: str) -> str:
+    """Read an exact N10a proof-head blob from the ordinary source checkout."""
     root = Path(repo_root)
     git_prefix = _git(root, "rev-parse", "--show-prefix")
-    historical_path = f"{git_prefix}{PACK_OUTPUT}" if git_prefix else PACK_OUTPUT
+    historical_path = f"{git_prefix}{output}" if git_prefix else output
     return _git(
         root,
         "show",
@@ -6871,10 +6877,16 @@ def _historical_n10a_pack_json(repo_root: str) -> str:
     )
 
 
+@lru_cache(maxsize=4)
+def _historical_n10a_pack_json(repo_root: str) -> str:
+    return _historical_n10a_git_json(repo_root, PACK_OUTPUT)
+
+
 def _historical_n10a_pack_payload(root: Path) -> dict[str, Any]:
     """Resolve and fully hash-verify the immutable N10a proof-head pack."""
 
-    raw = _historical_n10a_pack_json(root.resolve().as_posix())
+    installed = installed_universality_history(root, N10A_PROOF_HEAD_COMMIT, PACK_OUTPUT)
+    raw = _historical_n10a_pack_json(root.resolve().as_posix()) if installed is None else installed
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -6902,14 +6914,12 @@ def _historical_n10a_l2_query_evidence(
 ) -> HistoricalL2QueryEvidence:
     """Resolve the selected L2 query from the immutable N10a census receipt."""
 
-    root = Path(repo_root)
-    git_prefix = _git(root, "rev-parse", "--show-prefix")
-    historical_path = f"{git_prefix}{CENSUS_OUTPUT}" if git_prefix else CENSUS_OUTPUT
-    raw = _git(
-        root,
-        "show",
-        f"{N10A_PROOF_HEAD_COMMIT}:{historical_path}",
+    return _parse_historical_n10a_l2_query_evidence(
+        _historical_n10a_git_json(repo_root, CENSUS_OUTPUT)
     )
+
+
+def _parse_historical_n10a_l2_query_evidence(raw: str) -> HistoricalL2QueryEvidence:
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:

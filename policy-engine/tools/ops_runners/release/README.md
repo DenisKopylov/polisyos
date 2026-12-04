@@ -39,6 +39,8 @@ polisyos-tools release stage-n10-install-companion \
 ```
 
 The result contains a `data/` tree and deterministic `data-manifest.json`.
+The native N10a proof-head inputs come from their pinned ancestor commit and
+appear under `owner-history/` with separate Git identities.
 An additional verified Git input can be admitted with `--member` and its exact
 product-relative path. The selection records the native declarations and the
 chosen additions. The installed worker establishes the actual read scope.

@@ -47,7 +47,10 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
-from tools.quality.validation.universality_preflight import resolve_universality_owner_root
+from tools.quality.validation.universality_preflight import (
+    installed_universality_world_model,
+    resolve_universality_owner_root,
+)
 
 # This is intentionally before argparse, artifact reads, caches, and PolicyOS owner imports.
 try:
@@ -1736,7 +1739,10 @@ def _cycle_context_for_problem(
         code_root,
         source_owner_root=source_root if source_context is not None else None,
     )
-    if source_context is None:
+    installed_world = installed_universality_world_model(code_root)
+    if installed_world is not None:
+        world = installed_world
+    elif source_context is None:
         world = production_composed_world_model_record(code_root)
     else:
         source_context.require_source_owner_root(code_root)

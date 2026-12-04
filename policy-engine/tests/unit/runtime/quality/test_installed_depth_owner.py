@@ -90,13 +90,21 @@ def test_installed_owner_rechecks_signed_wheel_and_data_bytes(
     selected = artifact_root / name
     selected.parent.mkdir(parents=True)
     selected.write_bytes(b"{}")
+    proof_head = "1" * 40
+    history_name = owner.installed_owner_history_member(proof_head, name)
+    history_file = artifact_root / history_name
+    history_file.parent.mkdir(parents=True)
+    history_file.write_bytes(b"[]")
     data = _sign(
         tmp_path,
         "data",
         {
             "authority_effect": "none",
             "base": {"publisher_manifest_sha256": release["manifest_sha256"]},
-            "members": {name: {"sha256": _sha(b"{}"), "bytes": 2}},
+            "members": {
+                name: {"sha256": _sha(b"{}"), "bytes": 2},
+                history_name: {"sha256": _sha(b"[]"), "bytes": 2},
+            },
         },
     )
     config = owner.InstalledDepthOwnerInput.model_validate(
@@ -119,26 +127,80 @@ def test_installed_owner_rechecks_signed_wheel_and_data_bytes(
     def verify() -> owner.VerifiedInstalledDepthOwner:
         return owner.verify_installed_depth_owner(config, worker_file=root / owner._WORKER)
 
-    verified = verify()
+    original_read_bytes = Path.read_bytes
+
+    def read_nonpayload_bytes(path: Path) -> bytes:
+        assert path not in {selected, history_file}
+        return original_read_bytes(path)
+
+    with monkeypatch.context() as streaming:
+        streaming.setattr(Path, "read_bytes", read_nonpayload_bytes)
+        verified = verify()
     assert verified.repository_root == artifact_root
-    assert verified.artifacts == {name: "file:sha256:" + _sha(b"{}")}
+    assert verified.artifacts == {
+        name: "file:sha256:" + _sha(b"{}"),
+        history_name: "file:sha256:" + _sha(b"[]"),
+    }
     assert verified.identity == config.identity
 
     from tools.quality.validation import universality_preflight
     from tools.quality.validation.checkout_guard import WrongCheckoutResolvedError
 
     monkeypatch.setattr(universality_preflight, "_require_grounding_backend", lambda: None)
+    workspace = tmp_path / "scratch"
+    workspace.mkdir()
     with universality_preflight.installed_universality_owner(
-        config, worker_file=root / owner._WORKER
+        config, worker_file=root / owner._WORKER, workspace_root=workspace
     ):
         assert (
             universality_preflight.resolve_universality_owner_root(verified.owner_file)
             == artifact_root
         )
+        assert (
+            universality_preflight.installed_universality_history(artifact_root, proof_head, name)
+            == "[]"
+        )
+        with pytest.raises(
+            owner.InstalledDepthOwnerError, match="installed_owner_historical_member_missing"
+        ):
+            universality_preflight.installed_universality_history(artifact_root, "2" * 40, name)
+        history_file.write_bytes(b"{}")
+        with pytest.raises(
+            owner.InstalledDepthOwnerError, match="installed_owner_historical_member_mismatch"
+        ):
+            universality_preflight.installed_universality_history(artifact_root, proof_head, name)
+        history_file.write_bytes(b"[]")
+    assert universality_preflight.installed_universality_world_model(artifact_root) is None
+    assert (
+        universality_preflight.installed_universality_history(artifact_root, proof_head, name)
+        is None
+    )
     with pytest.raises(WrongCheckoutResolvedError):
         universality_preflight.resolve_universality_owner_root(verified.owner_file)
 
     from polisyos.runtime.http.services import governed_projection_validation_worker as worker
+    from polisyos.runtime.http.services import governed_projections
+    from polisyos.runtime.quality import intervention_substrate
+
+    world = object()
+
+    def compose_world(
+        repo_root: Path, *, workspace_dir: Path, production_data_root: Path
+    ) -> object:
+        assert repo_root == production_data_root == artifact_root
+        assert workspace_dir == workspace
+        with (workspace_dir / "derived.json").open("xb") as written:
+            written.write(b"{}")
+        return world
+
+    monkeypatch.setattr(
+        intervention_substrate, "production_composed_world_model_record", compose_world
+    )
+    scratch_parent = governed_projections._installed_owner_scratch_parent(
+        {"TMPDIR": str(artifact_root), "TEMP": str(root), "TMP": str(workspace)},
+        (artifact_root, root),
+    )
+    assert scratch_parent == workspace
 
     monkeypatch.setattr(worker, "__file__", str(root / owner._WORKER))
     monkeypatch.setattr(
@@ -149,8 +211,15 @@ def test_installed_owner_rechecks_signed_wheel_and_data_bytes(
         assert (
             universality_preflight.resolve_universality_owner_root(verified.owner_file) == data_root
         )
+        # The first-vertical and education runs consult the same world in this worker.
+        assert universality_preflight.installed_universality_world_model(data_root) is world
+        assert universality_preflight.installed_universality_world_model(data_root) is world
+        assert (
+            universality_preflight.installed_universality_history(data_root, proof_head, name)
+            == "[]"
+        )
         assert (data_root / name).read_bytes() == b"{}"
-        assert [child.name for child in data_root.iterdir()] == ["architecture"]
+        assert {child.name for child in data_root.iterdir()} == {"architecture", "owner-history"}
         assert not (data_root / "absent.json").is_file()
         return []
 
@@ -161,20 +230,33 @@ def test_installed_owner_rechecks_signed_wheel_and_data_bytes(
         "component_bindings": {name: "sha256:" + _sha(b"{}")},
         "projection_payload": {},
         "installed_depth_owner": config.model_dump(mode="json"),
+        "installed_owner_workspace": str(workspace),
     }
     receipt = worker._validate_request(request)
     assert receipt["status"] == "passed"
     assert receipt["bound_installed_owner"] == config.identity
     assert receipt["dependency_bindings"][name] == verified.artifacts[name]
+    assert receipt["dependency_bindings"][history_name] == verified.artifacts[history_name]
     assert receipt["dependency_bindings"]["."].startswith("directory:sha256:")
     assert receipt["dependency_bindings"]["absent.json"] == "missing"
+    assert "derived.json" not in receipt["dependency_bindings"]
+
+    for protected in (artifact_root, root):
+        overlap = worker._validate_request(request | {"installed_owner_workspace": str(protected)})
+        assert overlap["issue_codes"] == ["installed_owner_workspace_overlaps_input"]
+    missing_workspace = worker._validate_request(request | {"installed_owner_workspace": None})
+    assert missing_workspace["issue_codes"] == ["installed_owner_workspace_missing"]
 
     ambient = artifact_root / ".tmp/ambient.json"
     ambient.parent.mkdir()
     ambient.write_bytes(b"{}")
 
     def undeclared_owner(data_root: Path) -> list[str]:
-        assert {child.name for child in data_root.iterdir()} == {"architecture", ".tmp"}
+        assert {child.name for child in data_root.iterdir()} == {
+            "architecture",
+            "owner-history",
+            ".tmp",
+        }
         return []
 
     monkeypatch.setitem(worker._VALIDATORS, "depth-n-cycle-board", undeclared_owner)

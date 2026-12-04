@@ -17,11 +17,18 @@ ATTESTATION_SCHEMA_VERSION: Literal["polisyos.runtime.attestation.v1"] = (
 DIAGNOSTIC_ATTESTATION_SCHEMA_VERSION: Literal["polisyos.runtime.attestation.v1.1"] = (
     "polisyos.runtime.attestation.v1.1"
 )
+_MODULE_PATH = Path(__file__).resolve()
+_POLICY_ENGINE_ROOT = _MODULE_PATH.parents[4]
+_TRUST_BOUNDARY_REGISTRY_RELATIVE_PATH = Path(
+    "architecture/production_quality/trust_boundaries.toml"
+)
+_PACKAGED_TRUST_BOUNDARY_REGISTRY_PATH = (
+    _MODULE_PATH.with_name("_resources") / _TRUST_BOUNDARY_REGISTRY_RELATIVE_PATH.name
+)
 DEFAULT_TRUST_BOUNDARY_REGISTRY = (
-    Path(__file__).resolve().parents[4]
-    / "architecture"
-    / "production_quality"
-    / "trust_boundaries.toml"
+    _POLICY_ENGINE_ROOT / _TRUST_BOUNDARY_REGISTRY_RELATIVE_PATH
+    if _MODULE_PATH.parents[3].name == "src" and (_POLICY_ENGINE_ROOT / "pyproject.toml").is_file()
+    else _PACKAGED_TRUST_BOUNDARY_REGISTRY_PATH
 )
 REQUIRED_TRUST_BOUNDARY_IDS = frozenset(
     {

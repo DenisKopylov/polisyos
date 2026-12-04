@@ -108,6 +108,7 @@ def test_attestation_record_round_trips_and_captures_required_contract_fields() 
 
 def test_trust_boundary_registry_classifies_phase_1_9_boundaries() -> None:
     registry = load_trust_boundary_registry(REGISTRY_PATH)
+    assert load_trust_boundary_registry() == registry
 
     assert REQUIRED_TRUST_BOUNDARY_IDS == REQUIRED_BOUNDARIES
     assert set(registry.boundaries) == REQUIRED_BOUNDARIES
@@ -119,6 +120,13 @@ def test_trust_boundary_registry_classifies_phase_1_9_boundaries() -> None:
         assert boundary.classification
         assert boundary.scorecard_gate_name
         assert boundary.failure_code
+
+
+def test_explicit_missing_registry_is_not_replaced_by_default(tmp_path: Path) -> None:
+    selected = tmp_path / "trust_boundaries.toml"
+    with pytest.raises(FileNotFoundError) as missing:
+        load_trust_boundary_registry(selected)
+    assert missing.value.filename == str(selected)
 
 
 def test_all_required_trust_boundaries_are_production_closeout_requirements() -> None:

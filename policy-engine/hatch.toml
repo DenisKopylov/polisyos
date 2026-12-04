@@ -11,6 +11,7 @@ packages = ["src/polisyos", "tools"]
 "architecture/production_quality/method_catalog_dependency_digest_domains.toml" = "polisyos/foundry/methods/catalog/_resources/method_catalog_dependency_digest_domains.toml"
 "architecture/production_quality/orchestration_choice_policies.toml" = "polisyos/runtime/quality/_resources/orchestration_choice_policies.toml"
 "architecture/production_quality/diagnostic_event_types.toml" = "polisyos/runtime/quality/_resources/diagnostic_event_types.toml"
+"architecture/production_quality/trust_boundaries.toml" = "polisyos/runtime/quality/_resources/trust_boundaries.toml"
 "architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json" = "polisyos/scientist/evidence/claims/_resources/layer3_gy_claim_dependency_field_registry.json"
 
 "workers/dowhy-014/worker.py" = "polisyos/foundry/methods/catalog/causal/_dowhy_profile/worker.py"
@@ -32,6 +33,7 @@ include = [
   "architecture/production_quality/method_catalog_dependency_digest_domains.toml",
   "architecture/production_quality/orchestration_choice_policies.toml",
   "architecture/production_quality/diagnostic_event_types.toml",
+  "architecture/production_quality/trust_boundaries.toml",
   "architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json",
   "architecture/packaging/q2_build_tools.toml",
   "src/polisyos",

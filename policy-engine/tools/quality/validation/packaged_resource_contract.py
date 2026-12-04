@@ -289,9 +289,7 @@ def _owner_rows(
         ),
     }
 
-    diagnostic_event_owner = importlib.import_module(
-        "polisyos.runtime.quality.diagnostic_events"
-    )
+    diagnostic_event_owner = importlib.import_module("polisyos.runtime.quality.diagnostic_events")
     _module_path(
         diagnostic_event_owner,
         source_anchor=package_anchor,
@@ -300,9 +298,7 @@ def _owner_rows(
     try:
         diagnostic_event_owner.load_diagnostic_event_type_registry()
     except (OSError, ValueError) as error:
-        raise ResourceContractError(
-            "diagnostic event type owner refused its resource"
-        ) from error
+        raise ResourceContractError("diagnostic event type owner refused its resource") from error
     diagnostic_target = diagnostic_event_owner._PACKAGED_DIAGNOSTIC_EVENT_TYPE_REGISTRY_PATH
     diagnostic_event_row = {
         "name": diagnostic_target.name,
@@ -311,6 +307,21 @@ def _owner_rows(
             diagnostic_target,
             package_anchor,
             label="packaged diagnostic event type target",
+        ),
+    }
+
+    attestation_owner = importlib.import_module("polisyos.runtime.quality.attestation")
+    _module_path(attestation_owner, source_anchor=package_anchor, label="trust boundary owner")
+    try:
+        attestation_owner.load_trust_boundary_registry()
+    except (OSError, ValueError) as error:
+        raise ResourceContractError("trust boundary owner refused its registry") from error
+    trust_boundary_target = attestation_owner._PACKAGED_TRUST_BOUNDARY_REGISTRY_PATH
+    trust_boundary_row = {
+        "name": trust_boundary_target.name,
+        "source_path": attestation_owner.DEFAULT_TRUST_BOUNDARY_REGISTRY,
+        "wheel": _target_from_resource_path(
+            trust_boundary_target, package_anchor, label="packaged trust boundary registry target"
         ),
     }
 
@@ -337,7 +348,13 @@ def _owner_rows(
 
     groups = [
         catalog_rows,
-        [registry_row, claim_registry_row, g6_policy_row, diagnostic_event_row],
+        [
+            registry_row,
+            claim_registry_row,
+            g6_policy_row,
+            diagnostic_event_row,
+            trust_boundary_row,
+        ],
         worker_rows,
         openapi_rows,
     ]
@@ -371,6 +388,7 @@ def _owner_rows(
     claim_registry_inventory = serialize_owner_row(claim_registry_row)
     g6_policy_inventory = serialize_owner_row(g6_policy_row)
     diagnostic_event_inventory = serialize_owner_row(diagnostic_event_row)
+    trust_boundary_inventory = serialize_owner_row(trust_boundary_row)
     worker_inventory = [serialize_owner_row(row) for row in worker_rows]
     openapi_inventory = [serialize_owner_row(row) for row in openapi_rows]
     owners = {
@@ -379,6 +397,7 @@ def _owner_rows(
         "claim_dependency_registry": claim_registry_inventory,
         "orchestration_choice_policies": g6_policy_inventory,
         "diagnostic_event_type_registry": diagnostic_event_inventory,
+        "trust_boundary_registry": trust_boundary_inventory,
         "worker_profile_assets": worker_inventory,
         "openapi_example_resources": openapi_inventory,
     }
@@ -391,6 +410,7 @@ def _owner_rows(
             claim_registry_inventory,
             g6_policy_inventory,
             diagnostic_event_inventory,
+            trust_boundary_inventory,
             *worker_inventory,
             *openapi_inventory,
         )
@@ -685,11 +705,16 @@ def installed_resource_inventory(
 
     diagnostic_events = actual_owners["owners"]["diagnostic_event_type_registry"]
     if diagnostic_events["source"] != diagnostic_events["wheel"]:
-        raise ResourceContractError(
-            "diagnostic event type reader selected a non-packaged path"
-        )
+        raise ResourceContractError("diagnostic event type reader selected a non-packaged path")
     canonical_readers["runtime-quality:diagnostic-event-types"] = str(
         expected_purelib.joinpath(*PurePosixPath(diagnostic_events["wheel"]).parts)
+    )
+
+    trust_boundaries = actual_owners["owners"]["trust_boundary_registry"]
+    if trust_boundaries["source"] != trust_boundaries["wheel"]:
+        raise ResourceContractError("trust boundary reader selected a non-packaged path")
+    canonical_readers["runtime-quality:trust-boundaries"] = str(
+        expected_purelib.joinpath(*PurePosixPath(trust_boundaries["wheel"]).parts)
     )
 
     runtime_http_root = Path(runtime_http.__file__).resolve(strict=True).parent

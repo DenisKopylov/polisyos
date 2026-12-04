@@ -37,6 +37,9 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from polisyos.runtime.quality.acquisition_executor import AdmissionPassport
+    from polisyos.runtime.quality.epoch_source_boundary import (
+        ManagedFabricSourceCutEpochBoundaryAdapter,
+    )
 
 ArtifactID = artifacts.ArtifactID
 ArtifactRef = artifacts.ArtifactRef
@@ -5437,6 +5440,10 @@ class SemanticEpochService:
         admitted_ref: ArtifactRef | None = None,
     ) -> PersistedSemanticEpochProductionReceipt:
         manifest = result.manifest
+        batches = result.reconciliation.owner_batches
+        owner_receipt_refs = tuple(
+            ref for batch in batches for ref in batch.all_owner_evidence_refs
+        )
         if manifest is None:
             return self._negative(
                 mode=mode,
@@ -5445,28 +5452,24 @@ class SemanticEpochService:
                 codes=result.failure_codes,
                 prepared_ref=prepared_ref,
                 admitted_ref=admitted_ref,
-                owner_receipt_refs=tuple(
-                    ref
-                    for batch in result.reconciliation.owner_batches
-                    for ref in batch.all_owner_evidence_refs
-                ),
+                owner_receipt_refs=owner_receipt_refs,
             )
-        if any(
-            row.owner_kind == "fabric_source_cut" for row in result.reconciliation.owner_batches
-        ):
-            return self._negative(
-                mode=mode,
-                query=query,
-                status="not_established",
-                codes=("epoch_fabric_source_production_authority_not_established",),
-                prepared_ref=prepared_ref,
-                admitted_ref=admitted_ref,
-                owner_receipt_refs=tuple(
-                    ref
-                    for batch in result.reconciliation.owner_batches
-                    for ref in batch.all_owner_evidence_refs
-                ),
-            )
+        managed: ManagedFabricSourceCutEpochBoundaryAdapter | None = None
+        if any(row.owner_kind == "fabric_source_cut" for row in batches):
+            if mode == "ordinary" and len(batches) == 1:
+                managed = self._managed_candidate_owner(query)
+            if managed is None:
+                return self._negative(
+                    mode=mode,
+                    query=query,
+                    status="not_established",
+                    codes=("epoch_fabric_source_production_authority_not_established",),
+                    prepared_ref=prepared_ref,
+                    admitted_ref=admitted_ref,
+                    owner_receipt_refs=owner_receipt_refs,
+                )
+        if managed is not None:
+            managed._require_staging_deadline()
         manifest_ref, _ = _persist_model(
             store=self._artifact_store,
             value=manifest,
@@ -5511,6 +5514,8 @@ class SemanticEpochService:
             requested_cutoff_ref=manifest.epoch_ref,
             requested_query_context_ref=query.requested_query_context_ref,
         )
+        if managed is not None:
+            managed._require_staging_deadline()
         qualified = self._qualification_consumer.qualify(
             adapter=self._chronology_adapter.for_history(staged),
             request=chronology_query,
@@ -5531,19 +5536,25 @@ class SemanticEpochService:
                 codes=(failure_code,),
                 prepared_ref=prepared_ref,
                 admitted_ref=admitted_ref,
-                owner_receipt_refs=tuple(
-                    ref
-                    for batch in result.reconciliation.owner_batches
-                    for ref in batch.all_owner_evidence_refs
-                ),
+                owner_receipt_refs=owner_receipt_refs,
             )
-        append = self._history.append_if_current(
-            expected_head_refs=manifest.predecessor_refs,
-            manifest_ref=manifest_ref,
-            native_member_ref=native_member_ref,
-            predecessor_refs=manifest.predecessor_refs,
-            expected_resulting_history_snapshot_hash=(staged.history_snapshot_content_hash),
-        )
+        if managed is None:
+            append = self._history.append_if_current(
+                expected_head_refs=manifest.predecessor_refs,
+                manifest_ref=manifest_ref,
+                native_member_ref=native_member_ref,
+                predecessor_refs=manifest.predecessor_refs,
+                expected_resulting_history_snapshot_hash=staged.history_snapshot_content_hash,
+            )
+        else:
+            append = managed._append_current_candidate(
+                registration=self._boundary_registry.registrations[0],
+                query=query,
+                batch=batches[0],
+                manifest=manifest,
+                manifest_ref=manifest_ref,
+                expected_history=staged.history_snapshot_content_hash,
+            )
         if (
             append.status == "conflict"
             or append.history_receipt_ref is None
@@ -5556,11 +5567,7 @@ class SemanticEpochService:
                 codes=("epoch_history_head_conflict",),
                 prepared_ref=prepared_ref,
                 admitted_ref=admitted_ref,
-                owner_receipt_refs=tuple(
-                    ref
-                    for batch in result.reconciliation.owner_batches
-                    for ref in batch.all_owner_evidence_refs
-                ),
+                owner_receipt_refs=owner_receipt_refs,
             )
         receipt = SemanticEpochProductionReceipt(
             production_mode=mode,
@@ -5569,11 +5576,7 @@ class SemanticEpochService:
             admitted_boundary_evidence_ref=admitted_ref,
             epoch_ref=manifest.epoch_ref,
             semantic_manifest_ref=manifest_ref,
-            owner_denominator_receipt_refs=tuple(
-                ref
-                for batch in result.reconciliation.owner_batches
-                for ref in batch.all_owner_evidence_refs
-            ),
+            owner_denominator_receipt_refs=owner_receipt_refs,
             history_append_receipt_ref=append.history_receipt_ref,
             chronology_bundle_ref=qualified.persisted_proof.artifact_ref,
             chronology_verification_ref=qualified.persisted_proof.verifier_result_ref,
@@ -5586,35 +5589,53 @@ class SemanticEpochService:
             receipt=receipt,
         )
 
+    def _managed_candidate_owner(
+        self, query: EpochResolutionQuery
+    ) -> ManagedFabricSourceCutEpochBoundaryAdapter | None:
+        registrations = self._boundary_registry.registrations
+        if (
+            query.authority_purpose != "candidate_simulation"
+            or len(registrations) != 1
+            or registrations[0].owner_kind != "fabric_source_cut"
+        ):
+            return None
+        from polisyos.runtime.quality.epoch_source_boundary import (
+            ManagedFabricSourceCutEpochBoundaryAdapter,
+        )
+
+        installed = self._boundary_adapters["fabric_source_cut"]
+        if (
+            type(installed) is ManagedFabricSourceCutEpochBoundaryAdapter
+            and installed._history is self._history
+        ):
+            return installed
+        return None
+
     def resolve_and_persist_epoch(
         self, *, query: EpochResolutionQuery
     ) -> PersistedSemanticEpochProductionReceipt:
         """Resolve complete owner inputs, append native history, and persist C2 proof."""
         self._require_resolution_components()
         try:
-            batches, facets = self._collect(query=query)
-            history = self._history.resolve_scope_history(
-                scope=query.scope_identity,
-                authority_purpose=query.authority_purpose,
-            )
-            result = resolve_semantic_epoch(
-                query=query,
-                boundary_registry=self._boundary_registry,
-                owner_batches=batches,
-                facet_registry=self._facet_registry,
-                facet_values=facets,
-                prior_manifests=tuple(
-                    SemanticEpochManifest.model_validate(
-                        epoch_contract.load_verified_epoch_statement(
-                            store=self._artifact_store,
-                            ref=row.manifest_ref,
-                            expected_kind="epoch.semantic_manifest",
-                        )
+            managed = self._managed_candidate_owner(query)
+            if managed is not None:
+                from polisyos.runtime.quality.epoch_source_boundary import (
+                    FabricSourceCandidateRefusalError,
+                )
+
+                try:
+                    with managed._hold_candidate_use(
+                        registration=self._boundary_registry.registrations[0], query=query
+                    ):
+                        return self._resolve_and_append_epoch(query)
+                except FabricSourceCandidateRefusalError as exc:
+                    return self._negative(
+                        mode="ordinary",
+                        query=query,
+                        status="not_established",
+                        codes=(str(exc),),
                     )
-                    for row in history.entries
-                ),
-            )
-            return self._append_and_qualify(query=query, result=result, mode="ordinary")
+            return self._resolve_and_append_epoch(query)
         except CanonicalProfileRefusalError:
             raise
         except KeyError, OSError, RuntimeError, TypeError, ValueError:
@@ -5625,6 +5646,33 @@ class SemanticEpochService:
                 codes=("epoch_scope_unresolved",),
             )
 
+    def _resolve_and_append_epoch(
+        self, query: EpochResolutionQuery
+    ) -> PersistedSemanticEpochProductionReceipt:
+        batches, facets = self._collect(query=query)
+        history = self._history.resolve_scope_history(
+            scope=query.scope_identity,
+            authority_purpose=query.authority_purpose,
+        )
+        result = resolve_semantic_epoch(
+            query=query,
+            boundary_registry=self._boundary_registry,
+            owner_batches=batches,
+            facet_registry=self._facet_registry,
+            facet_values=facets,
+            prior_manifests=tuple(
+                SemanticEpochManifest.model_validate(
+                    epoch_contract.load_verified_epoch_statement(
+                        store=self._artifact_store,
+                        ref=row.manifest_ref,
+                        expected_kind="epoch.semantic_manifest",
+                    )
+                )
+                for row in history.entries
+            ),
+        )
+        return self._append_and_qualify(query=query, result=result, mode="ordinary")
+
     def prepare_epoch_candidate(
         self,
         *,
@@ -5633,6 +5681,21 @@ class SemanticEpochService:
     ) -> PreparedSemanticEpoch:
         """Persist a stable candidate/stamp without moving a native head."""
         self._require_resolution_components()
+        managed = self._managed_candidate_owner(query)
+        if managed is None:
+            return self._prepare_candidate(query, boundary_candidate_refs)
+        with managed._hold_candidate_use(
+            registration=self._boundary_registry.registrations[0], query=query
+        ):
+            prepared = self._prepare_candidate(query, boundary_candidate_refs)
+            managed._require_staging_deadline()
+            return prepared
+
+    def _prepare_candidate(
+        self,
+        query: EpochResolutionQuery,
+        boundary_candidate_refs: Mapping[str, tuple[ArtifactRef, ...]],
+    ) -> PreparedSemanticEpoch:
         batches, facets = self._collect(
             query=query,
             boundary_candidate_refs=boundary_candidate_refs,

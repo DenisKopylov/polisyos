@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -17,7 +19,13 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts import epoch as epoch_contract
-from polisyos.core.security import get_current_access_scope_or_none
+from polisyos.core.security import (
+    AccessScope,
+    get_current_access_scope_or_none,
+    reset_current_access_scope,
+    set_current_access_scope,
+)
+from polisyos.fabric.data_plane.cursor_store import CursorStoreConflict
 from polisyos.fabric.data_plane.epoch_source_progress import (
     SourceCutProgressMember,
     read_source_cut_frontier,
@@ -25,10 +33,24 @@ from polisyos.fabric.data_plane.epoch_source_progress import (
 from polisyos.fabric.docs.epoch_source_basis import (
     DocumentSourceBasis,
     DocumentSourceObservation,
+    SQLiteSourceRightsReader,
     read_document_source_observation,
     resolve_document_source_basis,
 )
-from polisyos.fabric.ingestion.source_rights import SourceRecipient, SourceUseRequest
+from polisyos.fabric.ingestion.finite_source_owner import (
+    FiniteJsonlSourceOwner,
+    FiniteSourceOwnerError,
+)
+from polisyos.fabric.ingestion.partition_capture import (
+    read_verified_partition_capture,
+    require_current_partition_capture,
+)
+from polisyos.fabric.ingestion.source_rights import (
+    SourceAccessRefusal,
+    SourceRecipient,
+    SourceRightsJournal,
+    SourceUseRequest,
+)
 from polisyos.runtime.quality.semantic_epoch import (
     BoundaryOwnerKind,
     Digest,
@@ -36,6 +58,7 @@ from polisyos.runtime.quality.semantic_epoch import (
     EpochBoundaryDenominatorReceipt,
     EpochBoundaryOwnerBatch,
     EpochBoundarySourceRegistration,
+    EpochHistoryAppendReceipt,
     EpochOwnerEvidenceBinding,
     EpochOwnerQuery,
     EpochResolutionQuery,
@@ -49,13 +72,19 @@ from polisyos.runtime.quality.semantic_epoch import (
     build_epoch_resolution_query_from_evidence,
     build_epoch_scope_identity,
 )
+from polisyos.runtime.quality.semantic_epoch_store import (
+    FileSemanticEpochHistoryRepository,
+    SemanticEpochEffectExpiredError,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
     from polisyos.core.artifacts import CoreJSONArtifactStore, FileSystemCAS, InputRef
+    from polisyos.fabric.connectors.base import ConnectionConfig
     from polisyos.fabric.data_plane.cursor_store import CursorStore
     from polisyos.fabric.docs.epoch_source_basis import ReadOnlySourceRightsReader
+    from polisyos.fabric.ingestion.source_rights import SourceRightsHead
 
 _SCOPE_PROFILE = "fabric.finite_source_fixture.epoch_input.v1"
 _BINDING_KIND = "epoch.fabric_source_cut_binding"
@@ -481,9 +510,9 @@ class FabricSourceCutEpochBoundaryAdapter:
             raise ValueError("fabric_source_cut_coordinate_requires_aware_time")
         return date.fromisoformat(day), visibility, admission
 
-    def _read_complete_members(
+    def _read_complete_progress(
         self, binding: FabricSourceCutBinding
-    ) -> tuple[_FabricSourceCutMember, ...]:
+    ) -> tuple[SourceCutProgressMember, ...]:
         progress = read_source_cut_frontier(
             self._cursors,
             self._frontier_artifacts,
@@ -495,6 +524,12 @@ class FabricSourceCutEpochBoundaryAdapter:
             row.frontier_commit_ref for row in binding.members
         ):
             raise ValueError("fabric_source_cut_registered_denominator_mismatch")
+        return progress
+
+    def _read_complete_members(
+        self, binding: FabricSourceCutBinding
+    ) -> tuple[_FabricSourceCutMember, ...]:
+        progress = self._read_complete_progress(binding)
         result: list[_FabricSourceCutMember] = []
         previous_raw: tuple[str, ...] = ()
         previous_commit: datetime | None = None
@@ -606,3 +641,264 @@ class FabricSourceCutEpochBoundaryAdapter:
             failure_codes=(),
             predicate_class="independently_reconciled",
         )
+
+
+class FabricSourceCandidateRefusalError(ValueError):
+    """Refuse the live basis of a managed local candidate epoch."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ManagedCandidateUse:
+    registration: EpochBoundarySourceRegistration
+    query: EpochResolutionQuery
+    recipient: AccessScope
+    basis: _ReconciledSourceCut
+    binding: FabricSourceCutBinding
+    admitted: SourceRightsHead
+
+
+class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAdapter):
+    """Host-installed source owner for a private candidate epoch computation."""
+
+    def __init__(
+        self,
+        *,
+        artifacts: CoreJSONArtifactStore,
+        documents: FileSystemCAS,
+        rights: SourceRightsJournal,
+        frontier_artifacts: CoreJSONArtifactStore,
+        cursors: CursorStore,
+        bindings: Mapping[Digest, ArtifactRef],
+        source: FiniteJsonlSourceOwner,
+        capture_service: AccessScope,
+        connection: ConnectionConfig,
+        history: FileSemanticEpochHistoryRepository,
+        audience: str,
+        legal_profile: str,
+    ) -> None:
+        if (
+            type(source) is not FiniteJsonlSourceOwner
+            or type(rights) is not SourceRightsJournal
+            or type(history) is not FileSemanticEpochHistoryRepository
+            or history._artifacts is not artifacts
+            or type(capture_service) is not AccessScope
+            or not audience
+            or not legal_profile
+        ):
+            raise ValueError("managed Fabric epoch requires its installed local owners")
+        if (
+            capture_service.principal_type,
+            capture_service.tenant_id,
+            capture_service.cell_id,
+            capture_service.spiffe_id,
+        ) != ("service", source.tenant_id, source.cell_id, source.capture_spiffe_id):
+            raise ValueError("managed Fabric epoch requires the configured capture service")
+
+        # Historical and live verification use the same installed SQLite owner.
+        super().__init__(
+            artifacts=artifacts,
+            documents=documents,
+            rights_reader=SQLiteSourceRightsReader(
+                rights._path,
+                holder_public_keys={
+                    holder: key.public_bytes_raw() for holder, key in rights._keys.items()
+                },
+            ),
+            frontier_artifacts=frontier_artifacts,
+            cursors=cursors,
+            bindings=bindings,
+        )
+        self._source = source
+        self._capture_service = capture_service
+        self._connection = connection
+        self._history = history
+        self._rights = rights
+        self._audience = audience
+        self._legal_profile = legal_profile
+        self._candidate_use: ContextVar[_ManagedCandidateUse | None] = ContextVar(
+            "managed_fabric_epoch_candidate_use", default=None
+        )
+
+    @contextmanager
+    def _as_capture_service(self) -> Iterator[None]:
+        token = set_current_access_scope(self._capture_service)
+        try:
+            yield
+        finally:
+            reset_current_access_scope(token)
+
+    @contextmanager
+    def _hold_candidate_use(
+        self,
+        *,
+        registration: EpochBoundarySourceRegistration,
+        query: EpochResolutionQuery,
+    ) -> Iterator[None]:
+        recipient = get_current_access_scope_or_none()
+        if (
+            query.authority_purpose != "candidate_simulation"
+            or recipient is None
+            or self._candidate_use.get() is not None
+        ):
+            raise FabricSourceCandidateRefusalError(
+                "epoch_fabric_source_candidate_scope_unavailable"
+            )
+
+        # Read the registered CAP frontier before opening the document grant.
+        binding_ref = self._bindings[registration.owner_source_ref]
+        binding = _read_selected(
+            self._artifacts, binding_ref, kind=_BINDING_KIND, model=FabricSourceCutBinding
+        )
+        if (
+            not binding.recipient.matches(recipient)
+            or binding.audience != self._audience
+            or binding.scope_identity != query.scope_identity
+            or binding.purpose != query.authority_purpose
+        ):
+            raise FabricSourceCandidateRefusalError(
+                "epoch_fabric_source_candidate_scope_unavailable"
+            )
+        selected = binding.members[-1]
+        latest = self._read_complete_progress(binding)[-1]
+
+        # Stage only under the real source/read/derive/store lease. The CAP
+        # terminal lock is reserved for final apply, after denominator reads.
+        try:
+            with ExitStack() as held:
+                with self._as_capture_service():
+                    live = held.enter_context(
+                        self._source.hold_current_generation(
+                            expected_history_sha256=latest.source_history_sha256,
+                            connection=self._connection,
+                        )
+                    )
+                admitted = held.enter_context(
+                    self._rights.admit(recipient, selected.request, ("read", "derive", "store"))
+                )
+                resolved = self._reconcile(registration, query)
+                if (
+                    admitted.grant_event_sha256 != selected.grant_event_sha256
+                    or admitted.grant.legal_profile != self._legal_profile
+                    or not admitted.grant.window.start
+                    <= resolved.basis.effect_date
+                    <= admitted.grant.window.end
+                    or live.current.rows[-1].get("representation_bytes_sha256")
+                    != resolved.basis.raw_sha256
+                ):
+                    raise SourceAccessRefusal("source_grant_candidate_policy_mismatch")
+                if (
+                    resolved.selected_index != len(resolved.members) - 1
+                    or resolved.basis.representation_ref != selected.document_ref
+                    or resolved.basis.request != selected.request
+                    or resolved.basis.grant_event_sha256 != selected.grant_event_sha256
+                    or resolved.members[-1].progress != latest
+                ):
+                    raise SourceAccessRefusal("source_candidate_not_latest")
+                token = self._candidate_use.set(
+                    _ManagedCandidateUse(
+                        registration, query, recipient, resolved, binding, admitted
+                    )
+                )
+                try:
+                    yield
+                finally:
+                    self._candidate_use.reset(token)
+        except SourceAccessRefusal as exc:
+            raise FabricSourceCandidateRefusalError(f"epoch_fabric_{exc.reason}") from exc
+        except FiniteSourceOwnerError as exc:
+            raise FabricSourceCandidateRefusalError(
+                "epoch_fabric_source_generation_not_current"
+            ) from exc
+
+    def _append_current_candidate(
+        self,
+        *,
+        registration: EpochBoundarySourceRegistration,
+        query: EpochResolutionQuery,
+        batch: EpochBoundaryOwnerBatch,
+        manifest: SemanticEpochManifest,
+        manifest_ref: ArtifactRef,
+        expected_history: str,
+    ) -> EpochHistoryAppendReceipt:
+        held = self._candidate_use.get()
+        if (
+            held is None
+            or held.registration != registration
+            or held.query != query
+            or held.recipient != get_current_access_scope_or_none()
+        ):
+            raise FabricSourceCandidateRefusalError("epoch_fabric_source_candidate_hold_missing")
+        snapshot = _read_selected(
+            self._artifacts,
+            batch.owner_source_snapshot_ref,
+            kind=_SNAPSHOT_KIND,
+            model=_FabricSourceCutSnapshot,
+        )
+        if snapshot.binding_ref != held.basis.binding_ref or snapshot.selected != held.basis.basis:
+            raise SourceAccessRefusal("source_candidate_prepared_cut_changed")
+
+        binding = held.binding
+        latest = held.basis.members[-1]
+        try:
+            with (
+                self._as_capture_service(),
+                self._cursors.hold_committed_partition_frontier(
+                    plan_id=binding.plan_id,
+                    partition_id=binding.partition_id,
+                    expected_ref=latest.progress.commit_ref,
+                    expected_scope_sha256=binding.capture_scope_sha256,
+                ) as commit,
+            ):
+                capture = read_verified_partition_capture(
+                    self._frontier_artifacts, commit.capture_ref
+                )
+                require_current_partition_capture(
+                    capture, reader=self._source.reader, connection=self._connection
+                )
+                actual = read_document_source_observation(
+                    self._documents,
+                    held.basis.basis.representation_ref,
+                    source_id=binding.document_source_id,
+                )
+                if (
+                    actual != latest.document
+                    or capture.source_history_sha256 != latest.progress.source_history_sha256
+                ):
+                    raise SourceAccessRefusal("source_candidate_live_cut_mismatch")
+                return self._history.append_if_current(
+                    expected_head_refs=manifest.predecessor_refs,
+                    manifest_ref=manifest_ref,
+                    native_member_ref=manifest_ref,
+                    predecessor_refs=manifest.predecessor_refs,
+                    expected_resulting_history_snapshot_hash=expected_history,
+                    effect_expires_at=held.admitted.grant.expires_at,
+                )
+        except SemanticEpochEffectExpiredError as exc:
+            raise SourceAccessRefusal("source_grant_expired_at_effect") from exc
+        except CursorStoreConflict as exc:
+            raise SourceAccessRefusal("source_candidate_frontier_changed") from exc
+
+    def _require_staging_deadline(self) -> None:
+        held = self._candidate_use.get()
+        if held is None:
+            raise FabricSourceCandidateRefusalError("epoch_fabric_source_candidate_hold_missing")
+        if datetime.now(UTC) >= held.admitted.grant.expires_at:
+            raise SourceAccessRefusal("source_grant_expired_during_preparation")
+
+    def _persist_batch(
+        self,
+        registration: EpochBoundarySourceRegistration,
+        query: EpochResolutionQuery,
+        resolved: _ReconciledSourceCut,
+    ) -> EpochBoundaryOwnerBatch:
+        held = self._candidate_use.get()
+        if (
+            held is None
+            or held.registration != registration
+            or held.query != query
+            or held.recipient != get_current_access_scope_or_none()
+            or held.basis != resolved
+        ):
+            raise FabricSourceCandidateRefusalError("epoch_fabric_source_candidate_hold_missing")
+        self._require_staging_deadline()
+        return super()._persist_batch(registration, query, resolved)

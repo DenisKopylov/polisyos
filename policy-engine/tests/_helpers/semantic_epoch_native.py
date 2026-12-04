@@ -38,12 +38,6 @@ from polisyos.fabric.data_plane.evidence_journal import (
 )
 from polisyos.runtime.quality import chronology_qualification
 from polisyos.runtime.quality import semantic_epoch as epoch
-from polisyos.runtime.quality.acquisition_executor import (
-    ActivatedSemanticEpochAdmissionReceipt,
-    _logical_type,
-    _persist_acquisition_semantic_candidate,
-    build_admission_passport,
-)
 from polisyos.runtime.quality.chronology_qualification import QualificationConsumer
 from polisyos.runtime.quality.epoch_deployment import (
     EpochDeploymentConfig,
@@ -499,6 +493,8 @@ def make_native_epoch_case(tmp_path: Path) -> SimpleNamespace:
 
 def finalize_native_epoch_case(case: SimpleNamespace) -> SimpleNamespace:
     """Run real finalization and owner activation, preserving every deciding artifact."""
+    from polisyos.runtime.quality.acquisition_executor import ActivatedSemanticEpochAdmissionReceipt
+
     scenario = case.scenario
     admitted_ref = _emit_admitted_ref(scenario)
     production = case.service.finalize_admitted_epoch(
@@ -638,6 +634,9 @@ def _semantic_handshake(
     epoch.PreparedSemanticEpoch,
 ]:
     """Build a candidate and prepared epoch through the registered service."""
+    from polisyos.runtime.quality.acquisition_executor import (
+        _persist_acquisition_semantic_candidate,
+    )
 
     assert hasattr(source_ref, "artifact_id")
 
@@ -849,6 +848,8 @@ def _authority(
     unadmitted_baseline_observations: Sequence[Mapping[str, object]] = (),
     condition_units_by_raw_field: Mapping[str, str] | None = None,
 ):
+    from polisyos.runtime.quality.acquisition_executor import _logical_type
+
     repo_root = tmp_path / "repo"
     graph = catalog_read_api.build_slice0_fixture_catalog_graph(repo_root / "catalog")
     graph.close()
@@ -1141,6 +1142,8 @@ def _fixture(
     source_rows: list[dict[str, object]] | None = None,
     raw_artifact_override: str | None = None,
 ):
+    from polisyos.runtime.quality.acquisition_executor import build_admission_passport
+
     selected_rows = rows or [
         {"country_code": "UA", "year": 2024, "distress_score": 0.42},
         {"country_code": "UA", "year": 2025, "distress_score": 0.51},
@@ -1221,6 +1224,10 @@ def _real_epoch_scenario(
     Reuse retains the original authority, signed rights, raw evidence and CAS;
     the new epoch still gets its own overlay, preparation and admission.
     """
+    from polisyos.runtime.quality.acquisition_executor import (
+        _persist_acquisition_semantic_candidate,
+        build_admission_passport,
+    )
 
     if fixture_source is None:
         fixture_passport, store, authority, entry, raw_ref = _fixture(tmp_path / "authority")
@@ -1325,6 +1332,11 @@ def make_native_multivariable_active_projections(
     support, sampling, and unit authority remain unestablished. The optional
     callback can exercise candidate source selection before any activation.
     """
+    from polisyos.runtime.quality.acquisition_executor import (
+        _persist_acquisition_semantic_candidate,
+        build_admission_passport,
+    )
+
     if not variable_specs:
         raise ValueError("native_epoch_fixture_requires_variable_specs")
     authority, entries = _authority(
@@ -1551,6 +1563,8 @@ class NativeLiveMeasurementHistory:
         from polisyos.core.contracts import DataSnapshot
         from polisyos.runtime.quality.acquisition_executor import (
             LiveCatalogExecutionConstraints,
+            _persist_acquisition_semantic_candidate,
+            build_admission_passport,
             execute_live_catalog_acquisition,
         )
         from tests._helpers.lane01_wdi_profiles import fixture_wdi_response

@@ -95,6 +95,7 @@ def _query(
     *,
     retrieved: datetime,
     committed: datetime,
+    purpose: str = _PURPOSE,
 ) -> epoch.EpochResolutionQuery:
     effect, knowledge, admission = (
         artifacts.put_bytes(
@@ -110,7 +111,7 @@ def _query(
     return epoch.build_epoch_resolution_query_from_evidence(
         artifact_store=artifacts,
         scope_identity=identity,
-        authority_purpose=_PURPOSE,
+        authority_purpose=purpose,
         valid_effect_coordinate_evidence_ref=effect,
         visibility_knowledge_cutoff_evidence_ref=knowledge,
         purpose_admission_cutoff_evidence_ref=admission,

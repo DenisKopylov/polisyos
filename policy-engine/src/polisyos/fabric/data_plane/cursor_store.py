@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,7 @@ from polisyos.core.contracts.cursor import (
     StreamCheckpoint,
     StreamLifecycleState,
 )
+from polisyos.fabric.io import atomic
 from polisyos.fabric.io.atomic import (
     atomic_write_json,
     cleanup_orphan_tmp_files,
@@ -38,6 +40,8 @@ from polisyos.fabric.io.atomic import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from polisyos.core.artifacts.manifest import InputRef
     from polisyos.core.artifacts.protocol import CoreJSONArtifactStore
     from polisyos.fabric.connectors.base import ConnectionConfig
@@ -626,6 +630,64 @@ class CursorStore:
             self._require_same_partition_attempt_scope(newer.attempt, receipt.attempt)
             published = newer.attempt.expected_prior_ref
         raise CursorStoreConflict("partition receipt is outside the published history")
+
+    @contextmanager
+    def hold_committed_partition_frontier(
+        self,
+        *,
+        plan_id: str,
+        partition_id: str,
+        expected_ref: ArtifactRef,
+        expected_scope_sha256: str,
+    ) -> Iterator[PartitionCommitReceipt]:
+        """Hold one exact committed CAP frontier for its authenticated capture actor.
+
+        Both CAP write paths share this lock. Use the yielded receipt during
+        the bounded synchronous operation and invoke other CursorStore methods
+        after exiting. The hold covers the committed observation in this index.
+        Physical source freshness and rights require independent owner checks.
+
+        Args:
+            plan_id: Selected ingestion plan.
+            partition_id: Selected partition of that plan.
+            expected_ref: Full selected reference to the expected committed receipt.
+            expected_scope_sha256: Selected source-incarnation scope digest.
+
+        Yields:
+            The verified native commit receipt with its original commit time.
+        """
+        from polisyos.fabric.ingestion.partition_capture import resolve_partition_capture_actor
+
+        if atomic.fcntl is None:
+            raise CursorStoreError("partition frontier hold requires interprocess locking")
+        if expected_ref.manifest_profile_sha256 is None:
+            raise CursorStoreConflict("partition frontier hold requires its exact selected commit")
+        actor = resolve_partition_capture_actor()
+        if actor is None:
+            raise CursorStoreConflict(
+                "partition frontier hold requires an authenticated capture actor"
+            )
+        key = self._partition_index_key(plan_id, partition_id)
+        with self._lock, file_lock(self._partition_lock_path):
+            head = self._load_partition_frontier_unlocked().get(key)
+            if head is None or head.committed_ref != expected_ref:
+                raise CursorStoreConflict("committed partition frontier changed before hold")
+            if head.capture_scope_sha256 != expected_scope_sha256:
+                raise CursorStoreConflict(
+                    "partition frontier differs from the expected capture scope"
+                )
+            receipt, _ = self._read_partition_commit(expected_ref)
+            if (
+                (receipt.attempt.plan_id, receipt.attempt.partition_id) != (plan_id, partition_id)
+                or receipt.attempt.capture_scope_sha256 != head.capture_scope_sha256
+                or receipt.committed_at is None
+            ):
+                raise CursorStoreError(
+                    "selected partition receipt does not bind its committed frontier"
+                )
+            if receipt.attempt.actor_sha256 != actor:
+                raise CursorStoreConflict("partition frontier belongs to a different capture actor")
+            yield receipt
 
     def _read_partition_commit(
         self, ref: ArtifactRef

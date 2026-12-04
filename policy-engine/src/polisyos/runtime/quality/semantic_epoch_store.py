@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,15 @@ ArtifactWriteOptions = artifacts.ArtifactWriteOptions
 from_canonical_bytes = canon.from_canonical_bytes
 chronology_contract = contracts.chronology
 epoch_contract = contracts.epoch
+
+
+class SemanticEpochEffectExpiredError(ValueError):
+    """An independently admitted effect expired before its history selection."""
+
+
+def _require_unexpired_effect(expires_at: datetime | None) -> None:
+    if expires_at is not None and datetime.now(UTC) >= expires_at:
+        raise SemanticEpochEffectExpiredError("epoch_effect_expired_before_history_selection")
 
 
 def _sha256(payload: bytes) -> str:
@@ -147,7 +157,9 @@ class FileSemanticEpochHistoryRepository:
             raise RuntimeError("epoch head index has invalid shape")
         return value
 
-    def _write_heads(self, heads: dict[str, list[str]]) -> None:
+    def _write_heads(
+        self, heads: dict[str, list[str]], *, effect_expires_at: datetime | None = None
+    ) -> None:
         payload = epoch_contract.canonical_epoch_bytes(heads)
         fd, scratch_name = tempfile.mkstemp(prefix="epoch-heads-", dir=self._root)
         scratch = Path(scratch_name)
@@ -156,6 +168,7 @@ class FileSemanticEpochHistoryRepository:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
+            _require_unexpired_effect(effect_expires_at)
             os.replace(scratch, self._heads_path)
             directory_fd = os.open(self._root, os.O_RDONLY)
             try:
@@ -218,9 +231,12 @@ class FileSemanticEpochHistoryRepository:
         native_member_ref: ArtifactRef,
         predecessor_refs: tuple[str, ...],
         expected_resulting_history_snapshot_hash: str,
+        effect_expires_at: datetime | None = None,
     ) -> EpochHistoryAppendReceipt:
-        """Append once iff the complete expected native head set is current."""
+        """Append once against the expected head, within any admitted effect deadline."""
 
+        if effect_expires_at is not None and effect_expires_at.utcoffset() is None:
+            raise ValueError("epoch effect deadline must declare a timezone")
         manifest, _ = self._manifest(manifest_ref)
         if manifest.predecessor_refs != predecessor_refs:
             raise ValueError("manifest predecessors differ from append request")
@@ -270,6 +286,7 @@ class FileSemanticEpochHistoryRepository:
                     )
                     if _sha256(current_snapshot_raw) != expected_resulting_history_snapshot_hash:
                         raise ValueError("current epoch history differs from qualified snapshot")
+                    _require_unexpired_effect(effect_expires_at)
                     return self._append_receipt(
                         status="idempotent",
                         manifest_ref=manifest_ref,
@@ -326,6 +343,7 @@ class FileSemanticEpochHistoryRepository:
             prospective_hash = _sha256(prospective_raw)
             if prospective_hash != expected_resulting_history_snapshot_hash:
                 raise ValueError("prospective epoch history differs from qualified snapshot")
+            _require_unexpired_effect(effect_expires_at)
             if existing is None:
                 encoded = epoch_contract.canonical_epoch_bytes(row) + b"\n"
                 with self._rows_path.open("ab") as history_handle:
@@ -334,7 +352,7 @@ class FileSemanticEpochHistoryRepository:
                     os.fsync(history_handle.fileno())
             updated = {**heads, scope_key: list(resulting)}
             self._before_head_replace()
-            self._write_heads(updated)
+            self._write_heads(updated, effect_expires_at=effect_expires_at)
             return self._append_receipt(
                 status="appended",
                 manifest_ref=manifest_ref,

@@ -11827,6 +11827,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/fabric/ingestion/finite_source_owner.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/fabric/ingestion/ingestion.py",
                 "operation": "is_file",
                 "status": "present",

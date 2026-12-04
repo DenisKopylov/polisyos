@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from multiprocessing import get_context
 from typing import TYPE_CHECKING, TypedDict
 
 import pytest
@@ -36,8 +37,10 @@ from polisyos.fabric.storage.tenant_cas import tenant_scoped_cas_root
 from tests._helpers.source_progress import finite_source_reader, write_source_history
 
 if TYPE_CHECKING:
+    from multiprocessing.connection import Connection
     from pathlib import Path
 
+    from polisyos.core.contracts.cursor import PartitionAttemptFence
     from polisyos.fabric.data_plane.orchestrator import IngestionPartition
     from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
 
@@ -81,9 +84,55 @@ def _progress(state: PartitionCursorState) -> PartitionSourceProgress:
     )
 
 
+def _publish_held_frontier_successor(
+    cas_root: Path,
+    source_reader: FiniteSourceProgressReader,
+    scope: AccessScope,
+    prior: ArtifactRef,
+    attempt: PartitionAttemptFence,
+    capture_ref: ArtifactRef,
+    peer: Connection,
+) -> None:
+    import fcntl
+
+    token = set_current_access_scope(scope)
+    try:
+        owner = CursorStore(FileSystemCAS(cas_root))
+        peer.send("ready")
+        if not peer.poll(10) or peer.recv() != "publish":
+            raise RuntimeError("successor writer did not receive the publish instruction")
+        with owner._partition_lock_path.open("r+b") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                peer.send("frontier lock held")
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                peer.send("frontier lock missing")
+        committed = owner.compare_and_commit_partition_state(
+            _progress(_state("9", 2)),
+            expected_prior_ref=prior,
+            attempt_fence=attempt,
+            verified_receipt=capture_ref,
+            source_reader=source_reader,
+            connection=ConnectionConfig(url=source_reader.transport_path.as_uri()),
+        )
+        peer.send(committed)
+    finally:
+        reset_current_access_scope(token)
+        peer.close()
+
+
 class _SourceBinding(TypedDict):
     source_reader: FiniteSourceProgressReader
     connection: ConnectionConfig
+
+
+class _FrontierSelection(TypedDict):
+    plan_id: str
+    partition_id: str
+    expected_ref: ArtifactRef
+    expected_scope_sha256: str
 
 
 @pytest.fixture
@@ -219,6 +268,152 @@ def test_actual_source_successor_cannot_be_replaced_by_stale_attempt(
     assert fresh.load_partition_commit(new_head).capture_ref == new_capture
     assert fresh.load_partition_commit(new_head).attempt.expected_prior_ref == old_head
     assert fresh.load_partition_commit(old_head).capture_ref == old_capture
+
+
+def test_held_committed_frontier_serializes_an_independent_successor(tmp_path: Path) -> None:
+    pytest.importorskip("fcntl")
+    source = finite_source_reader(
+        tmp_path / "capture",
+        connector_id="owner.finite",
+        dataset_id="records",
+        schema_id="owner.finite.records",
+        snapshots=_HISTORY[:1],
+    )
+    scope = AccessScope.for_service(
+        tenant_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        cell_id="018f47a0-0000-7000-8000-000000000001",
+        spiffe_id="spiffe://local.test/owner/cap",
+    )
+    connection = ConnectionConfig(url=source.transport_path.as_uri())
+    binding: _SourceBinding = {"source_reader": source, "connection": connection}
+    cas_root = tenant_scoped_cas_root(tmp_path / "cas", scope.tenant_id)
+    cas = FileSystemCAS(cas_root)
+    owner = CursorStore(cas)
+    token = set_current_access_scope(scope)
+    try:
+        old = _state("3", 1)
+        first = owner.begin_partition_attempt(old, expected_prior_ref=None, **binding)
+        first_capture = capture_verified_partition_source(
+            cas, reader=source, connection=connection, attempt_id=first.attempt_id
+        )
+        prior = owner.compare_and_commit_partition_state(
+            _progress(old),
+            expected_prior_ref=None,
+            attempt_fence=first,
+            verified_receipt=first_capture,
+            **binding,
+        )
+        prior_receipt = owner.load_partition_commit(prior)
+        assert prior_receipt.committed_at is not None
+
+        write_source_history(source, _HISTORY)
+        successor = owner.begin_partition_attempt(
+            _state("9", 2), expected_prior_ref=prior, **binding
+        )
+        successor_capture = capture_verified_partition_source(
+            cas, reader=source, connection=connection, attempt_id=successor.attempt_id
+        )
+        selection: _FrontierSelection = {
+            "plan_id": old.plan_id,
+            "partition_id": old.partition_id,
+            "expected_ref": prior,
+            "expected_scope_sha256": first.capture_scope_sha256,
+        }
+        with (
+            pytest.raises(CursorStoreConflict, match="exact selected commit"),
+            owner.hold_committed_partition_frontier(
+                **{
+                    **selection,
+                    "expected_ref": prior.model_copy(update={"manifest_profile_sha256": None}),
+                }
+            ),
+        ):
+            pytest.fail("profileless commit entered the hold")
+        with (
+            pytest.raises(CursorStoreConflict, match="capture scope"),
+            owner.hold_committed_partition_frontier(
+                **{**selection, "expected_scope_sha256": "f" * 64}
+            ),
+        ):
+            pytest.fail("foreign capture scope entered the hold")
+        other_actor = AccessScope.for_service(
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+            spiffe_id="spiffe://local.test/owner/other",
+        )
+        other = set_current_access_scope(other_actor)
+        try:
+            with (
+                pytest.raises(CursorStoreConflict, match="capture actor"),
+                owner.hold_committed_partition_frontier(**selection),
+            ):
+                pytest.fail("foreign actor entered the hold")
+        finally:
+            reset_current_access_scope(other)
+
+        other_cell = AccessScope.for_service(
+            tenant_id=scope.tenant_id,
+            cell_id="018f47a0-0000-7000-8000-000000000002",
+            spiffe_id=scope.spiffe_id,
+        )
+        wrong_cell = set_current_access_scope(other_cell)
+        try:
+            with (
+                pytest.raises(CursorStoreConflict, match="access scope"),
+                owner.hold_committed_partition_frontier(**selection),
+            ):
+                pytest.fail("same actor from a different cell entered the hold")
+        finally:
+            reset_current_access_scope(wrong_cell)
+
+        process_context = get_context("spawn")
+        caller, peer = process_context.Pipe()
+        writer = process_context.Process(
+            target=_publish_held_frontier_successor,
+            args=(cas_root, source, scope, prior, successor, successor_capture, peer),
+        )
+        before = owner._partition_frontier_path.read_bytes()
+        try:
+            writer.start()
+            peer.close()
+            assert caller.poll(10) and caller.recv() == "ready"
+            with (
+                pytest.raises(RuntimeError, match="abort held effect"),
+                owner.hold_committed_partition_frontier(**selection) as held,
+            ):
+                assert held == prior_receipt
+                assert held.attempt.capture_scope_sha256 == first.capture_scope_sha256
+                assert held.attempt.actor_sha256 == first.actor_sha256
+                assert held.committed_at == prior_receipt.committed_at
+                caller.send("publish")
+                assert caller.poll(10) and caller.recv() == "frontier lock held"
+                assert not caller.poll(0.1)
+                assert owner._partition_frontier_path.read_bytes() == before
+                raise RuntimeError("abort held effect")
+            assert caller.poll(10)
+            current = caller.recv()
+            assert isinstance(current, ArtifactRef)
+        finally:
+            caller.close()
+            peer.close()
+            if writer.pid is not None:
+                writer.join(5)
+                if writer.is_alive():
+                    writer.terminate()
+                    writer.join(5)
+                if writer.is_alive():
+                    writer.kill()
+                    writer.join(5)
+        assert writer.exitcode == 0
+        assert owner.find_partition_frontier(old.plan_id, old.partition_id) == current
+        assert owner.load_partition_commit(prior) == prior_receipt
+        with (
+            pytest.raises(CursorStoreConflict, match="committed partition frontier changed"),
+            owner.hold_committed_partition_frontier(**selection),
+        ):
+            pytest.fail("superseded commit entered a current frontier hold")
+    finally:
+        reset_current_access_scope(token)
 
 
 def test_staged_receipt_is_not_published_before_atomic_update(

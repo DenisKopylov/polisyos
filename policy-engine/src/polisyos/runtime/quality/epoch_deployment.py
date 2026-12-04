@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar
 from weakref import WeakKeyDictionary
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core import FileSystemSignedArtifactEvidenceRepository, artifacts, contracts, security
 
@@ -87,6 +87,31 @@ class EpochAppointmentEvidenceConfig(BaseModel):
     verification_evidence_ref: artifacts.ArtifactRef
 
 
+class EpochStalenessReadSelection(BaseModel):
+    """Select previously admitted transition evidence for one owned run query."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    tenant_id: str = Field(min_length=1)
+    cell_id: str = Field(min_length=1)
+    decision_packet_ref: artifacts.ArtifactRef
+    transition_artifact_ref: artifacts.ArtifactRef
+    requested_query_context_ref: contract.Digest
+
+    @model_validator(mode="after")
+    def _check_selected_refs(self) -> EpochStalenessReadSelection:
+        # The packet selects an exact CAS view. The transition uses the canonical
+        # reference from the signed record, which binds the exact manifest bytes.
+        if (
+            self.decision_packet_ref.kind != "scientist.decision_packet"
+            or self.decision_packet_ref.media_type != "application/json"
+            or self.decision_packet_ref.manifest_profile_sha256 is None
+            or self.transition_artifact_ref.kind != "polisyos.epoch.validity_transition"
+            or self.transition_artifact_ref.media_type != "application/vnd.polisyos.chronology+json"
+        ):
+            raise ValueError("epoch staleness selection requires exact packet and epoch references")
+        return self
+
+
 class EpochDeploymentConfig(BaseModel):
     """Optional epoch trust, policy and institutional evidence exchange inputs.
 
@@ -102,6 +127,7 @@ class EpochDeploymentConfig(BaseModel):
     revoked_key_ids: tuple[str, ...] = ()
     signing_profile_admission_refs: tuple[artifacts.ArtifactRef, ...] = ()
     transition_signed_evidence_refs: tuple[artifacts.ArtifactRef, ...] = ()
+    staleness_read_selections: tuple[EpochStalenessReadSelection, ...] = ()
     predicate_policy_admission_refs: tuple[artifacts.ArtifactRef, ...] = ()
     predicate_owner_verification_refs: tuple[artifacts.ArtifactRef, ...] = ()
     native_candidate_refs: tuple[artifacts.ArtifactRef, ...] = ()
@@ -398,6 +424,12 @@ class EpochDeployment:
             and state.config.transition_signed_evidence_refs
             and {"signing_profile_admission", "transition_signature"} <= roles
         )
+
+    @property
+    def staleness_read_selections(self) -> tuple[EpochStalenessReadSelection, ...]:
+        """Read deployment-bound selectors without providing transition authority."""
+        self.attestation_state()
+        return self._state().config.staleness_read_selections
 
     def resolve_exact_signed_transition(
         self,

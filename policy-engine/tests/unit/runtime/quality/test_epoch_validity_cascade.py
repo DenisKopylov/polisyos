@@ -89,6 +89,7 @@ def _epoch_manifest(
     label: str,
     predecessors: tuple[str, ...],
     authority_purpose: str = "decision_validity",
+    requested_query_context_ref: str | None = None,
 ) -> SemanticEpochManifest:
     values: dict[str, object] = {
         "schema_version": "polisyos.epoch.semantic-manifest.v1",
@@ -97,7 +98,7 @@ def _epoch_manifest(
         "valid_effect_coordinate_ref": _digest("valid-effect"),
         "visibility_knowledge_cutoff_ref": _digest("knowledge-cutoff"),
         "purpose_admission_cutoff_ref": _digest("purpose-cutoff"),
-        "requested_query_context_ref": _digest(f"query:{label}"),
+        "requested_query_context_ref": requested_query_context_ref or _digest(f"query:{label}"),
         "boundary_registry_content_hash": _digest("boundary-registry"),
         "facet_registry_content_hash": _digest("facet-registry"),
         "boundary_denominator_hash": _digest(f"boundary:{label}"),
@@ -260,6 +261,7 @@ def _transition_history_fixture(
     authority_purpose: str = "decision_validity",
     store: artifacts.FileSystemCAS | None = None,
     with_chronology_projection: bool = False,
+    requested_query_context_ref: str | None = None,
 ) -> _TransitionHistoryFixture:
     store = store if store is not None else artifacts.FileSystemCAS(tmp_path / "cas")
     history = FileSemanticEpochHistoryRepository(
@@ -293,6 +295,7 @@ def _transition_history_fixture(
         label="current",
         predecessors=(previous.epoch_ref,),
         authority_purpose=authority_purpose,
+        requested_query_context_ref=requested_query_context_ref,
     )
     current_ref = _persist_epoch_manifest(store, current)
     current_entry = _epoch_history_entry(current, current_ref)

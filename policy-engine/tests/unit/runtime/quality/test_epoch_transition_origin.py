@@ -31,6 +31,7 @@ def _producer_fixture(
     with_chronology_projection: bool = False,
     targets: tuple[artifacts.ArtifactRef, ...] | None = None,
     incident_child_ref: artifacts.ArtifactRef | None = None,
+    requested_query_context_ref: str | None = None,
 ):
     module = _module()
     from polisyos.runtime.quality import epoch_validity_cascade as cascade
@@ -45,6 +46,7 @@ def _producer_fixture(
         authority_purpose=authority_purpose,
         store=store,
         with_chronology_projection=with_chronology_projection,
+        requested_query_context_ref=requested_query_context_ref,
     )
     if targets is None:
         targets = (

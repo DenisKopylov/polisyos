@@ -878,10 +878,15 @@ class RuntimeServiceContainer:
                 configure_deployed_epoch_intake,
             )
 
-            configure_deployed_epoch_intake(
+            epoch_transition_verifier = configure_deployed_epoch_intake(
                 owner=self.decision_validity_service,
                 deployment=epoch_deployment,
             )
+            if epoch_transition_verifier is not None:
+                self.runtime_api_context.temporal.configure_epoch_staleness_reader(
+                    epoch_transition_verifier,
+                    epoch_deployment.staleness_read_selections,
+                )
             self.epoch_certificate_issuance_owner = build_deployed_epoch_issuance_owner(
                 store=self.runtime_api_context.store,
                 deployment=epoch_deployment,

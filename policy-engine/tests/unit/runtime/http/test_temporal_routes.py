@@ -1244,3 +1244,181 @@ def test_epoch_staleness_semantics_do_not_substitute_server_read_time(
     assert first.observed_at != second.observed_at
     assert first.owner_as_of is None and second.owner_as_of is None
     assert first.projection_semantic_hash == second.projection_semantic_hash
+
+
+def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(runtime_api_env, tmp_path):
+    """A completed canonical transition changes the native projection for its exact scoped run."""
+    from polisyos.core.contracts.decision_validity import (
+        DecisionBasisSection,
+        DecisionDependencyKind,
+        DecisionDependencyRef,
+        DecisionValidityEnvelope,
+        DecisionValidityEvaluation,
+        DecisionValidityStatus,
+    )
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.run.context import RunContext
+    from polisyos.core.security import tenant_scope
+    from polisyos.runtime.quality.epoch_deployment import EpochStalenessReadSelection
+    from polisyos.runtime.quality.epoch_transition_verification import (
+        configure_epoch_decision_validity_owner,
+    )
+    from tests.unit.runtime.quality.test_epoch_transition_origin import _producer_fixture
+
+    client, bearer, cell = _review_client(
+        runtime_api_env, bearer_suffix="epoch-staleness-exact-source-transition"
+    )
+    tenant = runtime_api_env["tenant_a"]
+    headers = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant}
+    run_id = "epoch-source-staleness-current"
+    path = f"/api/v1/temporal/runs/{run_id}/epoch-staleness"
+    authority_purpose = "decision_validity_epoch_transition"
+
+    with client:
+        container = client.app.state.runtime_container
+        context = container.runtime_api_context
+        owner = container.decision_validity_service
+        with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+            store = owner._store
+            target = store.put_bytes(
+                b"owned source result used by the simulated decision",
+                ArtifactWriteOptions(
+                    kind="test.epoch_target", media_type="application/octet-stream"
+                ),
+                return_selected_profile=True,
+            )
+            envelope = DecisionValidityEnvelope(
+                decision_lineage_key=run_id,
+                policy_fingerprint="metered-source-evaluation",
+                knowledge_basis=DecisionBasisSection(
+                    dependencies=[
+                        DecisionDependencyRef(
+                            key=str(target.artifact_id),
+                            kind=DecisionDependencyKind.SEMANTIC_EPOCH,
+                            artifact_id=str(target.artifact_id),
+                        ),
+                    ],
+                ),
+            )
+            baseline = DecisionValidityEvaluation(
+                decision_lineage_key=run_id,
+                status=DecisionValidityStatus.ACTIVE,
+            )
+            packet = store.put_json(
+                {
+                    "schema_version": "3.4",
+                    "run_id": run_id,
+                    "decision_validity_envelope": envelope.model_dump(mode="json"),
+                    "decision_validity_baseline": baseline.model_dump(mode="json"),
+                },
+                ArtifactWriteOptions(
+                    kind="scientist.decision_packet", media_type="application/json"
+                ),
+                return_selected_profile=True,
+            )
+            owner.register_decision_packet(
+                packet_ref=str(packet.artifact_id),
+                envelope=envelope,
+                baseline=baseline,
+                selected_packet_ref=packet,
+            )
+            bundle = build_default_registry_bundle(store, return_selected_profile=True)
+            run = RunContext.start(
+                store=store,
+                registry_bundle=bundle.bundle_ref,
+                run_dir=context.core_runs_root / run_id,
+                run_id=run_id,
+                tenant_id=tenant,
+                cell_id=cell.cell_id,
+            )
+            run.add_output(packet)
+            _record_fixture_owner(
+                store, run.finalize(status="completed"), tenant_id=tenant, cell_id=cell.cell_id
+            )
+        context.run_index.refresh(force=True)
+
+        before = client.get(path, headers=headers)
+        assert before.status_code == 200, before.text
+        old = before.json()["projection"]
+        assert old["status"] == "not_established"
+        query_context = old["requested_query_context_ref"]
+
+        with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+            producer, origins, _profiles, history, _signed, kwargs = _producer_fixture(
+                tmp_path,
+                store=store,
+                authority_purpose=authority_purpose,
+                disposition="invalidate",
+                targets=(target,),
+                requested_query_context_ref=query_context,
+            )
+            result = producer.produce_and_persist(**kwargs)
+            transition = result.transition_artifact_ref
+            verifier = configure_epoch_decision_validity_owner(owner=owner, origins=origins)
+            owner.admit_epoch_validity_batch(
+                transition_artifact_ref=transition,
+                requested_query_context_ref=query_context,
+            )
+            sibling = store.put_bytes(
+                store.get_bytes(transition),
+                ArtifactWriteOptions(
+                    kind=transition.kind,
+                    media_type=transition.media_type,
+                    schema=SchemaInfo(name="unbound.epoch_transition", version="1.0"),
+                ),
+                return_selected_profile=True,
+            )
+            assert sibling.artifact_id == transition.artifact_id
+            assert sibling.manifest_profile_sha256 != transition.manifest_profile_sha256
+
+        selected = EpochStalenessReadSelection(
+            tenant_id=tenant,
+            cell_id=cell.cell_id,
+            decision_packet_ref=packet,
+            transition_artifact_ref=transition,
+            requested_query_context_ref=query_context,
+        )
+        context.temporal.configure_epoch_staleness_reader(verifier, (selected,))
+        classified = client.get(path, headers=headers)
+        assert classified.status_code == 200, classified.text
+        active_read = classified.json()["projection"]
+        assert active_read["status"] == "stale"
+        assert active_read["decision_validity_status"] == "stale"
+        assert active_read["decision_packet_ref"] == old["decision_packet_ref"]
+        assert active_read["current_epoch_ref"] is None
+        assert active_read["scoped_epoch_refs"] == [
+            history.previous.epoch_ref,
+            history.current.epoch_ref,
+        ]
+        assert active_read["lineage"][0]["current_epoch_ref"] == history.current.epoch_ref
+        assert active_read["denominator"]["predicate_provenance"] == "independently_reconciled"
+        assert active_read["owner_as_of"] is None and not active_read["fixture_only"]
+        assert {row["refusal_code"] for row in active_read["institutional_absences"]} == {
+            "policy_admission_missing"
+        }
+        assert (
+            classified.headers["x-policyos-export-projection-hash"]
+            != before.headers["x-policyos-export-projection-hash"]
+        )
+
+        capabilities = client.get(
+            "/api/v1/temporal/capabilities", headers=headers, params={"run_id": run_id}
+        )
+        assert capabilities.status_code == 200, capabilities.text
+        historical_cutoff = capabilities.json()["capabilities"]["tx_range"]["earliest"]
+        scoped_query = client.get(path, headers=headers, params={"tx_at": historical_cutoff})
+        assert scoped_query.status_code == 200, scoped_query.text
+        assert scoped_query.json()["projection"]["status"] == "not_established"
+
+        context.temporal.configure_epoch_staleness_reader(
+            verifier,
+            (
+                EpochStalenessReadSelection.model_validate(
+                    {**selected.model_dump(mode="python"), "transition_artifact_ref": sibling}
+                ),
+            ),
+        )
+        denied = client.get(path, headers=headers)
+        assert denied.status_code == 200, denied.text
+        assert denied.json()["projection"]["status"] == "not_established"
+        assert denied.json()["projection"]["current_epoch_ref"] is None

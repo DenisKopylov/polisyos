@@ -1,0 +1,19 @@
+id = "2026-12-04-scoped-epoch-staleness-readback"
+title = "Read scoped adverse epoch transitions through Runtime"
+type = "changed"
+component = "runtime-quality"
+owner = "team-runtime-quality"
+summary = "The authenticated epoch-staleness endpoint can report an adverse decision state from an exact signed origin and completed owner batch with an independently reconciled denominator."
+evidence = [
+  "tests/unit/runtime/http/test_temporal_routes.py",
+  "tests/unit/runtime/quality/test_epoch_transition_verification.py",
+]
+change_class = "python-runtime-behavior"
+surface_classification = "internal: deployment-owned epoch transition selection"
+compatibility = "The Runtime request and response schemas are unchanged. Deployments without exact enrolled transition evidence retain the existing typed refusals."
+migration = "To enable scoped readback, configure staleness_read_selections in epoch_deployment with the canonical signed transition ref, exact packet ref, tenant, cell, and query digest."
+limitations = "Readback covers the latest scoped decision and retains signed transition lineage. Epoch currentness, historical decision states, and authority for publication require their own evidence."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []

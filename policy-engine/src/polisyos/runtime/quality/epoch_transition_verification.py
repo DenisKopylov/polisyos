@@ -8,6 +8,7 @@ the existing reconciliation reader admits their independently derived relation.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from polisyos.core import artifacts, canon, contracts
@@ -17,14 +18,17 @@ from polisyos.core.contracts import (
     EpochTransitionDenominatorReconciliationHandle,
     EpochTransitionVerificationReceipt,
     EpochValidityBatchTarget,
+    PersistedDecisionValidityEpochImpactSnapshot,
     PersistedEpochTransitionDenominatorReconciliation,
 )
+from polisyos.runtime.quality import epoch_validity_cascade as cascade
 from polisyos.runtime.quality.epoch_denominator_reconciliation import (
     EpochDenominatorReconciliationNonReceipt,
     EpochTransitionDenominatorReconciliationProducer,
     EpochTransitionDenominatorReconciliationReader,
     _read_transition_exact,
 )
+from polisyos.runtime.quality.epoch_transition_origin import _DEPENDENCIES_KIND
 from polisyos.runtime.quality.epoch_validity_cascade import EpochTransitionSigningNonReceipt
 from polisyos.scientist import DecisionValidityService
 
@@ -32,10 +36,22 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.epoch_certificate_issuance import DecisionPacketEpochIssuanceOwner
     from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.epoch_transition_inputs import EpochTransitionProductionBridge
-    from polisyos.runtime.quality.epoch_transition_origin import FileEpochTransitionOriginOwner
+    from polisyos.runtime.quality.epoch_transition_origin import (
+        EpochTransitionOriginStatement,
+        FileEpochTransitionOriginOwner,
+    )
     from polisyos.runtime.quality.epoch_validity_cascade import TargetDispositionRow
 
 _PURPOSE = "decision_validity_epoch_transition"
+
+
+@dataclass(frozen=True, slots=True)
+class _EpochStalenessReadback:
+    decision_packet_ref: artifacts.ArtifactRef
+    transition: cascade.EpochValidityTransitionArtifact
+    dependencies: cascade.EpochDependencyDenominatorReceipt
+    status: DecisionValidityStatus
+    selected_target_ids: frozenset[str]
 
 
 class ProducingEpochDenominatorReconciliationReader:
@@ -160,25 +176,121 @@ class CanonicalEpochTransitionVerifier:
             )
             if isinstance(produced, EpochTransitionSigningNonReceipt):
                 raise ValueError(produced.code)
+        _origin, transition, raw = self._read_verified_origin(
+            transition_artifact_ref=transition_artifact_ref,
+            requested_query_context_ref=requested_query_context_ref,
+        )
+        snapshot = frozen or self._owner.persist_epoch_impact_snapshot_for_targets(
+            target_refs=tuple(row.target_ref for row in transition.target_vector.rows),
+            requested_query_context_ref=requested_query_context_ref,
+        )
+        return self._receipt_from_snapshot(
+            transition_artifact_ref=transition_artifact_ref,
+            transition=transition,
+            raw=raw,
+            snapshot=snapshot,
+        )
+
+    def read_staleness_transition(
+        self,
+        *,
+        decision_packet_ref: artifacts.ArtifactRef,
+        transition_artifact_ref: artifacts.ArtifactRef,
+        requested_query_context_ref: str,
+    ) -> _EpochStalenessReadback | None:
+        """Reopen scoped adverse validity evidence without producing or applying a batch."""
+
+        try:
+            if decision_packet_ref != self._owner.read_registered_packet_ref(
+                str(decision_packet_ref.artifact_id)
+            ):
+                return None
+            frozen = self._owner.resolve_epoch_admitted_impact_snapshot(
+                transition_artifact_ref=transition_artifact_ref,
+                requested_query_context_ref=requested_query_context_ref,
+            )
+            if frozen is None:
+                return None
+            origin, transition, raw = self._read_verified_origin(
+                transition_artifact_ref=transition_artifact_ref,
+                requested_query_context_ref=requested_query_context_ref,
+            )
+            receipt = self._receipt_from_snapshot(
+                transition_artifact_ref=transition_artifact_ref,
+                transition=transition,
+                raw=raw,
+                snapshot=frozen,
+            )
+            status = self._owner.read_completed_epoch_transition_status(
+                decision_packet_ref=decision_packet_ref,
+                receipt=receipt,
+            )
+            if status is None or status not in {
+                DecisionValidityStatus.STALE,
+                DecisionValidityStatus.REVIEW_REQUIRED,
+                DecisionValidityStatus.WITHDRAWN,
+                DecisionValidityStatus.SUPERSEDED,
+            }:
+                return None
+            dependencies = cascade._read_model(
+                store=self._store,
+                ref=origin.dependency_receipt_ref,
+                model=cascade.EpochDependencyDenominatorReceipt,
+                kind=_DEPENDENCIES_KIND,
+            )
+            if not isinstance(dependencies, cascade.EpochDependencyDenominatorReceipt):
+                return None
+            packet_id = str(decision_packet_ref.artifact_id)
+            selected_keys = {
+                target.dependency_key
+                for target in frozen.snapshot.targets
+                if target.packet_ref == packet_id
+            }
+            return _EpochStalenessReadback(
+                decision_packet_ref=decision_packet_ref,
+                transition=transition,
+                dependencies=dependencies,
+                status=status,
+                selected_target_ids=frozenset(
+                    row.artifact_id
+                    for row in frozen.snapshot.owner_rows
+                    if row.dependency_key in selected_keys
+                ),
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def _read_verified_origin(
+        self,
+        *,
+        transition_artifact_ref: artifacts.ArtifactRef,
+        requested_query_context_ref: str,
+    ) -> tuple[EpochTransitionOriginStatement, cascade.EpochValidityTransitionArtifact, bytes]:
         try:
             # Rechecks independent profile admission, cryptographic signature,
             # owner origin membership and the frozen executed input receipts.
-            self._origins.resolve_admitted_origin_for_transition(
+            origin = self._origins.resolve_admitted_origin_for_transition(
                 transition_artifact_ref=transition_artifact_ref,
-                authority_purpose=expected_authority_purpose,
+                authority_purpose=_PURPOSE,
                 requested_query_context_ref=requested_query_context_ref,
             )
         except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
             raise ValueError("signature_unverified") from exc
         transition, raw = _read_transition_exact(store=self._store, ref=transition_artifact_ref)
-        if transition.authority_purpose != expected_authority_purpose:
+        if transition.authority_purpose != _PURPOSE:
             raise ValueError("authority_purpose_mismatch")
         if transition.requested_query_context_ref != requested_query_context_ref:
             raise ValueError("query_context_mismatch")
-        snapshot = frozen or self._owner.persist_epoch_impact_snapshot_for_targets(
-            target_refs=tuple(row.target_ref for row in transition.target_vector.rows),
-            requested_query_context_ref=requested_query_context_ref,
-        )
+        return origin, transition, raw
+
+    def _receipt_from_snapshot(
+        self,
+        *,
+        transition_artifact_ref: artifacts.ArtifactRef,
+        transition: cascade.EpochValidityTransitionArtifact,
+        raw: bytes,
+        snapshot: PersistedDecisionValidityEpochImpactSnapshot,
+    ) -> EpochTransitionVerificationReceipt:
         targets_by_id: dict[str, list[TargetDispositionRow]] = {}
         for row in transition.target_vector.rows:
             targets_by_id.setdefault(str(row.target_ref.artifact_id), []).append(row)
@@ -207,8 +319,8 @@ class CanonicalEpochTransitionVerifier:
         return EpochTransitionVerificationReceipt(
             transition_artifact_ref=transition_artifact_ref,
             transition_content_hash="sha256:" + hashlib.sha256(raw).hexdigest(),
-            requested_query_context_ref=requested_query_context_ref,
-            authority_purpose=expected_authority_purpose,
+            requested_query_context_ref=transition.requested_query_context_ref,
+            authority_purpose=_PURPOSE,
             verifier_provenance_ref=self.verifier_provenance_ref,
             dependency_keys=snapshot.snapshot.requested_dependency_keys,
             dependency_denominator_ref=snapshot.snapshot.decision_impact_denominator_ref,
@@ -260,7 +372,7 @@ def configure_epoch_decision_validity_owner(
     owner: DecisionValidityService,
     origins: FileEpochTransitionOriginOwner,
     production_bridge: EpochTransitionProductionBridge | None = None,
-) -> None:
+) -> CanonicalEpochTransitionVerifier:
     """Install collaborators on the same container-owned service before startup.
 
     Promotion and Claim lifecycle already hold this owner identity; composition
@@ -281,13 +393,14 @@ def configure_epoch_decision_validity_owner(
         store=store,
         verifier_provenance_ref=verifier.verifier_provenance_ref,
     )
+    return verifier
 
 
 def configure_deployed_epoch_intake(
     *,
     owner: DecisionValidityService,
     deployment: EpochDeployment,
-) -> None:
+) -> CanonicalEpochTransitionVerifier | None:
     """Wire the existing control owner to production from configured evidence.
 
     Public trust, exact signed evidence and native history are deployment inputs.
@@ -300,7 +413,6 @@ def configure_deployed_epoch_intake(
     from polisyos.core import FileSystemSignedArtifactEvidenceRepository
 
     # isort: split
-    import polisyos.runtime.quality.epoch_validity_cascade as cascade
     from polisyos.runtime.quality.epoch_certificate_issuance import DecisionPacketEpochIssuanceOwner
     from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.epoch_transition_inputs import (
@@ -320,7 +432,7 @@ def configure_deployed_epoch_intake(
         not deployment.has_transition_evidence_configuration
         or deployment.native_epoch_history_root is None
     ):
-        return
+        return None
     store = owner._store
     root = getattr(store, "root", None)
     if not isinstance(root, Path):
@@ -398,7 +510,7 @@ def configure_deployed_epoch_intake(
             origins=origins,
         )
 
-    configure_epoch_decision_validity_owner(
+    return configure_epoch_decision_validity_owner(
         owner=owner,
         origins=origins,
         production_bridge=EpochTransitionProductionBridge(

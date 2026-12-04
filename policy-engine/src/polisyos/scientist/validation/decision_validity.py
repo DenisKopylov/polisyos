@@ -2225,6 +2225,61 @@ class DecisionValidityService:
         state = self._state.load_packet(packet_ref)
         return state.owner.selected_packet_ref if state is not None and state.owner else None
 
+    @_owner_transactional
+    def read_completed_epoch_transition_status(
+        self,
+        *,
+        decision_packet_ref: ArtifactRef,
+        receipt: EpochTransitionVerificationReceipt,
+    ) -> DecisionValidityStatus | None:
+        """Read the selected packet status backed by a completed strict epoch batch."""
+
+        packet_id = str(decision_packet_ref.artifact_id)
+        state = self._state.load_packet(packet_id)
+        if (
+            state is None
+            or state.owner is None
+            or state.owner.selected_packet_ref != decision_packet_ref
+            or state.evaluation_ref is None
+            or not any(
+                row.packet_ref == packet_id and row.status is not DecisionValidityStatus.ACTIVE
+                for row in receipt.targets
+            )
+        ):
+            return None
+        batch_id = _epoch_batch_id(
+            transition_artifact_ref=receipt.transition_artifact_ref,
+            requested_query_context_ref=receipt.requested_query_context_ref,
+        )
+        completed = self._load_completed_epoch_receipt(batch_id)
+        binding = self._state.load_epoch_reconciliation_admission_binding(batch_id)
+        reader = self._epoch_denominator_reconciliation_reader
+        if completed is None or binding is None or reader is None:
+            return None
+        if reader.verifier_provenance_ref != receipt.verifier_provenance_ref:
+            raise ValueError("verifier_provenance_untrusted")
+        self._validate_epoch_transition_receipt(
+            receipt=receipt,
+            transition_artifact_ref=binding.transition_artifact_ref,
+            requested_query_context_ref=binding.requested_query_context_ref,
+        )
+        self._require_binding_matches_reconciliation(
+            binding=binding,
+            persisted=reader.resolve_exact(handle=binding.handle),
+            receipt=receipt,
+            batch_id=batch_id,
+        )
+        self._require_completed_matches_verification(completed=completed, receipt=receipt)
+        evaluation = self._load_evaluation(state.evaluation_ref)
+        if (
+            evaluation is None
+            or evaluation.decision_packet_ref != packet_id
+            or evaluation.decision_lineage_key != state.decision_lineage_key
+            or evaluation.status != state.current_status
+        ):
+            return None
+        return self._overlay_epoch_pending(evaluation).status
+
     def read_run_index_projection(
         self, selected_ref: ArtifactRef
     ) -> DecisionValidityEvaluation | None:

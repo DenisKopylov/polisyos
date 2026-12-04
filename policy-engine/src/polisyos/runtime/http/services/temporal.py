@@ -26,6 +26,7 @@ from polisyos.core.contracts.runtime import (
     TemporalSurfaceCapability,
     TemporalSurfaceSupport,
 )
+from polisyos.core.security import get_current_cell_id, get_current_tenant_id_or_none
 from polisyos.runtime.http.errors import RuntimeHTTPError, conflict, unprocessable_entity
 from polisyos.runtime.quality.authority import (
     TimeSourceConsistencyAuditProjection,
@@ -54,6 +55,11 @@ if TYPE_CHECKING:
 
     from polisyos.runtime.http.services.run_index import IndexedRunRecord
     from polisyos.runtime.http.services.timeline import TimelineService
+    from polisyos.runtime.quality.epoch_deployment import EpochStalenessReadSelection
+    from polisyos.runtime.quality.epoch_transition_verification import (
+        CanonicalEpochTransitionVerifier,
+        _EpochStalenessReadback,
+    )
     from polisyos.runtime.quality.semantic_epoch import SemanticEpochService
 
 
@@ -162,6 +168,20 @@ class TemporalService:
             EpochInheritanceRecomputeProjectionReader(artifact_store=artifact_store)
             if artifact_store is not None
             else None
+        )
+        self._epoch_staleness_owner: (
+            tuple[CanonicalEpochTransitionVerifier, tuple[EpochStalenessReadSelection, ...]] | None
+        ) = None
+
+    def configure_epoch_staleness_reader(
+        self,
+        verifier: CanonicalEpochTransitionVerifier,
+        selections: tuple[EpochStalenessReadSelection, ...],
+    ) -> None:
+        """Attach deployment selections for readback from the canonical intake owner."""
+        self._epoch_staleness_owner = (
+            verifier,
+            tuple(selection.model_copy(deep=True) for selection in selections),
         )
 
     def resolve_scope(
@@ -417,7 +437,7 @@ class TemporalService:
         scope: TemporalScope,
         observed_at: datetime,
     ) -> EpochStalenessProjectionView:
-        """Project real epoch authority refusals without substituting server time."""
+        """Project scoped transition effects and typed epoch authority refusals."""
 
         if (
             self._artifact_store is None
@@ -475,17 +495,25 @@ class TemporalService:
                 "The configured epoch owner has no exact staleness projection reader.",
                 code="epoch_staleness_epoch_reader_not_established",
             )
-        transition = self._transition_signing_authority.sign_transition(
-            transition_bytes=b"",
-            write_options=_epoch_transition_artifact_write_options(),
-            authority_purpose=query.domain.authority_purpose,
+        owner_readback = self._read_selected_epoch_staleness(
+            run=run,
+            scope=scope,
             requested_query_context_ref=requested_query_context_ref,
         )
-        if not isinstance(transition, EpochTransitionSigningNonReceipt):
-            raise unprocessable_entity(
-                "A signed transition exists but its exact projection reader is not composed.",
-                code="epoch_staleness_transition_reader_not_established",
+        transition: EpochTransitionSigningNonReceipt | None = None
+        if owner_readback is None:
+            candidate = self._transition_signing_authority.sign_transition(
+                transition_bytes=b"",
+                write_options=_epoch_transition_artifact_write_options(),
+                authority_purpose=query.domain.authority_purpose,
+                requested_query_context_ref=requested_query_context_ref,
             )
+            if not isinstance(candidate, EpochTransitionSigningNonReceipt):
+                raise unprocessable_entity(
+                    "A signed transition exists but its exact projection reader is not composed.",
+                    code="epoch_staleness_transition_reader_not_established",
+                )
+            transition = candidate
         try:
             return compile_epoch_staleness_projection(
                 run_id=run.run_id,
@@ -496,11 +524,16 @@ class TemporalService:
                 observed_at=observed_at,
                 epoch_gate=epoch_gate,
                 transition=transition,
+                _owner_readback=owner_readback,
                 monitor_events=self._monitor_events_for_packet(
                     run.decision_packet_ref, tx_at=scope.tx_at
                 ),
                 recompute_reader=self._epoch_recompute_reader,
-                recompute_authority_purpose=query.domain.authority_purpose,
+                recompute_authority_purpose=(
+                    owner_readback.transition.authority_purpose
+                    if owner_readback is not None
+                    else query.domain.authority_purpose
+                ),
                 fixture_only=False,
             )
         except (DerivationRefusalError, OSError, TypeError, ValueError) as exc:
@@ -508,6 +541,45 @@ class TemporalService:
                 "An epoch recompute receipt cannot be admitted by its exact owner reader.",
                 code="epoch_staleness_recompute_receipt_invalid",
             ) from exc
+
+    def _read_selected_epoch_staleness(
+        self,
+        *,
+        run: IndexedRunRecord,
+        scope: TemporalScope,
+        requested_query_context_ref: str,
+    ) -> _EpochStalenessReadback | None:
+        owner = self._epoch_staleness_owner
+        packet = run.decision_packet_ref
+        tenant_id = get_current_tenant_id_or_none()
+        cell_id = get_current_cell_id()
+        # The current owner evaluation does not answer historical or branch queries.
+        if (
+            owner is None
+            or packet is None
+            or scope != TemporalScope()
+            or tenant_id is None
+            or cell_id is None
+            or tenant_id != run.details.tenant_id
+            or cell_id != run.details.cell_id
+        ):
+            return None
+        verifier, selections = owner
+        matches = [
+            selection
+            for selection in selections
+            if selection.tenant_id == tenant_id
+            and selection.cell_id == cell_id
+            and selection.decision_packet_ref == packet
+            and selection.requested_query_context_ref == requested_query_context_ref
+        ]
+        if len(matches) != 1:
+            return None
+        return verifier.read_staleness_transition(
+            decision_packet_ref=packet,
+            transition_artifact_ref=matches[0].transition_artifact_ref,
+            requested_query_context_ref=requested_query_context_ref,
+        )
 
     def _monitor_events_for_packet(
         self,

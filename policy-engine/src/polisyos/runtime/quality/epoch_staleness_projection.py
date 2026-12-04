@@ -48,6 +48,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from datetime import datetime
 
+    from .epoch_transition_verification import _EpochStalenessReadback
+
 from .derived_observations import (
     EPOCH_INHERITANCE_RECOMPUTE_RECEIPT_KIND,
     DerivationRefusalCode,
@@ -770,8 +772,9 @@ def compile_epoch_staleness_projection(
         | EpochValidityGateNonReceipt
         | NativeChronologyPolicyResolutionFailed
     ),
-    transition: EpochValidityTransitionArtifact | EpochTransitionSigningNonReceipt,
+    transition: EpochValidityTransitionArtifact | EpochTransitionSigningNonReceipt | None,
     dependency_denominator: EpochDependencyDenominatorReceipt | None = None,
+    _owner_readback: _EpochStalenessReadback | None = None,
     monitor_events: Sequence[PersistedGovernanceMonitorEvent] = (),
     open_world_risk: (
         VerifiedOpenWorldRiskVector
@@ -793,8 +796,20 @@ def compile_epoch_staleness_projection(
     )
     if gate_query_context_ref != requested_query_context_ref:
         raise ValueError("epoch gate query context mismatch")
-    if isinstance(transition, EpochValidityTransitionArtifact) and not fixture_only:
-        raise ValueError("positive transition projection requires an exact owner reader")
+    if _owner_readback is not None:
+        if (
+            decision_packet_ref != _owner_readback.decision_packet_ref
+            or transition is not None
+            or dependency_denominator is not None
+            or fixture_only
+        ):
+            raise ValueError("epoch owner readback selection mismatch")
+        transition = _owner_readback.transition
+        dependency_denominator = _owner_readback.dependencies
+    elif transition is None or (
+        isinstance(transition, EpochValidityTransitionArtifact) and not fixture_only
+    ):
+        raise ValueError("transition projection requires a nonreceipt or an exact owner reader")
     recompute_resolution = _EpochRecomputeResolution(
         transition=None,
         receipts={},
@@ -815,14 +830,17 @@ def compile_epoch_staleness_projection(
     lineage: tuple[EpochBoundaryLineageView, ...] = ()
     current_epoch_ref: str | None = None
     denominator = EpochProjectionDenominatorView(predicate_provenance="not_established")
+    selected_contested = False
     if isinstance(transition, EpochValidityTransitionArtifact):
         denominator = _validate_positive_inputs(
             transition=transition,
             dependency_denominator=dependency_denominator,
             requested_query_context_ref=requested_query_context_ref,
         )
-        current_epoch_ref = transition.current_epoch_ref
+        if _owner_readback is None:
+            current_epoch_ref = transition.current_epoch_ref
         certificates = _certificate_views(transition)
+        selected_targets = transition.target_vector.rows
         if (
             recompute_resolution.transition is not None
             and recompute_resolution.transition != transition
@@ -832,6 +850,20 @@ def compile_epoch_staleness_projection(
             transition,
             recomputes=recompute_resolution.recomputes,
         )
+        if _owner_readback is not None:
+            selected_ids = _owner_readback.selected_target_ids
+            certificates = tuple(
+                row.model_copy(update={"current_epoch_ref": None})
+                for row in certificates
+                if str(row.certificate_ref.artifact_id) in selected_ids and row.status != "current"
+            )
+            dependencies = tuple(
+                row for row in dependencies if str(row.target_ref.artifact_id) in selected_ids
+            )
+            selected_targets = tuple(
+                row for row in selected_targets if str(row.target_ref.artifact_id) in selected_ids
+            )
+            selected_contested = any(row.disposition == "contested" for row in selected_targets)
         lineage = (
             EpochBoundaryLineageView(
                 previous_epoch_ref=transition.previous_epoch_ref,
@@ -839,7 +871,7 @@ def compile_epoch_staleness_projection(
                 trigger_event_refs=_unique_refs(
                     tuple(
                         event_ref
-                        for row in transition.target_vector.rows
+                        for row in selected_targets
                         for event_ref in row.advisory_event_refs
                     )
                 ),
@@ -848,8 +880,14 @@ def compile_epoch_staleness_projection(
     elif recompute_resolution.transition is not None:
         dependencies = _recompute_only_dependency_views(recompute_resolution)
 
-    if absences:
-        status: EpochProjectionStatus = "not_established"
+    if _owner_readback is not None:
+        # Historical transition evidence can establish an adverse owner effect
+        # even while the separate epoch-currentness authority remains absent.
+        status: EpochProjectionStatus = "stale"
+        if _owner_readback.status is DecisionValidityStatus.REVIEW_REQUIRED:
+            status = "contested" if selected_contested else "revalidation_required"
+    elif absences:
+        status = "not_established"
     elif any(row.status == "contested" for row in certificates):
         status = "contested"
     elif any(row.status == "revalidation_required" for row in certificates):
@@ -865,13 +903,17 @@ def compile_epoch_staleness_projection(
     else:
         status = "not_established"
 
-    decision_status = {
-        "current": DecisionValidityStatus.ACTIVE,
-        "stale": DecisionValidityStatus.STALE,
-        "revalidation_required": DecisionValidityStatus.REVIEW_REQUIRED,
-        "contested": DecisionValidityStatus.REVIEW_REQUIRED,
-        "not_established": None,
-    }[status]
+    decision_status = (
+        _owner_readback.status
+        if _owner_readback is not None
+        else {
+            "current": DecisionValidityStatus.ACTIVE,
+            "stale": DecisionValidityStatus.STALE,
+            "revalidation_required": DecisionValidityStatus.REVIEW_REQUIRED,
+            "contested": DecisionValidityStatus.REVIEW_REQUIRED,
+            "not_established": None,
+        }[status]
+    )
     perturbations = _perturbation_views(monitor_events, transition)
     revalidation_required = status == "revalidation_required" or any(
         row.status == "revalidation_required" for row in certificates

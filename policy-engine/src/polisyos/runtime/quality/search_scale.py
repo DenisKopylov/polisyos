@@ -20,6 +20,7 @@ from polisyos.core.artifacts import (
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
+from polisyos.core.artifacts.protocol import resolve_manifest_by_profile
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.foundry.methods.causal import NCMEngineMethod
 from polisyos.ir import NCMSpec, NCMSpecRef, load_ncm_spec_default_view
@@ -288,6 +289,31 @@ class _Generated(_ScaleModel):
     rows: tuple[ScaleGeneratorRow, ...]
 
 
+def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> None:
+    """Reopen declared model inputs and their Fabric data-owner bindings."""
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.contracts.fabric import DataSnapshot
+    from polisyos.runtime.quality.data_snapshot_lineage import validate_data_snapshot_owner_lineage
+
+    for edge in store.get_manifest(model_ref).inputs:
+        profile = edge.manifest_profile_sha256
+        manifest = (
+            store.get_manifest(edge.artifact_id)
+            if profile is None
+            else resolve_manifest_by_profile(store, edge.artifact_id, profile)
+        )
+        if manifest.kind != DataSnapshot.ARTIFACT_KIND:
+            continue
+        snapshot_ref = ArtifactRef(
+            artifact_id=edge.artifact_id,
+            kind=manifest.kind,
+            media_type=manifest.media_type,
+            manifest_profile_sha256=profile,
+        )
+        snapshot = validate_core_model_json_artifact(DataSnapshot, store, snapshot_ref)
+        validate_data_snapshot_owner_lineage(store, snapshot_ref, snapshot)
+
+
 def _graph(
     store: ArtifactStore, profile: ScaleProfile
 ) -> tuple[NCMSpec, dict[str, set[str]], set[str]]:
@@ -298,6 +324,10 @@ def _graph(
     )
     selected = NCMSpecRef.model_validate(ref.model_dump(mode="python"))
     model = load_ncm_spec_default_view(ensure_ir_artifact_store(store), selected)
+    try:
+        _verify_model_inputs(store, ref)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        raise _ScaleRefusalError("scale_model_input_unreadable") from exc
     equations = {row.variable: row for row in model.structural_equations}
     variables = set(model.endogenous_vars)
     _refuse(

@@ -7,7 +7,14 @@ from datetime import UTC, datetime
 from itertools import product
 from typing import TYPE_CHECKING
 
-from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, ensure_ir_artifact_store
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    FileSystemCAS,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef
 from polisyos.foundry.methods.causal import NCMEngineMethod
 from polisyos.ir.analytics.ncm import ExogenousSpec, NCMSpec, StructuralEquation, persist_ncm_spec
 from polisyos.runtime.quality.search_scale import (
@@ -36,7 +43,11 @@ _OUTCOMES = (
 
 
 def make_scale_case(
-    store: FileSystemCAS, *, side: tuple[int, int], disconnected: bool = False
+    store: FileSystemCAS,
+    *,
+    side: tuple[int, int],
+    disconnected: bool = False,
+    snapshot_ref: DataSnapshotRef | None = None,
 ) -> SearchScaleRequest:
     """Produce a reproducible finite program family and selected symbolic model."""
     dependencies = {
@@ -73,6 +84,11 @@ def make_scale_case(
             ],
             independence_model="dag_markov",
             fit_method="symbolic_controlled_local",
+        ),
+        inputs=(
+            [input_ref_from_artifact_ref(snapshot_ref, role="observed_population")]
+            if snapshot_ref is not None
+            else None
         ),
     )
     proposals = tuple(
@@ -241,3 +257,54 @@ def test_scale_withholds_counts_if_duplicate_replaces_terminal(tmp_path: Path) -
     assert refused.counts is None
     assert refused.frontier == ()
     assert refused.terminal_results == {}
+
+
+def test_scale_withholds_source_bound_counts_after_observation_is_lost(tmp_path: Path) -> None:
+    import pytest
+
+    from polisyos.fabric.connectors.base import ConnectionConfig
+    from polisyos.fabric.data_plane.orchestrator import run_orchestrated_ingestion
+
+    csv = tmp_path / "observations.csv"
+    csv.write_text("category,period,count\nprotected,1,0\n", encoding="utf-8")
+    cas = tmp_path / "cas"
+    store = FileSystemCAS(cas)
+    capture = run_orchestrated_ingestion(
+        connector_manifest={
+            "datasets": [{"connector_id": "files.tabular", "dataset_id": csv.stem}]
+        },
+        source="local observation",
+        license_name="local rehearsal",
+        cas_root=cas,
+        connection_config=ConnectionConfig(url=csv.as_uri()),
+    )
+    assert capture.status == "completed" and capture.data_snapshot_ref is not None
+    snapshot_ref = capture.data_snapshot_ref
+    snapshot = validate_core_model_json_artifact(DataSnapshot, store, snapshot_ref)
+    unbound = make_scale_case(store, side=(1, 1))
+    request = make_scale_case(store, side=(1, 1), snapshot_ref=snapshot_ref)
+    assert request.profile.model_ref.artifact_id == unbound.profile.model_ref.artifact_id
+    assert (
+        request.profile.model_ref.manifest_profile_sha256
+        != unbound.profile.model_ref.manifest_profile_sha256
+    )
+    assert store.get_manifest(request.profile.model_ref.artifact_id).inputs == []
+    selection = execute_search_scale(store, request)
+    original = read_search_scale(FileSystemCAS(cas), selection)
+    assert original.status == "complete" and original.counts is not None
+    assert original.counts.physical_attempts == 2
+
+    # Preserve selectors, model bytes and results while removing the observed payload alone.
+    store._paths(snapshot.data_ref.artifact_id)[0].unlink()
+    fresh = FileSystemCAS(cas)
+    assert fresh.has(snapshot_ref) and fresh.has(request.profile.model_ref) and fresh.has(selection)
+    assert all(fresh.has(ref) for ref in original.terminal_results.values())
+    refused = read_search_scale(fresh, selection)
+    assert refused.status == "unreconciled"
+    assert refused.reason == "scale_model_input_unreadable"
+    assert refused.authority == "candidate_only"
+    assert refused.counts is None
+    assert refused.frontier == ()
+    assert refused.terminal_results == {}
+    with pytest.raises(ValueError, match="scale_model_input_unreadable"):
+        execute_search_scale(fresh, request)

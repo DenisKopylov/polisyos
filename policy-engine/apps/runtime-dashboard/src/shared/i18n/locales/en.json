@@ -727,6 +727,46 @@
       "stageTrace": "Stage trace",
       "openStageTrace": "Open owner stage trace",
       "globalCohortLink": "Open Cycle Board global cohort — not this run",
+      "health": {
+        "title": "System health",
+        "loading": "Loading system health",
+        "loadError": "System health unavailable",
+        "loadErrorBody": "The latest diagnostic measurements could not be read.",
+        "notEstablished": "Not established",
+        "reported": "Stored report. Source verification not established.",
+        "scope": "This readout covers the deployment. Independent source verification and current index freshness are not established.",
+        "campaign": "Campaign",
+        "diagnosis": "Diagnosis",
+        "signal": "Signal and owner",
+        "value": "Value and count",
+        "window": "Measurement window",
+        "sources": "Sources",
+        "uncertainty": "Uncertainty",
+        "metricNames": {
+          "envelope-expansion-rate": "Envelope expansion rate",
+          "adapter-semantic-loss": "Adapter semantic loss",
+          "governance-throughput": "Governance throughput",
+          "demand-pull-vs-abstention": "Demand pull and abstention",
+          "search-recall@known-seeds+index-staleness": "Known-seed search recall and index staleness"
+        },
+        "reasons": {
+          "campaign_measurement_not_established": "Measurement is unavailable for the bound campaign.",
+          "g1_probe_scope_only": "Recall is computed from known and missed seeds recorded in the saved G1 report. The link to the current campaign is unknown. Independent verification of the source is unconfirmed.",
+          "g1_probe_miss": "The saved G1 report records a missed known seed. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
+          "g1_probe_stale": "The saved G1 report records an index freshness failure. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
+          "g1_probe_miss_and_stale": "The saved G1 report records a missed known seed and an index freshness failure. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
+          "g1_probe_invalid": "The saved G1 search probe could not be verified."
+        },
+        "uncertaintyMessages": {
+          "bounded_seed_probe_not_campaign": "Limited known-seed set. Campaign uncertainty has not been established."
+        },
+        "ceiling": {
+          "not_established": "Ceiling not established"
+        },
+        "causal": {
+          "not_established": "Causal effect not established"
+        }
+      },
       "confidenceLedger": {
         "loadErrorTitle": "Confidence-ledger risk spend unavailable",
         "loadErrorBody": "The protected owner projection could not be loaded. No board or run state is used as a substitute.",

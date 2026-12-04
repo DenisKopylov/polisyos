@@ -3,6 +3,7 @@ import { useConfidenceLedgerRiskSpend } from "@/features/runs/api/useConfidenceL
 import { useDepthNCycleBoardProjection } from "@/features/runs/api/useDepthNCycleBoardProjection";
 import { ConfidenceLedgerRiskSpend } from "@/features/runs/components/ConfidenceLedgerRiskSpend";
 import { CycleBoard } from "@/features/runs/components/CycleBoard";
+import { CycleBoardHealth } from "@/features/runs/components/CycleBoardHealth";
 import { PanelErrorBoundary } from "@/shared/components/ErrorBoundary";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
@@ -86,6 +87,12 @@ function AuthorizedCycleBoardPage() {
         title={t("pages.cycleBoard.boundaryTitle")}
       >
         <CycleBoardQueryPanel />
+      </PanelErrorBoundary>
+      <PanelErrorBoundary
+        body={t("pages.cycleBoard.health.loadErrorBody")}
+        title={t("pages.cycleBoard.health.loadError")}
+      >
+        <CycleBoardHealth />
       </PanelErrorBoundary>
       <PanelErrorBoundary
         body={t("pages.cycleBoard.confidenceLedger.boundaryBody")}

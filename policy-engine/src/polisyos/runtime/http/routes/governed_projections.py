@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from datetime import datetime  # noqa: TC003 - FastAPI resolves this annotation at runtime
 from functools import lru_cache
+from hmac import compare_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
@@ -26,6 +27,10 @@ from polisyos.runtime.http.services.confidence_ledger_risk_spend_contracts impor
 )
 from polisyos.runtime.http.services.confidence_ledger_risk_spend_projection import (
     ConfidenceLedgerRiskSpendProjectionService,
+)
+from polisyos.runtime.http.services.cycle_board_health import (
+    CycleBoardHealthProjection,
+    build_cycle_board_health,
 )
 from polisyos.runtime.http.services.cycle_board_projection import (
     CycleBoardExportResponse,
@@ -261,6 +266,28 @@ if router is not None:
                     "actual": exc.actual,
                 },
             ) from exc
+
+    @router.get(
+        "/governed-projections/cycle-board-health",
+        response_model=CycleBoardHealthProjection,
+        operation_id="get_cycle_board_health_projection",
+        summary="Get bounded G8 health observations for the Cycle Board",
+        dependencies=[Depends(_CYCLE_BOARD_EXPORT_AUTHZ)],
+    )
+    def get_cycle_board_health_projection(
+        response: Response,
+        export_projection_hash: str | None = Query(default=None, pattern=r"^sha256:[0-9a-f]{64}$"),
+    ) -> CycleBoardHealthProjection:
+        result = build_cycle_board_health(_repository_root())
+        if export_projection_hash is not None and not compare_digest(
+            export_projection_hash, result.projection_hash
+        ):
+            raise conflict(
+                "Cycle Board health replay no longer matches its sources",
+                code="cycle_board_health_replay_conflict",
+            )
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @router.get(
         "/governed-projections/{projection_id}",

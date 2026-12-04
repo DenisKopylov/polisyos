@@ -2654,6 +2654,7 @@ def _success_example_response_models() -> dict[str, Any]:
     from polisyos.runtime.http.services.control_job_support_status import (
         ControlJobSupportStatusResponse,
     )
+    from polisyos.runtime.http.services.cycle_board_health import CycleBoardHealthProjection
     from polisyos.runtime.http.services.predictive_calibration import (
         PredictiveCalibrationResponse,
     )
@@ -2685,6 +2686,7 @@ def _success_example_response_models() -> dict[str, Any]:
         "request_control_nl_job_resume": ControlJobResponse,
         "get_control_job_status": ControlJobResponse,
         "get_control_job_support_status": ControlJobSupportStatusResponse,
+        "get_cycle_board_health_projection": CycleBoardHealthProjection,
         "register_sql_source": RegisteredSQLRegistrationResponse,
         "admit_registered_sql_materialization": RegisteredSQLMaterializationResponse,
         "withdraw_registered_sql_materialization": RegisteredSQLWithdrawalResponse,
@@ -2713,6 +2715,14 @@ def _success_example_response_adapters() -> dict[str, TypeAdapter[Any]]:
         operation_id: TypeAdapter(response_model)
         for operation_id, response_model in _success_example_response_models().items()
     }
+
+
+@lru_cache(maxsize=1)
+def _cycle_board_health_example() -> dict[str, Any]:
+    """Return the health projection when no campaign sources are available."""
+    from polisyos.runtime.http.services.cycle_board_health import build_cycle_board_health
+
+    return build_cycle_board_health(None).model_dump(mode="json")
 
 
 @lru_cache(maxsize=1)
@@ -3690,6 +3700,7 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
         "advisory_signal_codes": ["human_decision_review_coverage_incomplete"],
     },
     "get_depth_n_cycle_board_projection": _CYCLE_BOARD_COMPOSED_ABSENCE_SAMPLE,
+    "get_cycle_board_health_projection": _cycle_board_health_example,
     "get_run_paper": _RUN_PAPER_TYPED_UNAVAILABLE_SAMPLE,
     "get_runtime_channel_registry": {
         "schema_version": "policyos.runtime.channel_registry.v1",

@@ -12,12 +12,14 @@ const {
   confidenceLedgerRiskSpendMock,
   useAuthzDecisionMock,
   useConfidenceLedgerRiskSpendMock,
+  useCycleBoardHealthMock,
   useDepthNCycleBoardProjectionMock,
 } = vi.hoisted(() => ({
   cycleBoardMock: vi.fn(),
   confidenceLedgerRiskSpendMock: vi.fn(),
   useAuthzDecisionMock: vi.fn(),
   useConfidenceLedgerRiskSpendMock: vi.fn(),
+  useCycleBoardHealthMock: vi.fn(),
   useDepthNCycleBoardProjectionMock: vi.fn(),
 }));
 
@@ -31,6 +33,10 @@ vi.mock("@/features/runs/api/useDepthNCycleBoardProjection", () => ({
 
 vi.mock("@/features/runs/api/useConfidenceLedgerRiskSpend", () => ({
   useConfidenceLedgerRiskSpend: () => useConfidenceLedgerRiskSpendMock(),
+}));
+
+vi.mock("@/features/runs/api/useCycleBoardHealth", () => ({
+  useCycleBoardHealth: () => useCycleBoardHealthMock(),
 }));
 
 vi.mock("@/features/runs/components/CycleBoard", () => ({
@@ -146,7 +152,9 @@ describe("CycleBoardPage authorization boundary", () => {
     confidenceLedgerRiskSpendMock.mockReset();
     useAuthzDecisionMock.mockReset();
     useConfidenceLedgerRiskSpendMock.mockReset();
+    useCycleBoardHealthMock.mockReset();
     useDepthNCycleBoardProjectionMock.mockReset();
+    useCycleBoardHealthMock.mockReturnValue({ isLoading: true });
     useDepthNCycleBoardProjectionMock.mockReturnValue({
       data: projection,
       error: null,
@@ -171,6 +179,7 @@ describe("CycleBoardPage authorization boundary", () => {
     ).toBeInTheDocument();
     expect(useDepthNCycleBoardProjectionMock).not.toHaveBeenCalled();
     expect(useConfidenceLedgerRiskSpendMock).not.toHaveBeenCalled();
+    expect(useCycleBoardHealthMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId("cycle-board")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /export/iu }),
@@ -189,13 +198,14 @@ describe("CycleBoardPage authorization boundary", () => {
     expect(screen.getByTestId("cycle-board-access-denied")).toBeInTheDocument();
     expect(useDepthNCycleBoardProjectionMock).not.toHaveBeenCalled();
     expect(useConfidenceLedgerRiskSpendMock).not.toHaveBeenCalled();
+    expect(useCycleBoardHealthMock).not.toHaveBeenCalled();
     expect(screen.queryByTestId("cycle-board")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /export/iu }),
     ).not.toBeInTheDocument();
   });
 
-  it("mounts exactly one board and risk-spend query after runs.review", () => {
+  it("mounts exactly one query per protected panel after runs.review", () => {
     useAuthzDecisionMock.mockReturnValue({
       can: (permission: string) => permission === "runs.review",
       isWorkspaceAllowed: () => true,
@@ -206,6 +216,7 @@ describe("CycleBoardPage authorization boundary", () => {
 
     expect(useDepthNCycleBoardProjectionMock).toHaveBeenCalledTimes(1);
     expect(useConfidenceLedgerRiskSpendMock).toHaveBeenCalledTimes(1);
+    expect(useCycleBoardHealthMock).toHaveBeenCalledTimes(1);
     expect(cycleBoardMock).toHaveBeenCalledTimes(1);
     expect(confidenceLedgerRiskSpendMock).toHaveBeenCalledTimes(1);
     expect(cycleBoardMock.mock.calls[0]?.[0]).not.toHaveProperty(

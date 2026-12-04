@@ -1,0 +1,33 @@
+id = "2026-12-04-cycle-board-health"
+title = "Expose bounded health observations on the Cycle Board"
+type = "added"
+component = "runtime"
+owner = "team-policyos-runtime"
+summary = "The reviewer Cycle Board displays the five G8 metric owners, explicit missing measurements, and a bounded stored G1 known-seed observation with source identity."
+evidence = [
+  "tests/unit/runtime/http/test_cycle_board_health_api.py",
+  "apps/runtime-dashboard/src/features/runs/components/CycleBoardHealth.test.tsx",
+]
+compatibility = "The new reviewer endpoint and independent panel are additive. Existing Cycle Board v2 replay addresses and payloads retain their existing semantics."
+change_class = "schema-openapi-abi"
+surface_classification = "public_stable: polisyos.runtime HTTP API"
+migration = "Regenerate Runtime OpenAPI and both TypeScript client families together with the integrated API changes."
+api = "GET /api/v1/exports/governed-projections/cycle-board-health"
+limitations = "Typed use bounds permit reading the operator-global stored G1 report. Independent source verification, current freshness, campaign outcomes, ceilings, and causal interpretation remain unestablished. The projection cannot authorize closeout or publication."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = []
+
+[[compatibility_change]]
+id = "cycle-board-health-readout"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "api: GET /api/v1/exports/governed-projections/cycle-board-health"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "The Cycle Board shows reported health observations and explicit missingness with a replay-bound source identity."
+generated_client_compatibility = "requires_regeneration"
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = []

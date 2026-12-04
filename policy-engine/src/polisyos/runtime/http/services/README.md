@@ -19,6 +19,13 @@ Use this package for route-adjacent runtime API behavior that needs shared
 business logic, CAS/artifact access, run lifecycle orchestration, or read-side
 projections. Route handlers should stay thin and delegate behavior here.
 
+`cycle_board_health.py` exposes the G8 metric owners and a bounded, stored G1
+known-seed observation to the reviewer Cycle Board. The typed use bounds
+permit reading the stored operator-global G1 report. The projection records
+independent source verification, current freshness, the campaign, ceilings and
+causal interpretation as unestablished. A replay pin binds the G8 registry
+definition, exact stored G1 bytes, visible result and use bounds.
+
 The observation lifecycle owner in `control/observation_lifecycle.py` uses
 selected source and obligation profiles with the native budget ledger. The
 owner's clock governs cadence and expiry. A pending charge keeps its reservation

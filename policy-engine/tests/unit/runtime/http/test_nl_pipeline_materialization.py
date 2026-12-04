@@ -520,18 +520,15 @@ async def test_design_problem_front_door_uses_gateway_tool_calling_and_preflight
     assert "schema_version" in tool_schema["required"]
     assert "$defs" not in tool_schema
     assert "$ref" not in json.dumps(tool_schema)
-    construct_coordinate = (
-        tool_schema["properties"]["candidate_acquisition_intent"]["properties"]["intents"][
-            "items"
-        ]["properties"]["construct_ref"]["properties"]
-    )
+    acquisition_schema = tool_schema["properties"]["candidate_acquisition_intent"]
+    intent_schema = acquisition_schema["properties"]["intents"]["items"]
+    construct_coordinate = intent_schema["properties"]["construct_ref"]["properties"]
     assert (
         "Preserve human-language construct terms as written."
         in construct_coordinate["value"]["description"]
     )
     assert (
-        "Copy verbatim from raw_request."
-        in construct_coordinate["source_excerpt"]["description"]
+        "Copy verbatim from raw_request." in construct_coordinate["source_excerpt"]["description"]
     )
     time_object = tool_schema["properties"]["jurisdiction_time"]["properties"]["time_semantics"][
         "anyOf"
@@ -998,9 +995,7 @@ def test_design_problem_provider_schema_projects_full_calendar_dates() -> None:
             [field_schema]
             if field_schema.get("type") == "string"
             else [
-                branch
-                for branch in field_schema.get("anyOf", [])
-                if branch.get("type") == "string"
+                branch for branch in field_schema.get("anyOf", []) if branch.get("type") == "string"
             ]
         )
         assert len(string_schemas) == 1
@@ -1008,9 +1003,7 @@ def test_design_problem_provider_schema_projects_full_calendar_dates() -> None:
         assert string_schemas[0]["pattern"] == date_pattern
 
     end_date_branch = next(
-        branch
-        for branch in time_schema["anyOf"]
-        if "end_date" in branch.get("required", [])
+        branch for branch in time_schema["anyOf"] if "end_date" in branch.get("required", [])
     )
     assert end_date_branch["properties"]["end_date"]["minLength"] == 1
 

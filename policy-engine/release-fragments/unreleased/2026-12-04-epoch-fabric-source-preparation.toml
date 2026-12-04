@@ -1,0 +1,16 @@
+id = "2026-12-04-epoch-fabric-source-preparation"
+title = "Prepare semantic epochs from registered Fabric source observations"
+type = "added"
+component = "runtime-quality"
+owner = "team-runtime-quality"
+summary = "A registered Fabric source adapter reopens the complete local partition history, original document bytes and signed use history to prepare scoped semantic candidates."
+evidence = ["tests/unit/runtime/quality/test_semantic_epoch.py", "tests/unit/fabric/data_plane/test_epoch_source_progress.py", "tests/unit/fabric/docs/test_epoch_source_basis.py"]
+change_class = "internal-runtime-contract"
+surface_classification = "internal: Fabric source semantic epoch candidate preparation"
+compatibility = "The existing L5, Lex and Catalog owners keep their established preparation and production entrypoints."
+migration = "Register the exact bounded source, both owner stores and the holder keys when this preparation profile is required."
+limitations = "The profile prepares candidate manifests. Native production and prior certificate issuance remain separate authority conditions."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []

@@ -10888,6 +10888,34 @@
       "target_root": "core"
     },
     {
+      "source_module": "polisyos.runtime.quality.epoch_source_boundary",
+      "source_root": "runtime",
+      "source_file": "src/polisyos/runtime/quality/epoch_source_boundary.py",
+      "target_module": "polisyos.fabric.data_plane.cursor_store",
+      "target_root": "fabric"
+    },
+    {
+      "source_module": "polisyos.runtime.quality.epoch_source_boundary",
+      "source_root": "runtime",
+      "source_file": "src/polisyos/runtime/quality/epoch_source_boundary.py",
+      "target_module": "polisyos.fabric.data_plane.epoch_source_progress",
+      "target_root": "fabric"
+    },
+    {
+      "source_module": "polisyos.runtime.quality.epoch_source_boundary",
+      "source_root": "runtime",
+      "source_file": "src/polisyos/runtime/quality/epoch_source_boundary.py",
+      "target_module": "polisyos.fabric.docs.epoch_source_basis",
+      "target_root": "fabric"
+    },
+    {
+      "source_module": "polisyos.runtime.quality.epoch_source_boundary",
+      "source_root": "runtime",
+      "source_file": "src/polisyos/runtime/quality/epoch_source_boundary.py",
+      "target_module": "polisyos.fabric.ingestion.source_rights",
+      "target_root": "fabric"
+    },
+    {
       "source_module": "polisyos.runtime.quality.event_log",
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/quality/event_log.py",

@@ -76,6 +76,12 @@ identity and retained ordered history. Re-enroll a changed physical source as a
 new plan. Supporting a live provider, HTTP revalidation, or access to a document
 body requires the corresponding source and rights owners.
 
+[`epoch_source_progress.py`](./epoch_source_progress.py) reads the complete
+published predecessor chain for a registered JSONL source and checks every
+exact physical replay row against its owner snapshot. The source epoch adapter
+uses the retained document byte digests to join those cuts to verified original
+representations in the document store.
+
 ## Depends On / Depended On By
 
 - Depends on: `polisyos.fabric.ingestion`, `polisyos.fabric.connectors`,

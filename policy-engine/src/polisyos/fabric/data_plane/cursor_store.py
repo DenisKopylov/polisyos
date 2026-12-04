@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from uuid import uuid4
@@ -478,6 +479,17 @@ class CursorStore:
                 raise CursorStoreConflict("verified CAP partition receipt is unavailable") from exc
             self._require_partition_capture(state, attempt_fence, capture)
 
+            def require_live_capture() -> None:
+                try:
+                    require_current_partition_capture(
+                        capture, reader=source_reader, connection=connection
+                    )
+                except (LookupError, OSError, TypeError, ValueError) as exc:
+                    raise CursorStoreConflict(
+                        "verified CAP cut differs from the live source owner"
+                    ) from exc
+
+            require_live_capture()
             receipt = PartitionCommitReceipt(
                 attempt=attempt_fence,
                 progress_ref=self._store.put_json(
@@ -490,6 +502,7 @@ class CursorStore:
                     return_selected_profile=True,
                 ),
                 capture_ref=verified_receipt,
+                committed_at=datetime.now(UTC),
             )
             ref = self._store.put_json(
                 receipt.model_dump(mode="json"),
@@ -509,14 +522,7 @@ class CursorStore:
                 capture_scope_sha256=attempt_fence.capture_scope_sha256,
                 committed_ref=ref,
             )
-            try:
-                require_current_partition_capture(
-                    capture, reader=source_reader, connection=connection
-                )
-            except (LookupError, OSError, TypeError, ValueError) as exc:
-                raise CursorStoreConflict(
-                    "verified CAP cut differs from the live source owner"
-                ) from exc
+            require_live_capture()
             self._save_partition_frontier_unlocked(latest)
             return ref
 
@@ -630,7 +636,9 @@ class CursorStore:
             ref, kind=_PARTITION_COMMIT_KIND, schema=_PARTITION_COMMIT_SCHEMA
         ):
             raise CursorStoreError("partition commit requires its exact selected manifest")
-        receipt = PartitionCommitReceipt.model_validate(load_core_json_artifact(self._store, ref))
+        receipt = PartitionCommitReceipt.model_validate_json(
+            read_core_json_artifact_bytes(self._store, ref)
+        )
         manifest = self._store.get_manifest(ref)
         if manifest.inputs != self._partition_commit_inputs(receipt):
             raise CursorStoreError("partition commit manifest differs from its bound lineage")

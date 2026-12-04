@@ -44,6 +44,15 @@ The LANE-01 implementation extends the existing cycle, acquisition and N5
 owners. Current qualification and unfinished integration are recorded in the
 repository's [E02 work plan](../../../../../E02-WORK-PLAN.md).
 
+[The Fabric source boundary](epoch_source_boundary.py) registers a bounded
+source cut with `SemanticEpochService.prepare_epoch_candidate()`. The adapter
+reopens the complete published Fabric partition history and its matching
+original document representations from their respective stores. It selects the
+latest document visible in both the original document store and the committed
+frontier. The recipient's exact signed use is verified at the separate
+admission cutoff. The prepared manifest retains the complete
+boundary denominator. Native production remains unallocated for this owner.
+
 - [public_counterexample.py](public_counterexample.py) replays the measured
   coverage condition for an exact governed public release. An explicitly
   installed local Runtime profile binds a deployment grant and signed scope

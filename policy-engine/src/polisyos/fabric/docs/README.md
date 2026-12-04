@@ -70,6 +70,11 @@ their respective permission. Configured publisher and source-type annotations
 carry provenance within the representation. Whether the holder is competent
 for a substantive claim belongs to the claim verifier.
 
+[The retained source basis reader](./epoch_source_basis.py) replays the exact
+selected document representation and its signed grant or revocation records
+against a declared cutoff. The read-only ledger accepts configured holder keys
+and retains the scope of the historical check.
+
 ## Depends On / Depended On By
 
 - Depends on: `polisyos.core.artifacts`, `polisyos.fabric.world`,

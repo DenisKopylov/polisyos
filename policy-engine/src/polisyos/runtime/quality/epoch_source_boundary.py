@@ -1,0 +1,516 @@
+"""Prepare a semantic epoch from an independently verified finite Fabric source."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactWriteOptions,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+    read_core_json_artifact_bytes,
+)
+from polisyos.core.canon import to_canonical_bytes
+from polisyos.core.security import get_current_access_scope_or_none
+from polisyos.fabric.data_plane.epoch_source_progress import (
+    SourceCutProgressMember,
+    read_source_cut_frontier,
+)
+from polisyos.fabric.docs.epoch_source_basis import (
+    DocumentSourceBasis,
+    DocumentSourceObservation,
+    read_document_source_observation,
+    resolve_document_source_basis,
+)
+from polisyos.fabric.ingestion.source_rights import SourceRecipient, SourceUseRequest
+from polisyos.runtime.quality.semantic_epoch import (
+    BoundaryOwnerKind,
+    Digest,
+    EpochBoundaryAssessment,
+    EpochBoundaryOwnerBatch,
+    EpochBoundarySourceRegistration,
+    EpochOwnerEvidenceBinding,
+    EpochOwnerQuery,
+    EpochResolutionQuery,
+    EpochScopeIdentity,
+    _model_hash,
+    _owner_batch_hash,
+    build_epoch_resolution_query_from_evidence,
+    build_epoch_scope_identity,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from polisyos.core.artifacts import CoreJSONArtifactStore, FileSystemCAS, InputRef
+    from polisyos.fabric.data_plane.cursor_store import CursorStore
+    from polisyos.fabric.docs.epoch_source_basis import ReadOnlySourceRightsReader
+
+_SCOPE_PROFILE = "fabric.finite_source_fixture.epoch_input.v1"
+_BINDING_KIND = "epoch.fabric_source_cut_binding"
+_MEMBER_KIND = "epoch.fabric_source_cut_member"
+_SNAPSHOT_KIND = "epoch.fabric_source_cut_snapshot"
+_DENOMINATOR_KIND = "epoch.fabric_source_cut_denominator"
+
+
+class _SourceCutModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class FabricSourceCutMemberBinding(_SourceCutModel):
+    """Join one selected Fabric commit to its original document and grant."""
+
+    frontier_commit_ref: ArtifactRef
+    document_ref: ArtifactRef
+    request: SourceUseRequest
+    grant_event_sha256: Digest
+
+
+class FabricSourceCutBinding(_SourceCutModel):
+    """Installed owner selection for one bounded physical source."""
+
+    scope_identity: EpochScopeIdentity
+    plan_id: str
+    partition_id: str
+    capture_scope_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    connector_id: str
+    dataset_id: str
+    partition_key: str
+    recipient: SourceRecipient
+    document_source_id: str
+    purpose: str
+    audience: str
+    members: tuple[FabricSourceCutMemberBinding, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _scope_is_bound(self) -> FabricSourceCutBinding:
+        scope = build_epoch_scope_identity(
+            schema_profile=_SCOPE_PROFILE,
+            identity_bytes=to_canonical_bytes(
+                {
+                    "tenant_id": self.recipient.tenant_id,
+                    "cell_id": self.recipient.cell_id,
+                    "connector_id": self.connector_id,
+                    "dataset_id": self.dataset_id,
+                    "partition_key": self.partition_key,
+                    "admission_scope": "finite_source_fixture",
+                    "document_source_id": self.document_source_id,
+                    "audience": self.audience,
+                    "source_recipient": self.recipient.subject,
+                    "physical_replay_scope_sha256": self.capture_scope_sha256,
+                }
+            ),
+        )
+        if self.scope_identity != scope:
+            raise ValueError("fabric_source_cut_scope_identity_mismatch")
+        if len({str(row.frontier_commit_ref.artifact_id) for row in self.members}) != len(
+            self.members
+        ):
+            raise ValueError("fabric_source_cut_repeated_member")
+        if any(
+            row.request.source_id != self.document_source_id
+            or row.request.purpose != self.purpose
+            or row.request.audience != self.audience
+            for row in self.members
+        ):
+            raise ValueError("fabric_source_cut_source_request_mismatch")
+        return self
+
+
+class _FabricSourceCutMember(_SourceCutModel):
+    progress: SourceCutProgressMember
+    document: DocumentSourceObservation
+
+
+class _FabricSourceCutSnapshot(_SourceCutModel):
+    binding_ref: ArtifactRef
+    member_refs: tuple[ArtifactRef, ...]
+    selected: DocumentSourceBasis
+
+
+class _FabricSourceCutDenominator(_SourceCutModel):
+    snapshot_ref: ArtifactRef
+    query_context_ref: Digest
+    assessments: tuple[EpochBoundaryAssessment, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _ReconciledSourceCut:
+    binding_ref: ArtifactRef
+    members: tuple[_FabricSourceCutMember, ...]
+    selected_index: int
+    basis: DocumentSourceBasis
+
+    def assess(self, refs: tuple[ArtifactRef, ...]) -> tuple[EpochBoundaryAssessment, ...]:
+        semantic_hash = _model_hash(
+            b"polisyos.epoch.fabric-source-basis.v1\0",
+            {
+                "document_source_id": self.basis.document_source_id,
+                "raw_sha256": self.basis.raw_sha256,
+                "effect_date": self.basis.effect_date.isoformat(),
+            },
+        )
+        return tuple(
+            EpochBoundaryAssessment(
+                native_member_ref=ref,
+                native_member_content_hash=str(ref.artifact_id),
+                semantic_value_hash=semantic_hash if index == self.selected_index else None,
+                disposition="applicable" if index == self.selected_index else "not_applicable",
+            )
+            for index, ref in enumerate(refs)
+        )
+
+
+def _read_selected[Model: BaseModel](
+    store: CoreJSONArtifactStore, ref: ArtifactRef, *, kind: str, model: type[Model]
+) -> Model:
+    schema = SchemaInfo(name=kind, version="1.0")
+    if (
+        ref.kind != kind
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("fabric_source_cut_selected_profile_mismatch")
+    manifest = store.get_manifest(ref)
+    if manifest.artifact_schema != schema or (
+        kind in {_BINDING_KIND, _MEMBER_KIND} and manifest.inputs
+    ):
+        raise ValueError("fabric_source_cut_selected_profile_mismatch")
+    return model.model_validate_json(read_core_json_artifact_bytes(store, ref))
+
+
+def _persist_selected(
+    store: CoreJSONArtifactStore,
+    value: BaseModel,
+    *,
+    kind: str,
+    inputs: list[InputRef] | None = None,
+) -> ArtifactRef:
+    ref = store.put_json(
+        value.model_dump(mode="json"),
+        ArtifactWriteOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=SchemaInfo(name=kind, version="1.0"),
+            inputs=inputs or [],
+        ),
+        return_selected_profile=True,
+    )
+    if _read_selected(store, ref, kind=kind, model=type(value)) != value or store.get_manifest(
+        ref
+    ).inputs != (inputs or []):
+        raise ValueError("fabric_source_cut_selected_readback_mismatch")
+    return ref
+
+
+def persist_fabric_source_cut_binding(
+    store: CoreJSONArtifactStore, *, binding: FabricSourceCutBinding
+) -> ArtifactRef:
+    """Persist an exact owner selection for registration and independent verification."""
+    return _persist_selected(store, binding, kind=_BINDING_KIND)
+
+
+class FabricSourceCutEpochBoundaryAdapter:
+    """Resolve a candidate boundary using separate document and frontier custody."""
+
+    owner_kind: BoundaryOwnerKind = "fabric_source_cut"
+
+    def __init__(
+        self,
+        *,
+        artifacts: CoreJSONArtifactStore,
+        documents: FileSystemCAS,
+        rights_reader: ReadOnlySourceRightsReader,
+        frontier_artifacts: CoreJSONArtifactStore,
+        cursors: CursorStore,
+        bindings: Mapping[Digest, ArtifactRef],
+    ) -> None:
+        self._artifacts = artifacts
+        self._documents = documents
+        self._rights_reader = rights_reader
+        self._frontier_artifacts = frontier_artifacts
+        self._cursors = cursors
+        self._bindings = dict(bindings)
+
+    def resolve_complete_batch(
+        self,
+        *,
+        registration: EpochBoundarySourceRegistration,
+        owner_query: EpochOwnerQuery,
+        candidate_refs: tuple[ArtifactRef, ...] = (),
+    ) -> EpochBoundaryOwnerBatch:
+        """Reconcile the complete native cut and select its visible, allowed revision."""
+        if registration.owner_kind != self.owner_kind or not isinstance(
+            owner_query, EpochResolutionQuery
+        ):
+            raise ValueError("fabric_source_cut_registration_or_query_mismatch")
+        if candidate_refs:
+            raise ValueError("fabric_source_cut_uses_registered_owner_selection")
+        batch = self._persist_batch(
+            registration, owner_query, self._reconcile(registration, owner_query)
+        )
+        self.verify_complete_batch(
+            registration=registration, owner_query=owner_query, persisted=batch
+        )
+        return batch
+
+    def verify_complete_batch(
+        self,
+        *,
+        registration: EpochBoundarySourceRegistration,
+        owner_query: EpochResolutionQuery,
+        persisted: EpochBoundaryOwnerBatch,
+    ) -> None:
+        """Reopen a candidate's exact artifacts and independently recompute both owners."""
+        if registration.owner_kind != self.owner_kind or persisted.owner_kind != self.owner_kind:
+            raise ValueError("fabric_source_cut_registration_or_query_mismatch")
+        resolved = self._reconcile(registration, owner_query)
+        snapshot_ref = persisted.owner_source_snapshot_ref
+        snapshot = _read_selected(
+            self._artifacts, snapshot_ref, kind=_SNAPSHOT_KIND, model=_FabricSourceCutSnapshot
+        )
+        denominator = _read_selected(
+            self._artifacts,
+            persisted.denominator_receipt_ref,
+            kind=_DENOMINATOR_KIND,
+            model=_FabricSourceCutDenominator,
+        )
+        actual_members = tuple(
+            _read_selected(self._artifacts, ref, kind=_MEMBER_KIND, model=_FabricSourceCutMember)
+            for ref in snapshot.member_refs
+        )
+        if (
+            actual_members != resolved.members
+            or snapshot.binding_ref != resolved.binding_ref
+            or snapshot.selected != resolved.basis
+            or denominator.snapshot_ref != snapshot_ref
+            or denominator.query_context_ref != owner_query.requested_query_context_ref
+            or denominator.assessments != resolved.assess(snapshot.member_refs)
+            or persisted
+            != self._batch(
+                registration,
+                owner_query,
+                resolved.binding_ref,
+                snapshot_ref,
+                persisted.denominator_receipt_ref,
+                denominator.assessments,
+            )
+        ):
+            raise ValueError("fabric_source_cut_persisted_denominator_mismatch")
+        if self._artifacts.get_manifest(snapshot_ref).inputs != self._snapshot_inputs(
+            resolved.binding_ref, snapshot.member_refs
+        ) or self._artifacts.get_manifest(persisted.denominator_receipt_ref).inputs != [
+            input_ref_from_artifact_ref(snapshot_ref, role="source_cut_snapshot")
+        ]:
+            raise ValueError("fabric_source_cut_persisted_lineage_mismatch")
+
+    def _reconcile(
+        self, registration: EpochBoundarySourceRegistration, owner_query: EpochResolutionQuery
+    ) -> _ReconciledSourceCut:
+        binding_ref = self._bindings[registration.owner_source_ref]
+        if registration.owner_source_ref != str(binding_ref.artifact_id):
+            raise ValueError("fabric_source_cut_registration_does_not_bind_selected_artifact")
+        binding = _read_selected(
+            self._artifacts, binding_ref, kind=_BINDING_KIND, model=FabricSourceCutBinding
+        )
+        if (
+            binding.scope_identity != owner_query.scope_identity
+            or binding.scope_identity.scope_identity_ref != registration.opaque_scope_binding_ref
+            or binding.purpose != owner_query.authority_purpose
+        ):
+            raise ValueError("fabric_source_cut_query_outside_registered_scope")
+        access_scope = get_current_access_scope_or_none()
+        if access_scope is not None and not binding.recipient.matches(access_scope):
+            raise ValueError("fabric_source_cut_authenticated_recipient_mismatch")
+        day, visibility, admission = self._coordinates(owner_query)
+        members = self._read_complete_members(binding)
+        visible = [
+            index
+            for index, row in enumerate(members)
+            if row.progress.committed_at is not None
+            and max(row.document.retrieved_at, row.progress.committed_at) <= visibility
+        ]
+        if not visible:
+            raise ValueError("fabric_source_cut_no_visible_observation")
+        selected_index = visible[-1]
+        selected = binding.members[selected_index]
+        basis = resolve_document_source_basis(
+            self._documents,
+            selected.document_ref,
+            rights_reader=self._rights_reader,
+            request=selected.request,
+            recipient=binding.recipient,
+            effect_date=day,
+            required_effects=("read", "derive", "store"),
+            as_of=admission,
+        )
+        if basis.grant_event_sha256 != selected.grant_event_sha256:
+            raise ValueError("fabric_source_cut_grant_event_mismatch")
+        return _ReconciledSourceCut(
+            binding_ref=binding_ref,
+            members=members,
+            selected_index=selected_index,
+            basis=basis,
+        )
+
+    def _coordinates(self, query: EpochResolutionQuery) -> tuple[date, datetime, datetime]:
+        refs = (
+            query.valid_effect_coordinate_evidence_ref,
+            query.visibility_knowledge_cutoff_evidence_ref,
+            query.purpose_admission_cutoff_evidence_ref,
+        )
+        if (
+            tuple(ref.kind for ref in refs)
+            != (
+                "epoch.coordinate.valid-date.v1",
+                "epoch.coordinate.knowledge-time.v1",
+                "epoch.coordinate.admission-time.v1",
+            )
+            or build_epoch_resolution_query_from_evidence(
+                artifact_store=self._artifacts,
+                scope_identity=query.scope_identity,
+                authority_purpose=query.authority_purpose,
+                valid_effect_coordinate_evidence_ref=refs[0],
+                visibility_knowledge_cutoff_evidence_ref=refs[1],
+                purpose_admission_cutoff_evidence_ref=refs[2],
+            )
+            != query
+        ):
+            raise ValueError("fabric_source_cut_coordinate_binding_mismatch")
+        day, knowledge, purpose = (self._artifacts.get_bytes(ref).decode() for ref in refs)
+        visibility = datetime.fromisoformat(knowledge)
+        admission = datetime.fromisoformat(purpose)
+        if visibility.utcoffset() is None or admission.utcoffset() is None:
+            raise ValueError("fabric_source_cut_coordinate_requires_aware_time")
+        return date.fromisoformat(day), visibility, admission
+
+    def _read_complete_members(
+        self, binding: FabricSourceCutBinding
+    ) -> tuple[_FabricSourceCutMember, ...]:
+        progress = read_source_cut_frontier(
+            self._cursors,
+            self._frontier_artifacts,
+            plan_id=binding.plan_id,
+            partition_id=binding.partition_id,
+            expected_scope_sha256=binding.capture_scope_sha256,
+        )
+        if tuple(row.commit_ref for row in progress) != tuple(
+            row.frontier_commit_ref for row in binding.members
+        ):
+            raise ValueError("fabric_source_cut_registered_denominator_mismatch")
+        result: list[_FabricSourceCutMember] = []
+        previous_raw: tuple[str, ...] = ()
+        previous_commit: datetime | None = None
+        for retained, selected in zip(progress, binding.members, strict=True):
+            if retained.committed_at is None:
+                raise ValueError("fabric_source_cut_owner_commit_time_unavailable")
+            if previous_commit is not None and retained.committed_at < previous_commit:
+                raise ValueError("fabric_source_cut_owner_commit_time_regressed")
+            if (retained.connector_id, retained.dataset_id, retained.partition_key) != (
+                binding.connector_id,
+                binding.dataset_id,
+                binding.partition_key,
+            ) or (retained.tenant_id, retained.cell_id) != (
+                binding.recipient.tenant_id,
+                binding.recipient.cell_id,
+            ):
+                raise ValueError("fabric_source_cut_retained_scope_mismatch")
+            document = read_document_source_observation(
+                self._documents, selected.document_ref, source_id=binding.document_source_id
+            )
+            if retained.raw_representation_sha256s != (*previous_raw, document.raw_sha256):
+                raise ValueError("fabric_source_cut_document_differs_from_the_capture")
+            if result and result[-1].document.retrieved_at > document.retrieved_at:
+                raise ValueError("fabric_source_cut_document_visibility_is_not_monotone")
+            previous_raw = retained.raw_representation_sha256s
+            previous_commit = retained.committed_at
+            result.append(_FabricSourceCutMember(progress=retained, document=document))
+        return tuple(result)
+
+    def _persist_batch(
+        self,
+        registration: EpochBoundarySourceRegistration,
+        query: EpochResolutionQuery,
+        resolved: _ReconciledSourceCut,
+    ) -> EpochBoundaryOwnerBatch:
+        refs = tuple(
+            _persist_selected(self._artifacts, row, kind=_MEMBER_KIND) for row in resolved.members
+        )
+        assessments = resolved.assess(refs)
+        snapshot_ref = _persist_selected(
+            self._artifacts,
+            _FabricSourceCutSnapshot(
+                binding_ref=resolved.binding_ref, member_refs=refs, selected=resolved.basis
+            ),
+            kind=_SNAPSHOT_KIND,
+            inputs=self._snapshot_inputs(resolved.binding_ref, refs),
+        )
+        denominator_ref = _persist_selected(
+            self._artifacts,
+            _FabricSourceCutDenominator(
+                snapshot_ref=snapshot_ref,
+                query_context_ref=query.requested_query_context_ref,
+                assessments=assessments,
+            ),
+            kind=_DENOMINATOR_KIND,
+            inputs=[input_ref_from_artifact_ref(snapshot_ref, role="source_cut_snapshot")],
+        )
+        return self._batch(
+            registration, query, resolved.binding_ref, snapshot_ref, denominator_ref, assessments
+        )
+
+    @staticmethod
+    def _snapshot_inputs(
+        binding_ref: ArtifactRef, members: tuple[ArtifactRef, ...]
+    ) -> list[InputRef]:
+        return [
+            input_ref_from_artifact_ref(binding_ref, role="source_cut_binding"),
+            *(input_ref_from_artifact_ref(ref, role="source_cut_member") for ref in members),
+        ]
+
+    @staticmethod
+    def _batch(
+        registration: EpochBoundarySourceRegistration,
+        query: EpochResolutionQuery,
+        binding_ref: ArtifactRef,
+        snapshot_ref: ArtifactRef,
+        denominator_ref: ArtifactRef,
+        assessments: tuple[EpochBoundaryAssessment, ...],
+    ) -> EpochBoundaryOwnerBatch:
+        denominator_hash = _owner_batch_hash(
+            registration_id=registration.registration_id,
+            owner_kind=registration.owner_kind,
+            owner_source_ref=registration.owner_source_ref,
+            opaque_scope_binding_ref=registration.opaque_scope_binding_ref,
+            requested_query_context_ref=query.requested_query_context_ref,
+            assessments=assessments,
+        )
+        return EpochBoundaryOwnerBatch(
+            registration_id=registration.registration_id,
+            owner_kind=registration.owner_kind,
+            owner_source_ref=registration.owner_source_ref,
+            opaque_scope_binding_ref=registration.opaque_scope_binding_ref,
+            requested_query_context_ref=query.requested_query_context_ref,
+            assessments=assessments,
+            owner_source_snapshot_ref=snapshot_ref,
+            owner_source_snapshot_content_hash=str(snapshot_ref.artifact_id),
+            denominator_receipt_ref=denominator_ref,
+            denominator_receipt_content_hash=str(denominator_ref.artifact_id),
+            supporting_evidence=(
+                EpochOwnerEvidenceBinding(
+                    role="source_cut_binding",
+                    artifact_ref=binding_ref,
+                    content_hash=str(binding_ref.artifact_id),
+                ),
+            ),
+            declared_member_count=len(assessments),
+            denominator_hash=denominator_hash,
+            status="resolved",
+            failure_codes=(),
+            predicate_class="independently_reconciled",
+        )

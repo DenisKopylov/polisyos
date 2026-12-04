@@ -163,6 +163,10 @@ class PartitionCommitReceipt(BaseModel):
     attempt: PartitionAttemptFence
     progress_ref: ArtifactRef
     capture_ref: ArtifactRef
+    committed_at: AwareDatetime | None = Field(
+        default=None,
+        description="Native owner time when the conditional commit receipt was issued",
+    )
 
 
 __all__ = [

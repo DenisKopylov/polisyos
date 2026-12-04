@@ -265,16 +265,20 @@ def test_staged_receipt_is_not_published_before_atomic_update(
     assert restarted.find_partition_frontier(state.plan_id, state.partition_id) is None
     with pytest.raises(CursorStoreConflict, match="outside the published history"):
         restarted.load_partition_commit(staged_ref)
-    assert (
-        restarted.compare_and_commit_partition_state(
-            _progress(state),
-            expected_prior_ref=None,
-            attempt_fence=start,
-            verified_receipt=capture_ref,
-            **binding,
-        )
-        == staged_ref
+    committed = restarted.compare_and_commit_partition_state(
+        _progress(state),
+        expected_prior_ref=None,
+        attempt_fence=start,
+        verified_receipt=capture_ref,
+        **binding,
     )
+    receipt = restarted.load_partition_commit(committed)
+    assert receipt.capture_ref == capture_ref and receipt.committed_at is not None
+    assert receipt.committed_at > state.updated_at
+    assert restarted.find_partition_frontier(state.plan_id, state.partition_id) == committed
+    if committed != staged_ref:
+        with pytest.raises(CursorStoreConflict, match="outside the published history"):
+            restarted.load_partition_commit(staged_ref)
 
 
 def test_orchestrator_commits_whole_selected_source_cut(

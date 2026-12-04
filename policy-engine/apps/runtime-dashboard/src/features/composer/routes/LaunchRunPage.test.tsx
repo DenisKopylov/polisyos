@@ -978,6 +978,38 @@ describe("LaunchRunPage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows only the tenant of the current authenticated user", async () => {
+    const user = userEvent.setup();
+    const actor = {
+      principal_type: "user",
+      tenant_id: "tenant-a",
+      user_id: "reviewer-a",
+    };
+    useAuthzMock.mockReturnValue({ status: "ready", user: actor });
+    renderLaunchRunPage("/compose", <ComposerIdentityRerenderHarness />, {
+      enforceWorkspaceBoundary: false,
+    });
+    const refresh = screen.getByRole("button", { name: "Refresh identity" });
+    expect(screen.getByTestId("composer-tenant-context")).toHaveTextContent(
+      "tenant-a",
+    );
+
+    useAuthzMock.mockReturnValue({ status: "error", user: actor });
+    await user.click(refresh);
+    expect(
+      screen.queryByTestId("composer-tenant-context"),
+    ).not.toBeInTheDocument();
+
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      user: { ...actor, tenant_id: "tenant-b", user_id: "reviewer-b" },
+    });
+    await user.click(refresh);
+    const tenant = screen.getByTestId("composer-tenant-context");
+    expect(tenant).toHaveTextContent("tenant-b");
+    expect(tenant).not.toHaveTextContent("tenant-a");
+  });
+
   it("uses settled Authz scope for draft hydration and launch recovery", async () => {
     renderLaunchRunPage();
 

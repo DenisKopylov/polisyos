@@ -4,6 +4,7 @@ import type { RunLaunchResponse } from "@polisyos/runtime-api-client";
 
 import { useCapabilities } from "@/api/hooks/useCapabilities";
 import { useLlmProfiles } from "@/api/hooks/useLlmProfiles";
+import { useAuthz } from "@/app/authz/AuthzProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
   isExecutionPolicyEnabled,
@@ -194,6 +195,13 @@ function ComposerRecentLaunchRail({
 
 export default function LaunchRunPage() {
   const { t } = useI18n();
+  const authz = useAuthz();
+  const tenantId =
+    authz.status === "ready" &&
+    authz.user?.principal_type === "user" &&
+    authz.user.user_id
+      ? authz.user.tenant_id
+      : null;
   const [searchParams] = useSearchParams();
   const capabilitiesQuery = useCapabilities();
   const llmProfilesQuery = useLlmProfiles();
@@ -330,6 +338,15 @@ export default function LaunchRunPage() {
                 <p className="topbar-subtitle max-w-3xl">
                   {t("pages.composer.journeyTitle")}
                 </p>
+                {tenantId ? (
+                  <dl
+                    className="text-muted flex flex-wrap items-baseline gap-x-2 text-sm"
+                    data-testid="composer-tenant-context"
+                  >
+                    <dt>{t("pages.runs.tenant")}</dt>
+                    <dd className="min-w-0 font-mono break-all">{tenantId}</dd>
+                  </dl>
+                ) : null}
               </div>
 
               <div className="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(280px,0.8fr)]">

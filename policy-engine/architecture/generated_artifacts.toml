@@ -3506,7 +3506,7 @@ verifier = "Existing semantic owner and generated artifact lifecycle accounting"
 promotion_target = "Custody and audit projection only; registration grants no task completion or evidence authority"
 stale_output_behavior = "fail"
 source_of_truth = "docs/superpowers/journals/gy-phase5-evidence/pr1/promotion-credal-epoch-reissue.md and promotion-comparison-command.json"
-source_committed_rationale = "Immutable recorded Phase5 PR1 diagnostic evidence and review notes, each bound to its archived command, source epoch and individual content hash. Includes the pre-reissue comparison observation and every tracked receipt sibling under that historical root. These are historical records, not current generated proof outputs, and are never rerun under a later runtime to rewrite history."
+source_committed_rationale = "Retained Phase5 PR1 comparison archive. Reviewed observations and captured execution records remain bound to their archived command and source epoch. The Python files are archived analysis source and the JUnit XML is the recorded identity-test result. Individual content hashes preserve the original bytes for the complete tracked archive."
 outputs = [
   "docs/superpowers/journals/gy-phase5-evidence/pr1/promotion-comparison-complete-observation.json",
   "docs/superpowers/journals/gy-phase5-evidence/pr1/architecture-review.md",
@@ -3595,6 +3595,24 @@ outputs = [
   "docs/superpowers/journals/gy-phase5-evidence/pr1/trust-posture-semantic-summary-command.json",
   "docs/superpowers/journals/gy-phase5-evidence/pr1/trust-posture-semantic-summary.json",
   "docs/superpowers/journals/gy-phase5-evidence/pr1/trust-posture-summary-format.json",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/census.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/credal_reissue_readback.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/credal_reissue_removal.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/d1d-identity-execution.xml",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/deep_import_baseline_probe.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/deep_import_baseline_reconcile.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/private_interpreter_owner_audit.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/promotion_compare_archive.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/promotion_compare_observer.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/promotion_compare_runner.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/removal_probe.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/run_measurement.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/runtime_snapshot.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/safety_semantic_owner.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/scope_audit.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/source_bridge_challenge.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/trust_posture_delta.py",
+  "docs/superpowers/journals/gy-phase5-evidence/pr1/trust_posture_semantic_summary.py",
 ]
 source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/promotion-comparison-complete-observation.json" = "sha256:7d8da6840453491a3194a8830ca4a5f732324b42e8511a731450c086b82eb979"
 source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/architecture-review.md" = "sha256:b60bc932b3bad61736c4ff2b1a15b161d77058872e518819e105236d47e1147f"
@@ -3683,6 +3701,24 @@ source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/trust-
 source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/trust-posture-semantic-summary-command.json" = "sha256:a4d7bc53d0f6b0ee08b08b1254f6788edd120fb578e087881823709f68024576"
 source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/trust-posture-semantic-summary.json" = "sha256:8885e6d1f95ef201af82e0655c78944096d4d5381db330bc03a84d566aef57db"
 source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/trust-posture-summary-format.json" = "sha256:5487b55ada5561e6b0059e5a96f64f8644d94a244ff6cb645b9eb0f91e51c713"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/census.py" = "sha256:2ae5635210ae7e92c39a5ca9b06e244797055be801e9bde55add6d67ad018bd7"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/credal_reissue_readback.py" = "sha256:9a89af3924cf4a5aa832d1ffc2677ba670c4a6270d692f81942f36510ef810b4"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/credal_reissue_removal.py" = "sha256:a6056d15caa60401da33b9ca961dc0f53b16da9308c9bc9495cf3360f74a5d28"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/d1d-identity-execution.xml" = "sha256:12aa5d82335a1d64040ae77b1005625303b8ba66e008ee44853d5d84fdf46ca3"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/deep_import_baseline_probe.py" = "sha256:8a8a471c1a515006c056e836690599225f6ceffa71d831fda625dfa46e020345"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/deep_import_baseline_reconcile.py" = "sha256:527782bada9160215d73d820e5e418b0d13ca315f84d08d9b3be8d7b8f8c142c"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/private_interpreter_owner_audit.py" = "sha256:8d8a44d8305e2478fbabcc5330e90e40a371860aaa7ba449f8ba2d8689b18135"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/promotion_compare_archive.py" = "sha256:5c65838887fcfcce980136d69471dd7e683ff9f049e07a74cc96cc673557e427"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/promotion_compare_observer.py" = "sha256:da5ed0ce41a42b54e6ac0b78e57bda675a07786552a2178763516183d9faccf2"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/promotion_compare_runner.py" = "sha256:44b4468eb30d1f15699e421e17d03b3f9edd98477dadd0157aac66d9a90d789c"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/removal_probe.py" = "sha256:ab633d73753d60c5ec7a4865b30b6beae7c9cf8b3ee4fdabb6f0b1bde68bcfbe"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/run_measurement.py" = "sha256:22b047668e9840da3936a57ab5543c4074a8f883b274e86fb381a76151cf2153"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/runtime_snapshot.py" = "sha256:b250993921c5d425a71f86706d738f211768c6827efdd65ff471027450e57514"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/safety_semantic_owner.py" = "sha256:f5306a5af4b4ee9704ec66febd1c72e7485ca1bc35ca232736f6ddea5cfe772d"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/scope_audit.py" = "sha256:91a1eb407f639702c099b67940258c92d99d6f1e7293bae59fcd66315acaa004"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/source_bridge_challenge.py" = "sha256:62b739d16e8324563c0ec95a3d9365ca467cbf3bade61a3037e04a0268df745e"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/trust_posture_delta.py" = "sha256:006301dbe7eb78b9a8d04712a6a5593a125fe0c0d33776cedc2b5509da40aa6b"
+source_integrity_sha256."docs/superpowers/journals/gy-phase5-evidence/pr1/trust_posture_semantic_summary.py" = "sha256:93ed3caabbf5e7fad9d227d82bf7a5351ee0f2b7d30fec52759bdafc7be2172d"
 regenerate_commands = [
   ".venv/bin/python -m tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit --check --json",
 ]

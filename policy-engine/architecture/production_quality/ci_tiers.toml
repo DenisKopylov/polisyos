@@ -797,7 +797,7 @@ owner = "team-runtime-quality"
 purpose = "Policy Design Case Layer 3 GY Slice-0 workspace-loop coverage."
 
 [[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py"
+path = "tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py"
 tier = "fast-pr"
 owner = "team-runtime-quality"
 purpose = "Policy Design Case Layer 3 G1 substrate grounding search coverage."

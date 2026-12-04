@@ -149,7 +149,7 @@ G1_MAY_NOT_USE_FOR: tuple[str, ...] = (
 )
 G1_GROUNDING_STATUS_GROUNDED_ABSTENTION = "grounded_abstention"
 G1_FIXTURE_DIR = Path("tests/fixtures/layer3/g1")
-G1_UNIT_TEST_REF = "tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py"
+G1_UNIT_TEST_REF = "tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py"
 _G0_CONTRACT_MODEL_REFS: tuple[type[BaseModel], ...] = (
     DataAssetPort,
     GroundingSearchLedger,
@@ -1120,7 +1120,7 @@ def build_g1_hardcode_strangle_delta(repo_root: Path) -> Layer3G1HardcodeStrangl
         )
         for entry in build_hardcode_enumeration_backlog(root).entries
     )
-    complete = all(record["fallback_deleted_or_disabled"] for record in records)
+    complete = bool(records) and all(record["fallback_deleted_or_disabled"] for record in records)
     issue_codes = () if complete else ("layer3_g1_hardcode_strangle_incomplete",)
     return Layer3G1HardcodeStrangleDelta(
         fallback_deletion_status=(
@@ -2446,25 +2446,33 @@ def _hardcode_strangle_record(
     rel_paths = path_by_module.get(module_name, ())
     reachable_paths: list[str] = []
     measured_paths: list[str] = []
+    unresolved_refs = [] if rel_paths else [backlog_ref]
     for rel_path in rel_paths:
         target_path = repo_root / rel_path
-        if not target_path.exists():
+        try:
+            source = target_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            unresolved_refs.append(f"repo://{rel_path}")
             continue
         measured_paths.append(rel_path)
-        if pattern in target_path.read_text(encoding="utf-8"):
+        if pattern in source:
             reachable_paths.append(rel_path)
-    reachable = bool(reachable_paths)
+
+    if not (repo_root / G1_UNIT_TEST_REF).is_file():
+        unresolved_refs.append(f"repo://{G1_UNIT_TEST_REF}")
+    fallback_deleted = not reachable_paths and not unresolved_refs
     return {
         "backlog_ref": backlog_ref,
         "search_backed_replacement_ref": search_backed_replacement_ref,
-        "fallback_deleted_or_disabled": not reachable,
-        "production_closure_reachable": reachable,
+        "fallback_deleted_or_disabled": fallback_deleted,
+        "production_closure_reachable": bool(reachable_paths),
         "measurement_ref": (
             ";".join(f"repo://{path}#{pattern}" for path in measured_paths)
             if measured_paths
             else "unresolved"
         ),
-        "no_fallback_proof_ref": G1_UNIT_TEST_REF if not reachable else None,
+        "no_fallback_proof_ref": G1_UNIT_TEST_REF if fallback_deleted else None,
+        **({"unresolved_refs": unresolved_refs} if unresolved_refs else {}),
     }
 
 
@@ -3202,14 +3210,22 @@ def _validate_hardcode_delta(
                 "Executable hardcoded fallbacks must be deleted or disabled with no fallback.",
             )
         )
-    if pending and not delta.get("measurement_provenance"):
+    if pending:
         issues.append(
             _issue(
                 "layer3_g1_hardcode_strangle_incomplete",
-                "$.hardcode_strangle_delta.measurement_provenance",
-                "Pending hardcode strangle status must carry measurement provenance.",
+                "$.hardcode_strangle_delta.fallback_deletion_status",
+                "Pending hardcode-strangle evidence cannot establish G1 closure.",
             )
         )
+        if not delta.get("measurement_provenance"):
+            issues.append(
+                _issue(
+                    "layer3_g1_hardcode_strangle_incomplete",
+                    "$.hardcode_strangle_delta.measurement_provenance",
+                    "Pending hardcode-strangle status must carry measurement provenance.",
+                )
+            )
 
 
 def _validate_l1_l5_l6(

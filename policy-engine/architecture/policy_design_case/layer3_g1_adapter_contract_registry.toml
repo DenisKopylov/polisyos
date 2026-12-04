@@ -1,7 +1,7 @@
 [metadata]
 schema_version = "policyos.source_truth_lattice.v1"
 owner = "team-runtime-quality"
-next_diagnostic_command = "uv run pytest tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py::test_g1_adapter_contract_registry_loads_with_existing_loader_and_two_paths -q"
+next_diagnostic_command = "uv run pytest tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py::test_g1_adapter_contract_registry_loads_with_existing_loader_and_two_paths -q"
 
 [semantic_preservation]
 required_fields = [
@@ -253,7 +253,7 @@ required_semantic_fields = [
 ]
 blocker_code = "layer3_g1_semantic_loss"
 owner = "team-runtime-quality"
-next_diagnostic_command = "uv run pytest tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py::test_g1_adapter_contract_registry_loads_with_existing_loader_and_two_paths -q"
+next_diagnostic_command = "uv run pytest tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py::test_g1_adapter_contract_registry_loads_with_existing_loader_and_two_paths -q"
 
 [[adapter_paths]]
 id = "layer3_fabric_acquisition_to_source_contract"
@@ -289,4 +289,4 @@ required_semantic_fields = [
 ]
 blocker_code = "layer3_g1_semantic_loss"
 owner = "team-runtime-quality"
-next_diagnostic_command = "uv run pytest tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py::test_g1_adapter_contract_registry_loads_with_existing_loader_and_two_paths -q"
+next_diagnostic_command = "uv run pytest tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py::test_g1_adapter_contract_registry_loads_with_existing_loader_and_two_paths -q"

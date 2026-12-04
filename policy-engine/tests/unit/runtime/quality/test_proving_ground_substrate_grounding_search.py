@@ -935,6 +935,53 @@ def test_g1_search_health_and_strangle_reports_are_measured_not_self_attested() 
     )
 
 
+def test_g1_strangle_withholds_proof_when_measured_source_is_missing(tmp_path: Path) -> None:
+    paths = (
+        "architecture/policy_design_case/layer3_hardcode_enumeration_backlog.json",
+        "src/polisyos/runtime/quality/capability_index_compiler.py",
+        "src/polisyos/core/contracts/capability_resolution.py",
+        "src/polisyos/runtime/quality/capability_resolver.py",
+        "tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py",
+    )
+    for relative_path in paths:
+        target = tmp_path / relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO_ROOT / relative_path).read_bytes())
+
+    removed_source = paths[3]
+    (tmp_path / removed_source).unlink()
+    report = _dump(_g1().build_g1_hardcode_strangle_delta(tmp_path))
+    assert report["fallback_deletion_status"] == "search_path_replaced_deletion_pending"
+    assert report["issue_codes"] == ["layer3_g1_hardcode_strangle_incomplete"]
+    record = next(
+        row
+        for row in report["delta_records"]
+        if row["backlog_ref"].startswith("capability_resolver.")
+    )
+    assert record["fallback_deleted_or_disabled"] is False
+    assert record["production_closure_reachable"] is False
+    assert record["unresolved_refs"] == [f"repo://{removed_source}"]
+    assert record["no_fallback_proof_ref"] is None
+    validation = _dump(
+        _g1().validate_layer3_g1_bundle(tmp_path, {"hardcode_strangle_delta": report})
+    )
+    assert validation["status"] == "fail"
+    assert "layer3_g1_hardcode_strangle_incomplete" in {
+        issue["code"] for issue in validation["issues"]
+    }
+
+    (tmp_path / removed_source).write_bytes((REPO_ROOT / removed_source).read_bytes())
+    report = _dump(_g1().build_g1_hardcode_strangle_delta(tmp_path))
+    assert report["fallback_deletion_status"] == "deleted_or_disabled_no_fallback"
+    assert {row["no_fallback_proof_ref"] for row in report["delta_records"]} == {paths[-1]}
+    validation = _dump(
+        _g1().validate_layer3_g1_bundle(tmp_path, {"hardcode_strangle_delta": report})
+    )
+    assert "layer3_g1_hardcode_strangle_incomplete" not in {
+        issue["code"] for issue in validation["issues"]
+    }
+
+
 def test_g1_catalog_search_finds_credit_access_from_construct_query() -> None:
     from polisyos.data_forge import read_api as data_forge_read_api
 

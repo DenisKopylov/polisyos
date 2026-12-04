@@ -466,6 +466,79 @@ def test_gx_positive_status_without_reducer_provenance_fails(tmp_path: Path) -> 
     assert report["positive_status_count"] == 1
 
 
+def test_gx_issues_keep_every_positive_field_in_the_same_record(tmp_path: Path) -> None:
+    validator = _validator()
+    artifact = Path("architecture/policy_design_case/layer3_probe.json")
+    record = {"promotion_state": "governed_promoted", "status": "pass"}
+    _write_json(
+        tmp_path / artifact,
+        {"producer_ref": "producer://probe/derivation", **record},
+    )
+
+    provenance = validator.build_positive_status_provenance(tmp_path, artifact_paths=(artifact,))
+    chain = validator.build_producer_root_chain_report(tmp_path, artifact_paths=(artifact,))
+    recomputed = validator.build_persisted_status_recompute_drift(
+        tmp_path, artifact_paths=(artifact,)
+    )
+
+    for result in (provenance, chain, recomputed):
+        assert result["status"] == "fail"
+        findings = [(issue.get("field"), issue.get("value")) for issue in result["issues"]]
+        assert sorted(findings) == sorted(record.items())
+        assert all(issue["path"] == f"{artifact}$" for issue in result["issues"])
+
+    red = validator.build_expected_red_checks(
+        [*provenance["issues"], *chain["issues"], *recomputed["issues"]]
+    )
+    assert len(red["covered_issue_fingerprints"]) == 6
+
+    # The record's location and producer stay fixed when only one claim changes.
+    _write_json(
+        tmp_path / artifact,
+        {"producer_ref": "producer://probe/derivation", **record, "status": "blocked"},
+    )
+    reduced = validator.build_producer_root_chain_report(tmp_path, artifact_paths=(artifact,))
+    assert reduced["issues"] == [
+        issue for issue in chain["issues"] if issue["field"] == "promotion_state"
+    ]
+
+
+def test_gx_source_findings_keep_distinct_occurrences_on_one_line(tmp_path: Path) -> None:
+    validator = _validator()
+    source_root = Path("src/polisyos/runtime")
+    source = tmp_path / source_root / "probe.py"
+    source.parent.mkdir(parents=True)
+    source.write_text('metrics = ("credit_access", "credit_access")\n', encoding="utf-8")
+    # This contains the same property outside the caller's admitted scan.
+    outside = tmp_path / "tools" / "probe.py"
+    outside.parent.mkdir()
+    outside.write_text('metric = "credit_access"\n', encoding="utf-8")
+
+    report = validator.build_runtime_literal_lint(tmp_path, scan_roots=(source_root,))
+
+    assert len(report["issues"]) == 2
+    assert {issue["path"] for issue in report["issues"]} == {str(source.relative_to(tmp_path))}
+    assert {issue["line"] for issue in report["issues"]} == {1}
+    assert len({issue["column"] for issue in report["issues"]}) == 2
+    covered = validator.build_expected_red_checks(report["issues"])["covered_issue_fingerprints"]
+    assert len(covered) == 2
+
+
+def test_gx_source_findings_keep_nested_attributes_with_the_same_start(tmp_path: Path) -> None:
+    validator = _validator()
+    source_root = Path("src/polisyos/runtime")
+    source = tmp_path / source_root / "probe.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("value = obj.credit_access.credit_access\n", encoding="utf-8")
+
+    report = validator.build_runtime_literal_lint(tmp_path, scan_roots=(source_root,))
+
+    assert len(report["issues"]) == 2
+    assert {issue["identifier"] for issue in report["issues"]} == {"credit_access"}
+    assert {issue["column"] for issue in report["issues"]} == {9}
+    assert {issue["end_column"] for issue in report["issues"]} == {26, 40}
+
+
 def test_gx_diagnostic_pass_without_producer_is_not_production_positive(
     tmp_path: Path,
 ) -> None:

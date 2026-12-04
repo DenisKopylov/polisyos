@@ -662,6 +662,8 @@ def build_persisted_status_recompute_drift(
                     "layer3_gx_recompute_output_hash_mismatch",
                     f"{status.artifact_path}{status.pointer}",
                     "Persisted positive status output hash differs from recomputed payload hash.",
+                    field=status.field,
+                    value=status.value,
                     persisted_output_hash=expected,
                     recomputed_output_hash=recomputed,
                 )
@@ -1002,6 +1004,8 @@ def build_producer_root_chain_report(
                     "layer3_gx_producer_root_invalid",
                     f"{status.artifact_path}{status.pointer}",
                     "Positive production status does not terminate in a valid measurement or external_request root.",
+                    field=status.field,
+                    value=status.value,
                     producer_ref=producer_ref,
                     producer_type=producer_type,
                 )
@@ -2446,7 +2450,7 @@ def _literal_issues(
                 rel_path,
                 "Runtime/core/validator code contains a GX-forbidden domain or positive-status literal.",
                 literal=literal,
-                line=node.lineno,
+                **_ast_source_span(node),
             )
         )
     return issues
@@ -2475,10 +2479,21 @@ def _identifier_issues(
             "Runtime/core/validator code contains a GX-forbidden domain identifier.",
             literal=literal,
             identifier=identifier,
-            line=int(getattr(node, "lineno", 0) or 0),
+            **_ast_source_span(node),
         )
         for literal in domain_matches
     ]
+
+
+def _ast_source_span(node: ast.AST) -> dict[str, int]:
+    line = int(getattr(node, "lineno", 0) or 0)
+    column = int(getattr(node, "col_offset", 0) or 0) + 1
+    return {
+        "line": line,
+        "column": column,
+        "end_line": int(getattr(node, "end_lineno", None) or line),
+        "end_column": int(getattr(node, "end_col_offset", None) or column - 1) + 1,
+    }
 
 
 def _identifier_name(node: ast.AST) -> str:
@@ -2583,7 +2598,8 @@ def _digest_issues(rel_path: str, node: ast.Constant, value: str) -> list[dict[s
                     rel_path,
                     "Repeated-character sha256 digest is forbidden outside negative fixtures.",
                     digest=f"sha256:{digest}",
-                    line=node.lineno,
+                    literal_offset=match.start(),
+                    **_ast_source_span(node),
                 )
             )
         elif not HEX64_RE.fullmatch(digest):
@@ -2593,7 +2609,8 @@ def _digest_issues(rel_path: str, node: ast.Constant, value: str) -> list[dict[s
                     rel_path,
                     "Malformed or incomplete sha256 digest is forbidden in GX authority paths.",
                     digest=f"sha256:{digest}",
-                    line=node.lineno,
+                    literal_offset=match.start(),
+                    **_ast_source_span(node),
                 )
             )
     return issues
@@ -3751,30 +3768,16 @@ def _issue(code: str, path: str, message: str, **extra: Any) -> dict[str, Any]:
 
 
 def _issue_fingerprint(issue: Mapping[str, Any]) -> str:
-    """Return a stable fingerprint for an expected-red issue instance."""
+    """Bind an expected-red instance to its entire published finding."""
 
-    payload = {
-        "code": issue.get("code"),
-        "path": issue.get("path"),
-        "message": issue.get("message"),
-        "literal": issue.get("literal"),
-        "line": issue.get("line"),
-        "pointer": issue.get("pointer"),
-        "slice_id": issue.get("slice_id"),
-        "producer_ref": issue.get("producer_ref"),
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return _hash_payload(dict(issue))
 
 
 def _deduplicate_issues(issues: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[str] = set()
     deduped: list[dict[str, Any]] = []
     for issue in issues:
-        code = str(issue.get("code") or "")
-        path = str(issue.get("path") or "")
-        message = str(issue.get("message") or "")
-        key = (code, path, message)
+        key = _issue_fingerprint(issue)
         if key in seen:
             continue
         seen.add(key)

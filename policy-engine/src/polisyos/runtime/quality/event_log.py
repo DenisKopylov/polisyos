@@ -18,6 +18,7 @@ from polisyos.runtime.quality.diagnostic_events import (
     DIAGNOSTIC_EVENT_SCHEMA_VERSION,
     SERIOUS_EXECUTION_PROFILES,
     DiagnosticEvent,
+    DiagnosticEventTypeRegistry,
     validate_diagnostic_event,
 )
 
@@ -77,12 +78,21 @@ class _PreparedDiagnosticEvent:
     payload_sha256: str | None
     inline_payload: bool
     preparation_seal: object
+    registry_json: str | None = None
 
     def publication_values(self) -> tuple[DiagnosticEvent, dict[str, Any] | None]:
         """Decode detached values and recheck the exact prepared payload bytes."""
         if self.preparation_seal is not _DIAGNOSTIC_PREPARATION_SEAL:
             raise ValueError("diagnostic_preparation_not_owned")
-        event = validate_diagnostic_event(DiagnosticEvent.model_validate_json(self.event_json))
+        registry = (
+            None
+            if self.registry_json is None
+            else DiagnosticEventTypeRegistry.model_validate_json(self.registry_json)
+        )
+        event = validate_diagnostic_event(
+            DiagnosticEvent.model_validate_json(self.event_json),
+            registry=registry,
+        )
         payload = None if self.payload_json is None else json.loads(self.payload_json)
         if payload is not None and not isinstance(payload, dict):
             raise ValueError("diagnostic_preparation_payload_invalid")
@@ -171,6 +181,7 @@ class RuntimeDiagnosticEventLog:
         *,
         payload: Mapping[str, Any] | None = None,
         payload_policy: DiagnosticEventPayloadPolicy | None = None,
+        registry: DiagnosticEventTypeRegistry | None = None,
     ) -> _PreparedDiagnosticEvent:
         """Prepare immutable payload/CAS values without publishing a diagnostic row.
 
@@ -216,7 +227,13 @@ class RuntimeDiagnosticEventLog:
                 diagnostic_event = diagnostic_event.model_copy(update={"payload_ref": payload_ref})
             else:
                 inline_payload = True
-        validated = validate_diagnostic_event(diagnostic_event)
+        registry_json = None if registry is None else registry.model_dump_json()
+        selected_registry = (
+            None
+            if registry_json is None
+            else DiagnosticEventTypeRegistry.model_validate_json(registry_json)
+        )
+        validated = validate_diagnostic_event(diagnostic_event, registry=selected_registry)
         return _PreparedDiagnosticEvent(
             event_json=json.dumps(validated.model_dump(mode="json"), sort_keys=True),
             payload_json=payload_json,
@@ -224,6 +241,7 @@ class RuntimeDiagnosticEventLog:
             payload_sha256=payload_sha256,
             inline_payload=inline_payload,
             preparation_seal=_DIAGNOSTIC_PREPARATION_SEAL,
+            registry_json=registry_json,
         )
 
     def load_payload(self, record: _DiagnosticPayloadRecord) -> dict[str, Any] | None:

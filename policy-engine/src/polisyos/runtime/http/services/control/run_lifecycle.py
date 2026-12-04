@@ -129,6 +129,7 @@ from polisyos.runtime.http.errors import (
     conflict,
     forbidden,
     not_found,
+    service_unavailable,
     unprocessable_entity,
 )
 from polisyos.runtime.http.execution_policy import (
@@ -255,6 +256,8 @@ from polisyos.runtime.quality.diagnostic_events import (
     DIAGNOSTIC_EVENT_SCHEMA_NAME,
     DIAGNOSTIC_EVENT_SCHEMA_VERSION,
     DiagnosticEvent,
+    DiagnosticEventTypeRegistry,
+    load_diagnostic_event_type_registry,
 )
 from polisyos.runtime.quality.epoch_validity_cascade import (
     persist_advisory_perturbation_event,
@@ -20536,6 +20539,7 @@ class ControlPlaneService(
             ):
                 raise ValueError("nl_route_authorization_actor_binding_mismatch")
         provider_preflight_payload: dict[str, Any] | None = None
+        diagnostic_registry: DiagnosticEventTypeRegistry | None = None
         pre_admission_attempt_id: str | None = None
         pre_admission_preflight_no_call = False
         provider_preflight_required = (
@@ -20769,6 +20773,20 @@ class ControlPlaneService(
                     code="producer_run_binding_not_established",
                 )
             if provider_preflight_required:
+                try:
+                    diagnostic_registry = load_diagnostic_event_type_registry()
+                except (OSError, ValueError) as exc:
+                    self._control_store.observe_pre_admission_attempt(
+                        attempt_id=pre_admission_attempt_id,
+                        event_type="refused",
+                        failure_code="provider_preflight_not_started",
+                        producer_event_observation="no_call",
+                        producer_no_call_reason="provider_preflight_not_started",
+                    )
+                    raise service_unavailable(
+                        "Natural-language launch diagnostics are unavailable.",
+                        code="runtime_diagnostic_registry_unavailable",
+                    ) from exc
                 try:
                     preflight_report = await run_provider_preflight(
                         models=requested_models,
@@ -21046,6 +21064,7 @@ class ControlPlaneService(
                 policy=policy,
                 request_id=request_id,
                 pre_admission_attempt_id=pre_admission_attempt_id,
+                diagnostic_registry=diagnostic_registry,
             )
         except BaseException as exc:
             current_attempt = (

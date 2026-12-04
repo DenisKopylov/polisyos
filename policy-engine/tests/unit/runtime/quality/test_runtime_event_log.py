@@ -6,6 +6,7 @@ import pytest
 
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
+from polisyos.runtime.quality import diagnostic_events
 from polisyos.runtime.quality.diagnostic_events import DiagnosticEvent
 from polisyos.runtime.quality.event_log import (
     DiagnosticEventPayloadPolicy,
@@ -79,6 +80,26 @@ def test_authority_event_payload_goes_through_cas_and_preserves_trace(tmp_path) 
     assert record.event.trace_id == "trace-001"
     assert record.event.span_id == "span-001"
     assert event_log.artifact_store.has(record.event.payload_ref)
+
+
+def test_diagnostic_preparation_carries_its_validated_registry(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event_log = _event_log(tmp_path)
+    registry = diagnostic_events.load_diagnostic_event_type_registry()
+    monkeypatch.setattr(
+        diagnostic_events,
+        "default_diagnostic_event_type_registry_path",
+        lambda: tmp_path / "missing-after-readiness.toml",
+    )
+    prepared = event_log.prepare(_event(), payload={"assessment": "accepted"}, registry=registry)
+    registry.event_types.clear()
+
+    event, payload = prepared.publication_values()
+
+    assert event.event_id == "evt-001"
+    assert event.payload_ref and event_log.artifact_store.has(event.payload_ref)
+    assert payload == {"assessment": "accepted"}
 
 
 def test_small_non_sensitive_event_payload_can_be_stored_inline(tmp_path) -> None:

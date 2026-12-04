@@ -16,38 +16,50 @@ from polisyos.core.contracts.control import NaturalLanguageRunRequest
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.runtime.http.services.control.job_nl_execution import ControlNLJobExecutionMixin
+from polisyos.runtime.quality import diagnostic_events
 from polisyos.scientist.orchestration.engine.budget import BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 from tests._helpers.control_worker import dispatch_one_control_job
-from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+from tests._helpers.runtime_http import (
+    build_runtime_api_env_with_fixture_catalog,
+    close_runtime_api_env,
+)
 from tests.unit.runtime.http.test_control_api import _secure_control_client
+
+PRODUCT_ROOT = Path(__file__).resolve().parents[4]
+REPORTED_USAGE = {"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.0015}
+
+
+def _build_admission_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    return build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        app_kwargs={"repo_root": PRODUCT_ROOT},
+        include_test_client=False,
+        monkeypatch=monkeypatch,
+    )
 
 
 @pytest.mark.parametrize(
-    ("usage", "expected_origin", "preenqueue_failure", "remove_settlement"),
+    ("usage", "expected_origin", "preenqueue_failure", "remove_settlement", "registry_case"),
     [
-        ({"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.0015}, "reported", None, False),
-        ({"prompt_tokens": 2, "completion_tokens": 1}, "estimated", None, False),
-        (None, "unknown", None, False),
-        (None, "unknown", "cancelled", False),
-        (
-            {"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.0015},
-            "reported",
-            "cancelled",
-            False,
-        ),
-        (
-            {"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.0015},
-            "reported",
-            "ordinary_exception",
-            False,
-        ),
-        ({"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.0015}, "reported", None, True),
+        (REPORTED_USAGE, "reported", None, False, None),
+        ({"prompt_tokens": 2, "completion_tokens": 1}, "estimated", None, False, None),
+        (None, "missing-registry", None, False, "missing"),
+        (None, "incomplete-registry", None, False, "incomplete"),
+        (REPORTED_USAGE, "reported", None, False, "snapshot"),
+        (None, "unknown", None, False, None),
+        (None, "unknown", "cancelled", False, None),
+        (REPORTED_USAGE, "reported", "cancelled", False, None),
+        (REPORTED_USAGE, "reported", "ordinary_exception", False, None),
+        (REPORTED_USAGE, "reported", None, True, None),
     ],
     ids=(
         "reported",
         "estimated",
+        "missing-diagnostic-registry-before-provider",
+        "incomplete-diagnostic-registry-before-provider",
+        "diagnostic-registry-snapshot-on-admission",
         "unknown",
         "unknown-cost-cancel-before-enqueue",
         "cancel-after-settlement-before-enqueue",
@@ -62,6 +74,7 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
     expected_origin: str,
     preenqueue_failure: str | None,
     remove_settlement: bool,
+    registry_case: str | None,
 ) -> None:
     """Prove one admitted route event plus same-scope reuse at the fresh GET consumer."""
     observed: list[dict[str, Any]] = []
@@ -192,6 +205,7 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
     preflight_calls: list[dict[str, Any]] = []
     preenqueue_hook_entered: list[str] = []
     preenqueue_exception_types: list[str] = []
+    diagnostic_admission: dict[str, Any] | None = None
 
     async def _capture_actual_preflight(**kwargs: Any) -> Any:
         # The first call is the ordinary POST path. The second is a same-binding
@@ -238,7 +252,9 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
         ControlNLJobExecutionMixin, "_execute_control_nl_job", _stop_after_core_run_admission
     )
 
-    env = build_runtime_api_env(tmp_path, include_test_client=False)
+    env = _build_admission_env(tmp_path, monkeypatch)
+    cas_root = env["cas_root"]
+    assert isinstance(cas_root, Path)
     client, _cell_id, headers = _secure_control_client(
         env,
         role=PolicyOSRole.ADMIN,
@@ -263,6 +279,64 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
             )
             # Not-found is unknown, not evidence that provider work did not occur.
             assert missing_attempt.status_code == 404, missing_attempt.text
+            if registry_case in {"missing", "incomplete"}:
+                registry_path = tmp_path / "diagnostic_event_types.toml"
+                if registry_case == "incomplete":
+                    current = diagnostic_events.default_diagnostic_event_type_registry_path()
+                    current_text = current.read_text(encoding="utf-8")
+                    incomplete = current_text.replace(
+                        'name = "polisyos.runtime.diagnostic.cas_write.v1"',
+                        'name = "polisyos.runtime.diagnostic.other_cas_write.v1"',
+                        1,
+                    )
+                    assert incomplete != current_text
+                    registry_path.write_text(incomplete, encoding="utf-8")
+                monkeypatch.setattr(
+                    diagnostic_events,
+                    "default_diagnostic_event_type_registry_path",
+                    lambda: registry_path,
+                )
+                refusal = client.post(
+                    "/api/v1/control/runs/nl",
+                    headers=idempotency_headers,
+                    json=request_json,
+                )
+                assert refusal.status_code == 503, refusal.text
+                assert refusal.json()["code"] == "runtime_diagnostic_registry_unavailable"
+                attempt_id = refusal.headers["X-Control-Admission-Attempt-ID"]
+                history_response = client.get(
+                    "/api/v1/control/admission-attempts/by-idempotency-key",
+                    headers=idempotency_headers,
+                )
+                assert history_response.status_code == 200, history_response.text
+                history = history_response.json()
+                assert history["attempt_id"] == attempt_id
+                assert history["status"] == "refused"
+                assert history["job_id"] is None
+                assert history["producer_event_observation"] == "no_call"
+                assert history["producer_event_ids"] == []
+                assert [event["event_type"] for event in history["history"]] == [
+                    "started",
+                    "refused",
+                ]
+                assert history["history"][-1]["producer_no_call_reason"] == (
+                    "provider_preflight_not_started"
+                )
+                retry = client.post(
+                    "/api/v1/control/runs/nl",
+                    headers=idempotency_headers,
+                    json=request_json,
+                )
+                assert retry.status_code == 409, retry.text
+                assert retry.headers["X-Control-Admission-Attempt-ID"] == attempt_id
+                assert preflight_calls == observed == completions == []
+                diagnostic_admission = {
+                    "launch_http_status": refusal.status_code,
+                    "attempt_status": history["status"],
+                    "producer_event_observation": history["producer_event_observation"],
+                    "replay_http_status": retry.status_code,
+                }
+                return
             if preenqueue_failure is not None:
                 failure_response = client.post(
                     "/api/v1/control/runs/nl",
@@ -289,7 +363,7 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                 assert reports[0].status == "ok"
                 assert len(completions) == 1
                 assert len(lost_ack_event_ids) == 1
-                ledger_path = Path(env["cas_root"]) / "runs" / ".runtime" / "llm-cost-ledger.json"
+                ledger_path = cas_root / "runs" / ".runtime" / "llm-cost-ledger.json"
                 records = FileBudgetLedger(ledger_path).snapshot().producer_settlements
                 orphaned = [record for record in records.values() if record.run_binding == binding]
                 assert len(orphaned) == 1
@@ -372,11 +446,22 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                 assert fresh_attempt.json()["producer_event_ids"] == [orphaned[0].event_id]
                 return
 
-            launch_response = client.post(
-                "/api/v1/control/runs/nl",
-                headers=idempotency_headers,
-                json=request_json,
-            )
+            with monkeypatch.context() as launch_scope:
+                if registry_case == "snapshot":
+                    registry_path = diagnostic_events.default_diagnostic_event_type_registry_path()
+                    first_registry_read = iter((registry_path,))
+                    launch_scope.setattr(
+                        diagnostic_events,
+                        "default_diagnostic_event_type_registry_path",
+                        lambda: next(
+                            first_registry_read, tmp_path / "missing-after-preflight.toml"
+                        ),
+                    )
+                launch_response = client.post(
+                    "/api/v1/control/runs/nl",
+                    headers=idempotency_headers,
+                    json=request_json,
+                )
             assert launch_response.status_code == 200, launch_response.text
             launch = launch_response.json()
             assert launch["status"] == "accepted"
@@ -398,11 +483,18 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                 "settled",
                 "admitted",
             ]
-            replay_response = client.post(
-                "/api/v1/control/runs/nl",
-                headers=idempotency_headers,
-                json=request_json,
-            )
+            with monkeypatch.context() as replay_scope:
+                if registry_case == "snapshot":
+                    replay_scope.setattr(
+                        diagnostic_events,
+                        "default_diagnostic_event_type_registry_path",
+                        lambda: tmp_path / "missing-on-replay.toml",
+                    )
+                replay_response = client.post(
+                    "/api/v1/control/runs/nl",
+                    headers=idempotency_headers,
+                    json=request_json,
+                )
             assert replay_response.status_code == 200, replay_response.text
             assert replay_response.json()["job_id"] == launch["job_id"]
             assert replay_response.headers.get("X-Control-Admission-Attempt-ID") == attempt_id
@@ -464,6 +556,27 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                 )
             assert payload["provider_preflight"]["status"] == "ok"
 
+            if registry_case == "snapshot":
+                events = service._control_store.list_diagnostic_events(job_id=job.job_id)
+                assert all(record.event.phase == "job_admission" for record in events)
+                assert sorted(record.event.event_type for record in events) == [
+                    "polisyos.runtime.diagnostic.cas_write.v1",
+                    "polisyos.runtime.diagnostic.cas_write.v1",
+                    "polisyos.runtime.diagnostic.phase_transition.v1",
+                ]
+                projection = client.get(f"/api/v1/control/jobs/{job.job_id}", headers=headers)
+                assert projection.status_code == 200, projection.text
+                event_ids = sorted(record.event.event_id for record in events)
+                assert sorted(projection.json()["progress"]["diagnostic_event_ids"]) == event_ids
+                diagnostic_admission = {
+                    "launch_http_status": launch_response.status_code,
+                    "attempt_status": attempt_history["status"],
+                    "replay_http_status": replay_response.status_code,
+                    "job_http_status": projection.status_code,
+                    "diagnostic_event_ids": event_ids,
+                }
+                return
+
             dispatch_one_control_job(
                 store=service._control_store,
                 handler=service._process_control_job,
@@ -475,7 +588,7 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
             core_run_id = terminal_job.progress["core_run_id"]
             assert core_run_id != launch["run_id"]
 
-            ledger_path = Path(env["cas_root"]) / "runs" / ".runtime" / "llm-cost-ledger.json"
+            ledger_path = cas_root / "runs" / ".runtime" / "llm-cost-ledger.json"
             reopened = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
             records = reopened.list_producer_events_for_run_safe(binding)
             by_id = {record.event_id: record for record in records}
@@ -576,7 +689,11 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                 capture.write(
                     json.dumps(
                         {
-                            "case": expected_origin,
+                            "case": "registry-snapshot"
+                            if registry_case == "snapshot"
+                            else expected_origin,
+                            "registry_case": registry_case,
+                            "diagnostic_admission": diagnostic_admission,
                             "preenqueue_failure": preenqueue_failure,
                             "remove_settlement": remove_settlement,
                             "provider_http": observed,
@@ -622,7 +739,14 @@ def test_nl_route_owner_preempts_generic_x_idempotency_replay(
         raise AssertionError("default dev must not run research provider preflight")
 
     monkeypatch.setattr(run_lifecycle, "run_provider_preflight", _unexpected_preflight)
-    env = build_runtime_api_env(tmp_path, include_test_client=False)
+    monkeypatch.setattr(
+        diagnostic_events,
+        "default_diagnostic_event_type_registry_path",
+        lambda: tmp_path / "missing-in-dev.toml",
+    )
+    env = _build_admission_env(tmp_path, monkeypatch)
+    cas_root = env["cas_root"]
+    assert isinstance(cas_root, Path)
     client, _cell_id, auth_headers = _secure_control_client(
         env, role=PolicyOSRole.ADMIN, case_id="r216-default-dev"
     )
@@ -748,7 +872,7 @@ def test_nl_route_owner_preempts_generic_x_idempotency_replay(
             assert limited_lookup.status_code == 404, limited_lookup.text
             assert limited_lookup.headers["cache-control"] == "no-store"
 
-            audit_path = env["cas_root"] / "runtime" / "audit" / "mutations.jsonl"
+            audit_path = cas_root / "runtime" / "audit" / "mutations.jsonl"
             audit_rows = [
                 json.loads(line)
                 for line in audit_path.read_text(encoding="utf-8").splitlines()
@@ -785,7 +909,7 @@ def test_nl_pre_admission_4xx_marks_noncreated_attempt_and_404_is_uncached(
     send_key: bool,
 ) -> None:
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
-    env = build_runtime_api_env(tmp_path, include_test_client=False)
+    env = _build_admission_env(tmp_path, monkeypatch)
     client, _cell_id, auth_headers = _secure_control_client(
         env, role=PolicyOSRole.ADMIN, case_id="r216-not-created"
     )

@@ -33,6 +33,7 @@ from polisyos.runtime.quality.diagnostic_events import (
     DIAGNOSTIC_EVENT_SCHEMA_VERSION,
     SERIOUS_EXECUTION_PROFILES,
     DiagnosticEvent,
+    DiagnosticEventTypeRegistry,
 )
 from polisyos.runtime.quality.evaluation_modes import ExecutionIntentBand
 from polisyos.runtime.quality.event_log import (
@@ -1865,6 +1866,7 @@ class ControlJobDiagnosticsMixin:
         policy: ResolvedExecutionPolicy,
         request_id: str | None = None,
         pre_admission_attempt_id: str | None = None,
+        diagnostic_registry: DiagnosticEventTypeRegistry | None = None,
         prepared_acquisition_action_head: _PreparedAcquisitionActionHeadPublication | None = None,
         native_step_up_expires_at: int | None = None,
         prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
@@ -2247,6 +2249,7 @@ class ControlJobDiagnosticsMixin:
                         self._diagnostic_event_log.prepare(
                             event,
                             payload=bound_payload,
+                            registry=diagnostic_registry,
                             payload_policy=DiagnosticEventPayloadPolicy(
                                 authority_bearing=(
                                     policy.effective_profile in _SERIOUS_EXECUTION_PROFILES

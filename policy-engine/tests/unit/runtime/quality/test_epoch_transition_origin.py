@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -12,6 +13,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts, contracts, security
 from polisyos.core.artifacts.signed_evidence import FileSystemSignedArtifactEvidenceRepository
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.semantic_epoch import EpochResolutionQuery
 
 
 def _module():
@@ -32,6 +36,7 @@ def _producer_fixture(
     targets: tuple[artifacts.ArtifactRef, ...] | None = None,
     incident_child_ref: artifacts.ArtifactRef | None = None,
     requested_query_context_ref: str | None = None,
+    native_query: EpochResolutionQuery | None = None,
 ):
     module = _module()
     from polisyos.runtime.quality import epoch_validity_cascade as cascade
@@ -47,6 +52,7 @@ def _producer_fixture(
         store=store,
         with_chronology_projection=with_chronology_projection,
         requested_query_context_ref=requested_query_context_ref,
+        native_query=native_query,
     )
     if targets is None:
         targets = (

@@ -48,6 +48,8 @@ _PURPOSE = "decision_validity_epoch_transition"
 @dataclass(frozen=True, slots=True)
 class _EpochStalenessReadback:
     decision_packet_ref: artifacts.ArtifactRef
+    served_query_context_ref: str
+    native_query_context_ref: str
     transition: cascade.EpochValidityTransitionArtifact
     dependencies: cascade.EpochDependencyDenominatorReceipt
     status: DecisionValidityStatus
@@ -197,8 +199,13 @@ class CanonicalEpochTransitionVerifier:
         decision_packet_ref: artifacts.ArtifactRef,
         transition_artifact_ref: artifacts.ArtifactRef,
         requested_query_context_ref: str,
+        served_query_context_ref: str | None = None,
     ) -> _EpochStalenessReadback | None:
-        """Reopen scoped adverse validity evidence without producing or applying a batch."""
+        """Reopen an adverse batch at its native context for a selected run query.
+
+        The served context comes from the deployment selection. Signature and
+        owner readback always use the transition's independently bound context.
+        """
 
         try:
             if decision_packet_ref != self._owner.read_registered_packet_ref(
@@ -248,6 +255,12 @@ class CanonicalEpochTransitionVerifier:
             }
             return _EpochStalenessReadback(
                 decision_packet_ref=decision_packet_ref,
+                served_query_context_ref=(
+                    requested_query_context_ref
+                    if served_query_context_ref is None
+                    else served_query_context_ref
+                ),
+                native_query_context_ref=requested_query_context_ref,
                 transition=transition,
                 dependencies=dependencies,
                 status=status,

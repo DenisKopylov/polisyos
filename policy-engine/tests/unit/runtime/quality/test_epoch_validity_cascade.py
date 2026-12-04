@@ -90,6 +90,7 @@ def _epoch_manifest(
     predecessors: tuple[str, ...],
     authority_purpose: str = "decision_validity",
     requested_query_context_ref: str | None = None,
+    native_query: semantic_epoch_runtime.EpochResolutionQuery | None = None,
 ) -> SemanticEpochManifest:
     values: dict[str, object] = {
         "schema_version": "polisyos.epoch.semantic-manifest.v1",
@@ -107,6 +108,16 @@ def _epoch_manifest(
         "facet_semantic_hashes": [_digest("facet-semantic")],
         "predecessor_refs": list(predecessors),
     }
+    if native_query is not None:
+        assert requested_query_context_ref is None
+        assert native_query.scope_identity == scope
+        assert native_query.authority_purpose == authority_purpose
+        values.update(
+            valid_effect_coordinate_ref=native_query.valid_effect_coordinate_ref,
+            visibility_knowledge_cutoff_ref=native_query.visibility_knowledge_cutoff_ref,
+            purpose_admission_cutoff_ref=native_query.purpose_admission_cutoff_ref,
+            requested_query_context_ref=native_query.requested_query_context_ref,
+        )
     manifest_hash = semantic_epoch_runtime._model_hash(
         semantic_epoch_runtime._MANIFEST_PREFIX,
         values,
@@ -262,6 +273,7 @@ def _transition_history_fixture(
     store: artifacts.FileSystemCAS | None = None,
     with_chronology_projection: bool = False,
     requested_query_context_ref: str | None = None,
+    native_query: semantic_epoch_runtime.EpochResolutionQuery | None = None,
 ) -> _TransitionHistoryFixture:
     store = store if store is not None else artifacts.FileSystemCAS(tmp_path / "cas")
     history = FileSemanticEpochHistoryRepository(
@@ -296,6 +308,7 @@ def _transition_history_fixture(
         predecessors=(previous.epoch_ref,),
         authority_purpose=authority_purpose,
         requested_query_context_ref=requested_query_context_ref,
+        native_query=native_query,
     )
     current_ref = _persist_epoch_manifest(store, current)
     current_entry = _epoch_history_entry(current, current_ref)

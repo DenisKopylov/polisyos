@@ -796,15 +796,18 @@ def compile_epoch_staleness_projection(
     )
     if gate_query_context_ref != requested_query_context_ref:
         raise ValueError("epoch gate query context mismatch")
+    transition_query_context_ref = requested_query_context_ref
     if _owner_readback is not None:
         if (
             decision_packet_ref != _owner_readback.decision_packet_ref
+            or _owner_readback.served_query_context_ref != requested_query_context_ref
             or transition is not None
             or dependency_denominator is not None
             or fixture_only
         ):
             raise ValueError("epoch owner readback selection mismatch")
         transition = _owner_readback.transition
+        transition_query_context_ref = _owner_readback.native_query_context_ref
         dependency_denominator = _owner_readback.dependencies
     elif transition is None or (
         isinstance(transition, EpochValidityTransitionArtifact) and not fixture_only
@@ -820,7 +823,7 @@ def compile_epoch_staleness_projection(
         if not recompute_authority_purpose:
             raise ValueError("recompute reader requires an exact authority purpose")
         recompute_resolution = recompute_reader.resolve(
-            requested_query_context_ref=requested_query_context_ref,
+            requested_query_context_ref=transition_query_context_ref,
             authority_purpose=recompute_authority_purpose,
         )
 
@@ -835,7 +838,7 @@ def compile_epoch_staleness_projection(
         denominator = _validate_positive_inputs(
             transition=transition,
             dependency_denominator=dependency_denominator,
-            requested_query_context_ref=requested_query_context_ref,
+            requested_query_context_ref=transition_query_context_ref,
         )
         if _owner_readback is None:
             current_epoch_ref = transition.current_epoch_ref

@@ -575,10 +575,14 @@ class TemporalService:
         ]
         if len(matches) != 1:
             return None
+        selection = matches[0]
         return verifier.read_staleness_transition(
             decision_packet_ref=packet,
-            transition_artifact_ref=matches[0].transition_artifact_ref,
-            requested_query_context_ref=requested_query_context_ref,
+            transition_artifact_ref=selection.transition_artifact_ref,
+            requested_query_context_ref=(
+                selection.native_requested_query_context_ref or requested_query_context_ref
+            ),
+            served_query_context_ref=requested_query_context_ref,
         )
 
     def _monitor_events_for_packet(

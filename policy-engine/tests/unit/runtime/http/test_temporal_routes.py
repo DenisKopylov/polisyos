@@ -1246,7 +1246,10 @@ def test_epoch_staleness_semantics_do_not_substitute_server_read_time(
     assert first.projection_semantic_hash == second.projection_semantic_hash
 
 
-def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(runtime_api_env, tmp_path):
+@pytest.mark.parametrize("distinct_native_context", [False, True], ids=["legacy", "native"])
+def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(
+    runtime_api_env, tmp_path, distinct_native_context: bool
+):
     """A completed canonical transition changes the native projection for its exact scoped run."""
     from polisyos.core.contracts.decision_validity import (
         DecisionBasisSection,
@@ -1263,7 +1266,9 @@ def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(runtime_api
     from polisyos.runtime.quality.epoch_transition_verification import (
         configure_epoch_decision_validity_owner,
     )
+    from tests.unit.runtime.quality.test_epoch_source_boundary import _query as source_cut_query
     from tests.unit.runtime.quality.test_epoch_transition_origin import _producer_fixture
+    from tests.unit.runtime.quality.test_epoch_validity_cascade import _epoch_scope
 
     client, bearer, cell = _review_client(
         runtime_api_env, bearer_suffix="epoch-staleness-exact-source-transition"
@@ -1341,23 +1346,35 @@ def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(runtime_api
         assert before.status_code == 200, before.text
         old = before.json()["projection"]
         assert old["status"] == "not_established"
-        query_context = old["requested_query_context_ref"]
+        served_context = old["requested_query_context_ref"]
 
         with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+            native_query = None
+            if distinct_native_context:
+                observed = datetime(2025, 1, 1, tzinfo=UTC)
+                native_query = source_cut_query(
+                    store, _epoch_scope(), retrieved=observed, committed=observed
+                )
+                assert native_query.requested_query_context_ref != served_context
             producer, origins, _profiles, history, _signed, kwargs = _producer_fixture(
                 tmp_path,
                 store=store,
                 authority_purpose=authority_purpose,
                 disposition="invalidate",
                 targets=(target,),
-                requested_query_context_ref=query_context,
+                requested_query_context_ref=served_context if native_query is None else None,
+                native_query=native_query,
             )
             result = producer.produce_and_persist(**kwargs)
+            if native_query is not None:
+                assert (
+                    result.requested_query_context_ref == native_query.requested_query_context_ref
+                )
             transition = result.transition_artifact_ref
             verifier = configure_epoch_decision_validity_owner(owner=owner, origins=origins)
             owner.admit_epoch_validity_batch(
                 transition_artifact_ref=transition,
-                requested_query_context_ref=query_context,
+                requested_query_context_ref=result.requested_query_context_ref,
             )
             sibling = store.put_bytes(
                 store.get_bytes(transition),
@@ -1376,13 +1393,17 @@ def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(runtime_api
             cell_id=cell.cell_id,
             decision_packet_ref=packet,
             transition_artifact_ref=transition,
-            requested_query_context_ref=query_context,
+            requested_query_context_ref=served_context,
+            native_requested_query_context_ref=(
+                result.requested_query_context_ref if distinct_native_context else None
+            ),
         )
         context.temporal.configure_epoch_staleness_reader(verifier, (selected,))
         classified = client.get(path, headers=headers)
         assert classified.status_code == 200, classified.text
         active_read = classified.json()["projection"]
         assert active_read["status"] == "stale"
+        assert active_read["requested_query_context_ref"] == served_context
         assert active_read["decision_validity_status"] == "stale"
         assert active_read["decision_packet_ref"] == old["decision_packet_ref"]
         assert active_read["current_epoch_ref"] is None
@@ -1410,15 +1431,23 @@ def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(runtime_api
         assert scoped_query.status_code == 200, scoped_query.text
         assert scoped_query.json()["projection"]["status"] == "not_established"
 
-        context.temporal.configure_epoch_staleness_reader(
-            verifier,
-            (
-                EpochStalenessReadSelection.model_validate(
-                    {**selected.model_dump(mode="python"), "transition_artifact_ref": sibling}
-                ),
-            ),
-        )
-        denied = client.get(path, headers=headers)
-        assert denied.status_code == 200, denied.text
-        assert denied.json()["projection"]["status"] == "not_established"
-        assert denied.json()["projection"]["current_epoch_ref"] is None
+        decoys: list[dict[str, object]] = [{"transition_artifact_ref": sibling}]
+        if distinct_native_context:
+            # Keep the original selected bytes, admitted batch and every other binding.
+            decoys.extend(
+                (
+                    {"requested_query_context_ref": result.requested_query_context_ref},
+                    {"native_requested_query_context_ref": served_context},
+                )
+            )
+        for decoy in decoys:
+            context.temporal.configure_epoch_staleness_reader(
+                verifier,
+                (EpochStalenessReadSelection.model_validate({**selected.model_dump(), **decoy}),),
+            )
+            denied = client.get(path, headers=headers)
+            assert denied.status_code == 200, denied.text
+            refused_projection = denied.json()["projection"]
+            assert refused_projection["status"] == "not_established"
+            assert refused_projection["current_epoch_ref"] is None
+            assert refused_projection["lineage"] == []

@@ -88,7 +88,12 @@ class EpochAppointmentEvidenceConfig(BaseModel):
 
 
 class EpochStalenessReadSelection(BaseModel):
-    """Select previously admitted transition evidence for one owned run query."""
+    """Select previously admitted transition evidence for one owned run query.
+
+    The served context binds the run, packet and temporal scope. The native
+    context identifies the signed transition and its completed batch. An older
+    selection can use one digest when both contexts were bound to it.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     tenant_id: str = Field(min_length=1)
@@ -96,6 +101,7 @@ class EpochStalenessReadSelection(BaseModel):
     decision_packet_ref: artifacts.ArtifactRef
     transition_artifact_ref: artifacts.ArtifactRef
     requested_query_context_ref: contract.Digest
+    native_requested_query_context_ref: contract.Digest | None = None
 
     @model_validator(mode="after")
     def _check_selected_refs(self) -> EpochStalenessReadSelection:

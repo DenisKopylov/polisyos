@@ -686,13 +686,24 @@ def read_context_candidate(
                 ),
             )
             if record.status == "blocked":
+                # A model failure cannot erase an independently verified, complete source basis.
+                source_only_after_failure = (
+                    record.reason == "model_context_model_failed"
+                    and record.raw_candidate is None
+                    and record.audit == ContextModelAudit(created_at=record.audit.created_at)
+                    and selection.calculation is None
+                    and receipt.disposition == "exact"
+                    and not pack.omissions
+                )
                 return ContextCandidateReading(
                     status="blocked",
                     reason=record.reason,
                     audit=record.audit,
                     context_sha256=pack.digest,
                     omissions=pack.omissions,
-                    citations=pack.citations if calc is not None else (),
+                    citations=(
+                        pack.citations if calc is not None or source_only_after_failure else ()
+                    ),
                     independent_calculation=calc,
                     loss=loss,
                 )

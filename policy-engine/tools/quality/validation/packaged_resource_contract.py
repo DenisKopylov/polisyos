@@ -2,9 +2,10 @@
 """Derive and verify the package resources required by their runtime owners.
 
 The source inventory exercises the catalog resource profile, Foundry and Claim
-dependency registries, G6 choice policies, DoWhy worker assets, and runtime OpenAPI
-example resources. The isolated installed mode repeats those owner reads from a
-built wheel and proves that ``importlib.resources`` resolves the same bytes.
+dependency registries, G6 choice policies, diagnostic event types, DoWhy worker
+assets, and runtime OpenAPI example resources. The isolated installed mode repeats
+those owner reads from a built wheel and proves that ``importlib.resources``
+resolves the same bytes.
 """
 
 from __future__ import annotations
@@ -288,6 +289,31 @@ def _owner_rows(
         ),
     }
 
+    diagnostic_event_owner = importlib.import_module(
+        "polisyos.runtime.quality.diagnostic_events"
+    )
+    _module_path(
+        diagnostic_event_owner,
+        source_anchor=package_anchor,
+        label="diagnostic event type owner",
+    )
+    try:
+        diagnostic_event_owner.load_diagnostic_event_type_registry()
+    except (OSError, ValueError) as error:
+        raise ResourceContractError(
+            "diagnostic event type owner refused its resource"
+        ) from error
+    diagnostic_target = diagnostic_event_owner._PACKAGED_DIAGNOSTIC_EVENT_TYPE_REGISTRY_PATH
+    diagnostic_event_row = {
+        "name": diagnostic_target.name,
+        "source_path": diagnostic_event_owner.default_diagnostic_event_type_registry_path(),
+        "wheel": _target_from_resource_path(
+            diagnostic_target,
+            package_anchor,
+            label="packaged diagnostic event type target",
+        ),
+    }
+
     required_worker_assets = getattr(worker, "_WORKER_PROFILE_REQUIRED_ASSETS", None)
     if type(required_worker_assets) is not frozenset or not required_worker_assets:
         raise ResourceContractError("DoWhy runtime owner has no finite worker resource set")
@@ -311,7 +337,7 @@ def _owner_rows(
 
     groups = [
         catalog_rows,
-        [registry_row, claim_registry_row, g6_policy_row],
+        [registry_row, claim_registry_row, g6_policy_row, diagnostic_event_row],
         worker_rows,
         openapi_rows,
     ]
@@ -344,6 +370,7 @@ def _owner_rows(
     registry_inventory = serialize_owner_row(registry_row)
     claim_registry_inventory = serialize_owner_row(claim_registry_row)
     g6_policy_inventory = serialize_owner_row(g6_policy_row)
+    diagnostic_event_inventory = serialize_owner_row(diagnostic_event_row)
     worker_inventory = [serialize_owner_row(row) for row in worker_rows]
     openapi_inventory = [serialize_owner_row(row) for row in openapi_rows]
     owners = {
@@ -351,6 +378,7 @@ def _owner_rows(
         "digest_registry": registry_inventory,
         "claim_dependency_registry": claim_registry_inventory,
         "orchestration_choice_policies": g6_policy_inventory,
+        "diagnostic_event_type_registry": diagnostic_event_inventory,
         "worker_profile_assets": worker_inventory,
         "openapi_example_resources": openapi_inventory,
     }
@@ -362,6 +390,7 @@ def _owner_rows(
             registry_inventory,
             claim_registry_inventory,
             g6_policy_inventory,
+            diagnostic_event_inventory,
             *worker_inventory,
             *openapi_inventory,
         )
@@ -652,6 +681,15 @@ def installed_resource_inventory(
         raise ResourceContractError("G6 choice policy reader selected a non-packaged path")
     canonical_readers["g6:orchestration-choice-policies"] = str(
         expected_purelib.joinpath(*PurePosixPath(g6_policies["wheel"]).parts)
+    )
+
+    diagnostic_events = actual_owners["owners"]["diagnostic_event_type_registry"]
+    if diagnostic_events["source"] != diagnostic_events["wheel"]:
+        raise ResourceContractError(
+            "diagnostic event type reader selected a non-packaged path"
+        )
+    canonical_readers["runtime-quality:diagnostic-event-types"] = str(
+        expected_purelib.joinpath(*PurePosixPath(diagnostic_events["wheel"]).parts)
     )
 
     runtime_http_root = Path(runtime_http.__file__).resolve(strict=True).parent

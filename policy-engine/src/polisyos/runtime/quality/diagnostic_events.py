@@ -20,6 +20,22 @@ from polisyos.core.artifacts import (
     SchemaInfo,
 )
 
+_MODULE_PATH = Path(__file__).resolve()
+_POLICY_ENGINE_ROOT = _MODULE_PATH.parents[4]
+_DIAGNOSTIC_EVENT_TYPE_REGISTRY_RELATIVE_PATH = Path(
+    "architecture/production_quality/diagnostic_event_types.toml"
+)
+_PACKAGED_DIAGNOSTIC_EVENT_TYPE_REGISTRY_PATH = (
+    _MODULE_PATH.with_name("_resources") / _DIAGNOSTIC_EVENT_TYPE_REGISTRY_RELATIVE_PATH.name
+)
+# Source and editable installs keep the canonical Git owner; wheels use a private copy.
+_DIAGNOSTIC_EVENT_TYPE_REGISTRY_PATH = (
+    _POLICY_ENGINE_ROOT / _DIAGNOSTIC_EVENT_TYPE_REGISTRY_RELATIVE_PATH
+    if _MODULE_PATH.parents[3].name == "src"
+    and (_POLICY_ENGINE_ROOT / "pyproject.toml").is_file()
+    else _PACKAGED_DIAGNOSTIC_EVENT_TYPE_REGISTRY_PATH
+)
+
 DIAGNOSTIC_EVENT_SCHEMA_NAME = "polisyos.runtime.quality.diagnostic_event"
 DIAGNOSTIC_EVENT_SCHEMA_VERSION = "1.0"
 DIAGNOSTIC_EVENT_ARTIFACT_KIND = "runtime_quality.diagnostic_event"
@@ -200,12 +216,9 @@ class DuplicateEventDecision:
 
 
 def default_diagnostic_event_type_registry_path() -> Path:
-    """Return the repository-local diagnostic event type registry path."""
+    """Return the canonical source or packaged diagnostic event type registry path."""
 
-    return (
-        Path(__file__).resolve().parents[4]
-        / "architecture/production_quality/diagnostic_event_types.toml"
-    )
+    return _DIAGNOSTIC_EVENT_TYPE_REGISTRY_PATH
 
 
 def load_diagnostic_event_type_registry(

@@ -91,6 +91,14 @@ def test_g6_choice_policy_has_one_canonical_wheel_projection(package_contract):
     assert force_include[owner["source"]] == owner["wheel"]
 
 
+def test_diagnostic_event_registry_has_one_canonical_wheel_projection(package_contract):
+    _validator, inventory, force_include = package_contract
+    owner = inventory["owners"]["diagnostic_event_type_registry"]
+    assert owner["source"] == "architecture/production_quality/diagnostic_event_types.toml"
+    assert owner["wheel"] == "polisyos/runtime/quality/_resources/diagnostic_event_types.toml"
+    assert force_include[owner["source"]] == owner["wheel"]
+
+
 def test_owner_inventory_oracle_rejects_each_removed_or_corrupt_asset(package_contract):
     validator, inventory, force_include = package_contract
     assets = inventory["assets"]

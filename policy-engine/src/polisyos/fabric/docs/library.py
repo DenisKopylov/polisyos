@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 
 _REPRESENTATION_KIND = "fabric.doc.http_representation"
 _REPRESENTATION_SCHEMA = SchemaInfo(name=_REPRESENTATION_KIND, version="1.0")
+_LOCAL_REPRESENTATION_KIND = "fabric.doc.local_representation"
+_LOCAL_REPRESENTATION_SCHEMA = SchemaInfo(name=_LOCAL_REPRESENTATION_KIND, version="1.0")
 
 
 class _DocumentContract(BaseModel):
@@ -105,6 +107,30 @@ class DocumentRepresentation(_DocumentContract):
         return refs
 
 
+class LocalDocumentRepresentation(_DocumentContract):
+    """Exact local bytes, source metadata, ingest event, and normalized text."""
+
+    schema_version: Literal["fabric.doc.local-representation.v1"] = (
+        "fabric.doc.local-representation.v1"
+    )
+    canonical_url: str
+    doc_source_id: str
+    doc_version_id: str
+    raw_ref: ArtifactRef
+    doc_meta_ref: ArtifactRef
+    source_event_ref: ArtifactRef
+    normalized_ref: ArtifactRef
+
+    def input_refs(self) -> dict[str, ArtifactRef]:
+        """Return the payload-bound local lineage roles."""
+        return {
+            "raw": self.raw_ref,
+            "metadata": self.doc_meta_ref,
+            "source_event": self.source_event_ref,
+            "normalized": self.normalized_ref,
+        }
+
+
 class DocumentCaptureResult(_DocumentContract):
     """Produce an exact representation and its independent extraction/frontier outcomes."""
 
@@ -140,9 +166,9 @@ class AuthorizedDocumentSpan(DocumentSpan):
 
 
 def document_representation_sha256(ref: ArtifactRef) -> str:
-    """Compute the exact source-use subject, including the selected manifest profile."""
+    """Compute the exact source-use subject, including its kind and selected profile."""
     if (
-        ref.kind != _REPRESENTATION_KIND
+        ref.kind not in {_REPRESENTATION_KIND, _LOCAL_REPRESENTATION_KIND}
         or ref.media_type != "application/json"
         or ref.manifest_profile_sha256 is None
     ):
@@ -299,23 +325,156 @@ def persist_http_document(
     )
 
 
+def _validate_local_document_members(
+    cas: FileSystemCAS,
+    rep: LocalDocumentRepresentation,
+    source_id: str,
+) -> tuple[DocMeta, dict[str, object]]:
+    """Reopen and validate exact local lineage without inventing HTTP transport."""
+    try:
+        if (
+            rep.raw_ref.kind != "fabric.doc.raw"
+            or rep.doc_meta_ref.kind != "fabric.world.doc_meta"
+            or rep.source_event_ref.kind != "fabric.world.event"
+            or rep.normalized_ref.kind != "fabric.doc.normalized"
+            or any(ref.media_type != "application/json" for ref in (
+                rep.doc_meta_ref,
+                rep.source_event_ref,
+                rep.normalized_ref,
+            ))
+        ):
+            raise SourceAccessRefusal("local_document_member_kind_mismatch")
+        meta = DocMeta.model_validate(load_core_json_artifact(cas, rep.doc_meta_ref))
+        validate_doc_meta_ids(meta)
+        raw = cas.get_bytes(rep.raw_ref)
+        if (
+            rep.doc_source_id != source_id
+            or meta.doc_source_id != rep.doc_source_id
+            or meta.doc_version_id != rep.doc_version_id
+            or meta.canonical_url != rep.canonical_url
+            or meta.official_id is not None
+            or meta.raw_ref != str(rep.raw_ref.artifact_id)
+            or meta.normalized_ref != str(rep.normalized_ref.artifact_id)
+            or meta.mime != rep.raw_ref.media_type
+        ):
+            raise SourceAccessRefusal("document_metadata_binding_mismatch")
+        source_event = WorldEvent.model_validate(
+            load_core_json_artifact(cas, rep.source_event_ref)
+        )
+        if (
+            source_event.event_kind != EventKind.FETCH_DOC
+            or rep.doc_source_id not in {item.world_id for item in source_event.outputs}
+            or rep.doc_version_id not in {item.world_id for item in source_event.outputs}
+            or str(rep.raw_ref.artifact_id)
+            not in {item.artifact_id for item in source_event.outputs}
+        ):
+            raise SourceAccessRefusal("document_fetch_provenance_mismatch")
+        normalized_manifest = cas.get_manifest(rep.normalized_ref)
+        if normalized_manifest.inputs != [
+            input_ref_from_artifact_ref(rep.raw_ref, role="raw_ref")
+        ]:
+            raise SourceAccessRefusal("document_text_source_binding_mismatch")
+        normalized = _normalized_document_payload(raw, meta.mime, DocNormalizeOptions())
+        if to_canonical_bytes(normalized) != read_core_json_artifact_bytes(
+            cas, rep.normalized_ref
+        ):
+            raise SourceAccessRefusal("document_extraction_replay_mismatch")
+    except SourceAccessRefusal:
+        raise
+    except (DocPipelineError, OSError, ValueError) as exc:
+        raise SourceAccessRefusal("document_representation_unavailable") from exc
+    return meta, normalized
+
+
+def persist_local_document_representation(
+    *,
+    cas: FileSystemCAS,
+    raw_ref: ArtifactRef,
+    doc_meta_ref: ArtifactRef,
+    source_event_ref: ArtifactRef,
+    normalized_ref: ArtifactRef,
+) -> ArtifactRef:
+    """Persist exact native local document lineage for the shared authorized span reader."""
+    raw = _exact_ref(cas, raw_ref)
+    metadata = _exact_ref(cas, doc_meta_ref)
+    source_event = _exact_ref(cas, source_event_ref)
+    normalized = _exact_ref(cas, normalized_ref)
+    refs = (raw, metadata, source_event, normalized)
+    if (
+        raw.kind != "fabric.doc.raw"
+        or metadata.kind != "fabric.world.doc_meta"
+        or source_event.kind != "fabric.world.event"
+        or normalized.kind != "fabric.doc.normalized"
+        or any(ref.media_type != "application/json" for ref in refs[1:])
+    ):
+        raise SourceAccessRefusal("local_document_member_kind_mismatch")
+    try:
+        meta = DocMeta.model_validate(load_core_json_artifact(cas, metadata))
+        if meta.canonical_url is None or meta.official_id is not None:
+            raise SourceAccessRefusal("local_document_public_url_required")
+        rep = LocalDocumentRepresentation(
+            canonical_url=meta.canonical_url,
+            doc_source_id=meta.doc_source_id,
+            doc_version_id=meta.doc_version_id,
+            raw_ref=raw,
+            doc_meta_ref=metadata,
+            source_event_ref=source_event,
+            normalized_ref=normalized,
+        )
+        _validate_local_document_members(cas, rep, rep.doc_source_id)
+        result = cas.put_json(
+            rep.model_dump(mode="json"),
+            PutOptions(
+                kind=_LOCAL_REPRESENTATION_KIND,
+                media_type="application/json",
+                schema=_LOCAL_REPRESENTATION_SCHEMA,
+                inputs=[
+                    input_ref_from_artifact_ref(member, role=role)
+                    for role, member in rep.input_refs().items()
+                ],
+            ),
+            return_selected_profile=True,
+        )
+    except SourceAccessRefusal:
+        raise
+    except (DocPipelineError, OSError, ValueError) as exc:
+        raise SourceAccessRefusal("local_document_representation_unavailable") from exc
+    return result
+
+
 def _read_document(
     cas: FileSystemCAS, ref: ArtifactRef, source_id: str
-) -> tuple[DocumentRepresentation, DocMeta, dict[str, object]]:
+) -> tuple[DocumentRepresentation | LocalDocumentRepresentation, DocMeta, dict[str, object]]:
     try:
-        rep = DocumentRepresentation.model_validate_json(read_core_json_artifact_bytes(cas, ref))
+        if ref.kind == _REPRESENTATION_KIND:
+            rep: DocumentRepresentation | LocalDocumentRepresentation = (
+                DocumentRepresentation.model_validate_json(
+                    read_core_json_artifact_bytes(cas, ref)
+                )
+            )
+            schema = _REPRESENTATION_SCHEMA
+        elif ref.kind == _LOCAL_REPRESENTATION_KIND:
+            rep = LocalDocumentRepresentation.model_validate_json(
+                read_core_json_artifact_bytes(cas, ref)
+            )
+            schema = _LOCAL_REPRESENTATION_SCHEMA
+        else:
+            raise SourceAccessRefusal("document_representation_kind_unsupported")
         manifest = cas.get_manifest(ref)
         expected_inputs = {
             role: input_ref_from_artifact_ref(member, role=role)
             for role, member in rep.input_refs().items()
         }
         if (
-            manifest.artifact_schema != _REPRESENTATION_SCHEMA
+            manifest.artifact_schema != schema
             or len(manifest.inputs or ()) != len(expected_inputs)
             or {entry.role: entry for entry in manifest.inputs or ()} != expected_inputs
             or rep.doc_source_id != source_id
         ):
             raise SourceAccessRefusal("document_representation_binding_mismatch")
+        if isinstance(rep, LocalDocumentRepresentation):
+            meta, normalized = _validate_local_document_members(cas, rep, source_id)
+            return rep, meta, normalized
         if rep.format_error or rep.normalized_ref is None:
             raise SourceAccessRefusal(rep.format_error or "document_format_unknown")
         meta = DocMeta.model_validate(load_core_json_artifact(cas, rep.doc_meta_ref))

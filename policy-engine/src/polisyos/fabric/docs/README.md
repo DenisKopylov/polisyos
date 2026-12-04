@@ -75,6 +75,17 @@ selected document representation and its signed grant or revocation records
 against a declared cutoff. The read-only ledger accepts configured holder keys
 and retains the scope of the historical check.
 
+## Locally owned documents
+
+An internal local source owner can persist an exact local representation from
+the selected raw, DocMeta, source-event, and normalized CAS refs using
+`persist_local_document_representation()` in [library.py](./library.py). This
+representation has its own schema and carries no HTTP transport receipt. The
+fresh `read_document_span()` path validates the exact input profiles, local
+DocMeta/source-event binding, normalized-text replay, locator, quote, and current
+`SourceRightsJournal` grant. A local origin does not grant model or release use;
+the journal must hold an exact, current grant with the requested effect.
+
 ## Depends On / Depended On By
 
 - Depends on: `polisyos.core.artifacts`, `polisyos.fabric.world`,

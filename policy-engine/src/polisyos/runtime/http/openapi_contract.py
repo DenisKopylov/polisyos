@@ -65,6 +65,11 @@ _TS_SAMPLE = "2026-02-11T12:00:00Z"
 _CONFIDENCE_LEDGER_RISK_SPEND_OPENAPI_EXAMPLE_SHA256 = (
     "944918b3935fe325ac0b06ec005f71f6efe185bc5b36af808e3314132853232d"
 )
+_CONFIDENCE_LEDGER_RISK_SPEND_WORKER_RECEIPT_ID = (
+    core_artifacts.ArtifactID.from_sha256_hex(
+        "74d4f2214adfcc1405f4ed46ef0d320c84be3f7217e8d9b756e8dee22af1e7ee"
+    )
+)
 _SCHEMA_COMPATIBILITY_ALIASES = {
     "ArtifactID": "ArtifactID-Input",
     "RunPaperDesignRecordBinding": "RunBoundDesignRecordBinding",
@@ -2809,7 +2814,7 @@ def _confidence_ledger_risk_spend_example_set() -> dict[str, Any]:
                 "the recorded dependency aggregate is "
                 "sha256:4a0fd9f4e6ce949f538bbd8219afa144498fbc4bd8c1c0c2ab9ba12eea6c17aa "
                 "and recorded worker receipt is "
-                "sha256:74d4f2214adfcc1405f4ed46ef0d320c84be3f7217e8d9b756e8dee22af1e7ee. "
+                f"{_CONFIDENCE_LEDGER_RISK_SPEND_WORKER_RECEIPT_ID}. "
                 "Example time: 2026-02-11T12:00:00Z. This is a documentation fixture, not a "
                 "current availability or freshness claim; the live GET evaluates the owner "
                 "source independently for each request."

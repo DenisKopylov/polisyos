@@ -148,6 +148,11 @@ _ARTIFACT_PROFILE_RESOLUTION_RESPONSES = {
     }
 }
 
+# Persisted content address of the captured fabric.data_snapshot documentation example.
+_BATCH_EXAMPLE_ARTIFACT_ID = ArtifactID.from_sha256_hex(
+    "80285685466288cb9ef413d6960e0721fd7c96962befa62c36aaf2e2b064f084"
+)
+_BATCH_EXAMPLE_ARTIFACT_ROUTE = f"/api/v1/artifacts/{_BATCH_EXAMPLE_ARTIFACT_ID}"
 _ARTIFACT_BATCH_RESPONSES = {
     409: {
         "description": (
@@ -174,10 +179,7 @@ _ARTIFACT_BATCH_RESPONSES = {
                             "error": "artifact_batch_manifest_read_budget_exceeded",
                             "status_code": 409,
                             "extensions": {
-                                "artifact_ref_or_route": (
-                                    "/api/v1/artifacts/sha256:"
-                                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                                ),
+                                "artifact_ref_or_route": _BATCH_EXAMPLE_ARTIFACT_ROUTE,
                                 "requested_id_count": 1,
                                 "limit_source_bytes": 2000000,
                                 "consumed_source_bytes": 1999999,
@@ -203,10 +205,7 @@ _ARTIFACT_BATCH_RESPONSES = {
                             "error": "artifact_batch_manifest_read_usage_unavailable",
                             "status_code": 409,
                             "extensions": {
-                                "artifact_ref_or_route": (
-                                    "/api/v1/artifacts/sha256:"
-                                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                                ),
+                                "artifact_ref_or_route": _BATCH_EXAMPLE_ARTIFACT_ROUTE,
                                 "requested_id_count": 1,
                                 "limit_source_bytes": 2000000,
                                 "consumed_source_bytes": 4096,

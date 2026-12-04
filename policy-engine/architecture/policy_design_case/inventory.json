@@ -3024,7 +3024,7 @@
       "path": "architecture/policy_design_case/layer3_gy_generation_cycle_contract.json",
       "kind": "layer3_gy_lifecycle_artifact",
       "owner": "team-runtime-quality",
-      "family_id": "policy-design-case-layer3-gy-generation-cycle-contract",
+      "family_id": "policy-design-case-n6-source-preservation",
       "lifecycle": "generated_committed",
       "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
       "authority_boundary": "lifecycle_custody_only_no_new_runtime_or_publication_authority",

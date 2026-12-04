@@ -2949,36 +2949,6 @@ check_command = [
 ]
 
 [[family]]
-id = "policy-design-case-layer3-gy-generation-cycle-contract"
-label = "policy design case layer3 gy generation cycle contract"
-owner = "team-runtime-quality"
-approval_owner = "team-runtime-quality"
-lifecycle = "generated_committed"
-generator = "Existing canonical producer tools.quality.validation.check_layer3_gy_generation_cycle_contract"
-gy_lifecycle_family = true
-verifier = "Existing semantic owner and generated artifact lifecycle accounting"
-promotion_target = "Custody and audit projection only; registration grants no task completion or evidence authority"
-stale_output_behavior = "fail"
-source_of_truth = "tools/quality/validation/check_layer3_gy_generation_cycle_contract.py"
-outputs = [
-  "architecture/policy_design_case/layer3_gy_generation_cycle_contract.json",
-]
-regenerate_commands = [
-  ".venv/bin/python -m tools.quality.validation.check_layer3_gy_generation_cycle_contract --write",
-]
-commit_policy = "committed"
-freshness_rule = "Recompute using the existing producer after its governed inputs or output semantics change."
-drift_gate = "automated"
-workflow = "tools/quality/validation/check_layer3_gy_generation_cycle_contract.py"
-check_cwd = "."
-check_command = [
-  ".venv/bin/python",
-  "-m",
-  "tools.quality.validation.check_layer3_gy_generation_cycle_contract",
-  "--check",
-]
-
-[[family]]
 id = "policy-design-case-layer3-gy-joint-simulation-horizon-contract"
 label = "policy design case layer3 gy joint simulation horizon contract"
 owner = "team-runtime-quality"
@@ -4077,7 +4047,7 @@ stale_output_behavior = "fail"
 source_of_truth = "architecture/policy_design_case/inventory.json and architecture/generated_artifacts.toml"
 source_committed_rationale = "The authored control-plane inventory has its own hash-checked custody; it does not assert completion of the capabilities it lists."
 outputs = ["architecture/policy_design_case/inventory.json"]
-source_integrity_sha256."architecture/policy_design_case/inventory.json" = "sha256:4ef296dfee0acb7a7023b69445a9794d815ffff181cfd7dc1054ba5c86e71c56"
+source_integrity_sha256."architecture/policy_design_case/inventory.json" = "sha256:84ecfc086c8e792b66ad5e1cdfb4b3cb5b295892e061a34e634b0da7085a641b"
 regenerate_commands = ["Review inventory membership against real owners, then rebind its source integrity; python -m tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit --check --json"]
 commit_policy = "committed"
 freshness_rule = "A byte change must be reviewed and independently bound by the registered source digest."

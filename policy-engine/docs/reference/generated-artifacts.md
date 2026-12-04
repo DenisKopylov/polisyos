@@ -86,7 +86,6 @@ Every committed generated artifact family must have a source of truth, a regener
 | `policy design case layer3 gy world model record contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_world_model_record_contract.json` |
 | `policy design case layer3 gy acquisition contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_acquisition_contract.json` |
 | `policy design case layer3 gy design generation contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_design_generation_contract.json` |
-| `policy design case layer3 gy generation cycle contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_generation_cycle_contract.json` |
 | `policy design case layer3 gy joint simulation horizon contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_joint_simulation_horizon_contract.json` |
 | `policy design case grounding active controller contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_active_controller_contract.json` |
 | `policy design case grounding admission contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_admission_contract.json` |
@@ -2497,30 +2496,6 @@ Canonical regeneration commands:
 
 ```bash
 .venv/bin/python -m tools.quality.validation.check_layer3_gy_design_generation_contract --write
-```
-
-## `policy design case layer3 gy generation cycle contract`
-
-- Family id: `policy-design-case-layer3-gy-generation-cycle-contract`
-- Lifecycle: `generated_committed`
-- Source of truth: tools/quality/validation/check_layer3_gy_generation_cycle_contract.py
-- Generator: Existing canonical producer tools.quality.validation.check_layer3_gy_generation_cycle_contract
-- Verifier: Existing semantic owner and generated artifact lifecycle accounting
-- Promotion target: Custody and audit projection only; registration grants no task completion or evidence authority
-- Commit policy: `committed`
-- Freshness rule: Recompute using the existing producer after its governed inputs or output semantics change.
-- Stale output behavior: `fail`
-- Drift gate: `automated`
-- Owner: `team-runtime-quality`
-- Approval owner: `team-runtime-quality`
-- Related workflow/config: `tools/quality/validation/check_layer3_gy_generation_cycle_contract.py`
-- Outputs:
-  - `architecture/policy_design_case/layer3_gy_generation_cycle_contract.json`
-
-Canonical regeneration commands:
-
-```bash
-.venv/bin/python -m tools.quality.validation.check_layer3_gy_generation_cycle_contract --write
 ```
 
 ## `policy design case layer3 gy joint simulation horizon contract`

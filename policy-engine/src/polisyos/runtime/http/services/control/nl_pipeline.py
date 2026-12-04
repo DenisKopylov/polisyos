@@ -7,6 +7,7 @@ import contextvars
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -512,6 +513,212 @@ class _SpanSupportVerifierClient(Protocol):
         ...
 
 
+class _RequestTextSpanCandidate(NamedTuple):
+    """Native request-local exact span candidate used only during NL compilation."""
+
+    request_span_id: str
+    offset_start: int
+    offset_end: int
+    request_sha256: str
+    span_sha256: str
+
+
+_REQUEST_TEXT_SPAN_CANDIDATES_SCHEMA = "policyos.runtime.request_text_span_candidates.v1"
+_REQUEST_TEXT_SPAN_OFFSET_UNIT = "unicode_codepoint_half_open"
+_MAX_REQUEST_TEXT_SPAN_CANDIDATES = 64
+_REQUEST_TEXT_SPAN_BOUNDARY = re.compile(
+    r"(?<=[.!?])[\"'\u2019\u201d\u00bb\)\]]*\s+|"
+    r"(?<=[.!?])[\"'\u2019\u201d\u00bb\)\]]*$|(?:\r?\n){2,}"
+)
+_REQUEST_TEXT_SPAN_CLOSERS = frozenset(
+    {"\"", "'", "\u2019", "\u201d", "\u00bb", ")", "]"}
+)
+
+
+def _request_text_clause_ranges(raw_request: str) -> tuple[tuple[int, int], ...]:
+    """Return deterministic exact sentence/paragraph ranges in captured request text."""
+
+    ranges: list[tuple[int, int]] = []
+    cursor = 0
+    for boundary in _REQUEST_TEXT_SPAN_BOUNDARY.finditer(raw_request):
+        matched = boundary.group(0)
+        closing_count = 0
+        for character in matched:
+            if character not in _REQUEST_TEXT_SPAN_CLOSERS:
+                break
+            closing_count += 1
+        end = boundary.start() + closing_count
+        start = cursor
+        while start < end and raw_request[start].isspace():
+            start += 1
+        if start < end:
+            ranges.append((start, end))
+            if len(ranges) > _MAX_REQUEST_TEXT_SPAN_CANDIDATES:
+                return tuple(ranges)
+        cursor = boundary.end()
+
+    start = cursor
+    while start < len(raw_request) and raw_request[start].isspace():
+        start += 1
+    end = len(raw_request)
+    while end > start and raw_request[end - 1].isspace():
+        end -= 1
+    if start < end:
+        ranges.append((start, end))
+    return tuple(ranges)
+
+
+def _request_text_span_id(
+    *,
+    request_sha256: str,
+    offset_start: int,
+    offset_end: int,
+    span_sha256: str,
+) -> str:
+    """Derive a deterministic opaque handle bound to one exact request slice."""
+
+    identity = json.dumps(
+        {
+            "schema_version": "policyos.runtime.request_text_span.v1",
+            "request_sha256": request_sha256,
+            "offset_unit": _REQUEST_TEXT_SPAN_OFFSET_UNIT,
+            "offset_start": offset_start,
+            "offset_end": offset_end,
+            "span_sha256": span_sha256,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"request-span:v1:{hashlib.sha256(identity).hexdigest()}"
+
+
+def _build_request_text_span_index(
+    raw_request: str,
+) -> tuple[dict[str, _RequestTextSpanCandidate], dict[str, Any] | None]:
+    """Build bounded request-only span handles and their provider metadata."""
+
+    ranges = _request_text_clause_ranges(raw_request)
+    if not ranges or len(ranges) > _MAX_REQUEST_TEXT_SPAN_CANDIDATES:
+        return {}, None
+
+    request_sha256 = f"sha256:{hashlib.sha256(raw_request.encode('utf-8')).hexdigest()}"
+    candidates: dict[str, _RequestTextSpanCandidate] = {}
+    provider_spans: list[list[object]] = []
+    for clause_ordinal, (offset_start, offset_end) in enumerate(ranges, start=1):
+        span_text = raw_request[offset_start:offset_end]
+        span_sha256 = f"sha256:{hashlib.sha256(span_text.encode('utf-8')).hexdigest()}"
+        request_span_id = _request_text_span_id(
+            request_sha256=request_sha256,
+            offset_start=offset_start,
+            offset_end=offset_end,
+            span_sha256=span_sha256,
+        )
+        candidate = _RequestTextSpanCandidate(
+            request_span_id=request_span_id,
+            offset_start=offset_start,
+            offset_end=offset_end,
+            request_sha256=request_sha256,
+            span_sha256=span_sha256,
+        )
+        candidates[request_span_id] = candidate
+        provider_spans.append(
+            [request_span_id, clause_ordinal, offset_start, offset_end]
+        )
+
+    return candidates, {
+        "schema_version": _REQUEST_TEXT_SPAN_CANDIDATES_SCHEMA,
+        "request_sha256": request_sha256,
+        "offset_unit": _REQUEST_TEXT_SPAN_OFFSET_UNIT,
+        "spans": provider_spans,
+    }
+
+
+def _resolve_request_text_span_selections(
+    payload: dict[str, Any],
+    *,
+    nl_request: str,
+    candidates: Mapping[str, _RequestTextSpanCandidate],
+) -> dict[str, Any]:
+    """Resolve provider handles to exact captured request literals before validation."""
+
+    raw_constraints = payload.get("constraints")
+    if not isinstance(raw_constraints, Sequence) or isinstance(
+        raw_constraints, (str, bytes, bytearray)
+    ):
+        return payload
+
+    request_sha256 = f"sha256:{hashlib.sha256(nl_request.encode('utf-8')).hexdigest()}"
+    resolved = dict(payload)
+    resolved_constraints: list[Any] = []
+    for index, raw_constraint in enumerate(raw_constraints):
+        if not isinstance(raw_constraint, Mapping) or "request_span_id" not in raw_constraint:
+            resolved_constraints.append(raw_constraint)
+            continue
+        constraint = dict(raw_constraint)
+        request_span_id = constraint.pop("request_span_id")
+        if request_span_id is None:
+            resolved_constraints.append(constraint)
+            continue
+
+        constraint_id = constraint.get("constraint_id")
+        label = constraint_id if isinstance(constraint_id, str) else str(index)
+        if not isinstance(request_span_id, str) or not request_span_id:
+            raise DesignProblemAuthorityError(
+                "design_problem_admissibility_unverified",
+                f"request_span_id_unbound:{label}",
+            )
+        if constraint.get("admissibility_basis") != "request_text":
+            raise DesignProblemAuthorityError(
+                "design_problem_admissibility_unverified",
+                f"request_span_id_incompatible_basis:{label}",
+            )
+
+        candidate = candidates.get(request_span_id)
+        if candidate is None or candidate.request_sha256 != request_sha256:
+            raise DesignProblemAuthorityError(
+                "design_problem_admissibility_unverified",
+                f"request_span_id_unbound:{label}",
+            )
+        if (
+            candidate.offset_start < 0
+            or candidate.offset_end <= candidate.offset_start
+            or candidate.offset_end > len(nl_request)
+        ):
+            raise DesignProblemAuthorityError(
+                "design_problem_admissibility_unverified",
+                f"request_span_id_unbound:{label}",
+            )
+        source_text = nl_request[candidate.offset_start : candidate.offset_end]
+        resolved_span_sha256 = f"sha256:{hashlib.sha256(source_text.encode('utf-8')).hexdigest()}"
+        resolved_span_id = _request_text_span_id(
+            request_sha256=request_sha256,
+            offset_start=candidate.offset_start,
+            offset_end=candidate.offset_end,
+            span_sha256=resolved_span_sha256,
+        )
+        if (
+            candidate.span_sha256 != resolved_span_sha256
+            or request_span_id != resolved_span_id
+            or candidate.request_span_id != resolved_span_id
+        ):
+            raise DesignProblemAuthorityError(
+                "design_problem_admissibility_unverified",
+                f"request_span_id_unbound:{label}",
+            )
+
+        supplied_source_text = constraint.get("source_text")
+        if supplied_source_text is not None and supplied_source_text != source_text:
+            raise DesignProblemAuthorityError(
+                "design_problem_admissibility_unverified",
+                f"request_span_id_literal_conflict:{label}",
+            )
+        constraint["source_text"] = source_text
+        resolved_constraints.append(constraint)
+
+    resolved["constraints"] = resolved_constraints
+    return resolved
+
+
 async def build_design_problem_from_nl_request(
     *,
     nl_request: str,
@@ -568,6 +775,25 @@ async def build_design_problem_from_nl_request(
             "design_problem_gateway_missing",
             "DesignProblem construction requires a gateway-backed model client.",
         )
+    request_span_index, request_span_candidate_payload = _build_request_text_span_index(
+        nl_request
+    )
+    compiler_user_payload: dict[str, Any] = {
+        "raw_request": nl_request,
+        "context": dict(context),
+        "required_semantics": {
+            "llm_output": "candidate_only",
+            "non_empty_collections": [
+                "objectives",
+                "stakeholders",
+                "candidate_lever_space.allowed_operator_kinds",
+                "candidate_lever_space.candidate_levers",
+            ],
+            "constraints": "must cite request_text, authority_profile, or producer_evidence",
+        },
+    }
+    if request_span_candidate_payload is not None:
+        compiler_user_payload["request_text_span_candidates"] = request_span_candidate_payload
     try:
         await _preflight_design_problem_model(client=client, model_name=model_name)
         response = await client.generate(
@@ -591,28 +817,23 @@ async def build_design_problem_from_nl_request(
                 "candidate value was stated, not that its meaning is validated. Leave unknown "
                 "coordinates "
                 "absent. Never emit source paths, connector/profile selection, credentials, "
-                "grants, or an n7_scope_profile runtime hint. "
+                "grants, or an n7_scope_profile runtime hint. For a constraint based on "
+                "request_text, use a supplied request_span_id when one of the pre-bound "
+                "request spans fits; do not copy or rewrite its literal bytes. If none fits, "
+                "use the existing exact source_text path, which remains subject to native "
+                "literal and entailment checks. A span ID is a request-only handle. Candidate "
+                "rows are [request_span_id, one_based_clause_ordinal, offset_start, "
+                "offset_end] in raw-request order; the selected text is provenance only and "
+                "grants no authority. Keep "
+                "authority_profile and producer_evidence on their existing source_text or "
+                "evidence_ref paths. "
                 + design_problem_compiler_source_semantics_invariant()
             ),
             user=json.dumps(
-                {
-                    "raw_request": nl_request,
-                    "context": dict(context),
-                    "required_semantics": {
-                        "llm_output": "candidate_only",
-                        "non_empty_collections": [
-                            "objectives",
-                            "stakeholders",
-                            "candidate_lever_space.allowed_operator_kinds",
-                            "candidate_lever_space.candidate_levers",
-                        ],
-                        "constraints": (
-                            "must cite request_text, authority_profile, or producer_evidence"
-                        ),
-                    },
-                },
+                compiler_user_payload,
                 sort_keys=True,
                 ensure_ascii=True,
+                separators=(",", ":"),
             ),
             tools=[
                 {
@@ -621,8 +842,8 @@ async def build_design_problem_from_nl_request(
                         "name": _DESIGN_PROBLEM_TOOL_NAME,
                         "description": (
                             "Emit the canonical PolicyOS DesignProblem bridge. Every "
-                            "constraint must include admissibility_basis and source_text "
-                            "or evidence_ref."
+                            "constraint must include admissibility_basis and source_text, "
+                            "request_span_id, or evidence_ref."
                         ),
                         "parameters": design_problem_provider_constraint_schema(),
                     },
@@ -666,8 +887,13 @@ async def build_design_problem_from_nl_request(
                 "design_problem_tool_arguments_invalid",
                 "DesignProblem tool call arguments must be an object.",
             )
-        payload = _merge_design_problem_runtime_context(
+        resolved_arguments = _resolve_request_text_span_selections(
             dict(arguments),
+            nl_request=nl_request,
+            candidates=request_span_index,
+        )
+        payload = _merge_design_problem_runtime_context(
+            resolved_arguments,
             nl_request=nl_request,
             context=context,
             trusted_source_context=trusted_source_context,
@@ -800,6 +1026,24 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
         "description": (
             "Optional candidate-only declarations keyed by existing required need IDs. Each "
             "need preserves its own scope; declarations grant no source permission."
+        ),
+    }
+    constraints_schema = schema_properties.get("constraints")
+    constraint_items = (
+        constraints_schema.get("items") if isinstance(constraints_schema, dict) else None
+    )
+    constraint_properties = (
+        constraint_items.get("properties") if isinstance(constraint_items, dict) else None
+    )
+    if not isinstance(constraint_properties, dict):
+        raise ValueError("design_problem_provider_constraints_schema_invalid")
+    constraint_properties["request_span_id"] = {
+        "type": "string",
+        "pattern": r"^request-span:v1:[a-f0-9]{64}$",
+        "description": (
+            "Optional native-issued handle from request_text_span_candidates. Use only with "
+            "admissibility_basis=request_text; native code resolves it to the captured literal. "
+            "It is candidate provenance, not authority."
         ),
     }
     outcome_schema = schema_properties.get("outcome_of_interest")

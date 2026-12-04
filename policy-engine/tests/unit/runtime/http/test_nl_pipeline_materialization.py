@@ -35,9 +35,11 @@ from polisyos.runtime.http.services.control.nl_pipeline import (
     _DESIGN_PROBLEM_COMPILER_OUTPUT_POLICY,
     NaturalLanguagePipelineRefusalError,
     NaturalLanguageRunMixin,
+    _build_request_text_span_index,
     _build_scientist_context_params,
     _preflight_design_problem_model,
     _production_materialization_failure,
+    _resolve_request_text_span_selections,
     _resolve_selected_materialization_ref,
     _runtime_quality_candidate_inputs_match,
     _runtime_quality_closure_reference_values,
@@ -873,6 +875,7 @@ async def test_design_problem_prompt_exposes_non_empty_collection_contract() -> 
     assert problem.candidate_lever_space.candidate_levers
     system_prompt = str(gateway.generate_calls[0]["system"])
     assert design_problem_compiler_source_semantics_invariant() in system_prompt
+    assert "one_based_clause_ordinal" in system_prompt
     assert "source_excerpt copied verbatim from raw_request." in system_prompt
     assert (
         "do not turn a human phrase into a slug or registry ID unless that exact identifier "
@@ -989,6 +992,11 @@ def test_design_problem_provider_schema_projects_full_calendar_dates() -> None:
     date_pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 
     assert canonical_after == canonical_before
+    assert '"request_span_id"' not in canonical_after
+    constraint_items = provider_schema["properties"]["constraints"]["items"]
+    request_span_schema = constraint_items["properties"]["request_span_id"]
+    assert request_span_schema["pattern"] == r"^request-span:v1:[a-f0-9]{64}$"
+    assert "request_span_id" not in constraint_items.get("required", [])
     for field_name in ("start_date", "end_date"):
         field_schema = time_schema["properties"][field_name]
         string_schemas = (
@@ -1231,9 +1239,14 @@ async def test_plain_language_front_door_calls_real_design_problem_compiler(
         "Design a wartime MSME credit guarantee for Ukraine within the stated UAH 10b budget cap."
     )
     model_id = "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"
+    request_span_index, _ = _build_request_text_span_index(raw_request)
+    assert len(request_span_index) == 1
+    arguments = _design_problem_tool_args()
+    arguments["constraints"][0].pop("source_text")
+    arguments["constraints"][0]["request_span_id"] = next(iter(request_span_index))
     gateway = _FakeDesignProblemGateway(
         models=[model_id],
-        arguments=_design_problem_tool_args(),
+        arguments=arguments,
     )
     span_support = _DeterministicSpanSupportClient()
     n4_inputs: list[tuple[DesignProblem, str, Path | None]] = []
@@ -1300,6 +1313,8 @@ async def test_plain_language_front_door_calls_real_design_problem_compiler(
 
     assert isinstance(compiled, N4CandidateProposalExecution)
     assert compiled.design_problem.nl_provenance.raw_request == raw_request
+    assert compiled.design_problem.constraints[0].source_text == raw_request
+    assert "request_span_id" not in compiled.design_problem.constraints[0].model_dump(mode="json")
     assert compiled.target_world_scope_status == "not_established"
     assert compiled.target_world_model_record_ref is None
     assert len(n4_inputs) == 1
@@ -1313,6 +1328,14 @@ async def test_plain_language_front_door_calls_real_design_problem_compiler(
     assert compiled.proposal.result.candidates == ()
     assert gateway.generate_calls
     assert gateway.generate_calls[0]["tools"][0]["function"]["name"] == "emit_design_problem"
+    user_payload = json.loads(str(gateway.generate_calls[0]["user"]))
+    span_candidates = user_payload["request_text_span_candidates"]
+    assert user_payload["raw_request"] == raw_request
+    assert span_candidates["request_sha256"] == (
+        "sha256:" + hashlib.sha256(raw_request.encode("utf-8")).hexdigest()
+    )
+    assert span_candidates["offset_unit"] == "unicode_codepoint_half_open"
+    assert span_candidates["spans"] == [[next(iter(request_span_index)), 1, 0, len(raw_request)]]
     assert span_support.calls
 
 
@@ -1417,24 +1440,141 @@ async def test_design_problem_front_door_rejects_hallucinated_constraint() -> No
 
 @pytest.mark.asyncio
 async def test_design_problem_front_door_rejects_word_sharing_without_entailment() -> None:
+    raw_request = (
+        "Assess credit guarantees for MSMEs and discuss budget tradeoffs. "
+        "Do not set a fiscal cap."
+    )
+    span_index, _ = _build_request_text_span_index(raw_request)
+    unrelated_budget_span = next(
+        candidate
+        for candidate in span_index.values()
+        if raw_request[candidate.offset_start : candidate.offset_end]
+        == "Assess credit guarantees for MSMEs and discuss budget tradeoffs."
+    )
+    arguments = _design_problem_tool_args(constraint_source="budget")
+    arguments["constraints"][0].pop("source_text")
+    arguments["constraints"][0]["request_span_id"] = unrelated_budget_span.request_span_id
     gateway = _FakeDesignProblemGateway(
         models=["Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"],
-        arguments=_design_problem_tool_args(constraint_source="budget"),
+        arguments=arguments,
     )
     neutral_support = _DeterministicSpanSupportClient(decision="neutral", confidence=0.96)
 
     with pytest.raises(DesignProblemAuthorityError, match="admissibility_unverified"):
         await build_design_problem_from_nl_request(
-            nl_request=(
-                "Assess credit guarantees for MSMEs and discuss budget tradeoffs. "
-                "Do not set a fiscal cap."
-            ),
+            nl_request=raw_request,
             context=_intent_context(),
             model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
             gateway_client=gateway,
             span_support_client=neutral_support,
         )
     assert neutral_support.calls
+    support_input = json.loads(neutral_support.calls[0]["messages"][1]["content"])
+    assert support_input["span_text"] == (
+        "Assess credit guarantees for MSMEs and discuss budget tradeoffs."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("span_mode", "basis", "expected_reason"),
+    [
+        ("unknown", "request_text", "request_span_id_unbound"),
+        ("valid", "authority_profile", "request_span_id_incompatible_basis"),
+        ("valid", "producer_evidence", "request_span_id_incompatible_basis"),
+        ("conflict", "request_text", "request_span_id_literal_conflict"),
+    ],
+)
+async def test_design_problem_front_door_refuses_unbound_or_incompatible_request_span_ids(
+    span_mode: str,
+    basis: str,
+    expected_reason: str,
+) -> None:
+    raw_request = "Assess budget tradeoffs. Do not set a fiscal cap."
+    span_index, _ = _build_request_text_span_index(raw_request)
+    valid_id = next(iter(span_index))
+    arguments = _design_problem_tool_args()
+    constraint = arguments["constraints"][0]
+    constraint["admissibility_basis"] = basis
+    constraint["request_span_id"] = (
+        "request-span:v1:" + "f" * 64 if span_mode == "unknown" else valid_id
+    )
+    if span_mode != "conflict":
+        constraint.pop("source_text")
+    else:
+        constraint["source_text"] = "different literal"
+    if basis == "authority_profile":
+        constraint["source_text"] = "Cabinet research mandate."
+    elif basis == "producer_evidence":
+        constraint["evidence_ref"] = "evidence://must-remain-producer-owned"
+
+    gateway = _FakeDesignProblemGateway(
+        models=["Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"],
+        arguments=arguments,
+    )
+    with pytest.raises(DesignProblemAuthorityError) as exc_info:
+        await build_design_problem_from_nl_request(
+            nl_request=raw_request,
+            context=_intent_context(),
+            model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+            gateway_client=gateway,
+            span_support_client=_DeterministicSpanSupportClient(),
+        )
+
+    assert exc_info.value.code == "design_problem_admissibility_unverified"
+    assert expected_reason in str(exc_info.value)
+
+
+def test_request_span_resolver_rejects_a_handle_after_request_mutation() -> None:
+    original_request = "Observed counts do not estimate a causal effect."
+    candidate_index, _ = _build_request_text_span_index(original_request)
+    candidate_id = next(iter(candidate_index))
+    arguments = {
+        "constraints": [
+            {
+                "constraint_id": "no_causal_effect_estimate",
+                "admissibility_basis": "request_text",
+                "request_span_id": candidate_id,
+            }
+        ]
+    }
+
+    with pytest.raises(DesignProblemAuthorityError) as exc_info:
+        _resolve_request_text_span_selections(
+            arguments,
+            nl_request=original_request + " Request changed.",
+            candidates=candidate_index,
+        )
+
+    assert exc_info.value.code == "design_problem_admissibility_unverified"
+    assert "request_span_id_unbound:no_causal_effect_estimate" in str(exc_info.value)
+
+
+def test_request_span_resolver_rejects_id_for_a_substituted_candidate_row() -> None:
+    raw_request = "First bounded proposition. Second bounded proposition."
+    candidate_index, _ = _build_request_text_span_index(raw_request)
+    first_id, second_id = candidate_index
+    substituted_index = dict(candidate_index)
+    substituted_index[first_id] = candidate_index[second_id]
+    arguments = {
+        "constraints": [
+            {
+                "constraint_id": "bounded_claim",
+                "admissibility_basis": "request_text",
+                "request_span_id": first_id,
+            }
+        ]
+    }
+
+    with pytest.raises(DesignProblemAuthorityError) as exc_info:
+        _resolve_request_text_span_selections(
+            arguments,
+            nl_request=raw_request,
+            candidates=substituted_index,
+        )
+
+    assert exc_info.value.code == "design_problem_admissibility_unverified"
+    assert "request_span_id_unbound:bounded_claim" in str(exc_info.value)
 
 
 @pytest.mark.asyncio

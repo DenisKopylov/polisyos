@@ -350,6 +350,44 @@ class FileEpochTransitionOriginOwner:
             raise ValueError("epoch_origin_selected_profile_writer_unavailable") from exc
         return ref
 
+    def _verified_origin_view(
+        self, origin: EpochTransitionOriginStatement
+    ) -> EpochTransitionOriginStatement:
+        """Normalize only a default receipt's independently observed manifest view."""
+
+        self._verify_origin(origin)
+        receipt = origin.current_epoch_production_receipt_ref
+        if receipt.manifest_profile_sha256 is not None:
+            return origin
+        manifest = self._artifacts.get_manifest(receipt)
+        selected = receipt.model_copy(
+            update={"manifest_profile_sha256": artifacts.artifact_manifest_profile_sha256(manifest)}
+        )
+        if self._artifacts.get_manifest(selected) != manifest:
+            raise ValueError("epoch_transition_origin_receipt_view_mismatch")
+        return origin.model_copy(update={"current_epoch_production_receipt_ref": selected})
+
+    def _require_equivalent_origins(
+        self,
+        rows: tuple[tuple[ArtifactRef, EpochTransitionOriginStatement], ...],
+        *,
+        expected: EpochTransitionOriginStatement | None = None,
+    ) -> tuple[ArtifactRef, EpochTransitionOriginStatement]:
+        if not rows:
+            raise ValueError("epoch_transition_origin_absent_or_ambiguous")
+        verified = tuple(self._verified_origin_view(origin) for _, origin in rows)
+        expected_view = verified[0] if expected is None else expected
+        if any(origin != expected_view for origin in verified):
+            raise ValueError("epoch_transition_origin_absent_or_ambiguous")
+        return next(
+            (
+                row
+                for row in rows
+                if row[1].current_epoch_production_receipt_ref.manifest_profile_sha256 is not None
+            ),
+            rows[0],
+        )
+
     def _admit_completed_execution(
         self, execution: _CompletedEpochTransitionExecution
     ) -> ArtifactRef:
@@ -399,33 +437,21 @@ class FileEpochTransitionOriginOwner:
             authority_purpose=execution.transition.authority_purpose,
             requested_query_context_ref=execution.transition.requested_query_context_ref,
         )
-        self._verify_origin(origin)
-        ref = self._persist_profiled_owner_model(value=origin, kind=_ORIGIN_KIND)
-        index_raw = cascade._canonical_bytes(ref)
+        selected_origin = self._verified_origin_view(origin)
         scope_root = self._scope_root()
-        index_path = scope_root / f"{ref.artifact_id.hex}.json"
         with (scope_root / "origins.lock").open("a+b") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            if index_path.exists():
-                if index_path.read_bytes() != index_raw:
-                    raise ValueError("epoch_origin_owner_index_conflict")
+            rows = self._matching_origins(
+                self._read_origin_index(scope_root),
+                transition_artifact_ref=record.artifact_ref,
+                authority_purpose=origin.authority_purpose,
+                requested_query_context_ref=origin.requested_query_context_ref,
+            )
+            if rows:
+                ref, _ = self._require_equivalent_origins(rows, expected=selected_origin)
             else:
-                with tempfile.NamedTemporaryFile(
-                    dir=scope_root, prefix=".origin-", delete=False
-                ) as handle:
-                    scratch = Path(handle.name)
-                    handle.write(index_raw)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                try:
-                    os.link(scratch, index_path)
-                    directory = os.open(scope_root, os.O_RDONLY)
-                    try:
-                        os.fsync(directory)
-                    finally:
-                        os.close(directory)
-                finally:
-                    scratch.unlink(missing_ok=True)
+                ref = self._persist_profiled_owner_model(value=selected_origin, kind=_ORIGIN_KIND)
+                self._append_origin_index(scope_root, ref)
         self.resolve_admitted_origin(
             origin_ref=ref,
             transition_artifact_ref=record.artifact_ref,
@@ -441,29 +467,65 @@ class FileEpochTransitionOriginOwner:
         )
         return ref
 
+    @staticmethod
+    def _append_origin_index(scope_root: Path, ref: ArtifactRef) -> None:
+        index_path = scope_root / f"{ref.artifact_id.hex}.json"
+        with tempfile.NamedTemporaryFile(dir=scope_root, prefix=".origin-", delete=False) as handle:
+            scratch = Path(handle.name)
+            handle.write(cascade._canonical_bytes(ref))
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(scratch, index_path)
+            directory = os.open(scope_root, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            scratch.unlink(missing_ok=True)
+
     def _indexed_origins(self) -> tuple[tuple[ArtifactRef, EpochTransitionOriginStatement], ...]:
-        rows = []
         scope_root = self._scope_root()
         with (scope_root / "origins.lock").open("a+b") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_SH)
-            for path in sorted(scope_root.glob("*.json")):
-                raw = path.read_bytes()
-                ref = ArtifactRef.model_validate(canon.from_canonical_bytes(raw))
-                if (
-                    path.name != f"{ref.artifact_id.hex}.json"
-                    or cascade._canonical_bytes(ref) != raw
-                ):
-                    raise ValueError("epoch_origin_owner_index_corrupt")
-                origin = cascade._read_model(
-                    store=self._artifacts,
-                    ref=ref,
-                    model=EpochTransitionOriginStatement,
-                    kind=_ORIGIN_KIND,
-                )
-                if not isinstance(origin, EpochTransitionOriginStatement):
-                    raise ValueError("epoch_origin_owner_index_corrupt")
-                rows.append((ref, origin))
+            return self._read_origin_index(scope_root)
+
+    def _read_origin_index(
+        self, scope_root: Path
+    ) -> tuple[tuple[ArtifactRef, EpochTransitionOriginStatement], ...]:
+        rows = []
+        for path in sorted(scope_root.glob("*.json")):
+            raw = path.read_bytes()
+            ref = ArtifactRef.model_validate(canon.from_canonical_bytes(raw))
+            if path.name != f"{ref.artifact_id.hex}.json" or cascade._canonical_bytes(ref) != raw:
+                raise ValueError("epoch_origin_owner_index_corrupt")
+            origin = cascade._read_model(
+                store=self._artifacts,
+                ref=ref,
+                model=EpochTransitionOriginStatement,
+                kind=_ORIGIN_KIND,
+            )
+            if not isinstance(origin, EpochTransitionOriginStatement):
+                raise ValueError("epoch_origin_owner_index_corrupt")
+            rows.append((ref, origin))
         return tuple(rows)
+
+    @staticmethod
+    def _matching_origins(
+        rows: tuple[tuple[ArtifactRef, EpochTransitionOriginStatement], ...],
+        *,
+        transition_artifact_ref: ArtifactRef,
+        authority_purpose: str,
+        requested_query_context_ref: Digest,
+    ) -> tuple[tuple[ArtifactRef, EpochTransitionOriginStatement], ...]:
+        return tuple(
+            (ref, origin)
+            for ref, origin in rows
+            if origin.transition_artifact_ref == transition_artifact_ref
+            and origin.authority_purpose == authority_purpose
+            and origin.requested_query_context_ref == requested_query_context_ref
+        )
 
     def resolve_admitted_origin(
         self,
@@ -499,23 +561,13 @@ class FileEpochTransitionOriginOwner:
         authority_purpose: str,
         requested_query_context_ref: Digest,
     ) -> EpochTransitionOriginStatement:
-        """Find the unique admitted origin without accepting a caller's origin ref."""
+        """Resolve one verified execution while retaining equivalent legacy views."""
 
-        rows = [
-            (ref, origin)
-            for ref, origin in self._indexed_origins()
-            if origin.transition_artifact_ref == transition_artifact_ref
-            and origin.authority_purpose == authority_purpose
-            and origin.requested_query_context_ref == requested_query_context_ref
-        ]
-        if len(rows) != 1:
-            raise ValueError("epoch_transition_origin_absent_or_ambiguous")
-        ref, origin = rows[0]
-        return self.resolve_admitted_origin(
-            origin_ref=ref,
+        rows = self._matching_origins(
+            self._indexed_origins(),
             transition_artifact_ref=transition_artifact_ref,
-            signed_artifact_evidence_ref=origin.signed_artifact_evidence_ref,
-            signing_profile_ref=origin.signing_profile_ref,
             authority_purpose=authority_purpose,
             requested_query_context_ref=requested_query_context_ref,
         )
+        _, origin = self._require_equivalent_origins(rows)
+        return origin

@@ -1,0 +1,19 @@
+id = "2026-12-04-epoch-origin-receipt-alias"
+title = "Reuse equivalent native epoch transition origins"
+type = "fixed"
+component = "runtime-quality"
+owner = "team-runtime-quality"
+summary = "A first-execution retry verifies the actual receipt manifest selected by each origin and reuses the existing origin when all execution coordinates agree."
+evidence = [
+  "tests/unit/runtime/quality/test_epoch_transition_inputs.py",
+  "tests/unit/runtime/quality/test_epoch_transition_origin.py",
+]
+change_class = "internal-runtime-contract"
+surface_classification = "internal: Runtime epoch transition origin"
+compatibility = "Previously stored equivalent default and selected receipt references remain readable. Distinct or unverifiable origins still fail closed."
+migration = "No index rewrite is required. Readback verifies each retained origin before reconciling equivalent receipt views."
+limitations = "Equivalence applies only to the actual canonical view of the current production receipt. A signature, a shared blob digest, or a selected profile alone supplies no origin authority."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []

@@ -275,6 +275,61 @@ def _read(owner, result):
     )
 
 
+def test_origin_replay_retains_verified_legacy_aliases_and_rejects_a_wrong_view(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.quality import epoch_validity_cascade as cascade
+
+    producer, owner, _, fixture, _, kwargs = _producer_fixture(tmp_path)
+    original = producer.produce_and_persist(**kwargs)
+    assert isinstance(original, cascade.PersistedEpochValidityTransition)
+    origin = _read(owner, original)
+    current = origin.current_epoch_production_receipt_ref
+    assert current.manifest_profile_sha256 is not None
+    scope_root = owner._scope_root()
+
+    def install_legacy_index_row(receipt_ref):
+        record = origin.model_copy(update={"current_epoch_production_receipt_ref": receipt_ref})
+        ref = owner._persist_profiled_owner_model(
+            value=record, kind="polisyos.epoch.transition_execution_origin"
+        )
+        owner._append_origin_index(scope_root, ref)
+
+    default = current.model_copy(update={"manifest_profile_sha256": None})
+    install_legacy_index_row(default)
+    previous_index = {path.name: path.read_bytes() for path in scope_root.glob("*.json")}
+    assert len(previous_index) == 2
+
+    coordinates = {
+        "transition_artifact_ref": original.transition_artifact_ref,
+        "authority_purpose": original.authority_purpose,
+        "requested_query_context_ref": original.requested_query_context_ref,
+    }
+    assert owner.resolve_admitted_origin_for_transition(**coordinates) == origin
+    assert producer.produce_and_persist(**{**kwargs, "current_epoch_receipt_ref": default}) == (
+        original
+    )
+    assert {path.name: path.read_bytes() for path in scope_root.glob("*.json")} == previous_index
+
+    manifest = fixture.store.get_manifest(current)
+    sibling = fixture.store.put_bytes(
+        fixture.store.get_bytes(current),
+        artifacts.ArtifactWriteOptions(
+            kind=current.kind,
+            media_type=current.media_type,
+            canon=manifest.canon,
+            schema=artifacts.SchemaInfo(name="unbound.epoch.receipt", version="1.0"),
+            inputs=manifest.inputs,
+        ),
+        return_selected_profile=True,
+    )
+    assert sibling.artifact_id == current.artifact_id
+    assert sibling.manifest_profile_sha256 != current.manifest_profile_sha256
+    install_legacy_index_row(sibling)
+    with pytest.raises(CanonicalProfileRefusalError):
+        owner.resolve_admitted_origin_for_transition(**coordinates)
+
+
 def test_canonical_producer_persists_independently_readable_execution_origin(
     tmp_path: Path,
 ) -> None:

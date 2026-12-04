@@ -801,12 +801,29 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
     required_fields = schema.get("required")
     if not isinstance(required_fields, list):
         raise ValueError("design_problem_provider_required_fields_invalid")
-    objectives_schema = schema_properties.get("objectives")
-    if not isinstance(objectives_schema, dict) or objectives_schema.get("type") != "array":
-        raise ValueError("design_problem_provider_objectives_schema_invalid")
-    objectives_schema["minItems"] = 1
-    if "objectives" not in required_fields:
-        required_fields.append("objectives")
+    for field_name in ("objectives", "stakeholders"):
+        array_schema = schema_properties.get(field_name)
+        if not isinstance(array_schema, dict) or array_schema.get("type") != "array":
+            raise ValueError(f"design_problem_provider_{field_name}_schema_invalid")
+        array_schema["minItems"] = 1
+        if field_name not in required_fields:
+            required_fields.append(field_name)
+    candidate_lever_space_schema = schema_properties.get("candidate_lever_space")
+    if not isinstance(candidate_lever_space_schema, dict):
+        raise ValueError("design_problem_provider_candidate_lever_space_schema_invalid")
+    candidate_lever_properties = candidate_lever_space_schema.get("properties")
+    if not isinstance(candidate_lever_properties, dict):
+        raise ValueError("design_problem_provider_candidate_lever_properties_invalid")
+    candidate_lever_required = candidate_lever_space_schema.setdefault("required", [])
+    if not isinstance(candidate_lever_required, list):
+        raise ValueError("design_problem_provider_candidate_lever_required_invalid")
+    for field_name in ("allowed_operator_kinds", "candidate_levers"):
+        array_schema = candidate_lever_properties.get(field_name)
+        if not isinstance(array_schema, dict) or array_schema.get("type") != "array":
+            raise ValueError(f"design_problem_provider_{field_name}_schema_invalid")
+        array_schema["minItems"] = 1
+        if field_name not in candidate_lever_required:
+            candidate_lever_required.append(field_name)
     if "schema_version" not in required_fields:
         required_fields.append("schema_version")
     try:

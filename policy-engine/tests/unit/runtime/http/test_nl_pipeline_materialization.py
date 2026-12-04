@@ -931,8 +931,8 @@ def test_design_problem_provider_constraint_exposes_existing_time_rule() -> None
         )
 
 
-def test_design_problem_provider_constraint_requires_non_empty_objectives() -> None:
-    """The provider schema exposes the native non-empty objective invariant."""
+def test_design_problem_provider_constraint_requires_native_non_empty_collections() -> None:
+    """The provider schema projects the four native non-empty collection rules."""
 
     from jsonschema import Draft202012Validator
 
@@ -948,21 +948,50 @@ def test_design_problem_provider_constraint_requires_non_empty_objectives() -> N
         separators=(",", ":"),
     )
     validator = Draft202012Validator(provider_schema)
+    candidate_lever_space_schema = provider_schema["properties"]["candidate_lever_space"]
+    cases = (
+        (("objectives",), "design_problem_objectives_empty"),
+        (("stakeholders",), "design_problem_stakeholders_empty"),
+        (
+            ("candidate_lever_space", "allowed_operator_kinds"),
+            "candidate_lever_space_allowed_operator_kinds_empty",
+        ),
+        (("candidate_lever_space", "candidate_levers"), "candidate_lever_space_empty"),
+    )
     payload = _design_problem_tool_args()
 
     assert canonical_after == canonical_before
-    assert "objectives" in provider_schema["required"]
-    assert provider_schema["properties"]["objectives"]["minItems"] == 1
+    assert {"objectives", "stakeholders"}.issubset(provider_schema["required"])
+    assert {
+        "allowed_operator_kinds",
+        "candidate_levers",
+    }.issubset(candidate_lever_space_schema["required"])
+    for path, _ in cases:
+        schema_properties = provider_schema["properties"]
+        for field_name in path[:-1]:
+            schema_properties = schema_properties[field_name]["properties"]
+        assert schema_properties[path[-1]]["minItems"] == 1
     assert validator.is_valid(payload)
 
-    missing_objectives = _design_problem_tool_args()
-    missing_objectives.pop("objectives")
-    assert not validator.is_valid(missing_objectives)
+    for path, error_code in cases:
+        for empty in (False, True):
+            invalid_payload = _design_problem_tool_args()
+            parent = invalid_payload
+            for field_name in path[:-1]:
+                parent = parent[field_name]
+            if empty:
+                parent[path[-1]] = []
+            else:
+                parent.pop(path[-1])
+            assert not validator.is_valid(invalid_payload), (path, empty)
+            with pytest.raises(ValueError, match=error_code):
+                DesignProblem.model_validate(invalid_payload)
 
-    payload["objectives"] = []
-    assert not validator.is_valid(payload)
-    with pytest.raises(ValueError, match="design_problem_objectives_empty"):
-        DesignProblem.model_validate(payload)
+    blank_operator = _design_problem_tool_args()
+    blank_operator["candidate_lever_space"]["allowed_operator_kinds"] = ["  "]
+    assert validator.is_valid(blank_operator)
+    with pytest.raises(ValueError, match="candidate_lever_space_allowed_operator_kinds_empty"):
+        DesignProblem.model_validate(blank_operator)
 
 
 def test_design_problem_provider_schema_matches_versioned_slot_grammar() -> None:

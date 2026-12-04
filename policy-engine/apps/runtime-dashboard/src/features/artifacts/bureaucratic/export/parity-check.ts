@@ -4,6 +4,7 @@ import {
   type BureaucraticDocumentAST,
 } from "../ast/bureaucratic-document-ast";
 import { numberBureaucraticBlocks } from "../ast/numbering";
+import { readDeclaredLanguage } from "@/shared/i18n/locale";
 import {
   BUREAUCRATIC_PRINT_CSS,
   describeBureaucraticBlock,
@@ -177,8 +178,11 @@ function blockMatches(
     checks.push((node) => numberedTextMatches(node, heading, title, number));
   }
   if (text) {
-    checks.push((node) =>
-      numberedTextMatches(node, "P", text, title ? null : number),
+    const language = readDeclaredLanguage(block.metadata?.citation_language);
+    checks.push(
+      (node) =>
+        numberedTextMatches(node, "P", text, title ? null : number) &&
+        node.getAttribute("lang") === (language ?? null),
     );
   }
   if (quantity) {

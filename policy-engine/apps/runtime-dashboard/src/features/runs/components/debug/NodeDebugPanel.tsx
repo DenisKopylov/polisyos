@@ -57,7 +57,7 @@ export default function NodeDebugPanel({
   const observedDurationMs = readWorkflowNodeDurationMs(debugData?.record);
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
       <div className="border-line bg-panel flex flex-wrap items-center gap-2 rounded-xl border p-3">
         <label className="text-sm font-medium" htmlFor="node-alias-select">
           {t("panels.nodeDebug.alias")}
@@ -66,7 +66,7 @@ export default function NodeDebugPanel({
           id="node-alias-select"
           value={selectedAlias ?? ""}
           onChange={(event) => onSelectAlias(event.target.value)}
-          className="w-auto rounded-lg px-2 py-1"
+          className="w-auto max-w-full rounded-lg px-2 py-1"
         >
           {nodeList.map((node) => (
             <option key={node.alias} value={node.alias}>
@@ -80,7 +80,7 @@ export default function NodeDebugPanel({
         <>
           <div className="border-line bg-panel rounded-xl border p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-semibold">
                   {debugData.record.alias}
                 </p>
@@ -207,8 +207,13 @@ export default function NodeDebugPanel({
                     className="bg-canvas/20 border-line rounded-lg border p-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Badge kind="neutral">{event.event}</Badge>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <Badge
+                          kind="neutral"
+                          className="max-w-full whitespace-normal"
+                        >
+                          {event.event}
+                        </Badge>
                         <span className="text-muted text-xs">
                           {event.phase}
                         </span>

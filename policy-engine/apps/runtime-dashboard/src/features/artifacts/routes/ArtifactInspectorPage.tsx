@@ -464,7 +464,7 @@ export default function ArtifactInspector() {
     return (
       <div className="space-y-4" data-testid="artifact-page">
         <p
-          className="text-muted font-mono text-xs"
+          className="text-muted font-mono text-xs [overflow-wrap:anywhere]"
           data-testid="artifact-reference-selection"
         >
           {t("pages.artifacts.requestedReference")}:{" "}

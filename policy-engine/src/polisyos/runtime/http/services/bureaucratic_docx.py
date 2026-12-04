@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from pydantic import ValidationError
+
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.contracts.runtime import BureaucraticEditableDocx
+from polisyos.runtime.http.services.citation_language import read_declared_language
 
 if TYPE_CHECKING:
     from polisyos.core.contracts.runtime import (
@@ -42,8 +46,9 @@ def _xml(value: str) -> str:
     return escape(value, quote=True)
 
 
-def _text(value: str) -> str:
-    return f'<w:r><w:t xml:space="preserve">{_xml(value)}</w:t></w:r>'
+def _text(value: str, *, language: str | None = None) -> str:
+    properties = f'<w:rPr><w:lang w:val="{_xml(language)}"/></w:rPr>' if language else ""
+    return f'<w:r>{properties}<w:t xml:space="preserve">{_xml(value)}</w:t></w:r>'
 
 
 def _paragraph(content: str, *, style: str = "Normal") -> str:
@@ -123,6 +128,25 @@ def _source_paragraph(reference: str, links: dict[str, int], *, language: str) -
     return _paragraph(_text(label) + hyperlink)
 
 
+def _selected_citation_source(block: BureaucraticBlock) -> ArtifactRef | None:
+    value = block.metadata.get("citation_source")
+    if block.authorship.author_role != "citation" or not isinstance(value, dict):
+        return None
+    try:
+        source = ArtifactRef.model_validate(value)
+    except ValidationError:
+        return None
+    artifact_id = str(source.artifact_id)
+    if (
+        source.manifest_profile_sha256 is None
+        or source.media_type != "text/plain"
+        or value.get("artifact_id") != artifact_id
+        or block.raw_source_refs != [artifact_id]
+    ):
+        return None
+    return source
+
+
 def _block_paragraphs(
     block: BureaucraticBlock, links: dict[str, int], *, language: str
 ) -> list[str]:
@@ -133,14 +157,23 @@ def _block_paragraphs(
             _paragraph(_text(heading), style="Heading1" if block.level == 1 else "Heading2")
         )
     if block.text:
-        paragraphs.append(_paragraph(_text(block.text)))
+        citation_language = (
+            read_declared_language(block.metadata.get("citation_language"))
+            if block.authorship.author_role == "citation"
+            else None
+        )
+        paragraphs.append(_paragraph(_text(block.text, language=citation_language)))
     paragraphs.extend(_paragraph(_text(item)) for item in block.items)
     if block.quantity is not None:
         paragraphs.append(_quantity_table(block.quantity, language=language))
     sources = dict.fromkeys(
         [*block.raw_source_refs, *(item.id for item in block.provenance if item.id)]
     )
-    paragraphs.extend(_source_paragraph(ref, links, language=language) for ref in sources)
+    citation = _selected_citation_source(block)
+    for ref in sources:
+        if citation is not None and ref == str(citation.artifact_id):
+            ref = f"{ref} / {citation.manifest_profile_sha256}"
+        paragraphs.append(_source_paragraph(ref, links, language=language))
     for child in block.children:
         paragraphs.extend(_block_paragraphs(child, links, language=language))
     return paragraphs

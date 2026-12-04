@@ -8,10 +8,15 @@ from polisyos_tests_runtime_http_conftest import (
     _runtime_api_request,
 )
 
-from polisyos.core.artifacts import artifact_manifest_profile_sha256
+from polisyos.core.artifacts import (
+    FileSystemCAS,
+    artifact_manifest_profile_sha256,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.contracts.runtime import BureaucraticRenderRequest
 from polisyos.runtime.http.services import bureaucratic_rendering
 
 
@@ -173,6 +178,52 @@ def test_bureaucratic_render_resolves_the_exact_selected_manifest_profile(
     )
     assert unavailable.status_code == 404
     assert unavailable.json()["code"] == "artifact_manifest_profile_not_found"
+
+
+def test_citation_link_requires_one_exact_fragment_matching_the_quoted_bytes(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    quote = "Le relevé couvre vingt dossiers."
+    source = store.put_bytes(
+        quote.encode(),
+        PutOptions(kind="test.citation", media_type="text/plain"),
+        return_selected_profile=True,
+    )
+    other_profile = store.put_bytes(
+        quote.encode(),
+        PutOptions(kind="test.alternate_citation", media_type="text/plain"),
+        return_selected_profile=True,
+    )
+    selected = input_ref_from_artifact_ref(source, role="source")
+    ambiguous = input_ref_from_artifact_ref(other_profile, role="alternate_source")
+    source_link = {"ref": str(source.artifact_id), "language": "fr"}
+    packet_payload = {
+        "blocks": [
+            {"author": "citation", "content": quote, "sources": [source_link]},
+            {"author": "citation", "content": quote + "?", "sources": [source_link]},
+        ]
+    }
+    service = bureaucratic_rendering.BureaucraticRenderingService(store=store)
+
+    for inputs, expected_source in (
+        ([selected], source.model_dump(mode="json")),
+        ([selected, ambiguous], None),
+        ([], None),
+    ):
+        packet = store.put_json(
+            packet_payload,
+            PutOptions(kind="test.decision_packet", media_type="application/json", inputs=inputs),
+            return_selected_profile=True,
+        )
+        document = service.render_document(
+            packet.artifact_id,
+            BureaucraticRenderRequest(
+                genre="expert_vysnovok", manifest_profile_sha256=packet.manifest_profile_sha256
+            ),
+        )
+        citation, different = (block for block in document.blocks if block.id.startswith("blocks_"))
+        assert citation.metadata["citation_language"] == "fr"
+        assert citation.metadata.get("citation_source") == expected_source
+        assert "citation_source" not in different.metadata
 
 
 def test_bureaucratic_render_supports_all_first_class_genres(runtime_api_env) -> None:

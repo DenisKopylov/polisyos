@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
+import { readDeclaredLanguage } from "@/shared/i18n/locale";
 import { Quantity } from "@/shared/ui/quantity";
 import { TrustMetadata, useMaybeTrustView } from "@/shared/ui/trust-view";
 
@@ -81,7 +82,14 @@ export function BureaucraticBlockView({ block }: { block: BureaucraticBlock }) {
       data-epistemic-origin={block.epistemic_origin}
     >
       {heading}
-      {block.text ? <p className="leading-7">{block.text}</p> : null}
+      {block.text ? (
+        <p
+          className="leading-7"
+          lang={readDeclaredLanguage(block.metadata?.citation_language)}
+        >
+          {block.text}
+        </p>
+      ) : null}
       {block.quantity ? (
         <p>
           <Quantity value={block.quantity} variant="inline" />

@@ -66,7 +66,46 @@ describe("PolicyRevisionEditor", () => {
   });
 
   it("previews, lets the editor decline, then confirms a material edit and reads its exact predecessor", async () => {
-    let head = initialPolicyRevision;
+    const sourceBasis = {
+      case_id: "district-access",
+      comparison_version: "district-comparison/v1",
+      rule_title: "District eligibility",
+      rule_revision: "2",
+      rule_text: "Residents may submit a request at the north office.",
+      measurement_version: "observed-delivery/v1",
+      measurement_unit: "case",
+      numerator: "completed_cases",
+      denominator: "source_population",
+      effective_on: "2026-01-01",
+      known_on: "2026-01-20",
+      observed_through: "2026-01-16",
+      horizon_on: "2026-01-22",
+      previous_stage_planned_days: 2,
+      sources: [
+        { role: "current_rule", ...initialPolicyRevision.document.base },
+      ],
+    } as const;
+    const original = {
+      ...initialPolicyRevision,
+      comparison_basis: sourceBasis,
+    };
+    const issued = {
+      ...issuedPolicyRevision,
+      comparison_basis: {
+        ...sourceBasis,
+        sources: [
+          {
+            role: "current_rule",
+            ...initialPolicyRevision.document.base,
+          },
+          {
+            role: "described_process",
+            ...issuedPolicyRevision.document.base,
+          },
+        ],
+      },
+    } as const;
+    let head: typeof original | typeof issued = original;
     const read = vi.fn();
     const preview = vi.fn();
     const confirm = vi.fn();
@@ -77,7 +116,7 @@ describe("PolicyRevisionEditor", () => {
         return HttpResponse.json(
           number === "1"
             ? {
-                ...initialPolicyRevision,
+                ...original,
                 current_edition: head.current_edition,
                 can_edit: false,
               }
@@ -90,7 +129,7 @@ describe("PolicyRevisionEditor", () => {
       }),
       http.post(`${route}/confirm`, async ({ request }) => {
         confirm(await request.json());
-        head = issuedPolicyRevision;
+        head = issued;
         return HttpResponse.json(head);
       }),
     );
@@ -152,13 +191,26 @@ describe("PolicyRevisionEditor", () => {
     const printedEdition = screen.getByTestId("policy-revision-print");
     expect(printedEdition).not.toBeVisible();
     expect(printedEdition).toHaveTextContent("Current edition 2");
+    const basis = screen.getByTestId("policy-revision-calculation-basis");
+    const disclosure = within(basis).getByText("Calculation basis", {
+      selector: "summary",
+    });
+    expect(basis).not.toHaveAttribute("open");
+    await user.click(disclosure);
+    expect(basis).toHaveAttribute("open");
+    expect(basis).toHaveTextContent(sourceBasis.rule_text);
+    expect(basis).toHaveTextContent("0 out of 250 cases");
+    expect(basis).toHaveTextContent(
+      issuedPolicyRevision.comparison.manifest_profile_sha256,
+    );
+    expect(basis).toHaveTextContent(
+      issuedPolicyRevision.document.base.manifest_profile_sha256,
+    );
     expect(
-      within(printedEdition).getByText("Open calculation basis"),
+      within(printedEdition).getByText("Calculation basis"),
     ).toHaveAttribute(
       "href",
-      screen
-        .getByRole("link", { name: "Open calculation basis" })
-        .getAttribute("href"),
+      `${window.location.origin}/runs/${runId}/overview?surface=case&policyRevision=2#policy-revision-calculation-basis`,
     );
     expect(confirm).toHaveBeenCalledExactlyOnceWith(
       policyRevisionPreview.preview,
@@ -180,6 +232,18 @@ describe("PolicyRevisionEditor", () => {
       ).findByText("Historical edition 1"),
     ).toBeVisible();
     expect(read).toHaveBeenCalledWith("1", "no-store");
+    const previousBasis = screen.getByTestId(
+      "policy-revision-calculation-basis",
+    );
+    expect(previousBasis).not.toHaveAttribute("open");
+    await user.click(within(previousBasis).getByText("Calculation basis"));
+    expect(previousBasis).toHaveTextContent("180 out of 250 cases");
+    expect(previousBasis).toHaveTextContent(
+      initialPolicyRevision.comparison.manifest_profile_sha256,
+    );
+    expect(previousBasis).not.toHaveTextContent(
+      issuedPolicyRevision.document.base.manifest_profile_sha256,
+    );
     expect(
       screen.getByRole("spinbutton", { name: "Maximum wait in days" }),
     ).toHaveValue(2);
@@ -196,6 +260,38 @@ describe("PolicyRevisionEditor", () => {
         await screen.findByTestId("policy-revision-editor"),
       ).findByText("Current edition 2"),
     ).toBeVisible();
+  });
+
+  it("opens and focuses the calculation basis from the pinned edition link", async () => {
+    const read = vi.fn();
+    server.use(
+      http.get(route, ({ request }) => {
+        read(new URL(request.url).searchParams.get("revision"));
+        return HttpResponse.json(issuedPolicyRevision);
+      }),
+    );
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter
+          initialEntries={[
+            `/runs/${runId}/overview?policyRevision=2#policy-revision-calculation-basis`,
+          ]}
+        >
+          <LocaleProvider>
+            <PolicyRevisionEditor runId={runId} />
+          </LocaleProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const basis = await screen.findByTestId(
+      "policy-revision-calculation-basis",
+    );
+    expect(read).toHaveBeenCalledWith("2");
+    expect(basis).toHaveAttribute("open");
+    expect(within(basis).getByText("Calculation basis")).toHaveFocus();
+    expect(basis).toHaveTextContent(
+      "The verified calculation basis is unavailable in this edition.",
+    );
   });
 
   it("keeps offline form edits local and blocks protected review", async () => {

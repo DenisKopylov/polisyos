@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import {
   governedQueryOptions,
@@ -16,7 +16,6 @@ import {
 import { isRuntimeApiRequestError, RuntimeApiRequestError } from "@/api/http";
 import { captureAuthSessionGuard } from "@/app/auth/authSession";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
-import { buildArtifactHref } from "@/features/artifacts";
 import { triggerPrint } from "@/shared/export/printExport";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { useMaybeNetworkStatus } from "@/shared/network";
@@ -38,8 +37,10 @@ import {
   type PolicyRevisionPreview,
   type PolicyRevisionSubmission,
 } from "../api/policyRevision";
+import { buildRunDetailHref } from "../domain/searchParams";
 
 const EDITION_PARAM = "policyRevision";
+const CALCULATION_BASIS_ID = "policy-revision-calculation-basis";
 const BRANCH_PARAM = "policyBranch";
 const BRANCH_PROFILE_PARAM = "policyBranchProfile";
 const MAX_DOCUMENT_BYTES = 16_384;
@@ -53,6 +54,89 @@ type LocalEdit = {
   sourceBranch?: PolicyRevisionLocator;
   sourceBranchBaseEdition?: number;
 };
+
+function CalculationBasis({
+  edition,
+  scope,
+}: {
+  edition: PolicyRevision;
+  scope: string;
+}) {
+  const { t } = useI18n();
+  const basis = edition.comparison_basis;
+  if (!basis)
+    return <p className="mt-3">{t("policyRevision.basisUnavailable")}</p>;
+
+  const facts = [
+    ["policyRevision.scope", scope],
+    ["policyRevision.basisVersion", basis.comparison_version],
+    ["policyRevision.basisMeasure", basis.measurement_version],
+    [
+      "policyRevision.basisPreviousDays",
+      basis.previous_stage_planned_days ?? t("common.unavailable"),
+    ],
+  ] as const;
+  const dates = [
+    ["policyRevision.basisEffectiveOn", basis.effective_on],
+    ["policyRevision.basisKnownOn", basis.known_on],
+    ["policyRevision.basisObservedThrough", basis.observed_through],
+    ["policyRevision.basisHorizonOn", basis.horizon_on],
+  ] as const;
+
+  return (
+    <div className="mt-3 space-y-3">
+      <p className="font-medium">
+        {t("policyRevision.basisProjected", {
+          completed: edition.outcome.completed_cases,
+          selected: edition.outcome.selected_cases,
+        })}
+      </p>
+      <p>
+        {t("policyRevision.basisRule", {
+          title: basis.rule_title,
+          revision: basis.rule_revision,
+        })}
+      </p>
+      <p>{basis.rule_text}</p>
+      <dl className="grid gap-2 sm:grid-cols-2">
+        {facts.map(([label, value]) => (
+          <div key={label}>
+            <dt>{t(label)}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+        {dates.map(([label, date]) => (
+          <div key={label}>
+            <dt>{t(label)}</dt>
+            <dd>
+              <time dateTime={date}>{date}</time>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <dl className="space-y-2">
+        <div>
+          <dt>{t("policyRevision.basisExactComparison")}</dt>
+          <dd className="text-xs">
+            <code>{edition.comparison.artifact_id}</code>
+            <br />
+            <code>{edition.comparison.manifest_profile_sha256}</code>
+          </dd>
+        </div>
+        {basis.sources.map((source) => (
+          <div key={source.role}>
+            <dt>{t(`policyRevision.basisSources.${source.role}`)}</dt>
+            <dd className="text-xs">
+              <code>{source.artifact_id}</code>
+              <br />
+              <code>{source.manifest_profile_sha256}</code>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
 
 function sameTarget(
   left: PolicyRevisionDocument,
@@ -363,6 +447,7 @@ function PolicyRevisionForm({
   keepDecisions: readonly PolicyRevisionKeepDecision[] | undefined;
 }) {
   const { t } = useI18n();
+  const { hash } = useLocation();
   const network = useMaybeNetworkStatus();
   const online =
     network?.online ?? (typeof navigator === "undefined" || navigator.onLine);
@@ -373,6 +458,7 @@ function PolicyRevisionForm({
   const statusId = useId();
   const proposalHeadingRef = useRef<HTMLHeadingElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
+  const basisRef = useRef<HTMLDetailsElement>(null);
   const { document, outcome } = edition;
   const historical = document.base_edition !== edition.current_edition;
   const mayEdit = !historical && edition.can_edit && canEdit;
@@ -416,13 +502,10 @@ function PolicyRevisionForm({
   const scope = [document.district, document.group, document.channel]
     .filter(Boolean)
     .join(" · ");
-  const basisHref = buildArtifactHref(edition.comparison.artifact_id, {
-    artifactRef: {
-      ...edition.comparison,
-      kind: "scientist.current_policy_comparison",
-      media_type: "application/json",
-    },
-  });
+  const basisHref = new URL(
+    `${buildRunDetailHref(encodeURIComponent(document.run_id))}${historyLink(document.base_edition)}#${CALCULATION_BASIS_ID}`,
+    window.location.href,
+  ).href;
   const limitations = outcome.limitations.filter(
     (finding) =>
       finding !== "candidate_timing_requires_process_owner_confirmation",
@@ -431,6 +514,14 @@ function PolicyRevisionForm({
   useEffect(() => {
     if (proposal) proposalHeadingRef.current?.focus();
   }, [proposal]);
+
+  useEffect(() => {
+    const details = basisRef.current;
+    if (hash === `#${CALCULATION_BASIS_ID}` && details) {
+      details.open = true;
+      details.querySelector("summary")?.focus();
+    }
+  }, [hash]);
 
   async function retainLocalEdit(
     submission: PolicyRevisionSubmission,
@@ -641,10 +732,7 @@ function PolicyRevisionForm({
           ] as const,
       ),
       ["policyRevision.evidenceLimits", t("policyRevision.limited")],
-      [
-        "policyRevision.calculationBasis",
-        new URL(basisHref, window.location.href).href,
-      ],
+      ["policyRevision.calculationBasis", basisHref],
     ] as const;
     exportCsv(
       `policy-revision-${document.base_edition}.csv`,
@@ -691,9 +779,14 @@ function PolicyRevisionForm({
           <p>{t("policyRevision.limited")}</p>
           {outcome.next_action ? <p>{outcome.next_action}</p> : null}
           <p>
-            <Link className="[overflow-wrap:anywhere]" to={basisHref}>
+            <a className="[overflow-wrap:anywhere]" href={basisHref}>
               {t("policyRevision.calculationBasis")}
-            </Link>
+            </a>
+          </p>
+          <p className="[overflow-wrap:anywhere]">
+            <code>{edition.comparison.artifact_id}</code>
+            <br />
+            <code>{edition.comparison.manifest_profile_sha256}</code>
           </p>
         </article>,
         window.document.body,
@@ -717,27 +810,37 @@ function PolicyRevisionForm({
           </p>
         ) : null}
       </header>
-      <nav
-        className="flex flex-wrap gap-3 text-sm"
-        aria-label={t("policyRevision.history")}
+      {edition.predecessor_edition !== null || historical ? (
+        <nav
+          className="flex flex-wrap gap-3 text-sm"
+          aria-label={t("policyRevision.history")}
+        >
+          {edition.predecessor_edition !== null ? (
+            <Link
+              className="underline"
+              to={historyLink(edition.predecessor_edition)}
+            >
+              {t("policyRevision.previous")}
+            </Link>
+          ) : null}
+          {historical ? (
+            <Link className="underline" to={historyLink()}>
+              {t("policyRevision.current")}
+            </Link>
+          ) : null}
+        </nav>
+      ) : null}
+      <details
+        id={CALCULATION_BASIS_ID}
+        ref={basisRef}
+        data-testid={CALCULATION_BASIS_ID}
+        className="min-w-0 text-sm [overflow-wrap:anywhere]"
       >
-        {edition.predecessor_edition !== null ? (
-          <Link
-            className="underline"
-            to={historyLink(edition.predecessor_edition)}
-          >
-            {t("policyRevision.previous")}
-          </Link>
-        ) : null}
-        {historical ? (
-          <Link className="underline" to={historyLink()}>
-            {t("policyRevision.current")}
-          </Link>
-        ) : null}
-        <Link className="underline" to={basisHref}>
+        <summary className="cursor-pointer font-medium underline">
           {t("policyRevision.calculationBasis")}
-        </Link>
-      </nav>
+        </summary>
+        <CalculationBasis edition={edition} scope={scope} />
+      </details>
       <dl className="grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-5">
         <div>
           <dt>{t("policyRevision.scope")}</dt>

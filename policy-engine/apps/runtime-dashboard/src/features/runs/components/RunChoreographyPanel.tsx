@@ -27,8 +27,8 @@ export function RunChoreographyPanel({ view }: { view: RunChoreographyView }) {
   }
 
   return (
-    <div className="space-y-4" data-testid="run-choreography-panel">
-      <div className="grid gap-3 md:grid-cols-3">
+    <div className="min-w-0 space-y-4" data-testid="run-choreography-panel">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         <div className="compact-metric">
           <span>{t("phase32.choreography.events")}</span>
           <strong>{formatNumber(view.totalEvents)}</strong>
@@ -51,11 +51,13 @@ export function RunChoreographyPanel({ view }: { view: RunChoreographyView }) {
         {view.lanes.map((lane) => (
           <section
             key={lane.id}
-            className="border-line bg-surface/80 rounded-2xl border p-3"
+            className="border-line bg-surface/80 min-w-0 rounded-2xl border p-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="font-semibold">{lane.id}</p>
+              <div className="min-w-0">
+                <p className="font-semibold [overflow-wrap:anywhere]">
+                  {lane.id}
+                </p>
                 <p className="text-muted text-xs">
                   {t("phase32.choreography.events")}:{" "}
                   {formatNumber(lane.events.length)}
@@ -65,19 +67,21 @@ export function RunChoreographyPanel({ view }: { view: RunChoreographyView }) {
             </div>
 
             {lane.events.length > 0 ? (
-              <div className="mt-3 grid gap-2">
+              <div className="mt-3 grid grid-cols-1 gap-2">
                 {lane.events.slice(0, 5).map((event) => (
                   <div
                     key={event.id}
                     className={cn(
-                      "grid gap-2 rounded-xl border px-3 py-2 text-sm md:grid-cols-[minmax(0,1fr)_auto_auto]",
+                      "grid grid-cols-1 gap-2 rounded-xl border px-3 py-2 text-sm md:grid-cols-[minmax(0,1fr)_auto_auto]",
                       event.status === "blocked"
                         ? "border-danger/30 bg-danger/10"
                         : "border-line bg-panel/60",
                     )}
                   >
                     <span className="flex min-w-0 flex-wrap items-center gap-2 font-medium">
-                      <span className="truncate">{event.label}</span>
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {event.label}
+                      </span>
                       {event.retry ? (
                         <Badge kind="warn">
                           {t("phase32.choreography.retry")}

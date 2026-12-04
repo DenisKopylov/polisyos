@@ -11,7 +11,7 @@ export function SkeletonBlock({
 }) {
   return (
     <div
-      className={cn("bg-muted/60 animate-pulse rounded-2xl", className)}
+      className={cn("bg-muted/60 max-w-full animate-pulse rounded-2xl", className)}
       aria-hidden="true"
       data-testid="skeleton-block"
       style={style}

@@ -48,7 +48,7 @@ export function EpochStalenessView({
   return (
     <section
       aria-labelledby="epoch-staleness-title"
-      className="grid gap-4 rounded-lg border border-[var(--line)] p-4"
+      className="grid min-w-0 grid-cols-1 gap-4 rounded-lg border border-[var(--line)] p-4 [overflow-wrap:anywhere]"
       data-epoch-status={projection.status}
       data-testid="epoch-staleness-view"
     >

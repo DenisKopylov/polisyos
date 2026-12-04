@@ -40936,6 +40936,143 @@
         "title": "PolicyFlags",
         "type": "object"
       },
+      "PolicyRevisionBasis": {
+        "additionalProperties": false,
+        "description": "Explain the verified comparison within the edition's existing read scope.",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "comparison_version": {
+            "title": "Comparison Version",
+            "type": "string"
+          },
+          "denominator": {
+            "const": "source_population",
+            "title": "Denominator",
+            "type": "string"
+          },
+          "effective_on": {
+            "format": "date",
+            "title": "Effective On",
+            "type": "string"
+          },
+          "horizon_on": {
+            "format": "date",
+            "title": "Horizon On",
+            "type": "string"
+          },
+          "known_on": {
+            "format": "date",
+            "title": "Known On",
+            "type": "string"
+          },
+          "measurement_unit": {
+            "const": "case",
+            "title": "Measurement Unit",
+            "type": "string"
+          },
+          "measurement_version": {
+            "title": "Measurement Version",
+            "type": "string"
+          },
+          "numerator": {
+            "const": "completed_cases",
+            "title": "Numerator",
+            "type": "string"
+          },
+          "observed_through": {
+            "format": "date",
+            "title": "Observed Through",
+            "type": "string"
+          },
+          "previous_stage_planned_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Stage Planned Days"
+          },
+          "rule_revision": {
+            "title": "Rule Revision",
+            "type": "string"
+          },
+          "rule_text": {
+            "title": "Rule Text",
+            "type": "string"
+          },
+          "rule_title": {
+            "title": "Rule Title",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyRevisionBasisSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "comparison_version",
+          "rule_title",
+          "rule_revision",
+          "rule_text",
+          "measurement_version",
+          "measurement_unit",
+          "numerator",
+          "denominator",
+          "effective_on",
+          "known_on",
+          "observed_through",
+          "horizon_on",
+          "previous_stage_planned_days",
+          "sources"
+        ],
+        "title": "PolicyRevisionBasis",
+        "type": "object"
+      },
+      "PolicyRevisionBasisSource": {
+        "additionalProperties": false,
+        "description": "Identify one of the verified inputs used by the local comparison.",
+        "properties": {
+          "artifact_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "enactment_catalog",
+              "current_rule",
+              "described_process",
+              "source_population",
+              "delivery_journal",
+              "measurement_definition"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "manifest_profile_sha256",
+          "role"
+        ],
+        "title": "PolicyRevisionBasisSource",
+        "type": "object"
+      },
       "PolicyRevisionBranch": {
         "additionalProperties": false,
         "description": "Expose a retained candidate and its exact historical base to authorized readers.",
@@ -41335,6 +41472,16 @@
           },
           "comparison": {
             "$ref": "#/components/schemas/PolicyRevisionLocator"
+          },
+          "comparison_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyRevisionBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "current_edition": {
             "title": "Current Edition",

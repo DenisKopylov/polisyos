@@ -176,6 +176,53 @@ describe("bureaucratic export parity", () => {
     expect(checkBureaucraticExportParity(document, changed).passed).toBe(false);
   });
 
+  it("preserves the source language of a citation in the exported document", () => {
+    const document = fixtureDocument();
+    const block = document.blocks[1];
+    block.text = "Le relevé couvre vingt dossiers.";
+    block.metadata = { citation_language: "fr" };
+    const original = exportBureaucraticHtml(document);
+    const changed = original.replace('<p lang="fr">', '<p lang="en">');
+    expect(original).toContain('<p lang="fr">');
+    expect(checkBureaucraticExportParity(document, original).passed).toBe(true);
+    expect(checkBureaucraticExportParity(document, changed).passed).toBe(false);
+  });
+
+  it("links a citation to its verified manifest and rejects substitution", () => {
+    const document = fixtureDocument();
+    const block = document.blocks[1];
+    const artifactId = "sha256:" + "1".repeat(64);
+    const profile = "sha256:" + "2".repeat(64);
+    block.kind = "paragraph";
+    block.quantity = undefined;
+    block.authorship.author_role = "citation";
+    block.text = "Le relevé couvre vingt dossiers.";
+    block.provenance = [{ kind: "source", label: artifactId }];
+    block.raw_source_refs = [artifactId];
+    block.metadata = {
+      citation_language: "fr",
+      citation_source: {
+        artifact_id: artifactId,
+        manifest_profile_sha256: profile,
+        kind: "source.fragment",
+        media_type: "text/plain",
+      },
+    };
+
+    const html = exportBureaucraticHtml(document);
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const href = parsed
+      .querySelector("[data-source-ref] a")
+      ?.getAttribute("href");
+    expect(href).toBeTruthy();
+    expect(new URL(href ?? "").searchParams.get("artifactRefKey")).toBe(
+      JSON.stringify([artifactId, "source.fragment", "text/plain", profile]),
+    );
+    const changed = html.replace("2".repeat(64), "3".repeat(64));
+    expect(checkBureaucraticExportParity(document, html).passed).toBe(true);
+    expect(checkBureaucraticExportParity(document, changed).passed).toBe(false);
+  });
+
   it("checks a visible interval, authored caveat and the exact V1 source link", () => {
     const document = fixtureDocument();
     const block = document.blocks[1];

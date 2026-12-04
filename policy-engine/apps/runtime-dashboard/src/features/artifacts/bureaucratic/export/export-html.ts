@@ -10,7 +10,11 @@ import { numberBureaucraticBlocks } from "../ast/numbering";
 import { BUREAUCRATIC_WATERMARK } from "../renderers/shared/bureaucratic-tokens";
 import { coreArtifactRefSchema } from "@/shared/lib/domain/evidence";
 import { formatEpochSemanticsSummary } from "@/shared/lib/domain/epochSemantics";
-import { resolveLocale, type Locale } from "@/shared/i18n/locale";
+import {
+  readDeclaredLanguage,
+  resolveLocale,
+  type Locale,
+} from "@/shared/i18n/locale";
 import en from "@/shared/i18n/locales/en.json";
 import ru from "@/shared/i18n/locales/ru.json";
 import uk from "@/shared/i18n/locales/uk.json";
@@ -79,6 +83,13 @@ function sourceHref(
   ref: string,
   block?: BureaucraticBlock,
 ): string | null {
+  if (block?.authorship?.author_role === "citation") {
+    const selectedCitation = selectedArtifactHref(
+      block.metadata?.citation_source,
+      ref,
+    );
+    if (selectedCitation) return selectedCitation;
+  }
   const selectedQuantity = selectedArtifactHref(
     block?.quantity?.lineage.artifact_ref,
     ref,
@@ -332,8 +343,10 @@ function renderBlockHtml(
   const title = block.title
     ? `<h${heading}>${renderNumber(block.number)}${escapeHtml(block.title)}</h${heading}>`
     : "";
+  const language = readDeclaredLanguage(block.metadata?.citation_language);
+  const languageAttribute = language ? ` lang="${escapeHtml(language)}"` : "";
   const text = block.text
-    ? `<p>${block.title ? "" : renderNumber(block.number)}${escapeHtml(block.text)}</p>`
+    ? `<p${languageAttribute}>${block.title ? "" : renderNumber(block.number)}${escapeHtml(block.text)}</p>`
     : "";
   const { quantity, sources, provenance } = describeBureaucraticBlock(
     document,

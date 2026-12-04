@@ -35,6 +35,7 @@ export type ReadingViewParagraph = {
   author: AuthoredTextAuthor | null;
   authorAgentVersion?: string;
   sourceRef?: string;
+  citationLanguage?: string;
   timestamp?: string;
   confidence?: number;
   reviewedByHuman?: boolean;

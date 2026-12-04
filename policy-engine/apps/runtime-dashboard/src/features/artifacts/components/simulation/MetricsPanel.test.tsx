@@ -98,7 +98,9 @@ describe("MetricsPanel", () => {
       );
 
       const card = within(screen.getByRole("article"));
-      expect(card.getByText("Point Estimate")).toBeVisible();
+      expect(
+        card.getByText(locale === "uk" ? "Точкова оцінка" : "Point Estimate"),
+      ).toBeVisible();
       expect(card.getByText(displayed, { exact: true })).toBeVisible();
     },
   );

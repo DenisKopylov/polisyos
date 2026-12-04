@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
@@ -220,6 +220,41 @@ class PolicyRevisionOutcome(_Record):
     next_action: str | None
 
 
+class PolicyRevisionBasisSource(_Record):
+    """Identify one of the verified inputs used by the local comparison."""
+
+    artifact_id: _SHA
+    manifest_profile_sha256: _SHA
+    role: Literal[
+        "enactment_catalog",
+        "current_rule",
+        "described_process",
+        "source_population",
+        "delivery_journal",
+        "measurement_definition",
+    ]
+
+
+class PolicyRevisionBasis(_Record):
+    """Explain the verified comparison within the edition's existing read scope."""
+
+    case_id: str
+    comparison_version: str
+    rule_title: str
+    rule_revision: str
+    rule_text: str
+    measurement_version: str
+    measurement_unit: Literal["case"]
+    numerator: Literal["completed_cases"]
+    denominator: Literal["source_population"]
+    effective_on: date
+    known_on: date
+    observed_through: date
+    horizon_on: date
+    previous_stage_planned_days: int | None
+    sources: tuple[PolicyRevisionBasisSource, ...]
+
+
 class PolicyRevisionRead(_Record):
     """Expose exact edition history, current state, and the local authority limit."""
 
@@ -233,6 +268,7 @@ class PolicyRevisionRead(_Record):
     can_edit: bool
     can_prepare_offline: bool = False
     authority_purpose: Literal["local_candidate_design"] = "local_candidate_design"
+    comparison_basis: PolicyRevisionBasis | None = None
 
 
 class _PreviewRecord(_Record):
@@ -671,6 +707,16 @@ class PolicyRevisionService:
         comparison, variant, scenario, stage = self._native(record.comparison)
         if stage.maximum_wait_days != record.maximum_wait_days:
             raise PolicyRevisionConflictError("policy_revision_threshold_mismatch")
+        request = comparison.request
+        # The native reader has matched these request refs to the exact manifest inputs.
+        source_refs = (
+            ("enactment_catalog", request.catalog_ref),
+            ("current_rule", request.current_rule_ref),
+            ("described_process", request.process_ref),
+            ("source_population", request.population_ref),
+            ("delivery_journal", request.journal_ref),
+            ("measurement_definition", request.measurement_ref),
+        )
         scopes = [item.outcome for item in scenario.scoped_outcomes if stage.applies(item.scope)]
         altered = [item for item in scenario.altered_cases if stage.applies(item.scope)]
         latest = max(
@@ -693,6 +739,28 @@ class PolicyRevisionService:
             current_edition=head,
             predecessor_edition=record.number - 1 if record.number > 1 else None,
             comparison=record.comparison,
+            comparison_basis=PolicyRevisionBasis(
+                case_id=request.case_id,
+                comparison_version=comparison.rule_version,
+                rule_title=comparison.current_rule.title,
+                rule_revision=comparison.current_rule.revision,
+                rule_text=comparison.current_rule.text,
+                measurement_version=comparison.measurement.version,
+                measurement_unit=comparison.measurement.unit,
+                numerator=comparison.measurement.coverage_numerator,
+                denominator=comparison.measurement.coverage_denominator,
+                effective_on=request.effective_on,
+                known_on=request.known_on,
+                observed_through=comparison.observed_through,
+                horizon_on=request.horizon_on,
+                previous_stage_planned_days=scenario.previous_stage_planned_days,
+                sources=tuple(
+                    PolicyRevisionBasisSource.model_validate(
+                        input_ref_from_artifact_ref(ref, role=role).model_dump(mode="json")
+                    )
+                    for role, ref in source_refs
+                ),
+            ),
             outcome=PolicyRevisionOutcome(
                 selected_cases=sum(item.population_cases for item in scopes),
                 completed_cases=sum(item.completed for item in scopes),

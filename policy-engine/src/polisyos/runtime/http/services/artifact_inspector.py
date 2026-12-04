@@ -57,6 +57,7 @@ from polisyos.core.contracts.runtime import (
     PredictiveCoverageScenarioPreview,
     PreviewMode,
 )
+from polisyos.runtime.http.services.citation_language import citation_source_language
 from polisyos.runtime.quality.authority import (
     AuthoritySurfaceDecision,
     authority_surface_decision,
@@ -703,6 +704,9 @@ def _normalize_authored_blocks(value: object) -> list[DecisionPacketAuthoredBloc
                         "kind": kind if isinstance(kind, str) and kind.strip() else "source",
                     }
                 )
+        language = citation_source_language(entry)
+        if language is not None and len(sources) == 1:
+            sources[0]["language"] = language
         blocks.append(
             DecisionPacketAuthoredBlock(
                 id=entry.get("id") if isinstance(entry.get("id"), str) else None,

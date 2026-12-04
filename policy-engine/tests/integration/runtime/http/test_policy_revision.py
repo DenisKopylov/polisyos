@@ -279,6 +279,9 @@ def test_candidate_edit_preserves_history_and_recomputes_only_the_selected_group
         assert first.document.maximum_wait_days == 2
         assert first.outcome.selected_cases == 250
         assert first.authority_purpose == "local_candidate_design"
+        first_payload = first.model_dump(mode="json")
+        assert "comparison_basis" in first_payload
+        assert first_payload["comparison_basis"] is not None
         unchanged = PolicyRevisionSubmission(
             origin="form", document=first.document.model_dump_json()
         )
@@ -338,9 +341,44 @@ def test_candidate_edit_preserves_history_and_recomputes_only_the_selected_group
         assert issued.document.maximum_wait_days == 20
         assert issued.predecessor_edition == 2
         assert issued.comparison != second.comparison
-        assert issued.outcome.completed_cases < second.outcome.completed_cases
+        assert issued.outcome.completed_cases == 180
+        assert second.outcome.completed_cases == 250
+        assert issued.outcome.selected_cases == second.outcome.selected_cases == 250
         assert issued.outcome.limitations == second.outcome.limitations
         assert _comparison_ids(tmp_path) - initial_ids == {issued.comparison.artifact_id}
+        basis = issued.model_dump(mode="json")["comparison_basis"]
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=_CELL):
+            exact = store.get_manifest(issued.comparison.ref("scientist.current_policy_comparison"))
+        visible_roles = {
+            "enactment_catalog",
+            "current_rule",
+            "described_process",
+            "source_population",
+            "delivery_journal",
+            "measurement_definition",
+        }
+        assert basis == {
+            "case_id": "district-access",
+            "comparison_version": "current-policy-comparison.v1",
+            "rule_title": "District Access Rule",
+            "rule_revision": "v1",
+            "rule_text": (
+                "Residents qualify after registration. The standard funding share is one quarter."
+            ),
+            "measurement_version": "completion-v1",
+            "measurement_unit": "case",
+            "numerator": "completed_cases",
+            "denominator": "source_population",
+            "effective_on": "2026-01-25",
+            "known_on": "2026-01-26",
+            "observed_through": "2026-01-25",
+            "horizon_on": "2026-01-25",
+            "previous_stage_planned_days": 2,
+            "sources": [
+                edge.model_dump(mode="json") for edge in exact.inputs if edge.role in visible_roles
+            ],
+        }
+        assert {source["role"] for source in basis["sources"]} == visible_roles
 
         after_own = client.post(
             f"{_API}/confirm",
@@ -403,6 +441,15 @@ def test_candidate_edit_preserves_history_and_recomputes_only_the_selected_group
         assert old.can_edit is False
         edited = _read(fresh.get(_API, params={"revision": 2}))
         assert edited.comparison == old.comparison
+        assert old.model_dump(mode="json")["comparison_basis"] == first_payload["comparison_basis"]
+        outsider = fresh.get(
+            _API,
+            params={"revision": 3},
+            headers=_access_headers(key, "non-enrolled-policy-reader"),
+        )
+        assert outsider.status_code == 403
+        assert outsider.json()["code"] == "policy_revision_reader_unavailable"
+        assert "comparison_basis" not in outsider.json()
 
     def _read_comparison(locator: PolicyRevisionLocator):
         return read_current_policy_comparison(

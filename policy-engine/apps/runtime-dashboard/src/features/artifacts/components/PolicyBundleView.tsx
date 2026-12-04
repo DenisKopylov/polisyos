@@ -192,7 +192,7 @@ export function PolicyBundleView({ packet }: { packet: SelectedPacket }) {
           <dt className="text-muted">{copy.currentStatus}</dt>
           <dd>
             <Badge
-              kind={data.validity.current_review_required ? "warn" : "neutral"}
+              kind={data.validity.current_review_required ? "warn" : "outline"}
               data-validity-status={currentStatus ?? undefined}
             >
               {currentStatus

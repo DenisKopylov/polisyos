@@ -76,7 +76,7 @@ export function TimeSemanticsLabel({
   return (
     <dl
       className={cn(
-        "text-muted-foreground grid gap-1 border-l-2 pl-2 text-xs",
+        "text-muted-foreground grid min-w-0 grid-cols-1 gap-1 border-l-2 pl-2 text-xs",
         epoch.status === "current"
           ? "border-[var(--color-status-approved)]"
           : "border-[var(--color-status-warning)] bg-[color-mix(in_srgb,var(--color-status-warning)_8%,transparent)]",
@@ -169,7 +169,9 @@ function TimeEntry({
       data-testid={`time-semantics-${testId}`}
     >
       <dt className="font-semibold">{label}:</dt>
-      <dd className="font-mono">{value || "unknown"}</dd>
+      <dd className="min-w-0 font-mono [overflow-wrap:anywhere]">
+        {value || "unknown"}
+      </dd>
     </div>
   );
 }

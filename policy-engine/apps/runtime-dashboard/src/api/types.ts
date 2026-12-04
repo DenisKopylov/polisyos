@@ -20529,6 +20529,84 @@ export interface components {
       allow_mock_fallback?: boolean;
     };
     /**
+     * PolicyRevisionBasis
+     * @description Explain the verified comparison within the edition's existing read scope.
+     */
+    PolicyRevisionBasis: {
+      /** Case Id */
+      case_id: string;
+      /** Comparison Version */
+      comparison_version: string;
+      /**
+       * Denominator
+       * @constant
+       */
+      denominator: "source_population";
+      /**
+       * Effective On
+       * Format: date
+       */
+      effective_on: string;
+      /**
+       * Horizon On
+       * Format: date
+       */
+      horizon_on: string;
+      /**
+       * Known On
+       * Format: date
+       */
+      known_on: string;
+      /**
+       * Measurement Unit
+       * @constant
+       */
+      measurement_unit: "case";
+      /** Measurement Version */
+      measurement_version: string;
+      /**
+       * Numerator
+       * @constant
+       */
+      numerator: "completed_cases";
+      /**
+       * Observed Through
+       * Format: date
+       */
+      observed_through: string;
+      /** Previous Stage Planned Days */
+      previous_stage_planned_days: number | null;
+      /** Rule Revision */
+      rule_revision: string;
+      /** Rule Text */
+      rule_text: string;
+      /** Rule Title */
+      rule_title: string;
+      /** Sources */
+      sources: components["schemas"]["PolicyRevisionBasisSource"][];
+    };
+    /**
+     * PolicyRevisionBasisSource
+     * @description Identify one of the verified inputs used by the local comparison.
+     */
+    PolicyRevisionBasisSource: {
+      /** Artifact Id */
+      artifact_id: string;
+      /** Manifest Profile Sha256 */
+      manifest_profile_sha256: string;
+      /**
+       * Role
+       * @enum {string}
+       */
+      role:
+        | "enactment_catalog"
+        | "current_rule"
+        | "described_process"
+        | "source_population"
+        | "delivery_journal"
+        | "measurement_definition";
+    };
+    /**
      * PolicyRevisionBranch
      * @description Expose a retained candidate and its exact historical base to authorized readers.
      */
@@ -20703,6 +20781,7 @@ export interface components {
        */
       can_prepare_offline: boolean;
       comparison: components["schemas"]["PolicyRevisionLocator"];
+      comparison_basis?: components["schemas"]["PolicyRevisionBasis"] | null;
       /** Current Edition */
       current_edition: number;
       document: components["schemas"]["PolicyRevisionDocument"];

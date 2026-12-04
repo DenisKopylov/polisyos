@@ -1722,6 +1722,12 @@ export type PolicyEditionValidity =
 
 export type PolicyFlags = RuntimeApiComponents["schemas"]["PolicyFlags"];
 
+export type PolicyRevisionBasis =
+  RuntimeApiComponents["schemas"]["PolicyRevisionBasis"];
+
+export type PolicyRevisionBasisSource =
+  RuntimeApiComponents["schemas"]["PolicyRevisionBasisSource"];
+
 export type PolicyRevisionBranch =
   RuntimeApiComponents["schemas"]["PolicyRevisionBranch"];
 

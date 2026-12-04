@@ -358,6 +358,7 @@ function normalizeParagraphs(
       id: `${sectionId}-block-${block.id || index + 1}`,
       reviewedByHuman: block.reviewedByHuman,
       sourceRef: block.sourceRef,
+      citationLanguage: block.citationLanguage,
       timestamp: block.timestamp,
     }));
   }
@@ -1256,7 +1257,11 @@ function SectionBody({
           timestamp={paragraph.timestamp}
         >
           <span data-margin-anchor={`${section.id}-p${index + 1}`} />
-          {paragraph.content}{" "}
+          {paragraph.citationLanguage ? (
+            <span lang={paragraph.citationLanguage}>{paragraph.content}</span>
+          ) : (
+            paragraph.content
+          )}{" "}
           {footnotes[footnoteCursor] ? (
             <FootnoteReference
               noteId={footnotes[footnoteCursor++].id}

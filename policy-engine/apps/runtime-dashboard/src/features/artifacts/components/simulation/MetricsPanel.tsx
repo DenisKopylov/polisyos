@@ -228,6 +228,10 @@ export default function MetricsPanel({
         ) : (
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
             {metrics.slice(0, 8).map((metric) => {
+              const label =
+                metric.key === "point_estimate"
+                  ? t("pages.artifacts.simulation.viewer.pointEstimate")
+                  : metric.label;
               const width = `${Math.round(normalizeMagnitude(metric.value, maxMetricMagnitude) * 100)}%`;
               const interval = getReportedInterval(metric);
               const bands = getConfidenceBands(interval);
@@ -236,7 +240,7 @@ export default function MetricsPanel({
                   key={metric.key}
                   className="border-line bg-panel rounded-xl border p-3"
                 >
-                  <p className="text-muted text-xs uppercase">{metric.label}</p>
+                  <p className="text-muted text-xs uppercase">{label}</p>
                   <p className="text-lg font-semibold">
                     {formatMetricPoint(metric, locale)}
                     {metric.unit ? ` ${metric.unit}` : ""}
@@ -275,7 +279,7 @@ export default function MetricsPanel({
                       estimate={interval?.point ?? metric.value}
                       bands={bands}
                       label={t("pages.artifacts.decisionCard.intervalLabel", {
-                        metric: metric.label,
+                        metric: label,
                       })}
                       unit={metric.unit ? ` ${metric.unit}` : ""}
                       boundFormat={reportedIntervalBoundFormat}

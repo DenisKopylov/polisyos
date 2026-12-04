@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -15,6 +16,7 @@ from polisyos.core.artifacts import (
     artifact_ref_for_manifest,
     read_core_json_artifact,
 )
+from polisyos.core.artifacts.ownership import ArtifactOwnershipError
 from polisyos.core.artifacts.protocol import resolve_manifest_by_profile
 from polisyos.core.contracts.runtime import (
     ApiMeta,
@@ -36,10 +38,14 @@ from polisyos.core.contracts.runtime import (
     TemporalScope,
     UnitRef,
 )
+from polisyos.runtime.http.services.citation_language import (
+    citation_source_language,
+    read_declared_language,
+)
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.ids import ArtifactID
-    from polisyos.core.artifacts.manifest import ArtifactManifest
+    from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.artifacts.protocol import ArtifactStore
 
 
@@ -102,6 +108,7 @@ class BureaucraticRenderingService:
             payload=payload,
             genre=request.genre,
             temporal_scope=request.temporal_scope,
+            store=self._store,
         )
         annexes = _build_annexes(
             packet_id=str(packet_id),
@@ -311,6 +318,7 @@ def _build_main_blocks(
     payload: dict[str, Any],
     genre: BureaucraticGenre,
     temporal_scope: TemporalScope | None,
+    store: ArtifactStore,
 ) -> list[BureaucraticBlock]:
     run_id = _as_str(payload.get("run_id")) or "unknown-run"
     governance = _as_dict(payload.get("governance"))
@@ -382,7 +390,7 @@ def _build_main_blocks(
             temporal_scope=temporal_scope,
         )
     )
-    blocks.extend(_authored_blocks(payload, packet_id=packet_id))
+    blocks.extend(_authored_blocks(payload, manifest=manifest, store=store))
     blocks.append(
         BureaucraticBlock(
             id="signature_placeholders",
@@ -601,7 +609,34 @@ def _comparison_block(
     )
 
 
-def _authored_blocks(payload: dict[str, Any], *, packet_id: str) -> list[BureaucraticBlock]:
+def _exact_quotation_ref(
+    store: ArtifactStore, manifest: ArtifactManifest, *, reference: str, quotation: str
+) -> ArtifactRef | None:
+    if reference != f"sha256:{sha256(quotation.encode()).hexdigest()}":
+        return None
+    profiles = {
+        edge.manifest_profile_sha256
+        for edge in manifest.inputs
+        if str(edge.artifact_id) == reference
+    }
+    if len(profiles) != 1:
+        return None
+    profile = profiles.pop()
+    if profile is None:
+        return None
+    try:
+        source = resolve_manifest_by_profile(store, reference, profile)
+    except (ArtifactOwnershipError, FileNotFoundError, TypeError, ValueError):
+        return None
+    if source.media_type != "text/plain":
+        return None
+    return artifact_ref_for_manifest(source)
+
+
+def _authored_blocks(
+    payload: dict[str, Any], *, manifest: ArtifactManifest, store: ArtifactStore
+) -> list[BureaucraticBlock]:
+    packet_id = str(manifest.artifact_id)
     blocks: list[BureaucraticBlock] = []
     for collection_name in ("blocks", "narrative_blocks", "evidence_summary_blocks"):
         for index, item in enumerate(_as_list(payload.get(collection_name))):
@@ -615,6 +650,15 @@ def _authored_blocks(payload: dict[str, Any], *, packet_id: str) -> list[Bureauc
                 if isinstance(source, dict)
             ]
             source_refs = [ref for ref in source_refs if ref]
+            language = citation_source_language(item_dict)
+            metadata: dict[str, Any] = {}
+            if language:
+                metadata["citation_language"] = language
+                exact_source = _exact_quotation_ref(
+                    store, manifest, reference=source_refs[0], quotation=content
+                )
+                if exact_source is not None:
+                    metadata["citation_source"] = exact_source.model_dump(mode="json")
             blocks.append(
                 BureaucraticBlock(
                     id=f"{collection_name}_{index + 1}",
@@ -633,6 +677,7 @@ def _authored_blocks(payload: dict[str, Any], *, packet_id: str) -> list[Bureauc
                     ]
                     or [LineageCompactSummaryItem(kind="artifact", label=packet_id)],
                     raw_source_refs=source_refs or [packet_id],
+                    metadata=metadata,
                 )
             )
     return blocks
@@ -739,7 +784,9 @@ def _block_to_html(block: BureaucraticBlock) -> str:
         else ""
     )
     text_number = "" if block.title else number
-    text = f"<p>{text_number}{escape(block.text)}</p>" if block.text else ""
+    language = read_declared_language(block.metadata.get("citation_language"))
+    language_attr = f' lang="{escape(language)}"' if language else ""
+    text = f"<p{language_attr}>{text_number}{escape(block.text)}</p>" if block.text else ""
     quantity = ""
     if block.quantity is not None:
         unit = block.quantity.unit.display or block.quantity.unit.code

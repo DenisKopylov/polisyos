@@ -384,8 +384,10 @@ function TimelinePanelContent({ runId }: { runId: string }) {
           key={`${event.index}-${event.event}`}
           className="bg-surface/75 border-line rounded-2xl border p-4"
         >
-          <div className="flex items-center justify-between gap-3">
-            <strong>{event.event}</strong>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <strong className="min-w-0 [overflow-wrap:anywhere]">
+              {event.event}
+            </strong>
             <span className="text-muted text-xs">
               {formatDate(event.timestamp)}
             </span>
@@ -3589,7 +3591,7 @@ export default function OverviewTab() {
       <ModelInputUseN5ResultHistory
         inventory={summary.run.model_input_use_actions}
       />
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <Card className="space-y-4">
           <div className="panel-header">
             <div>
@@ -3649,7 +3651,7 @@ export default function OverviewTab() {
         </Card>
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.05fr)_minmax(320px,0.95fr)]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.05fr)_minmax(320px,0.95fr)]">
         <Card className="space-y-4">
           <div className="panel-header">
             <div>

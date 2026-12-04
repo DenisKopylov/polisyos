@@ -23,9 +23,17 @@ from polisyos.core.artifacts import (
     load_core_json_artifact,
 )
 from polisyos.core.canon import CanonSpec
+from polisyos.core.contracts.runtime import (
+    BureaucraticAuthorship,
+    BureaucraticBlock,
+    BureaucraticDocument,
+    BureaucraticEpistemicSummary,
+    BureaucraticTemplateRef,
+)
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.core.security import tenant_scope
+from polisyos.runtime.http.services.bureaucratic_docx import render_editable_bureaucratic_docx
 from polisyos.runtime.http.services.source_retirement import SourceDeliveryMarker
 from tests._helpers.runtime_http import _with_fixture_authority_surface_packet
 from tests.integration.runtime.http.test_policy_bundle_views import _TENANT, editions  # noqa: F401
@@ -34,6 +42,7 @@ _WORD = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
 _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
 _SOURCE_BASE = "http://127.0.0.1:4197/evidence"
 _CAVEAT = "Охоплено 20 із 100 заявників. Сільські громади поза охопленням."
+_EXACT_QUOTATION = "Реєстр містить двадцять охоплених заявників."
 _SCOPE = {"valid_at": "2026-12-03T12:00:00Z", "tx_at": "2026-12-03T12:05:00Z"}
 
 
@@ -63,6 +72,15 @@ def _issue_report_edition(writer, cell_id, basis, *, point, index, predecessor=N
             PutOptions(kind="tests.fiscal_report_measurements", media_type="text/csv"),
             return_selected_profile=True,
         )
+        quotation = writer.put_bytes(
+            _EXACT_QUOTATION.encode("utf-8"),
+            PutOptions(
+                kind="tests.fiscal_report_source_fragment",
+                media_type="text/plain",
+                inputs=[input_ref_from_artifact_ref(source, role="fiscal_report_measurements")],
+            ),
+            return_selected_profile=True,
+        )
         payload["simulation_results"] = {
             "policy_cost": point,
             "metric_units": {"policy_cost": "USD"},
@@ -90,10 +108,16 @@ def _issue_report_edition(writer, cell_id, basis, *, point, index, predecessor=N
                     {"ref": f"{_SOURCE_BASE}/edition-{index}-source.csv"},
                     {"ref": str(source.artifact_id)},
                 ],
-            }
+            },
+            {
+                "author": "citation",
+                "content": _EXACT_QUOTATION,
+                "sources": [{"ref": str(quotation.artifact_id), "language": "uk"}],
+            },
         ]
         inputs = list(manifest.inputs)
         inputs.append(input_ref_from_artifact_ref(source, role="fiscal_report_measurements"))
+        inputs.append(input_ref_from_artifact_ref(quotation, role="bound_origin_quotation"))
         if predecessor is not None:
             inputs.append(input_ref_from_artifact_ref(predecessor, role="predecessor"))
         packet = writer.put_json(
@@ -110,11 +134,12 @@ def _issue_report_edition(writer, cell_id, basis, *, point, index, predecessor=N
         )
         run.add_output(packet)
         run.add_output(source)
+        run.add_output(quotation)
         run.finalize(status="completed")
-    return packet, source, measurements
+    return packet, source, measurements, quotation
 
 
-def _read_docx_parity(content, *, selected, point, delta, watermark, index):
+def _read_docx_parity(content, *, selected, point, delta, watermark, index, quotation):
     with ZipFile(BytesIO(content)) as archive:
         assert archive.testzip() is None
         assert "[Content_Types].xml" in archive.namelist()
@@ -129,6 +154,14 @@ def _read_docx_parity(content, *, selected, point, delta, watermark, index):
     assert [node.text for node in header.findall(".//w:t", _WORD)] == [watermark]
     assert f"{selected.artifact_id} / {selected.manifest_profile_sha256}" in text
     assert _CAVEAT in text
+    paragraphs = [
+        "".join(node.text or "" for node in paragraph.findall(".//w:t", _WORD))
+        for paragraph in document.findall("./w:body/w:p", _WORD)
+    ]
+    quotation_index = paragraphs.index(_EXACT_QUOTATION)
+    assert paragraphs[quotation_index + 1].endswith(
+        f"{quotation.artifact_id} / {quotation.manifest_profile_sha256}"
+    )
     assert "Напрям зміни: зменшення." in text
     assert "Ефективний розмір вибірки: 20." in text
     assert document.find(".//w:tblHeader", _WORD) is not None
@@ -153,6 +186,80 @@ def _change_body(content, before, after):
     return changed.getvalue()
 
 
+def test_editable_word_applies_declared_language_only_to_the_citation_run() -> None:
+    cases = (
+        ("Le relevé couvre vingt dossiers.", "citation", "fr"),
+        ("Another citation has no valid language declaration.", "citation", "fr_CA"),
+        ("This author note uses the document language.", "human", "fr"),
+        ("A legacy quote without a declaration stays readable.", "citation", None),
+    )
+    bare_reference = "sha256:" + "a" * 64
+    profile = "sha256:" + "b" * 64
+    unbound_reference = "sha256:" + "c" * 64
+    document = BureaucraticDocument(
+        id="quote-language-review",
+        packet_id="local-quote-language-packet",
+        genre="expert_vysnovok",
+        template=BureaucraticTemplateRef(
+            id="test-template", version="1.0", genre="expert_vysnovok"
+        ),
+        title="Scope and findings",
+        language="en",
+        watermark="Draft",
+        packet_hash="0" * 64,
+        epistemic_summary=BureaucraticEpistemicSummary(
+            evidence_filled=0.75, model_generated=0, operator_filled=0.25, imported=0
+        ),
+        blocks=[
+            BureaucraticBlock(
+                id=f"block-{index}",
+                kind="paragraph",
+                text=text,
+                epistemic_origin="evidence_filled" if role == "citation" else "operator_filled",
+                authorship=BureaucraticAuthorship(author_role=role),
+                raw_source_refs=[bare_reference],
+                metadata={
+                    "citation_language": language,
+                    "citation_source": {
+                        "artifact_id": unbound_reference if index == 3 else bare_reference,
+                        "kind": "tests.fiscal_report_source_fragment",
+                        "media_type": "text/plain",
+                        "manifest_profile_sha256": "unqualified" if index == 1 else profile,
+                    },
+                },
+            )
+            for index, (text, role, language) in enumerate(cases)
+        ],
+    )
+
+    editable = render_editable_bureaucratic_docx(document)
+    with ZipFile(BytesIO(base64.b64decode(editable.content_base64, validate=True))) as archive:
+        body = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
+        styles = ElementTree.fromstring(archive.read("word/styles.xml"))  # noqa: S314
+        header = ElementTree.fromstring(archive.read("word/header1.xml"))  # noqa: S314
+
+    language_value = f"{{{_WORD['w']}}}val"
+    default = styles.find("./w:docDefaults/w:rPrDefault/w:rPr/w:lang", _WORD)
+    assert default is not None and default.get(language_value) == "en"
+    assert header.find(".//w:lang", _WORD) is None
+    runs = {
+        run.findtext("./w:t", namespaces=_WORD): run.find("./w:rPr/w:lang", _WORD)
+        for run in body.findall(".//w:r", _WORD)
+    }
+    assert all(text in runs for text, _, _ in cases)
+    explicit = {text: lang.get(language_value) for text, lang in runs.items() if lang is not None}
+    assert explicit == {cases[0][0]: "fr"}
+    source_lines = [
+        node.text
+        for node in body.findall(".//w:t", _WORD)
+        if (node.text or "").startswith("Source ")
+    ]
+    assert source_lines == [
+        f"Source {bare_reference} / {profile}",
+        *[f"Source {bare_reference}"] * 3,
+    ]
+
+
 def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
     editions,  # noqa: F811 - Imported pytest fixture.
     tmp_path,
@@ -166,6 +273,8 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
     )
     second = revision[0]
     assert first.artifact_id != second.artifact_id
+    assert original[3].artifact_id == revision[3].artifact_id
+    assert original[3].manifest_profile_sha256 != revision[3].manifest_profile_sha256
     run_index = client.app.state.runtime_api_ctx.run_index
     run_index.refresh(force=True)
     for exported in (first, second):
@@ -176,7 +285,7 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
             in writer.get_manifest(second).inputs
         )
 
-    for index, ((ref, source_ref, measurements), point) in enumerate(
+    for index, ((ref, source_ref, measurements, quotation), point) in enumerate(
         ((original, 100), (revision, 104)), start=1
     ):
         path = f"/api/v1/artifacts/{ref.artifact_id}/render"
@@ -213,6 +322,10 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
         assert source["temporal_scope"]["valid_at"] == _SCOPE["valid_at"]
         assert source["temporal_scope"]["tx_at"] == _SCOPE["tx_at"]
         assert source["metadata"]["source_manifest_profile_sha256"] == ref.manifest_profile_sha256
+        citation = next(
+            block for block in source["blocks"] if block.get("text") == _EXACT_QUOTATION
+        )
+        assert citation["metadata"]["citation_source"] == quotation.model_dump(mode="json")
         delta = point - 120
         expected = {
             "selected": ref,
@@ -220,6 +333,7 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
             "delta": delta,
             "watermark": source["metadata"]["draft_notice"],
             "index": index,
+            "quotation": quotation,
         }
         _read_docx_parity(content, **expected)
 
@@ -252,6 +366,7 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
             ("currency", ">USD<", ">EUR<"),
             ("sign", f">{delta}<", f">{-delta}<"),
             ("caveat", _CAVEAT, " "),
+            ("quotation-profile", str(quotation.manifest_profile_sha256), "sha256:" + "f" * 64),
         ):
             altered = _change_body(content, before, after)
             with pytest.raises(AssertionError):

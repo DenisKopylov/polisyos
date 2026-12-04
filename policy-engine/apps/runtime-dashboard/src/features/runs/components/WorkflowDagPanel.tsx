@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 
+import { buildRunDetailHref } from "@/features/runs/domain/searchParams";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
   normalizeWorkflow,
@@ -85,13 +86,15 @@ export default function WorkflowDagPanel({
   }
 
   return (
-    <div className="space-y-3">
-      <div className="grid gap-2 md:grid-cols-5">
+    <div className="min-w-0 space-y-3">
+      <div className="grid grid-cols-1 gap-2 md:grid-cols-5">
         <div className="border-line rounded-xl border p-2 text-sm">
           <p className="text-muted text-xs uppercase">
             {t("panels.workflow.workflow")}
           </p>
-          <p className="font-semibold">{workflow.summary.workflowId ?? "-"}</p>
+          <p className="font-semibold [overflow-wrap:anywhere]">
+            {workflow.summary.workflowId ?? "-"}
+          </p>
         </div>
         <div className="border-line rounded-xl border p-2 text-sm">
           <p className="text-muted text-xs uppercase">
@@ -131,14 +134,25 @@ export default function WorkflowDagPanel({
       </div>
 
       {workflow.notes.length ? (
-        <div className="border-warning/30 bg-warning/5 text-warning rounded-xl border p-2 text-xs">
+        <div className="border-warning/30 bg-warning/5 text-warning rounded-xl border p-2 text-xs [overflow-wrap:anywhere]">
           {workflow.notes.join(" · ")}
         </div>
       ) : null}
 
-      <div className="bg-surface/80 border-line overflow-auto rounded-xl border p-2">
+      <div
+        role="region"
+        aria-label={t("panels.workflow.diagramLabel")}
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The scrollable diagram needs a Tab stop for arrow-key navigation.
+        tabIndex={0}
+        className="bg-surface/80 border-line focus-visible:ring-ring min-w-0 overflow-auto rounded-xl border p-2 focus-visible:ring-2 focus-visible:ring-inset"
+      >
         <div className="relative" style={{ width, height }}>
-          <svg className="absolute top-0 left-0" width={width} height={height}>
+          <svg
+            aria-hidden="true"
+            className="absolute top-0 left-0"
+            width={width}
+            height={height}
+          >
             {workflow.edges.map((edge) => {
               const from = positions.get(edge.fromAlias);
               const to = positions.get(edge.toAlias);
@@ -211,16 +225,34 @@ export default function WorkflowDagPanel({
         </div>
       </div>
 
-      <div className="border-line overflow-x-auto rounded-xl border">
+      <div
+        role="region"
+        aria-label={t("panels.workflow.dependencyTableLabel")}
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The wide table needs a Tab stop for arrow-key navigation.
+        tabIndex={0}
+        className="border-line focus-visible:ring-ring min-w-0 overflow-x-auto rounded-xl border focus-visible:ring-2 focus-visible:ring-inset"
+      >
         <table className="min-w-full border-collapse text-sm">
           <thead>
             <tr className="border-line text-muted border-b text-left text-xs tracking-wide uppercase">
-              <th className="px-3 py-2">{t("panels.workflow.alias")}</th>
-              <th className="px-3 py-2">{t("panels.workflow.status")}</th>
-              <th className="px-3 py-2">{t("panels.workflow.depth")}</th>
-              <th className="px-3 py-2">{t("panels.workflow.duration")}</th>
-              <th className="px-3 py-2">{t("panels.workflow.dependsOn")}</th>
-              <th className="px-3 py-2">{t("panels.workflow.debug")}</th>
+              <th scope="col" className="px-3 py-2">
+                {t("panels.workflow.alias")}
+              </th>
+              <th scope="col" className="px-3 py-2">
+                {t("panels.workflow.status")}
+              </th>
+              <th scope="col" className="px-3 py-2">
+                {t("panels.workflow.depth")}
+              </th>
+              <th scope="col" className="px-3 py-2">
+                {t("panels.workflow.duration")}
+              </th>
+              <th scope="col" className="px-3 py-2">
+                {t("panels.workflow.dependsOn")}
+              </th>
+              <th scope="col" className="px-3 py-2">
+                {t("panels.workflow.debug")}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -260,7 +292,7 @@ export default function WorkflowDagPanel({
                 </td>
                 <td className="px-3 py-3">
                   <Link
-                    to={`/runs/${runId}?tab=debug`}
+                    to={buildRunDetailHref(runId, "debug")}
                     className="text-xs underline"
                   >
                     {t("panels.workflow.openDebug")}

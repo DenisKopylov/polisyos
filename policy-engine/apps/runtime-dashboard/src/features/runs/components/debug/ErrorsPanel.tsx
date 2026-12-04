@@ -62,7 +62,7 @@ export default function ErrorsPanel({ errors }: ErrorsPanelProps) {
             >
               <summary className="cursor-pointer list-none">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
                     <Badge kind={sourceKind(error.source)}>
                       {error.source}
                     </Badge>

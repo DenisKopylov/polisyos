@@ -36,6 +36,15 @@ function normalizeProductLocale(
   return match ? (match[1].toLowerCase() as ProductLocale) : null;
 }
 
+/** Read a declared content language independently of the product locale. */
+export function readDeclaredLanguage(value: unknown): string | undefined {
+  return typeof value === "string" &&
+    value === value.trim() &&
+    /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/u.test(value)
+    ? value
+    : undefined;
+}
+
 export function isLocale(value: string | null | undefined): value is Locale {
   return isProductLocale(value) || value === "ru";
 }

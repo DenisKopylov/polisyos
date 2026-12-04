@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactNode } from "react";
 import type { DecisionPacketAuthoredBlock } from "@polisyos/runtime-api-client";
 
 import { GLYPH_ANCHORS } from "@/shared/brand/glyph-vocabulary";
+import { readDeclaredLanguage } from "@/shared/i18n/locale";
 
 export type AuthoredTextAuthor = NonNullable<
   DecisionPacketAuthoredBlock["author"]
@@ -39,6 +40,7 @@ export type NormalizedAuthoredNarrativeBlock = {
   author: AuthoredTextAuthor | null;
   authorAgentVersion?: string;
   sourceRef?: string;
+  citationLanguage?: string;
   sources: AuthorshipSource[];
   timestamp?: string;
   confidence?: number;
@@ -162,6 +164,10 @@ export function normalizeAuthoredNarrativeBlock(
       typeof block.confidence === "number" ? block.confidence : undefined,
     reviewedByHuman: Boolean(block.reviewed_by_human),
     sourceRef,
+    citationLanguage:
+      author === "citation" && sources.length === 1 && sourceRef?.trim()
+        ? readDeclaredLanguage(sources[0]?.language)
+        : undefined,
     sources,
     timestamp: block.timestamp ?? undefined,
   };

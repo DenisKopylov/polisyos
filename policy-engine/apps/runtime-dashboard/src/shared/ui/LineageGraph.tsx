@@ -119,7 +119,7 @@ export default function LineageGraph({
         <h3 className="text-muted mb-2 text-xs font-semibold uppercase">
           {t("pages.artifacts.relatedRefs")}
         </h3>
-        <ul className="space-y-2 text-sm">
+        <ul className="space-y-2 text-sm [overflow-wrap:anywhere]">
           {sortedNodes.map((node) => (
             <li
               key={nodeKey(node)}

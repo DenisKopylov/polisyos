@@ -193,6 +193,21 @@ it("keeps the mounted workflow and time scope while lineage admission changes", 
     scope.tx_at,
   );
   const dag = await within(workflow).findByText("scientist_default");
+  const diagram = within(workflow).getByRole("region", {
+    name: "Workflow diagram",
+  });
+  const nodes = within(workflow).getByRole("region", {
+    name: "Workflow nodes and dependencies",
+  });
+  expect(diagram).toHaveAttribute("tabindex", "0");
+  expect(nodes).toHaveAttribute("tabindex", "0");
+  expect(within(diagram).getAllByRole("group")).toHaveLength(2);
+  expect(within(nodes).getAllByRole("row")).toHaveLength(3);
+  const debugLinks = within(nodes).getAllByRole("link", { name: "open debug" });
+  expect(debugLinks).toHaveLength(2);
+  for (const link of debugLinks) {
+    expect(link).toHaveAttribute("href", `/runs/${coreRunId}/debug`);
+  }
   const related = await within(workflow).findByTestId(
     "lineage-related-materials",
   );

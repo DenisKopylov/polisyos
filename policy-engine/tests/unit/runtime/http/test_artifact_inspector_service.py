@@ -252,8 +252,23 @@ def test_predictive_content_sidecar_requires_the_candidate_surface_opt_in(
 
 def test_decision_packet_preview_adds_typed_sidecar(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
+    quote = "Le relevé couvre vingt dossiers."
+    quote_ref = store.put_bytes(
+        quote.encode(),
+        PutOptions(kind="tests.quote_fragment", media_type="text/plain"),
+    )
+    source = {"ref": str(quote_ref.artifact_id), "kind": "source", "language": "fr"}
     payload = {
         "authority_boundary": _authority_boundary(),
+        "evidence_summary_blocks": [
+            {"content": quote, "author": "citation", "sources": [source]},
+            {
+                "content": quote,
+                "author": "citation",
+                "sources": [source, {**source, "language": "en"}],
+            },
+            {"content": quote, "author": "human", "sources": [source]},
+        ],
         "document_outline": [
             {
                 "section_id": "policy_answer",
@@ -297,6 +312,10 @@ def test_decision_packet_preview_adds_typed_sidecar(tmp_path) -> None:
     preview = service.get_content_preview(ref.artifact_id)
 
     assert preview.decision_packet_preview is not None
+    quotations = preview.decision_packet_preview.evidence_summary_blocks
+    assert quotations[0].content == store.get_bytes(quote_ref).decode()
+    assert quotations[0].sources == [source]
+    assert all("language" not in item for block in quotations[1:] for item in block.sources)
     assert preview.decision_packet_preview.causal_projection_status == "absent"
     assert preview.decision_packet_preview.causal is None
     assert preview.decision_packet_preview.document_outline[0].section_type == "policy"

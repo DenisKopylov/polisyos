@@ -1,0 +1,9 @@
+id = "2026-12-04-source-distribution-research-archives"
+title = "Keep historical research payloads outside Python source distributions"
+type = "fixed"
+component = "packaging"
+owner = "team-devx"
+summary = "The source distribution excludes historical E02 handoffs, replay datasets, and captured test media. It retains the inputs for rebuilding the wheel and current operator documentation."
+compatibility = "Wheel inputs and supported runtime entry points remain available. Historical replay uses the corresponding Git revision."
+migration = "Use a Git checkout of the pinned revision to reopen historical research and campaign evidence."
+evidence = ["hatch.toml", "tests/repo_quality/tools/test_hatch_packaging.py"]

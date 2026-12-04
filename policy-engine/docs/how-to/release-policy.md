@@ -112,6 +112,11 @@ The generated SBOM output stays under `_build/release/sbom/` or CI release
 artifacts; it is not committed directly unless a later contract explicitly
 promotes a reviewed evidence file.
 
+The Python source distribution carries the inputs for rebuilding the wheel
+and the current release documentation. Archived research handoffs, replay
+payloads, and captured test media are available from the pinned Git checkout.
+`hatch.toml` owns the source distribution's selection rules.
+
 Regenerate the crosswalk whenever release phases, artifact expectations,
 workflow write permissions, or external control mappings change:
 

@@ -47,6 +47,28 @@ include = [
 INCLUDES = tomllib.loads(LEGACY)["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]
 # Two governance documents are outside this lane's permitted content denominator.
 EXCLUDED_NAMES = {"debt-register.md", "ledger.md"}
+HANDOFF_ROOT = "docs/research/e02-cloud-test-plan/implementation-handoffs/"
+CHECKOUT_ONLY_ROOTS = (
+    "docs/plans/active/agent-packages/PolicyOS_E02R2/",
+    "docs/plans/active/agent-packages/PolicyOS_E02_Combined_Agent_Package/parent/",
+    "docs/plans/active/atlas-slices/receipts/ds6-c13-raw/",
+    "docs/research/PolicyOS_E02_Executor_Final_v3/",
+    HANDOFF_ROOT + "A/orch04-recovery-20261008/",
+    *(HANDOFF_ROOT + lane + "/" for lane in ("B", "C", "D", "E", "F", "G")),
+    HANDOFF_ROOT + "LOCAL/crosswalk/",
+    HANDOFF_ROOT + "LOCAL/executor-continuation-plan-20261027/",
+    HANDOFF_ROOT + "LOCAL/reviews/",
+    HANDOFF_ROOT + "LOCAL/source-delivery-20261030-r1/",
+    "docs/superpowers/journals/gy-eight-gaps-evidence/",
+    "docs/superpowers/journals/gy-phase5-evidence/",
+    "docs/superpowers/journals/receipts/2026-09-01-debt-p-dashboard-evidence/c13/",
+    "docs/superpowers/journals/receipts/2026-09-01-debt-p-dashboard-evidence/c13-final/",
+    "docs/superpowers/journals/receipts/2026-09-01-debt-p-dashboard-evidence/c13-passing/",
+)
+CHECKOUT_ONLY_BUNDLE_INDEX = (
+    "docs/plans/active/agent-packages/PolicyOS_E02_Combined_Agent_Package/"
+    "PolicyOS_Combined_Remediation_E02_Agent_Bundles.md"
+)
 
 
 def _replace(path: Path, text: str) -> None:
@@ -192,10 +214,23 @@ def test_native_backend_preserves_complete_wheel_and_sdist_contract(contexts):
     assert set(new_sdist_members) - set(old_sdist_members) == (
         force_sources - set(old_sdist_members)
     ) | {"hatch.toml", "ruff.generated.toml"}
-    assert not old_sdist_members.keys() - new_sdist_members.keys()
+    expected_omissions = {
+        name
+        for name in old_sdist_members
+        if name.startswith(CHECKOUT_ONLY_ROOTS)
+        or name == CHECKOUT_ONLY_BUNDLE_INDEX
+        or (Path(name).parent == Path("docs/archive") and name.endswith(".zip"))
+    }
+    assert expected_omissions
+    assert old_sdist_members.keys() - new_sdist_members.keys() == expected_omissions
+    surviving_paths = old_sdist_members.keys() & new_sdist_members.keys()
     assert {
-        name for name in old_sdist_members if old_sdist_members[name] != new_sdist_members[name]
+        name for name in surviving_paths if old_sdist_members[name] != new_sdist_members[name]
     } == {"pyproject.toml"}
+    assert (
+        HANDOFF_ROOT + "LOCAL/q2-packaging/builder-inputs/hatchling-1.27.0-wheel-lock-r1.json"
+        in new_sdist_members
+    )
     extracted = scratch / "extracted"
     with tarfile.open(new_sdist) as archive:
         archive.extractall(extracted, filter="data")

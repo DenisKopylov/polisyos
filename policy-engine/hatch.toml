@@ -53,3 +53,24 @@ include = [
   "workers/dowhy-014/.python-version",
   "workers/dowhy-014/README.md",
 ]
+
+# Historical campaigns and replay inputs require the pinned Git checkout.
+exclude = [
+  "/docs/archive/*.zip",
+  "/docs/plans/active/agent-packages/PolicyOS_E02R2/",
+  "/docs/plans/active/agent-packages/PolicyOS_E02_Combined_Agent_Package/PolicyOS_Combined_Remediation_E02_Agent_Bundles.md",
+  "/docs/plans/active/agent-packages/PolicyOS_E02_Combined_Agent_Package/parent/",
+  "/docs/plans/active/atlas-slices/receipts/ds6-c13-raw/",
+  "/docs/research/PolicyOS_E02_Executor_Final_v3/",
+  "/docs/research/e02-cloud-test-plan/implementation-handoffs/A/orch04-recovery-20261008/",
+  "/docs/research/e02-cloud-test-plan/implementation-handoffs/[BCDEFG]/",
+  "/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/crosswalk/",
+  "/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/executor-continuation-plan-20261027/",
+  "/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/reviews/",
+  "/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/source-delivery-20261030-r1/",
+  "/docs/superpowers/journals/gy-eight-gaps-evidence/",
+  "/docs/superpowers/journals/gy-phase5-evidence/",
+  "/docs/superpowers/journals/receipts/2026-09-01-debt-p-dashboard-evidence/c13/",
+  "/docs/superpowers/journals/receipts/2026-09-01-debt-p-dashboard-evidence/c13-final/",
+  "/docs/superpowers/journals/receipts/2026-09-01-debt-p-dashboard-evidence/c13-passing/",
+]

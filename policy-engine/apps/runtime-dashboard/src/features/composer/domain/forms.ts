@@ -188,7 +188,14 @@ export const naturalLanguageLaunchSchema = z
     maxIterations: z.number().int().min(1),
     checkpointPolicy: checkpointPolicySchema,
     nlDataSourceRef: z.string(),
-    nlDataSourceProfileSha256: z.string().trim().default(""),
+    nlDataSourceProfileSha256: z
+      .string()
+      .trim()
+      .refine(
+        (value) => value === "" || manifestProfileSha256Pattern.test(value),
+        "pages.composer.dataSource.profileSelectorInvalid",
+      )
+      .default(""),
     valueDataProfileArtifactId: z.string().trim().default(""),
     valueDataProfileSha256: z.string().trim().default(""),
     valueDataUnitId: z.string().trim().default(""),
@@ -222,7 +229,6 @@ export const naturalLanguageLaunchSchema = z
       });
     }
     const predictiveFields = [
-      "nlDataSourceProfileSha256",
       "valueDataProfileArtifactId",
       "valueDataProfileSha256",
       "valueDataUnitId",
@@ -234,9 +240,22 @@ export const naturalLanguageLaunchSchema = z
       "calibrationRuleProfileSha256",
     ] as const;
     const selected = predictiveFields.some((field) => values[field] !== "");
+    if (
+      (selected || values.nlDataSourceProfileSha256 !== "") &&
+      !artifactIdPattern.test(values.nlDataSourceRef.trim())
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "pages.composer.artifactIdInvalid",
+        path: ["nlDataSourceRef"],
+      });
+    }
     if (!selected) return;
 
-    const requiredFields = ["nlDataSourceRef", ...predictiveFields] as const;
+    const requiredFields = [
+      "nlDataSourceProfileSha256",
+      ...predictiveFields,
+    ] as const;
     for (const field of requiredFields) {
       if (values[field].trim() === "") {
         context.addIssue({
@@ -247,7 +266,6 @@ export const naturalLanguageLaunchSchema = z
       }
     }
     for (const field of [
-      "nlDataSourceProfileSha256",
       "valueDataProfileSha256",
       "modelSpecProfileSha256",
       "policySpecProfileSha256",
@@ -475,23 +493,24 @@ export function buildNaturalLanguageLaunchRequest(
     body.candidate_acquisition_intent = "bounded_experiment_voi_unknown";
   }
 
-  if (values.nlDataSourceRef.trim()) {
+  const snapshotId = values.nlDataSourceRef.trim();
+  const snapshotProfile = values.nlDataSourceProfileSha256.trim();
+  if (snapshotId) {
     body.data_source = {
-      data_snapshot_ref: values.nlDataSourceRef.trim(),
+      data_snapshot_ref: snapshotProfile
+        ? {
+            artifact_id: snapshotId,
+            kind: "fabric.data_snapshot",
+            media_type: "application/json",
+            manifest_profile_sha256: snapshotProfile,
+          }
+        : snapshotId,
     };
   }
 
   if (values.valueDataProfileArtifactId.trim()) {
     body.joint_interaction_candidate_intent =
       "n4_unique_parent_source_members.v1";
-    body.data_source = {
-      data_snapshot_ref: {
-        artifact_id: values.nlDataSourceRef.trim(),
-        kind: "fabric.data_snapshot",
-        media_type: "application/json",
-        manifest_profile_sha256: values.nlDataSourceProfileSha256.trim(),
-      },
-    };
     body.value_data_profile_ref = {
       artifact_id: values.valueDataProfileArtifactId.trim(),
       kind: "runtime.value_data_profile",

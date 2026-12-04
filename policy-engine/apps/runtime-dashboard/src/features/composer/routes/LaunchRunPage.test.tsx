@@ -2221,6 +2221,53 @@ describe("LaunchRunPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("launches an ordinary NL run from the exact selected snapshot profile", async () => {
+    const mutate = vi.fn((_body: Record<string, unknown>) => undefined);
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+    await user.type(screen.getByTestId("composer-nl-brief"), "Assess costs.");
+    await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
+    const profile = screen.getByTestId("composer-nl-snapshot-profile");
+    const snapshot = screen.getByTestId("composer-nl-data-snapshot");
+    const launch = screen.getByTestId("composer-launch-nl");
+    const profileDigest = `sha256:${"b".repeat(64)}`;
+    expect(profile).toBeVisible();
+    expect(
+      screen.getByTestId("composer-nl-value-profile-id"),
+    ).not.toBeVisible();
+
+    fireEvent.change(profile, { target: { value: profileDigest } });
+    await waitFor(() => expect(launch).toBeDisabled());
+    expect(snapshot).toHaveAttribute("aria-invalid", "true");
+    expect(mutate).not.toHaveBeenCalled();
+    fireEvent.change(snapshot, { target: { value: VALID_ARTIFACT_ID } });
+    fireEvent.change(profile, { target: { value: "sha256:short" } });
+    await waitFor(() =>
+      expect(profile).toHaveAttribute("aria-invalid", "true"),
+    );
+    expect(launch).toBeDisabled();
+    fireEvent.change(profile, { target: { value: profileDigest } });
+    await waitFor(() => expect(launch).toBeEnabled());
+    await user.click(launch);
+
+    const request = mutate.mock.calls[0]?.[0];
+    expect(request).not.toHaveProperty("joint_interaction_candidate_intent");
+    expect(request?.data_source).toEqual({
+      data_snapshot_ref: {
+        artifact_id: VALID_ARTIFACT_ID,
+        kind: "fabric.data_snapshot",
+        media_type: "application/json",
+        manifest_profile_sha256: profileDigest,
+      },
+    });
+  });
+
   it("opens collapsed predictive inputs before focusing their missing field", async () => {
     const user = userEvent.setup();
     renderLaunchRunPage();
@@ -2236,7 +2283,7 @@ describe("LaunchRunPage", () => {
     const unit = screen.getByTestId("composer-nl-value-unit");
     await user.type(unit, "USD");
     await user.click(sectionToggle);
-    const profile = screen.getByTestId("composer-nl-snapshot-profile");
+    const profile = screen.getByTestId("composer-nl-value-profile-id");
     expect(profile).not.toBeVisible();
     await waitFor(() => expect(launch).toBeDisabled());
 
@@ -2245,7 +2292,7 @@ describe("LaunchRunPage", () => {
     });
     await user.click(
       within(summary).getByRole("button", {
-        name: "pages.composer.predictiveInputs.snapshotProfile",
+        name: "pages.composer.predictiveInputs.valueProfile",
       }),
     );
     expect(profile).toBeVisible();

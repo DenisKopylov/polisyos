@@ -117,12 +117,6 @@ const EMPTY_GOVERNANCE_CONSTRAINT = {
 
 const NL_PREDICTIVE_INPUTS = [
   {
-    name: "nlDataSourceProfileSha256",
-    label: "pages.composer.predictiveInputs.snapshotProfile",
-    testId: "composer-nl-snapshot-profile",
-    placeholder: "pages.composer.placeholders.manifestProfile",
-  },
-  {
     name: "valueDataProfileArtifactId",
     label: "pages.composer.predictiveInputs.valueProfile",
     testId: "composer-nl-value-profile-id",
@@ -179,7 +173,11 @@ const NL_PREDICTIVE_INPUTS = [
 ] as const;
 
 const NL_PREDICTIVE_VALIDATION_FIELDS: (keyof NaturalLanguageLaunchFormInputValues)[] =
-  ["nlDataSourceRef", ...NL_PREDICTIVE_INPUTS.map(({ name }) => name)];
+  [
+    "nlDataSourceRef",
+    "nlDataSourceProfileSha256",
+    ...NL_PREDICTIVE_INPUTS.map(({ name }) => name),
+  ];
 
 function providerBadge(provider: string) {
   const normalized = provider.toLowerCase();
@@ -2431,9 +2429,11 @@ export function NaturalLanguageComposerSection({
   const { errors } = form.formState;
   const predictiveDetails = useRef<HTMLDetailsElement>(null);
   const modelInput = useRef<HTMLInputElement>(null);
-  const predictiveBundleInvalid =
-    Boolean(errors.nlDataSourceRef) ||
-    NL_PREDICTIVE_INPUTS.some(({ name }) => Boolean(errors[name]));
+  const snapshotIdError = errors.nlDataSourceRef?.message;
+  const snapshotProfileError = errors.nlDataSourceProfileSha256?.message;
+  const predictiveBundleInvalid = NL_PREDICTIVE_INPUTS.some(({ name }) =>
+    Boolean(errors[name]),
+  );
   const [llmModelInput, setLlmModelInput] = useState("");
   const selectedProfiles = useMemo(
     () =>
@@ -2584,6 +2584,11 @@ export function NaturalLanguageComposerSection({
                 t("pages.composer.dataSourceBinding"),
                 Boolean(errors.nlDataSourceRef),
               ],
+              [
+                "nlDataSourceProfileSha256",
+                t("pages.composer.dataSource.profileSha256"),
+                Boolean(errors.nlDataSourceProfileSha256),
+              ],
               ...NL_PREDICTIVE_INPUTS.map(
                 ({ name, label }) =>
                   [name, t(label), Boolean(errors[name])] as const,
@@ -2706,11 +2711,40 @@ export function NaturalLanguageComposerSection({
                   })}
                   data-testid="composer-nl-data-snapshot"
                   {...fieldErrorAttributes(
-                    "nl-predictive-validation-error",
+                    "nl-snapshot-id-error",
                     Boolean(errors.nlDataSourceRef),
                   )}
                   placeholder={t("pages.composer.placeholders.dataSnapshot")}
                   className="atlas-input--mono mt-1"
+                />
+                <FieldError
+                  id="nl-snapshot-id-error"
+                  message={snapshotIdError ? t(snapshotIdError) : undefined}
+                />
+                <Label
+                  htmlFor="composer-nl-snapshot-profile"
+                  className="text-muted mt-4 block text-xs"
+                >
+                  {t("pages.composer.dataSource.profileSha256")}
+                </Label>
+                <Input
+                  id="composer-nl-snapshot-profile"
+                  {...form.register("nlDataSourceProfileSha256", {
+                    deps: NL_PREDICTIVE_VALIDATION_FIELDS,
+                  })}
+                  data-testid="composer-nl-snapshot-profile"
+                  {...fieldErrorAttributes(
+                    "nl-snapshot-profile-error",
+                    Boolean(errors.nlDataSourceProfileSha256),
+                  )}
+                  placeholder={t("pages.composer.placeholders.manifestProfile")}
+                  className="atlas-input--mono mt-1"
+                />
+                <FieldError
+                  id="nl-snapshot-profile-error"
+                  message={
+                    snapshotProfileError ? t(snapshotProfileError) : undefined
+                  }
                 />
                 {predictiveBundleInvalid ? (
                   <FieldError

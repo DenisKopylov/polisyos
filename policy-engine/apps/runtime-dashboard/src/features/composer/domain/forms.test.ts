@@ -546,4 +546,69 @@ describe("composer form schemas and mappers", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("selects an exact snapshot for an ordinary NL request", () => {
+    const digest = (char: string) => `sha256:${char.repeat(64)}`;
+    const parsed = naturalLanguageLaunchSchema.parse({
+      nlRequest: "Compare the selected source revisions.",
+      executionIntent: "",
+      domainHint: "custom",
+      selectedLlmModels: ["local-model"],
+      maxParallelModels: 1,
+      runBudgetUsd: "",
+      perModelBudgetUsd: "",
+      maxIterations: 1,
+      checkpointPolicy: "strict",
+      nlDataSourceRef: digest("a"),
+      nlDataSourceProfileSha256: digest("b"),
+      expectedOutputs: [{ kind: "candidate", description: "" }],
+      governanceConstraints: [
+        { scope: "candidate", rule: "", severity: "warning" },
+      ],
+    });
+    const context = {
+      locale: "en",
+      preflightEnabled: true,
+      autoMaterializationEnabled: true,
+      maxParallelConstraint: 1,
+      maxIterationsConstraint: 1,
+    };
+    const body = buildNaturalLanguageLaunchRequest(parsed, context);
+    expect(body).not.toHaveProperty("joint_interaction_candidate_intent");
+    expect(body).not.toHaveProperty("value_data_profile_ref");
+    expect(body.data_source).toEqual({
+      data_snapshot_ref: {
+        artifact_id: digest("a"),
+        kind: "fabric.data_snapshot",
+        media_type: "application/json",
+        manifest_profile_sha256: digest("b"),
+      },
+    });
+
+    const changedProfile = naturalLanguageLaunchSchema.parse({
+      ...parsed,
+      nlDataSourceProfileSha256: digest("c"),
+    });
+    expect(buildNaturalLanguageLaunchRequest(changedProfile, context)).toEqual({
+      ...body,
+      data_source: {
+        data_snapshot_ref: {
+          artifact_id: digest("a"),
+          kind: "fabric.data_snapshot",
+          media_type: "application/json",
+          manifest_profile_sha256: digest("c"),
+        },
+      },
+    });
+    for (const change of [
+      { nlDataSourceRef: "" },
+      { nlDataSourceRef: "sha256:short" },
+      { nlDataSourceProfileSha256: "sha256:short" },
+      { valueDataProfileArtifactId: digest("d") },
+    ]) {
+      expect(
+        naturalLanguageLaunchSchema.safeParse({ ...parsed, ...change }).success,
+      ).toBe(false);
+    }
+  });
 });

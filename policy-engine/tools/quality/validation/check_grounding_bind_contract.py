@@ -75,6 +75,11 @@ def declared_outputs() -> list[str]:
     return [OUTPUT_PATH]
 
 
+def declared_output_schema_versions() -> dict[str, str]:
+    """Bind the declared report to the schema version this producer writes."""
+    return {OUTPUT_PATH: SCHEMA_VERSION}
+
+
 def _default_repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 

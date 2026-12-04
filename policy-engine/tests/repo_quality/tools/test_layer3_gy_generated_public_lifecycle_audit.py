@@ -478,6 +478,139 @@ def test_actual_producer_namespaces_have_bounded_lifecycle_custody(
     assert issues == []
 
 
+def _declared_schema_lifecycle(
+    repo_root: Path,
+    workflow_path: str,
+    workflow_source: str,
+    output_path: str,
+    artifacts: dict[str, bytes],
+) -> dict[str, Any]:
+    _init_git_repo(repo_root)
+    workflow = repo_root / workflow_path
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(workflow_source, encoding="utf-8")
+    for name, data in artifacts.items():
+        artifact = repo_root / name
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(data)
+    registry = repo_root / "architecture/generated_artifacts.toml"
+    registry.parent.mkdir(exist_ok=True)
+    registry.write_text(
+        f"""[[family]]
+id = "schema-probe"
+owner = "tests"
+gy_lifecycle_family = true
+lifecycle = "generated_committed"
+workflow = {json.dumps(workflow_path)}
+outputs = [{json.dumps(output_path)}]
+stale_output_behavior = "fail"
+drift_gate = "automated"
+regenerate_commands = ["fixture write"]
+check_command = ["fixture", "check"]
+""",
+        encoding="utf-8",
+    )
+    return _validator().validate_gy_lifecycle_registry(repo_root)
+
+
+@pytest.mark.parametrize("case", ["exact", "mismatched", "nested-only", "unreadable"])
+def test_declared_output_schema_uses_exact_json_top_level(tmp_path: Path, case: str) -> None:
+    output = "reports/receipt.json"
+    schema = "policyos.runtime.schema_probe.v1"
+    workflow = f"""def declared_outputs():
+    return [{output!r}]
+
+def declared_output_schema_versions():
+    return {{{output!r}: {schema!r}}}
+"""
+    payload: dict[str, object] = {"gy_lifecycle_marker": schema}
+    if case == "exact":
+        payload["schema_version"] = schema
+    if case in {"mismatched", "nested-only"}:
+        payload["metadata"] = {
+            "producer": "policyos.policy_design_case.layer3_gy_retained_producer.v1",
+            "schema_version": schema,
+        }
+    if case == "mismatched":
+        payload["schema_version"] = f"{schema}.lookalike"
+    raw = b"\xff" if case == "unreadable" else json.dumps(payload).encode()
+    report = _declared_schema_lifecycle(
+        tmp_path, "tools/report.py", workflow, output, {output: raw}
+    )
+    assert report["source_input_read_paths"] == []
+    if case == "exact":
+        assert report["issues"] == []
+        return
+
+    (issue,) = [
+        row
+        for row in report["issues"]
+        if row["code"] == "layer3_gy_producer_output_provenance_missing"
+    ]
+    assert issue["path"] == output
+    assert issue["expected_schema_version"] == schema
+    assert issue["observed_schema_version"] == payload.get("schema_version")
+    assert (
+        issue["reason"]
+        == {
+            "mismatched": "schema_version_mismatch",
+            "nested-only": "top_level_schema_version_missing",
+            "unreadable": "json_output_unreadable",
+        }[case]
+    )
+
+
+def test_output_schema_claim_cannot_expand_workflow_outputs(tmp_path: Path) -> None:
+    registered = "reports/registered.json"
+    declared = "reports/declared.json"
+    schema = "policyos.policy_design_case.layer3_gy_schema_probe.v1"
+    workflow = f"""def declared_outputs():
+    return [{declared!r}]
+
+def declared_output_schema_versions():
+    return {{{registered!r}: {schema!r}}}
+"""
+    raw = json.dumps({"schema_version": schema}).encode()
+    report = _declared_schema_lifecycle(
+        tmp_path, "tools/report.py", workflow, registered, {registered: raw, declared: raw}
+    )
+    assert (
+        "layer3_gy_registered_output_not_declared_by_producer",
+        registered,
+    ) in {(row["code"], row.get("path")) for row in report["issues"]}
+    assert "layer3_gy_producer_output_schemas_invalid" in _codes(report["issues"])
+
+
+@pytest.mark.parametrize(
+    "family_id",
+    [
+        "policy-design-case-cg3-synthetic-input-admission",
+        "policy-design-case-grounding-refusal-sensitivity",
+    ],
+)
+def test_grounding_workflow_accepts_its_retained_exact_schema(family_id: str) -> None:
+    """Check the owner declaration and retained JSON without executing the campaign."""
+    validator = _validator()
+    registry = tomllib.loads(
+        (REPO_ROOT / "architecture/generated_artifacts.toml").read_text(encoding="utf-8")
+    )
+    family = next(row for row in registry["family"] if row["id"] == family_id)
+    (output,) = family["outputs"]
+    issues: list[dict[str, Any]] = []
+    schemas: dict[str, dict[str, str]] = {}
+    assert validator._producer_declared_gy_outputs(
+        REPO_ROOT, [family], issues, schema_versions_by_family=schemas
+    ) == {family_id: {output}}
+    validator._validate_producer_output_provenance(
+        REPO_ROOT,
+        family,
+        output,
+        issues,
+        expected_schema_version=schemas[family_id][output],
+    )
+    assert issues == []
+
+
 @pytest.mark.parametrize(
     "prefix",
     [

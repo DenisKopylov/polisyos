@@ -19,6 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from polisyos.core import artifacts  # Pydantic resolves these fields at runtime.
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality._grounding_refusal_schema import (
+    GROUNDING_REFUSAL_SENSITIVITY_SCHEMA_VERSION,
+)
 from polisyos.runtime.quality.credal_reference import (
     CREDAL_REFERENCE_LEGACY_SCHEMA_VERSION,
     CredalReference,
@@ -734,7 +737,7 @@ def run_refusal_suite(
     if any(row["relation"] not in {"exact", "certified-specialization"} for row in controls):
         issues.append("matched_control_not_structurally_supported")
     return {
-        "schema_version": "policyos.runtime.grounding_refusal_sensitivity.v1",
+        "schema_version": GROUNDING_REFUSAL_SENSITIVITY_SCHEMA_VERSION,
         "synthetic": True,
         "name": "refusal_sensitivity",
         "suite_hash": suite.content_hash,

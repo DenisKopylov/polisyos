@@ -190,11 +190,13 @@ def validate_gy_lifecycle_registry(repo_root: Path) -> dict[str, Any]:
     families = [family for family in generated.get("family", []) if isinstance(family, dict)]
     gy_families = [family for family in families if _is_gy_lifecycle_family(family)]
     family_output_paths = _validated_gy_family_output_paths(gy_families, issues)
+    schema_versions_by_family: dict[str, dict[str, str]] = {}
     producer_outputs_by_family = _producer_declared_gy_outputs(
         repo_root,
         gy_families,
         issues,
         scope_exclusions=marker_scan_exclusions,
+        schema_versions_by_family=schema_versions_by_family,
     )
     producer_declared_outputs = {
         output for outputs in producer_outputs_by_family.values() for output in outputs
@@ -312,6 +314,7 @@ def validate_gy_lifecycle_registry(repo_root: Path) -> dict[str, Any]:
                     )
         if lifecycle == "generated_committed":
             family_registered_outputs = set(gy_outputs)
+            declared_schemas = schema_versions_by_family.get(family_id, {})
             for output in sorted(family_declared_outputs - family_registered_outputs):
                 issues.append(
                     {
@@ -329,7 +332,13 @@ def validate_gy_lifecycle_registry(repo_root: Path) -> dict[str, Any]:
                             "family_id": family_id,
                         }
                     )
-                _validate_producer_output_provenance(repo_root, family, output, issues)
+                _validate_producer_output_provenance(
+                    repo_root,
+                    family,
+                    output,
+                    issues,
+                    expected_schema_version=declared_schemas.get(output),
+                )
         if lifecycle == "source_committed":
             _validate_source_integrity(repo_root, family, gy_outputs, issues)
 
@@ -2175,6 +2184,7 @@ def _producer_declared_gy_outputs(
     issues: list[dict[str, Any]] | None = None,
     *,
     scope_exclusions: ScanExclusions | None = None,
+    schema_versions_by_family: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, set[str]]:
     if scope_exclusions is None:
         scope_exclusions = _load_marker_scan_exclusions(repo_root, issues)
@@ -2204,7 +2214,7 @@ def _producer_declared_gy_outputs(
                     }
                 )
             continue
-        declared = _load_producer_declared_outputs(
+        declared, schemas = _load_producer_declared_outputs(
             repo_root,
             workflow_path,
             family_id,
@@ -2213,6 +2223,8 @@ def _producer_declared_gy_outputs(
             scope_exclusions=scope_exclusions,
         )
         outputs_by_family[family_id] = declared
+        if schema_versions_by_family is not None:
+            schema_versions_by_family[family_id] = schemas
     return outputs_by_family
 
 
@@ -2224,7 +2236,7 @@ def _load_producer_declared_outputs(
     issues: list[dict[str, Any]] | None,
     *,
     scope_exclusions: ScanExclusions,
-) -> set[str]:
+) -> tuple[set[str], dict[str, str]]:
     module_name = (
         "_policyos_gy_declared_outputs_"
         + hashlib.sha256(str(workflow_path).encode("utf-8")).hexdigest()
@@ -2239,7 +2251,7 @@ def _load_producer_declared_outputs(
                     "workflow": workflow,
                 }
             )
-        return set()
+        return set(), {}
     module = importlib.util.module_from_spec(spec)
     inserted_paths = _ensure_repo_import_paths(repo_root)
     previous_module = sys.modules.get(module_name)
@@ -2256,7 +2268,7 @@ def _load_producer_declared_outputs(
                     "detail": f"{type(exc).__name__}: {exc}",
                 }
             )
-        return set()
+        return set(), {}
     finally:
         if previous_module is None:
             sys.modules.pop(module_name, None)
@@ -2276,7 +2288,7 @@ def _load_producer_declared_outputs(
                     "workflow": workflow,
                 }
             )
-        return set()
+        return set(), {}
     try:
         raw_outputs = declared_outputs()
     except Exception as exc:  # pragma: no cover - exercised by malformed probe modules.
@@ -2289,7 +2301,7 @@ def _load_producer_declared_outputs(
                     "detail": f"{type(exc).__name__}: {exc}",
                 }
             )
-        return set()
+        return set(), {}
     issue_sink = issues if issues is not None else []
     declared_paths = _validated_declared_output_paths(
         raw_outputs,
@@ -2318,7 +2330,48 @@ def _load_producer_declared_outputs(
             )
             continue
         outputs.add(output)
-    return outputs
+    schemas = _validated_declared_output_schemas(module, outputs, family_id, workflow, issue_sink)
+    return outputs, schemas
+
+
+def _validated_declared_output_schemas(
+    module: object,
+    outputs: set[str],
+    family_id: str,
+    workflow: str,
+    issues: list[dict[str, Any]],
+) -> dict[str, str]:
+    undeclared = object()
+    declare = getattr(module, "declared_output_schema_versions", undeclared)
+    if declare is undeclared:
+        return {}
+    try:
+        schemas = declare()
+    except Exception as exc:
+        reason = type(exc).__name__
+    else:
+        if (
+            isinstance(schemas, dict)
+            and set(schemas) == outputs
+            and all(
+                PurePosixPath(output).suffix.lower() == ".json"
+                and isinstance(version, str)
+                and bool(version)
+                and version == version.strip()
+                for output, version in schemas.items()
+            )
+        ):
+            return schemas
+        reason = "expected_exact_schema_for_each_declared_json_output"
+    issues.append(
+        {
+            "code": "layer3_gy_producer_output_schemas_invalid",
+            "family_id": family_id,
+            "workflow": workflow,
+            "reason": reason,
+        }
+    )
+    return {}
 
 
 def _ensure_repo_import_paths(repo_root: Path) -> list[str]:
@@ -2336,22 +2389,51 @@ def _validate_producer_output_provenance(
     family: dict[str, Any],
     output: str,
     issues: list[dict[str, Any]],
+    *,
+    expected_schema_version: str | None = None,
 ) -> None:
     family_id = str(family.get("id") or "")
     path = repo_root / output
     if not path.exists():
         return
-    if not _artifact_has_gy_provenance(
-        path,
-        schema_prefixes=_family_lifecycle_schema_prefixes(family),
-    ):
-        issues.append(
-            {
-                "code": "layer3_gy_producer_output_provenance_missing",
-                "family_id": family_id,
-                "path": output,
-            }
+    issue = {
+        "code": "layer3_gy_producer_output_provenance_missing",
+        "family_id": family_id,
+        "path": output,
+    }
+    if expected_schema_version is None:
+        if not _artifact_has_gy_provenance(
+            path, schema_prefixes=_family_lifecycle_schema_prefixes(family)
+        ):
+            issues.append(issue)
+        return
+
+    observed_schema_version = None
+    try:
+        raw_output = path.read_bytes()
+        issue["artifact_sha256"] = hashlib.sha256(raw_output).hexdigest()
+        payload = json.loads(raw_output.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        reason = "json_output_unreadable"
+    else:
+        schema_version = payload.get("schema_version") if isinstance(payload, dict) else None
+        if isinstance(schema_version, str):
+            observed_schema_version = schema_version
+        if observed_schema_version == expected_schema_version:
+            return
+        reason = (
+            "top_level_schema_version_missing"
+            if observed_schema_version is None
+            else "schema_version_mismatch"
         )
+    issues.append(
+        {
+            **issue,
+            "reason": reason,
+            "expected_schema_version": expected_schema_version,
+            "observed_schema_version": observed_schema_version,
+        }
+    )
 
 
 def _family_lifecycle_schema_prefixes(

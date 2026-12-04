@@ -7,23 +7,9 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from polisyos.core import artifacts
-from polisyos.pdc import gy_content_hash
-from polisyos.runtime.quality.grounding_calibration import (
-    PROOF_WORLD_INPUT_PATH,
-    CalibrationFrame,
-    DeclaredRefusalSuite,
-    GroundingEpochScope,
-    build_owner_frame_inputs,
-    build_refusal_reference_scaffold,
-    declare_calibration_frame,
-    declare_refusal_suite,
-    difficulty_tier,
-    produce_grounding_proof_world_input,
-    run_refusal_suite,
-    source_clusters,
+from polisyos.runtime.quality._grounding_refusal_schema import (
+    GROUNDING_REFUSAL_SENSITIVITY_SCHEMA_VERSION,
 )
-from polisyos.runtime.quality.world_model_record import load_world_model_record
 
 OUTPUT_PATH = "architecture/policy_design_case/corr/grounding_refusal_sensitivity.json"
 
@@ -33,8 +19,31 @@ def declared_outputs() -> list[str]:
     return [OUTPUT_PATH]
 
 
+def declared_output_schema_versions() -> dict[str, str]:
+    """Bind the declared report to the schema version this producer writes."""
+    return {OUTPUT_PATH: GROUNDING_REFUSAL_SENSITIVITY_SCHEMA_VERSION}
+
+
 def main() -> int:
     """Keep declaration and execution as separate explicit invocations."""
+    from polisyos.core import artifacts
+    from polisyos.pdc import gy_content_hash
+    from polisyos.runtime.quality.grounding_calibration import (
+        PROOF_WORLD_INPUT_PATH,
+        CalibrationFrame,
+        DeclaredRefusalSuite,
+        GroundingEpochScope,
+        build_owner_frame_inputs,
+        build_refusal_reference_scaffold,
+        declare_calibration_frame,
+        declare_refusal_suite,
+        difficulty_tier,
+        produce_grounding_proof_world_input,
+        run_refusal_suite,
+        source_clusters,
+    )
+    from polisyos.runtime.quality.world_model_record import load_world_model_record
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--declare", action="store_true")
     parser.add_argument("--declare-proof-input", action="store_true")

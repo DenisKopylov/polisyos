@@ -252,6 +252,15 @@ export function EpochStalenessView({
                         `epochChrome.recomputeStatus.${dependency.recompute.status}`,
                       ),
                     })}
+                    {dependency.source_classes.length > 0 ? (
+                      <span className="text-muted block">
+                        {dependency.source_classes
+                          .map((sourceClass) =>
+                            t(`epochChrome.perturbation.${sourceClass}`),
+                          )
+                          .join(", ")}
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>

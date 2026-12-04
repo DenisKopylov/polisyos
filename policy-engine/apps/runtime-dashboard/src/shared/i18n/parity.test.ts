@@ -627,6 +627,7 @@ const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
+  "epochChrome.perturbation.semantic_basis_change",
   "clerk.historyRetainedNotice",
   "panels.agentPipeline.observedActivitySpan",
   "panels.agentPipeline.observedStepDuration",

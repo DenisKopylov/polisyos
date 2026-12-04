@@ -11387,7 +11387,7 @@ export interface components {
              * Source Classes
              * @default []
              */
-            source_classes: ("incident" | "appeal" | "correction" | "retraction" | "legal_change" | "discovered_bias")[];
+            source_classes: ("incident" | "appeal" | "correction" | "retraction" | "legal_change" | "discovered_bias" | "semantic_basis_change")[];
             source_ref: components["schemas"]["ArtifactRef-Output"];
             target_ref: components["schemas"]["ArtifactRef-Output"];
         };
@@ -11492,7 +11492,7 @@ export interface components {
              * Source Class
              * @enum {string}
              */
-            source_class: "incident" | "appeal" | "correction" | "retraction" | "legal_change" | "discovered_bias";
+            source_class: "incident" | "appeal" | "correction" | "retraction" | "legal_change" | "discovered_bias" | "semantic_basis_change";
             /**
              * Source Evidence Refs
              * @default []

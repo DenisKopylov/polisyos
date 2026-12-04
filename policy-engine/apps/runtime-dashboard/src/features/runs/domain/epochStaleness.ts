@@ -44,6 +44,7 @@ export const epochPerturbationClassSchema = z.enum([
   "retraction",
   "legal_change",
   "discovered_bias",
+  "semantic_basis_change",
 ]);
 const adjudicatedDispositionSchema = z.enum([
   "annotation_only",
@@ -220,6 +221,20 @@ const perturbationSchema = z
         code: "custom",
         message: "appeal projection requires instance scope",
         path: ["scope"],
+      });
+    }
+    if (
+      perturbation.source_class === "semantic_basis_change" &&
+      (perturbation.scope !== "instance" ||
+        perturbation.event_ref.kind !==
+          "polisyos.epoch.native_semantic_basis_change_event" ||
+        !perturbation.event_ref.manifest_profile_sha256)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "semantic basis change requires an exact native instance event",
+        path: ["event_ref"],
       });
     }
   });

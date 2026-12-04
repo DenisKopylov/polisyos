@@ -232,7 +232,8 @@
       "correction": "Correction",
       "retraction": "Retraction",
       "legal_change": "Legal change",
-      "discovered_bias": "Discovered bias"
+      "discovered_bias": "Discovered bias",
+      "semantic_basis_change": "Semantic basis change"
     },
     "scope": {
       "instance": "instance",

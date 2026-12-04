@@ -232,7 +232,8 @@
       "correction": "Виправлення",
       "retraction": "Відкликання",
       "legal_change": "Зміна законодавства",
-      "discovered_bias": "Виявлене упередження"
+      "discovered_bias": "Виявлене упередження",
+      "semantic_basis_change": "Зміна семантичної основи"
     },
     "scope": {
       "instance": "окремий екземпляр",

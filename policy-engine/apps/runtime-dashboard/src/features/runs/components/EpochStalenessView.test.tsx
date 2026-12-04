@@ -1,8 +1,11 @@
 import type { ComponentType } from "react";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import type { AdmittedEpochStalenessProjection } from "@/features/runs/domain/epochStaleness";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
 import { TimeSemanticsLabel } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import {
@@ -120,6 +123,79 @@ describe("epoch staleness surface", () => {
       screen.getByTestId("epoch-perturbation-correction"),
     ).toHaveTextContent(/dependency descendants/u);
   });
+
+  it.each([
+    ["en", "Replay inspection", "review required", "Semantic basis change"],
+    [
+      "uk",
+      "Перегляд відтворення",
+      "потрібен перегляд",
+      "Зміна семантичної основи",
+    ],
+  ])(
+    "shows the native semantic basis change in %s",
+    async (locale, replayLabel, reviewLabel, sourceLabel) => {
+      const candidate = epochStalenessAbsenceFixture();
+      epochProjection(candidate).dependencies = [
+        {
+          source_ref: {
+            artifact_id: `sha256:${"1".repeat(64)}`,
+            kind: "epoch.semantic_manifest",
+            media_type: "application/vnd.polisyos.epoch+json",
+          },
+          target_ref: {
+            artifact_id: `sha256:${"2".repeat(64)}`,
+            kind: "scientist.decision_packet",
+            media_type: "application/json",
+          },
+          relation: "invalidates_issuance_basis",
+          authority_purpose: "decision_validity_epoch_transition",
+          disposition: "review_required",
+          source_classes: ["semantic_basis_change"],
+          advisory_event_refs: [
+            {
+              artifact_id: `sha256:${"3".repeat(64)}`,
+              kind: "polisyos.epoch.native_semantic_basis_change_event",
+              media_type: "application/json",
+              manifest_profile_sha256: `sha256:${"4".repeat(64)}`,
+            },
+          ],
+          owner_evidence_refs: [],
+          recompute: {
+            status: "not_established",
+            predicate_provenance: "not_established",
+            evidence_ref: null,
+            evidence_content_hash: null,
+          },
+        },
+      ];
+      const previous = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+      const previousLang = document.documentElement.lang;
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      try {
+        render(
+          <LocaleProvider>
+            <EpochStalenessView
+              projection={projection(candidate)}
+              rawBytes={new TextEncoder().encode("{}")}
+            />
+          </LocaleProvider>,
+        );
+
+        await userEvent.click(screen.getByText(replayLabel));
+        const dependency = screen.getByText(/invalidates_issuance_basis/u);
+        expect(dependency).toHaveTextContent(reviewLabel);
+        expect(within(dependency).getByText(sourceLabel)).toBeVisible();
+      } finally {
+        document.documentElement.lang = previousLang;
+        if (previous === null) {
+          window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+        } else {
+          window.localStorage.setItem(LOCALE_STORAGE_KEY, previous);
+        }
+      }
+    },
+  );
 
   it("renders replay boundaries instead of blending predecessor and successor epochs", () => {
     const candidate = epochStalenessAbsenceFixture();

@@ -12217,6 +12217,7 @@ export interface components {
         | "retraction"
         | "legal_change"
         | "discovered_bias"
+        | "semantic_basis_change"
       )[];
       source_ref: components["schemas"]["ArtifactRef-Output"];
       target_ref: components["schemas"]["ArtifactRef-Output"];
@@ -12345,7 +12346,8 @@ export interface components {
         | "correction"
         | "retraction"
         | "legal_change"
-        | "discovered_bias";
+        | "discovered_bias"
+        | "semantic_basis_change";
       /**
        * Source Evidence Refs
        * @default []

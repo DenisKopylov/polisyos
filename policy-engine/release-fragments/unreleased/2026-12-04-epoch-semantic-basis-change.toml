@@ -1,0 +1,36 @@
+id = "2026-12-04-epoch-semantic-basis-change"
+title = "Expose semantic basis changes in epoch dependency readback"
+type = "changed"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "A native semantic_basis_change event identifies one affected dependency and retains the exact former and successor semantic basis. The Runtime dashboard shows the cause beside the dependent decision's disposition."
+evidence = [
+  "tests/unit/runtime/quality/test_epoch_transition_inputs.py",
+  "apps/runtime-dashboard/src/features/runs/components/EpochStalenessView.test.tsx",
+  "schemas/runtime_api_v1.openapi.json",
+  "packages/runtime-api-client/types.ts",
+  "apps/runtime-dashboard/src/api/types.ts",
+]
+compatibility = "Existing perturbation values remain valid. Consumers with exhaustive decoders or switches must accommodate the new semantic_basis_change value."
+change_class = "schema-openapi-abi"
+surface_classification = "public_stable: Runtime API epoch staleness response"
+migration = "Regenerate client types and update exhaustive perturbation class decoders."
+api = "The epoch staleness response admits semantic_basis_change in the perturbation class enum."
+limitations = "The event records a scoped cause. A signed transition and the exact dependency and owner evidence determine its admitted effect."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["packages/runtime-api-client/README.md"]
+runbook_docs = []
+
+[[compatibility_change]]
+id = "epoch-staleness-semantic-basis-change-class"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "public_stable: Runtime API epoch staleness perturbation class"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "The epoch staleness response can identify the native semantic_basis_change cause for a scoped dependency."
+generated_client_compatibility = "requires_regeneration"
+migration_docs = ["packages/runtime-api-client/README.md"]
+runbook_docs = []

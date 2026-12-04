@@ -29,6 +29,49 @@ describe("epoch staleness semantic admission", () => {
     );
   });
 
+  it("keeps native semantic basis changes scoped to the affected decision", async () => {
+    const candidate = epochStalenessSixClassFixture();
+    const monitorRows = epochProjection(candidate).perturbations as Array<
+      Record<string, unknown>
+    >;
+    const native = {
+      ...monitorRows[1],
+      source_class: "semantic_basis_change",
+      event_ref: {
+        ...(monitorRows[1]!.event_ref as Record<string, unknown>),
+        kind: "polisyos.epoch.native_semantic_basis_change_event",
+        manifest_profile_sha256: `sha256:${"9".repeat(64)}`,
+      },
+      scope: "instance",
+    };
+    epochProjection(candidate).perturbations = [native];
+
+    const admitted = await admitEpochStalenessResponse(
+      withServerSemanticHash(candidate),
+    );
+    expect(admitted.projection.status).toBe("not_established");
+    expect(admitted.projection.perturbations[0]?.source_class).toBe(
+      "semantic_basis_change",
+    );
+    expect(admitted.projection.perturbations[0]?.adjudicated_disposition).toBe(
+      "review_required",
+    );
+
+    epochProjection(candidate).perturbations = [
+      { ...native, scope: "dependency_descendants" },
+    ];
+    await expect(
+      admitEpochStalenessResponse(withServerSemanticHash(candidate)),
+    ).rejects.toThrow(/contract_error/);
+
+    epochProjection(candidate).perturbations = [
+      { ...native, event_ref: monitorRows[1]!.event_ref },
+    ];
+    await expect(
+      admitEpochStalenessResponse(withServerSemanticHash(candidate)),
+    ).rejects.toThrow(/contract_error/);
+  });
+
   it("admits the owner-derived positive fixture without weakening absence admission", async () => {
     const admitted = await admitEpochStalenessResponse(
       epochStalenessPositiveFixture(),

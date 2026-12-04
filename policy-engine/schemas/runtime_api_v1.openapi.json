@@ -22309,7 +22309,8 @@
                 "correction",
                 "retraction",
                 "legal_change",
-                "discovered_bias"
+                "discovered_bias",
+                "semantic_basis_change"
               ],
               "type": "string"
             },
@@ -22557,7 +22558,8 @@
               "correction",
               "retraction",
               "legal_change",
-              "discovered_bias"
+              "discovered_bias",
+              "semantic_basis_change"
             ],
             "title": "Source Class",
             "type": "string"

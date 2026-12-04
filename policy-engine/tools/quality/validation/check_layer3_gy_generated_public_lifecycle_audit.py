@@ -16,6 +16,7 @@ from time import perf_counter as _timing_perf_counter
 _TIMING_STARTED_AT = _timing_perf_counter()
 
 import argparse
+import ast
 import builtins
 import contextlib
 import hashlib
@@ -37,6 +38,11 @@ from typing import Any, BinaryIO
 
 from tools.lib.fs import FileReadMeasurement, measure_file_reads
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
+from tools.quality.validation.depth_n_output_declaration import (
+    DEPTH_N_GENERATED_FAMILY,
+    DEPTH_N_WORKFLOW,
+    read_depth_n_declared_output,
+)
 from tools.quality.validation.directory_health_inventory import iter_git_paths, iter_nul_records
 
 DEFAULT_AUDIT = (
@@ -2237,6 +2243,36 @@ def _load_producer_declared_outputs(
     *,
     scope_exclusions: ScanExclusions,
 ) -> tuple[set[str], dict[str, str]]:
+    if family_id == DEPTH_N_GENERATED_FAMILY or workflow == DEPTH_N_WORKFLOW:
+        issue_sink = issues if issues is not None else []
+        try:
+            if (family_id, workflow) != (DEPTH_N_GENERATED_FAMILY, DEPTH_N_WORKFLOW):
+                raise ValueError("Depth-N registration does not name its canonical workflow")
+            snapshot = _snapshot_regular_repo_file(repo_root, workflow)
+            if snapshot is None:
+                raise ValueError("Depth-N workflow source is unreadable or not a regular file")
+            declaration_source = workflow_path.read_bytes()
+            if (
+                hashlib.sha256(declaration_source).hexdigest() != snapshot[5]
+                or _snapshot_regular_repo_file(repo_root, workflow) != snapshot
+            ):
+                raise ValueError("Depth-N workflow source changed during declaration read")
+            path = read_depth_n_declared_output(ast.parse(declaration_source, filename=workflow))
+        except (OSError, SyntaxError, ValueError) as exc:
+            issue_sink.append(
+                {
+                    "code": "layer3_gy_producer_declared_outputs_unloadable",
+                    "family_id": family_id,
+                    "workflow": workflow,
+                    "detail": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            return set(), {}
+        outputs = _validated_producer_output_paths(
+            [path], family_id, workflow, issue_sink, scope_exclusions
+        )
+        return outputs, {}
+
     module_name = (
         "_policyos_gy_declared_outputs_"
         + hashlib.sha256(str(workflow_path).encode("utf-8")).hexdigest()
@@ -2303,6 +2339,20 @@ def _load_producer_declared_outputs(
             )
         return set(), {}
     issue_sink = issues if issues is not None else []
+    outputs = _validated_producer_output_paths(
+        raw_outputs, family_id, workflow, issue_sink, scope_exclusions
+    )
+    schemas = _validated_declared_output_schemas(module, outputs, family_id, workflow, issue_sink)
+    return outputs, schemas
+
+
+def _validated_producer_output_paths(
+    raw_outputs: object,
+    family_id: str,
+    workflow: str,
+    issue_sink: list[dict[str, Any]],
+    scope_exclusions: ScanExclusions,
+) -> set[str]:
     declared_paths = _validated_declared_output_paths(
         raw_outputs,
         issue_sink,
@@ -2330,8 +2380,7 @@ def _load_producer_declared_outputs(
             )
             continue
         outputs.add(output)
-    schemas = _validated_declared_output_schemas(module, outputs, family_id, workflow, issue_sink)
-    return outputs, schemas
+    return outputs
 
 
 def _validated_declared_output_schemas(

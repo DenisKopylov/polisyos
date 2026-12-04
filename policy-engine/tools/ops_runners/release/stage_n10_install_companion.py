@@ -18,12 +18,14 @@ from polisyos.runtime.quality.installed_depth_owner import (
     SignedOwnerManifest,
     installed_owner_history_member,
 )
+from tools.quality.validation.depth_n_output_declaration import (
+    DEPTH_N_GENERATED_FAMILY,
+    DEPTH_N_WORKFLOW,
+    read_depth_n_declared_output,
+)
 
-_FAMILY = "policy-design-case-layer3-gy-depth-n-universality-contract"
-_SELECTOR = "tools/quality/validation/check_layer3_gy_depth_n_universality_contract.py"
 _HISTORY_SELECTOR = "tools/quality/validation/check_layer3_gy_second_domain_pack.py"
 _REGISTRY = "architecture/generated_artifacts.toml"
-_OUTPUT = "OUTPUT_PATH"
 _UPSTREAM = "_UPSTREAM_PATHS"
 _REISSUE = "WMR_REISSUE_REGISTRY_PATH"
 _GIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -80,9 +82,9 @@ def _literal_path(node: ast.AST, assignments: dict[str, ast.expr]) -> str:
     return value
 
 
-def _assignments(selector: bytes) -> dict[str, ast.expr]:
+def _assignments(module: ast.Module) -> dict[str, ast.expr]:
     assignments: dict[str, ast.expr] = {}
-    for statement in ast.parse(selector).body:
+    for statement in module.body:
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
             name = statement.targets[0]
             if isinstance(name, ast.Name):
@@ -91,16 +93,21 @@ def _assignments(selector: bytes) -> dict[str, ast.expr]:
 
 
 def _declared_members(selector: bytes, registry: bytes) -> list[str]:
-    assignments = _assignments(selector)
-    output = _literal_path(assignments[_OUTPUT], assignments)
+    module = ast.parse(selector, filename=DEPTH_N_WORKFLOW)
+    assignments = _assignments(module)
+    output = read_depth_n_declared_output(module)
     reissue = _literal_path(assignments[_REISSUE], assignments)
     upstream = assignments[_UPSTREAM]
     if not isinstance(upstream, ast.Tuple):
         raise ValueError("native upstream selector is not a tuple")
-    family = [row for row in tomllib.loads(registry.decode())["family"] if row.get("id") == _FAMILY]
+    family = [
+        row
+        for row in tomllib.loads(registry.decode())["family"]
+        if row.get("id") == DEPTH_N_GENERATED_FAMILY
+    ]
     if (
         len(family) != 1
-        or family[0].get("workflow") != _SELECTOR
+        or family[0].get("workflow") != DEPTH_N_WORKFLOW
         or family[0].get("outputs") != [output]
     ):
         raise ValueError("registered Depth-N owner/output differs from pinned native selector")
@@ -140,11 +147,11 @@ def _release_source(args: argparse.Namespace) -> tuple[str, str, str]:
 
 def _stage(args: argparse.Namespace) -> dict[str, Any]:
     commit, tree, data_key = _release_source(args)
-    selector_oid, selector = _git_blob(args.checkout, commit, _SELECTOR)
+    selector_oid, selector = _git_blob(args.checkout, commit, DEPTH_N_WORKFLOW)
     history_selector_oid, history_selector = _git_blob(args.checkout, commit, _HISTORY_SELECTOR)
     _, registry = _git_blob(args.checkout, commit, _REGISTRY)
     declared = _declared_members(selector, registry)
-    history = _assignments(history_selector)
+    history = _assignments(ast.parse(history_selector, filename=_HISTORY_SELECTOR))
     proof_commit = _literal_path(history["N10A_PROOF_HEAD_COMMIT"], history)
     if not _GIT_ID.fullmatch(proof_commit):
         raise ValueError("native historical selector requires a full Git commit identity")
@@ -167,9 +174,9 @@ def _stage(args: argparse.Namespace) -> dict[str, Any]:
         },
         "data_key_sha256": data_key,
         "selection": {
-            "family": _FAMILY,
+            "family": DEPTH_N_GENERATED_FAMILY,
             "native_selector": {
-                "path": _SELECTOR,
+                "path": DEPTH_N_WORKFLOW,
                 "sha256": _sha256(selector),
                 "git_blob": selector_oid,
             },

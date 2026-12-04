@@ -27,6 +27,10 @@ from tools.quality.validation import (
     check_layer3_workflow_failure_authority,
     check_production_data_substrate_registry_contract,
 )
+from tools.quality.validation.depth_n_output_declaration import (
+    DEPTH_N_GENERATED_FAMILY,
+    DEPTH_N_WORKFLOW,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if not (REPO_ROOT / "architecture/generated_artifacts.toml").is_file():
@@ -1282,6 +1286,73 @@ outputs = ["{output}"]
         "family_id": "gy-family",
         "workflow": workflow,
     } in result["issues"]
+
+
+def test_depth_n_registry_reads_declarations_without_executing_proof_owner(
+    tmp_path: Path,
+) -> None:
+    _init_git_repo(tmp_path)
+    output = "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json"
+    artifact = tmp_path / output
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(
+        '{"schema_version":"policyos.policy_design_case.gy_n10.depth_n_universality.v1"}',
+        encoding="utf-8",
+    )
+    workflow = tmp_path / DEPTH_N_WORKFLOW
+    workflow.parent.mkdir(parents=True)
+    declaration = (
+        f"OUTPUT_PATH = {output!r}\n"
+        "raise RuntimeError('proof owner requires a different execution scope')\n"
+        "def declared_outputs() -> list[str]:\n"
+        "    return [OUTPUT_PATH]\n"
+    )
+    workflow.write_text(declaration, encoding="utf-8")
+    (tmp_path / "architecture/generated_artifacts.toml").write_text(
+        f"""
+[[family]]
+id = "{DEPTH_N_GENERATED_FAMILY}"
+gy_lifecycle_family = true
+lifecycle = "generated_committed"
+owner = "team-runtime-quality"
+stale_output_behavior = "fail"
+drift_gate = "automated"
+workflow = "{DEPTH_N_WORKFLOW}"
+outputs = ["{output}"]
+regenerate_commands = ["python3 {DEPTH_N_WORKFLOW} --write"]
+check_command = ["python3", "{DEPTH_N_WORKFLOW}", "--check"]
+""".lstrip(),
+        encoding="utf-8",
+    )
+    validate_registry = (
+        check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry
+    )
+
+    result = validate_registry(tmp_path)
+    assert result["status"] == "pass", result["issues"]
+    assert result["producer_declared_outputs"] == [output]
+
+    workflow.write_text(
+        declaration.replace(output, output.replace(".json", "_wrong.json")), encoding="utf-8"
+    )
+    different_output = validate_registry(tmp_path)
+    assert different_output["status"] == "fail"
+    assert any(
+        issue["code"] == "layer3_gy_registered_output_not_declared_by_producer"
+        and issue["path"] == output
+        for issue in different_output["issues"]
+    )
+
+    workflow.write_text(
+        declaration.replace("return [OUTPUT_PATH]", "return [str(OUTPUT_PATH)]"), encoding="utf-8"
+    )
+    dynamic_output = validate_registry(tmp_path)
+    assert dynamic_output["status"] == "fail"
+    assert any(
+        issue["code"] == "layer3_gy_producer_declared_outputs_unloadable"
+        and issue["family_id"] == DEPTH_N_GENERATED_FAMILY
+        for issue in dynamic_output["issues"]
+    )
 
 
 def test_layer3_gy_generated_family_rejects_unregistered_declared_output(

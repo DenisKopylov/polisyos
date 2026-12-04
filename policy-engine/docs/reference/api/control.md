@@ -86,9 +86,13 @@ All `POST /api/v1/control/*` mutations pass through
   establish whether the provider was called. Use the linked attempt's producer
   observation for that decision.
 - After an ambiguous reply, reuse the same key only with the same request and query
-  `GET /api/v1/control/admission-attempts/by-idempotency-key` under the same
-  authenticated principal. A no-store `404` remains unresolved; it does not
-  prove that no attempt or provider work exists. The dashboard retains the same
+  `GET /api/v1/control/admission-attempts/by-idempotency-key`. An initiating
+  Analyst or Admin may also read the same attempt by ID. The read uses the
+  original subject, tenant, cell and verified issuer. A fresh token for the
+  same identity works. Earlier attempts can carry issuer evidence in their
+  linked job's creation event. Pending records without issuer evidence retain
+  their earlier privileged recovery scope. A no-store `404` leaves the
+  attempt and any provider work unresolved. The dashboard retains the same
   key when a terminal status has an unavailable producer observation, and clears
   it only after the owner binding, caller scope, complete status history, and
   profile-specific producer basis agree. A missing or mismatched producer-call

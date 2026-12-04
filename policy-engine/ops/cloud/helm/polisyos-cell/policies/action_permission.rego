@@ -90,6 +90,7 @@ unsafe_methods := {"POST", "PUT", "PATCH", "DELETE"}
 
 candidate_terminal_custody_resource_class := "runtime.evidence.acquisition.candidate_experiment.terminal_custody"
 model_revision_terminal_custody_resource_class := "runtime.evidence.acquisition.model_revision_terminal_custody"
+pre_admission_recovery_resource_class := "runtime.control_pre_admission_attempt.recovery"
 
 # Every admitted action-guarded route has one exact permission/resource/authority
 # combination. Known values in a novel combination remain denied.
@@ -170,6 +171,7 @@ action_contracts := {
 	"runs.human_decisions.create": {"runtime.run.human_decision": {"ownership_verified"}},
 	"runs.launch": {
 		"runtime.control.capabilities": {"tenant_collection"},
+		"runtime.control_pre_admission_attempt.recovery": {"tenant_collection"},
 		"runtime.control.llm_profiles": {"tenant_collection"},
 		"runtime.evidence.candidate_experiment.reuse": {"request_bound"},
 		"runtime.evidence.context_candidate.create": {"tenant_collection"},
@@ -225,6 +227,13 @@ protected_resource_paths := {
 	"runtime.control.llm_profiles": {
 		"method": "GET",
 		"patterns": {"^/api/v1/control/llm/profiles$"},
+	},
+	pre_admission_recovery_resource_class: {
+		"method": "GET",
+		"patterns": {
+			"^/api/v1/control/admission-attempts/by-idempotency-key$",
+			"^/api/v1/control/admission-attempts/[^/]+$",
+		},
 	},
 	"runtime.run_collection.nl_framing": {
 		"method": "POST",
@@ -573,6 +582,18 @@ tenant_binding_allow if {
 	object.get(input.resource, "tenant_id", "") == identity_tenant
 }
 
+action_audience_allow if {
+	resource_class != pre_admission_recovery_resource_class
+}
+
+action_audience_allow if {
+	resource_class == pre_admission_recovery_resource_class
+	authorization_source == "canonical_role_permissions"
+	input.identity.principal_type == "user"
+	some role in input.identity.roles
+	role in {"admin", "analyst"}
+}
+
 allow if {
 	action_request
 	known_action_permission
@@ -585,6 +606,7 @@ allow if {
 	resource_kind_matches
 	request_path_resource_allow
 	tenant_binding_allow
+	action_audience_allow
 }
 
 deny_reasons contains "SERVICE_READ_AUTHORIZATION_SOURCE_DENY" if {
@@ -606,6 +628,11 @@ deny_reasons contains "SERVICE_READ_PERMISSION_DENY" if {
 deny_reasons contains "SERVICE_READ_RESOURCE_TENANT_BINDING_DENY" if {
 	deployment_service_read_request
 	not service_read_tenant_binding_allow
+}
+
+deny_reasons contains "ACTION_AUDIENCE_DENY" if {
+	action_request
+	not action_audience_allow
 }
 
 deny_reasons contains "ACTION_PERMISSION_UNKNOWN" if {

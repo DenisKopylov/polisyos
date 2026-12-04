@@ -132,6 +132,20 @@ _NATIVE_MODEL_INPUT_RESULT_CUSTODY_FAILURE = (
     "generic_native_model_input_use_checkpoint_history_not_replayed"
 )
 _CANDIDATE_TERMINAL_CUSTODY_EVENT = "candidate_experiment_terminal_custody_settled"
+_PRE_ADMISSION_INTENT_V1 = "polisyos.runtime.control_pre_admission_intent.v1"
+_PRE_ADMISSION_INTENT_V2 = "polisyos.runtime.control_pre_admission_intent.v2"
+_PRE_ADMISSION_INTENT_FIELDS = frozenset(
+    {
+        "schema_version",
+        "request_content_sha256",
+        "tenant_id",
+        "cell_id",
+        "actor_subject",
+        "effective_execution_profile",
+        "authorization_permission",
+        "authorization_resource_sha256",
+    }
+)
 _WORKFLOW_LAUNCH_PURPOSE = "control.workflow_launch.v1"
 _LEASE_ELIGIBLE_CONTROL_JOB = (
     "state = 'pending' OR "
@@ -397,6 +411,26 @@ _CONTROL_JOB_ADMISSION_STABLE_FIELDS = (
 _CONTROL_OUTBOX_ENVELOPE_FIELDS = frozenset(
     {"job_id", "job_kind", "run_id", "pipeline_id", "effective_execution_profile"}
 )
+
+
+def _is_prefixed_sha256(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 71
+        and value.startswith("sha256:")
+        and all(character in "0123456789abcdef" for character in value[7:])
+    )
+
+
+def _pre_admission_intent_schema_valid(binding: Mapping[str, Any]) -> bool:
+    version = binding.get("schema_version")
+    if version == _PRE_ADMISSION_INTENT_V1:
+        return binding.keys() == _PRE_ADMISSION_INTENT_FIELDS
+    return (
+        version == _PRE_ADMISSION_INTENT_V2
+        and binding.keys() == _PRE_ADMISSION_INTENT_FIELDS | {"actor_issuer_sha256"}
+        and _is_prefixed_sha256(binding.get("actor_issuer_sha256"))
+    )
 
 
 def _json_values_equal_strict(left: object, right: object) -> bool:
@@ -4273,21 +4307,7 @@ class ControlPlaneStore:
                 allow_nan=False,
             )
         )
-        expected_intent_keys = {
-            "schema_version",
-            "request_content_sha256",
-            "tenant_id",
-            "cell_id",
-            "actor_subject",
-            "effective_execution_profile",
-            "authorization_permission",
-            "authorization_resource_sha256",
-        }
-        if (
-            set(normalized_intent) != expected_intent_keys
-            or normalized_intent.get("schema_version")
-            != "polisyos.runtime.control_pre_admission_intent.v1"
-        ):
+        if not _pre_admission_intent_schema_valid(normalized_intent):
             raise ValueError("control_pre_admission_intent_schema_invalid")
         if normalized_intent.get("effective_execution_profile") != effective_execution_profile:
             raise ValueError("control_pre_admission_intent_profile_mismatch")
@@ -4777,20 +4797,10 @@ class ControlPlaneStore:
                 intent_binding, sort_keys=True, separators=(",", ":"), allow_nan=False
             )
             content_sha256 = intent_binding.get("request_content_sha256")
-            expected_intent_keys = {
-                "schema_version",
-                "request_content_sha256",
-                "tenant_id",
-                "cell_id",
-                "actor_subject",
-                "effective_execution_profile",
-                "authorization_permission",
-                "authorization_resource_sha256",
-            }
             permission = intent_binding.get("authorization_permission")
             resource_sha256 = intent_binding.get("authorization_resource_sha256")
             binding_is_exact = (
-                set(intent_binding) == expected_intent_keys
+                _pre_admission_intent_schema_valid(intent_binding)
                 and permission == "runs.launch"
                 and isinstance(resource_sha256, str)
                 and len(resource_sha256) == 71
@@ -4798,8 +4808,6 @@ class ControlPlaneStore:
                 and all(character in "0123456789abcdef" for character in resource_sha256[7:])
                 and hashlib.sha256(canonical_intent.encode("utf-8")).hexdigest()
                 == str(row["intent_sha256"])
-                and intent_binding.get("schema_version")
-                == "polisyos.runtime.control_pre_admission_intent.v1"
                 and intent_binding.get("tenant_id") == str(row["tenant_id"])
                 and intent_binding.get("cell_id") == str(row["cell_id"])
                 and intent_binding.get("actor_subject") == str(row["actor_subject"])
@@ -4824,6 +4832,41 @@ class ControlPlaneStore:
         record = self._row_to_pre_admission_attempt(row, events, owner)
         self._validate_pre_admission_attempt_history(record)
         return record
+
+    def pre_admission_attempt_owner_issuer(
+        self, record: ControlPreAdmissionAttemptRecord
+    ) -> str | None:
+        """Read the bound issuer or reconcile the exact historical linked job."""
+        bound_issuer = record.intent_binding.get("actor_issuer_sha256")
+        if _is_prefixed_sha256(bound_issuer):
+            return str(bound_issuer)
+        if record.job_id is None:
+            return None
+        job = self.get_job(record.job_id)
+        if job is None:
+            return None
+        if job.run_id != record.run_id or job.kind != "natural_language_run":
+            raise ControlJobExecutionAdmissionError("pre_admission_linked_job_identity_mismatch")
+        try:
+            value = self.get_job_created_event_payload(job.job_id).get("actor_issuer_sha256")
+        except RuntimeError as exc:
+            raise ControlJobExecutionAdmissionError(
+                "pre_admission_linked_job_event_unavailable"
+            ) from exc
+        if value is None:
+            return None
+        if not _is_prefixed_sha256(value):
+            raise ControlJobExecutionAdmissionError("pre_admission_linked_job_issuer_unverified")
+        scope, _ = self._reconcile_control_job_creation_envelope(
+            job, expected_actor_issuer_sha256=str(value)
+        )
+        if (
+            scope.tenant_id,
+            scope.cell_id,
+            scope.actor_subject,
+        ) != (record.tenant_id, record.cell_id, record.actor_subject):
+            raise ControlJobExecutionAdmissionError("pre_admission_linked_job_issuer_unverified")
+        return str(value)
 
     @staticmethod
     def _validate_pre_admission_attempt_history(

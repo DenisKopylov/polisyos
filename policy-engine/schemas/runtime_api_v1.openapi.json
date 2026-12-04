@@ -70461,7 +70461,13 @@
         "summary": "Recover a durable attempt using the authenticated actor's idempotency key",
         "tags": [
           "control-plane"
-        ]
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.control_pre_admission_attempt.recovery",
+          "source": "tenant_collection"
+        }
       }
     },
     "/api/v1/control/admission-attempts/{attempt_id}": {
@@ -70742,7 +70748,13 @@
         "summary": "Get actor-scoped durable pre-admission attempt history",
         "tags": [
           "control-plane"
-        ]
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.control_pre_admission_attempt.recovery",
+          "source": "tenant_collection"
+        }
       }
     },
     "/api/v1/control/analytics/sae/causal-frontier": {

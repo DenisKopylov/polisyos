@@ -55,6 +55,7 @@ from polisyos.core.contracts.control import (
 )
 from polisyos.core.contracts.runtime import FeedbackActionResponse
 from polisyos.runtime.http.authorization import (
+    CANONICAL_ROLE_AUTHORIZATION_SOURCE,
     BoundActionPermissionVerification,
     ResourceBindingSource,
     ResourceBindingSpec,
@@ -88,7 +89,7 @@ from polisyos.runtime.http.execution_policy import RuntimePrincipal
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.resource_binding import allows_legacy_control_job_status_fixture
 from polisyos.runtime.http.routes._export_replay import bind_export_replay_or_conflict
-from polisyos.runtime.http.security import is_fixture_identity_claims
+from polisyos.runtime.http.security import PolicyOSRole, is_fixture_identity_claims
 from polisyos.runtime.http.services.control.generation_cycle import (
     NormativeEvidenceSubmissionRequest,
     NormativeEvidenceSubmissionResponse,
@@ -171,6 +172,14 @@ _READ_NL_FRAMING_AUTHZ = require_action_permission(
     ResourceBindingSpec(
         source=ResourceBindingSource.TENANT_COLLECTION,
         resource_kind="runtime.run_collection.nl_framing.read",
+        allow_empty_body=True,
+    ),
+)
+_READ_PRE_ADMISSION_ATTEMPT_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_LAUNCH,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.control_pre_admission_attempt.recovery",
         allow_empty_body=True,
     ),
 )
@@ -392,6 +401,23 @@ def _get_principal(request: Request) -> RuntimePrincipal:
             verified_claims=claims,
         )
     return RuntimePrincipal.from_user_claims(claims)
+
+
+def _pre_admission_recovery_principal(request: Request) -> RuntimePrincipal:
+    """Return the verified human launcher projected by the recovery route."""
+    proof = getattr(request.state, "action_permission_verification", None)
+    scope = require_access_scope(request)
+    if (
+        type(proof) is not BoundActionPermissionVerification
+        or proof.verification.authorization_source != CANONICAL_ROLE_AUTHORIZATION_SOURCE
+        or not proof.verification.roles.intersection({PolicyOSRole.ADMIN, PolicyOSRole.ANALYST})
+        or scope.principal_type != "user"
+    ):
+        raise forbidden(
+            "Pre-admission recovery requires the initiating user.",
+            code="control_pre_admission_scope_not_established",
+        )
+    return _get_principal(request)
 
 
 def _framing_principal(request: Request) -> tuple[str, str, str]:
@@ -997,6 +1023,7 @@ if router is not None:
         response_model=ControlPreAdmissionAttemptResponse,
         operation_id="get_control_pre_admission_attempt_by_idempotency_key",
         summary="Recover a durable attempt using the authenticated actor's idempotency key",
+        dependencies=[Depends(_READ_PRE_ADMISSION_ATTEMPT_AUTHZ)],
     )
     def get_control_pre_admission_attempt_by_idempotency_key(
         request: Request,
@@ -1014,7 +1041,7 @@ if router is not None:
         return control.get_pre_admission_attempt_status_by_idempotency_key(
             idempotency_key,
             request_id=ensure_request_id(request),
-            principal=_get_principal(request),
+            principal=_pre_admission_recovery_principal(request),
         )
 
     @router.get(
@@ -1022,6 +1049,7 @@ if router is not None:
         response_model=ControlPreAdmissionAttemptResponse,
         operation_id="get_control_pre_admission_attempt_status",
         summary="Get actor-scoped durable pre-admission attempt history",
+        dependencies=[Depends(_READ_PRE_ADMISSION_ATTEMPT_AUTHZ)],
     )
     def get_control_pre_admission_attempt_status(
         attempt_id: str,
@@ -1038,7 +1066,7 @@ if router is not None:
         return control.get_pre_admission_attempt_status(
             attempt_id,
             request_id=ensure_request_id(request),
-            principal=_get_principal(request),
+            principal=_pre_admission_recovery_principal(request),
         )
 
     @router.get(

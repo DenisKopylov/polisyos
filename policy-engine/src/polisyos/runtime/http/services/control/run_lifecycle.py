@@ -127,6 +127,7 @@ from polisyos.runtime.http.errors import (
     RuntimeHTTPError,
     conflict,
     forbidden,
+    not_found,
     unprocessable_entity,
 )
 from polisyos.runtime.http.execution_policy import (
@@ -315,6 +316,8 @@ from .._control_contracts import (
 from ..control_plane_store import (
     _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC,
     _N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
+    _PRE_ADMISSION_INTENT_V1,
+    _PRE_ADMISSION_INTENT_V2,
     _WORKFLOW_LAUNCH_PURPOSE,
     _WORKFLOW_LAUNCH_SCOPE,
     AcquisitionActionHeadRecord,
@@ -325,6 +328,7 @@ from ..control_plane_store import (
     ControlJobRecord,
     ControlOutboxRecord,
     ControlPlaneStore,
+    ControlPreAdmissionAttemptRecord,
     ControlPreAdmissionIdempotencyConflictError,
     HumanDecisionRecoveryFence,
     HumanDecisionReservationRecord,
@@ -18065,11 +18069,36 @@ class ControlPlaneService(
             idempotency_key_sha256=digest,
         )
         if record is None:
-            raise KeyError("control_pre_admission_attempt_not_found")
+            raise not_found("Control pre-admission attempt not found")
         return self.get_pre_admission_attempt_status(
             record.attempt_id,
             request_id=request_id,
             principal=principal,
+        )
+
+    def _pre_admission_actor_matches(
+        self, record: ControlPreAdmissionAttemptRecord, principal: RuntimePrincipal
+    ) -> bool:
+        """Require the initiating actor and the issuer underlying their scoped identity."""
+        if (
+            not principal.authenticated
+            or record.actor_subject is None
+            or record.tenant_id is None
+            or record.cell_id is None
+            or (principal.subject, principal.tenant_id, principal.cell_id)
+            != (record.actor_subject, record.tenant_id, record.cell_id)
+        ):
+            return False
+        try:
+            owner_issuer = self._control_store.pre_admission_attempt_owner_issuer(record)
+        except ControlJobExecutionAdmissionError:
+            return False
+        if owner_issuer is not None:
+            return principal.actor_issuer_sha256 == owner_issuer
+        # Only pre-existing privileged and internal readers can recover an
+        # issuer-less historical intent without a corroborating job envelope.
+        return principal.is_privileged or (
+            not principal.roles and principal.actor_issuer_sha256 is None
         )
 
     def get_pre_admission_attempt_status(
@@ -18081,22 +18110,8 @@ class ControlPlaneService(
     ) -> ControlPreAdmissionAttemptResponse:
         """Return one attempt history only to its authenticated initiating actor."""
         record = self._control_store.get_pre_admission_attempt(attempt_id)
-        if record is None:
-            raise KeyError(attempt_id)
-        if (
-            principal is None
-            or not principal.authenticated
-            or record.actor_subject is None
-            or record.tenant_id is None
-            or record.cell_id is None
-            or principal.subject != record.actor_subject
-            or principal.tenant_id != record.tenant_id
-            or principal.cell_id != record.cell_id
-        ):
-            raise forbidden(
-                "Pre-admission attempt is outside the caller's verified scope.",
-                code="control_pre_admission_attempt_scope_mismatch",
-            )
+        if record is None or not self._pre_admission_actor_matches(record, principal):
+            raise not_found("Control pre-admission attempt not found")
         intent_content_sha256 = record.intent_binding.get("request_content_sha256")
         if not isinstance(intent_content_sha256, str):
             raise RuntimeError("pre-admission request content binding is not established")
@@ -20514,7 +20529,7 @@ class ControlPlaneService(
             if not isinstance(authorization_snapshot, Mapping):
                 raise ValueError("nl_route_authorization_snapshot_not_established")
             intent_binding = {
-                "schema_version": "polisyos.runtime.control_pre_admission_intent.v1",
+                "schema_version": _PRE_ADMISSION_INTENT_V1,
                 "request_content_sha256": _nl_request_snapshot_content_hash(request_snapshot),
                 "actor_subject": principal.subject,
                 "tenant_id": principal.tenant_id,
@@ -20523,6 +20538,16 @@ class ControlPlaneService(
                 "authorization_permission": authorization_snapshot.get("required_permission"),
                 "authorization_resource_sha256": authorization_snapshot.get("resource_digest"),
             }
+            actor_issuer = principal.actor_issuer_sha256
+            bound_intent = (
+                {
+                    **intent_binding,
+                    "schema_version": _PRE_ADMISSION_INTENT_V2,
+                    "actor_issuer_sha256": actor_issuer,
+                }
+                if actor_issuer is not None
+                else intent_binding
+            )
             idempotency_digest = (
                 hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
                 if idempotency_key is not None
@@ -20540,7 +20565,7 @@ class ControlPlaneService(
                     run_id=run_id,
                     candidate_job_id=job_id,
                     effective_execution_profile=policy.effective_profile,
-                    intent_binding=intent_binding,
+                    intent_binding=bound_intent,
                     producer_run_binding=(
                         producer_run_binding.model_dump(mode="json")
                         if producer_run_binding is not None
@@ -20549,16 +20574,27 @@ class ControlPlaneService(
                     idempotency_key_sha256=idempotency_digest,
                 )
             except ControlPreAdmissionIdempotencyConflictError as exc:
-                if on_pre_admission_attempt is not None:
-                    on_pre_admission_attempt(exc.attempt_id)
-                raise conflict(
-                    (
-                        "Idempotency-Key is already bound to a different natural-language "
-                        "launch intent."
-                    ),
-                    code="control_pre_admission_idempotency_conflict",
-                    extensions={"pre_admission_attempt_id": exc.attempt_id},
-                ) from exc
+                existing = self._control_store.get_pre_admission_attempt(exc.attempt_id)
+                if existing is None or not self._pre_admission_actor_matches(existing, principal):
+                    raise not_found("Control pre-admission attempt not found") from exc
+                if existing.intent_binding != intent_binding:
+                    if on_pre_admission_attempt is not None:
+                        on_pre_admission_attempt(exc.attempt_id)
+                    raise conflict(
+                        (
+                            "Idempotency-Key is already bound to a different natural-language "
+                            "launch intent."
+                        ),
+                        code="control_pre_admission_idempotency_conflict",
+                        extensions={"pre_admission_attempt_id": exc.attempt_id},
+                    ) from exc
+                # A previous version claimed the same request without an issuer
+                # in its intent hash. Preserve the original idempotency slot.
+                attempt_record, attempt_created = existing, False
+            if not attempt_created and not self._pre_admission_actor_matches(
+                attempt_record, principal
+            ):
+                raise not_found("Control pre-admission attempt not found")
             pre_admission_attempt_id = attempt_record.attempt_id
             if on_pre_admission_attempt is not None:
                 on_pre_admission_attempt(pre_admission_attempt_id)

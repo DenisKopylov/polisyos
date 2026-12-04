@@ -849,3 +849,23 @@ test_support_status_action_denies_foreign_tenant_and_wrong_method if {
 		"deployment_service_principal",
 	)
 }
+
+test_pre_admission_recovery_requires_its_exact_human_launch_grant if {
+	permission := "runs.launch"
+	resource := "runtime.control_pre_admission_attempt.recovery"
+	source := "canonical_role_permissions"
+	provisional := runtime_action_input(permission, resource, "tenant_collection", "tenant-a", [permission])
+	human := object.union(provisional, {"identity": object.union(provisional.identity, {"principal_type": "user"})})
+	service := object.union(human, {"identity": object.union(human.identity, {"principal_type": "service"})})
+	paths := {
+		"/api/v1/control/admission-attempts/by-idempotency-key",
+		"/api/v1/control/admission-attempts/0123456789abcdef0123456789abcdef",
+	}
+	every path in paths {
+		decision.allow with input as runtime_action_input_at(human, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(service, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(human, "GET", path, "deployment_service_principal")
+		not decision.allow with input as runtime_action_input_at(human, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(human, "GET", sprintf("%s/other", [path]), source)
+	}
+}

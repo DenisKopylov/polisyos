@@ -1,5 +1,12 @@
+id = "2026-10-23-e02-static-unit-bridge"
 title = "Recompute fixed static unit transforms for acquisition overlays"
-category = "Changed"
-
-[[changes]]
+type = "changed"
+component = "data-forge"
+owner = "team-data-forge"
 summary = "Acquisition overlays can reuse Fabric's fixed multiplicative definitions for content-bound non-identity field lifts; the v1 parser binds the full immutable unit/prefix/exponent basis, rejects mutable-definition drift, and fresh value readers verify persisted evidence before exposing canonical-unit conditions."
+evidence = [
+  "src/polisyos/data_forge/domains/catalog/knowledge/overlay.py",
+  "tests/unit/data_forge/domains/catalog/knowledge/test_overlay.py",
+  "tests/unit/fabric/connectors/types/test_units_core.py",
+  "tests/unit/runtime/quality/test_value_gate.py",
+]

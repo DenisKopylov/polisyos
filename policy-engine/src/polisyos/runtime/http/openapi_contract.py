@@ -2501,6 +2501,111 @@ _SUCCESS_EXAMPLE_SETS_BY_OPERATION: dict[
     "submit_run_normative_evidence": _normative_evidence_transport_examples,
     "search_capabilities": _CAPABILITY_DISCOVERY_SUCCESS_EXAMPLES,
     "search_data_catalog": _CAPABILITY_DISCOVERY_SUCCESS_EXAMPLES,
+    "get_run_design_workspace_executor": {
+        "appointed_local_executor": {
+            "summary": "Local fixture for an appointed executor with a retained review limit",
+            "value": {
+                "rule_version": "run-design-workspace-executor.v1",
+                "authority_purpose": "local_executor_preparation",
+                "run_id": "R_b46db01a85449934",
+                "case_id": "district-access",
+                "scope": {"district": "north", "group": "resident", "channel": "counter"},
+                "status": "complete",
+                "run_manifest_ref": {
+                    "artifact_id": (
+                        "sha256:f698535f2ff84712502c099991765b1b15b4780e917c96f1bfe8c2e62d8c9d80"
+                    ),
+                    "kind": "core.run_manifest",
+                    "media_type": "application/json",
+                    "manifest_profile_sha256": (
+                        "sha256:efc8e4f5bab05ba69abf824719e0c469158a7b787463dea249a120ce15ff1f5b"
+                    ),
+                },
+                "claim_ledger_ref": {
+                    "artifact_id": (
+                        "sha256:2d3ce46dab803dbc892ac3b2134333e9d7b38c5eeaad5ee7a877d6fedf5c68cc"
+                    ),
+                    "kind": "scientist.claim_ledger_v2",
+                    "media_type": "application/json",
+                    "manifest_profile_sha256": (
+                        "sha256:54fc562ed77390ea83b4c3e37491242763cb1dfb45ea9618c55824a8c5ed8f88"
+                    ),
+                },
+                "rollout_ref": {
+                    "artifact_id": (
+                        "sha256:a5fbdd5902c709279b1cef2abe882cb13767166a71c68989b5aabe8dd9360f5e"
+                    ),
+                    "kind": "runtime.quality.rollout_evaluation",
+                    "media_type": "application/json",
+                    "manifest_profile_sha256": (
+                        "sha256:46da41f854259a2c5e706ccde37d0e7a5e5f237c87b08b7320fbb685ff8e5090"
+                    ),
+                },
+                "candidate_strategy_id": "observe_no_change",
+                "outcome_id": "timely_access_score",
+                "outcome_unit": "score_point",
+                "assumed_incremental_effect": "0",
+                "stop_condition": (
+                    "Abort causal interpretation if standard is exposed by 2026-01-31, any "
+                    "intergroup spillover is observed, or planned independent sample falls "
+                    "below the recorded denominator."
+                ),
+                "next_signal": (
+                    "Verified group exposure and spillover for priority/standard on "
+                    "2026-01-31, followed by outcome receipt on 2026-02-02."
+                ),
+                "next_action": "observe_for_review",
+                "release_status": "held_for_authorized_review",
+            },
+        }
+    },
+    "resolve_public_decision_alias": {
+        "governed_local_record": {
+            "summary": "Alias resolved to a governed record in a local fixture",
+            "value": {
+                "record_id": "gpr_ZMpM4GdmKXee4M18BSZ9fTtJdnmpmsX6",
+                "public_path": "/public/decisions/gpr_ZMpM4GdmKXee4M18BSZ9fTtJdnmpmsX6",
+                "publication_class": "governed_public_record",
+                "promoted_record": {
+                    "schema_version": "polisyos.governed_public_record.v2",
+                    "record_id": "gpr_ZMpM4GdmKXee4M18BSZ9fTtJdnmpmsX6",
+                    "decision_id": "gph_1272SSzcEAmuQIWAQc9uZMjKz_ANO1jW",
+                    "issuer_id": "synthetic-publication-issuer",
+                    "signing_key_id": (
+                        "sha256:fd8b021c9415569bc38741703d545c0fa1c744cc812bbc43ed5b051cd0899e80"
+                    ),
+                    "purpose": "governed_public_record",
+                    "rule_version": "governed-public-record.v2",
+                    "issued_at": "2026-12-04T09:40:44.020653Z",
+                    "public_document_digest": (
+                        "sha256:800ec6d5bc9d454e3b62292724c4aedcc4750b47a1bc655268f3afda52d7e21f"
+                    ),
+                    "publication_class": "governed_public_record",
+                },
+            },
+        }
+    },
+    "read_public_decision_issuance_refusals": {
+        "recorded_operator_refusals": {
+            "summary": "Operator's issuance refusal history in a local fixture",
+            "value": [
+                {
+                    "event_id": (
+                        "refusal_19fd2c914341edc88af5d4269341128005c8c0553f2db2dc10d8aa59875303ad"
+                    ),
+                    "observed_at": "2026-12-04T09:40:40.209456Z",
+                    "reason_code": "publication_mandate_not_configured",
+                },
+                {
+                    "event_id": (
+                        "refusal_cda30fd72ded3e55a02d771d9dea4686c5b3bcb7f409da9ef13902a313ebcdb5"
+                    ),
+                    "observed_at": "2026-12-04T09:42:10.219499Z",
+                    "reason_code": "local_data_only_eligibility_not_established",
+                },
+            ],
+        }
+    },
     "get_run_epoch_staleness": {
         "positive_fixture_only": {
             "summary": "Content-bound positive fixture",
@@ -2534,6 +2639,7 @@ def _success_example_response_models() -> dict[str, Any]:
         LineageResponse,
         PredictiveCoverageDiagnosticPreview,
     )
+    from polisyos.runtime.http.routes.public_decisions import GovernedPublicRecordIssued
     from polisyos.runtime.http.services.acquisition_action_service import (
         AcquisitionDecisionRequestResponse,
         AcquisitionExecutionResponse,
@@ -2556,6 +2662,9 @@ def _success_example_response_models() -> dict[str, Any]:
         RegisteredSQLRegistrationResponse,
         RegisteredSQLWithdrawalResponse,
     )
+    from polisyos.runtime.http.services.run_design_workspace import (
+        RunDesignWorkspaceExecutorProjection,
+    )
     from polisyos.runtime.quality.problem_framing import ProblemFramingReadback
 
     return {
@@ -2567,6 +2676,8 @@ def _success_example_response_models() -> dict[str, Any]:
         "export_lineage_prov": LineageExportResponse,
         "get_predictive_coverage_diagnostic": PredictiveCoverageDiagnosticPreview,
         "get_lex_search_profile": LexSearchProfileResponse,
+        "get_run_design_workspace_executor": RunDesignWorkspaceExecutorProjection,
+        "resolve_public_decision_alias": GovernedPublicRecordIssued,
         "get_run_method_metrics": MethodMetricProjectionResponse,
         "get_run_method_metric_comparison": CompletedExAnteCandidateComparisonResponse,
         "cancel_control_job": ControlJobResponse,

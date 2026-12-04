@@ -28,9 +28,9 @@ from polisyos.runtime.quality.credal_reference import (
 )
 from polisyos.runtime.quality.generation_cycle import (
     CandidateSummary,
-    ValueCalibrationReceipt,
     ValueGateReceipt,
     ValueTransportReceipt,
+    _value_calibration_receipt,
 )
 from polisyos.runtime.quality.grounding_bind import (
     GroundingBindGate,
@@ -137,11 +137,7 @@ def _value_receipt() -> ValueGateReceipt:
             transport_mode="direct",
             identification_engine="unit",
         ),
-        calibration_receipt=ValueCalibrationReceipt(
-            status="pass",
-            forecast_tier="observable_calibrated",
-            calibration_record_ref="s10://unit",
-        ),
+        calibration_receipt=_value_calibration_receipt(inputs={}, world_record=None),
         world_model_record_id="wmr_n9",
         world_model_record_content_hash=world_hash,
         value_ref=_hash("3"),

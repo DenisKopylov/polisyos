@@ -21,8 +21,11 @@ from polisyos.pdc import (
     gy_content_hash,
 )
 from polisyos.runtime.quality.confidence_ledger import CONDITIONAL_VALIDITY_CLAUSE
+from polisyos.runtime.quality.generation_cycle import _value_calibration_receipt
 from polisyos.runtime.quality.promotion_sequence import (
+    _PROMOTION_OBLIGATION_IDENTITY_FIELDS,
     CanonicalPromotionReceipt,
+    _calibration_obligation,
     parse_canonical_promotion_history_receipt,
 )
 from tools.quality.validation.layer3_gy_n9_contract_inputs import _hash
@@ -120,7 +123,7 @@ def _validate_n11_projection(
     receipt_key: str,
     issues: list[dict[str, Any]],
 ) -> None:
-    """Validate the exact narrow N11 projection carried by one N9 receipt."""
+    """Check the N8 refusal and both zero-spend N11 rows in an N9 scenario."""
 
     projection = receipt.confidence_ledger_projection
     if projection.authority_provenance != "verification":
@@ -186,32 +189,13 @@ def _validate_n11_projection(
                 "receipt_key": receipt_key,
             }
         )
-    rows = tuple(
-        row
-        for row in projection.promotion_rows
-        if row.obligation_class == PromotionObligationClass.CALIBRATION
-    )
-    if len(rows) != 1:
-        issues.append(
-            {
-                "code": "calibration_ledger_row_denominator_mismatch",
-                "receipt_key": receipt_key,
-                "actual": len(rows),
-            }
-        )
-        return
-    row = rows[0]
-    if (
-        row.instrument_id != "fixed_time_confidence_interval"
-        or row.execution_status != "refused"
-        or row.outcome != "preflight_refusal"
-        or row.anytime_valid
-        or row.eligible_for_promotion
-        or row.spend.numerator != 0
+    value_receipt = receipt.owner_projection.value_receipt
+    if value_receipt is None or value_receipt.calibration_receipt != _value_calibration_receipt(
+        inputs={}, world_record=None
     ):
         issues.append(
             {
-                "code": "fixed_time_calibration_not_fail_closed",
+                "code": "synthetic_calibration_receipt_mismatch",
                 "receipt_key": receipt_key,
             }
         )
@@ -220,20 +204,72 @@ def _validate_n11_projection(
             item
             for item in receipt.obligations
             if item.obligation_class == PromotionObligationClass.CALIBRATION
+            and item.obligation_role == "class_gate"
         ),
         None,
     )
-    spend = calibration.risk_spend if calibration is not None else None
     if (
-        spend is None
-        or spend.n11_confidence_ledger_ref != row.check_id
-        or spend.certificate_ref != row.certificate_ref
-        or spend.instrument != row.instrument_id
-        or spend.declared_delta_spend != float(row.spend.fraction)
+        calibration is None
+        or calibration.model_dump(
+            exclude=_PROMOTION_OBLIGATION_IDENTITY_FIELDS,
+        )
+        != _calibration_obligation(value_receipt).model_dump()
     ):
         issues.append(
             {
-                "code": "calibration_obligation_ledger_binding_invalid",
+                "code": "n8_calibration_obligation_drift",
+                "receipt_key": receipt_key,
+            }
+        )
+
+    instruments = {
+        PromotionObligationClass.CALIBRATION: "fixed_time_confidence_interval",
+        PromotionObligationClass.DATA: "owner_verified_e_process",
+    }
+    rows = projection.promotion_rows
+    if tuple(row.obligation_class for row in rows) != tuple(instruments):
+        issues.append(
+            {
+                "code": "promotion_ledger_row_denominator_mismatch",
+                "receipt_key": receipt_key,
+                "actual": [row.obligation_class.value for row in rows],
+            }
+        )
+        return
+    for row in rows:
+        if (
+            row.instrument_id != instruments[row.obligation_class]
+            or row.execution_status != "refused"
+            or row.outcome != "preflight_refusal"
+            or row.anytime_valid
+            or row.eligible_for_promotion
+            or row.supports_obligation
+            or row.spend.numerator != 0
+        ):
+            issues.append(
+                {
+                    "code": "promotion_ledger_row_not_fail_closed",
+                    "receipt_key": receipt_key,
+                    "obligation_class": row.obligation_class.value,
+                }
+            )
+    expected_spend = [
+        {
+            "obligation_class": row.obligation_class,
+            "certificate_ref": row.certificate_ref,
+            "instrument": row.instrument_id,
+            "certificate_role": row.certificate_role,
+            "claim_polarity": row.claim_polarity,
+            "declared_delta_spend": float(row.spend.fraction),
+            "deterministic_proof": False,
+            "n11_confidence_ledger_ref": row.check_id,
+        }
+        for row in rows
+    ]
+    if [record.model_dump() for record in receipt.risk_spend.spend_records] != expected_spend:
+        issues.append(
+            {
+                "code": "promotion_risk_spend_ledger_binding_invalid",
                 "receipt_key": receipt_key,
             }
         )

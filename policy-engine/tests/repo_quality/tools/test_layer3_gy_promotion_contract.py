@@ -727,35 +727,122 @@ def test_n9_reissue_predicate_accepts_only_complete_v3_to_v6_transition() -> Non
     )
 
 
+def test_n9_without_s10_keeps_both_n11_preflight_refusals() -> None:
+    from polisyos.runtime.quality.confidence_ledger import (
+        DEFAULT_REGISTRY_RELATIVE_PATH,
+        _instrument_preflight_refusal,
+        load_confidence_ledger_registry,
+    )
+    from polisyos.runtime.quality.promotion_sequence import (
+        _calibration_obligation,
+        _promotion_certificate_offers,
+    )
+
+    promotion_input = checker._promotion_input()
+    value = promotion_input.value_receipt
+    assert value is not None
+    assert value.calibration_receipt.status == "blocked"
+    assert value.calibration_receipt.forecast_tier == "blocked"
+    assert value.calibration_receipt.calibration_record_ref is None
+    assert value.calibration_receipt.issue_codes == ("forecast_support_missing",)
+    obligation = _calibration_obligation(value)
+    assert obligation.status.value == "failed"
+    assert "forecast_support_missing" in obligation.detail
+
+    registry = load_confidence_ledger_registry(POLICY_ENGINE_ROOT / DEFAULT_REGISTRY_RELATIVE_PATH)
+    refusals = {}
+    for offer in _promotion_certificate_offers(promotion_input, registry=registry):
+        route = registry.resolve_certificate_route(offer.certificate_class)
+        instrument = registry.resolve_instrument(route.instrument_id)
+        profile = registry.resolve_proof_profile(instrument.proof_profile_id)
+        refusals[route.obligation_class.value] = (
+            offer.certificate_ref,
+            _instrument_preflight_refusal(
+                instrument=instrument,
+                profile=profile,
+                certificate_role=route.certificate_role,
+            ),
+        )
+    assert refusals == {
+        "calibration": ("n8://calibration/candidate_n9", "non_anytime_valid"),
+        "data": (value.value_outer_set.data_trust.authority_ref, "owner_theorem_unavailable"),
+    }
+
+
 def test_rederived_n9_contract_accounts_fixed_time_refusal_through_n11() -> None:
     payload = checker.build_payload(POLICY_ENGINE_ROOT)
 
-    receipt = payload["contract_lane_anytime_refusal"]
-    projection = receipt["confidence_ledger_projection"]
-    calibration = next(
-        item for item in receipt["obligations"] if item["obligation_class"] == "calibration"
-    )
+    for scenario in (
+        "contract_lane_anytime_refusal",
+        "production_honest_shadow",
+        "non_promotable_contract_stamp",
+    ):
+        receipt = payload[scenario]
+        calibration_receipt = receipt["owner_projection"]["value_receipt"]["calibration_receipt"]
+        assert calibration_receipt["status"] == "blocked", scenario
+        assert calibration_receipt["forecast_tier"] == "blocked"
+        assert calibration_receipt["calibration_record_ref"] is None
+        assert calibration_receipt["issue_codes"] == ["forecast_support_missing"]
 
-    assert receipt["promoted"] is False
-    assert receipt["authority_derivation_trace"] is None
-    assert receipt["risk_spend"]["total_declared_delta"] == 0.0
-    assert receipt["risk_spend"]["within_budget"] is True
-    assert projection["projection_scope"] == "n9_promotion_certificate"
-    assert projection["total_spend"] == {"denominator": 1, "numerator": 0}
-    assert projection["maintained_assumptions"] == [
-        "obligation_completeness",
-        "validator_soundness",
-    ]
-    rows = {row["obligation_class"]: row for row in projection["promotion_rows"]}
-    assert tuple(rows) == ("calibration", "data")
-    assert rows["calibration"]["instrument_id"] == "fixed_time_confidence_interval"
-    assert rows["data"]["instrument_id"] == "owner_verified_e_process"
-    assert all(row["outcome"] == "preflight_refusal" for row in rows.values())
-    assert all(row["anytime_valid"] is False for row in rows.values())
-    assert all(row["eligible_for_promotion"] is False for row in rows.values())
-    assert all(row["spend"] == {"denominator": 1, "numerator": 0} for row in rows.values())
-    assert calibration["risk_spend"]["n11_confidence_ledger_ref"] == rows["calibration"]["check_id"]
+        calibration = next(
+            item for item in receipt["obligations"] if item["obligation_class"] == "calibration"
+        )
+        assert calibration["status"] == "failed"
+        assert "forecast_support_missing" in calibration["detail"]
+        assert calibration["risk_spend"] is None
+
+        assert receipt["promoted"] is False
+        assert receipt["consumer_promotable"] is False
+        assert receipt["authority_derivation_trace"] is None
+        assert receipt["risk_spend"]["total_declared_delta"] == 0.0
+        assert receipt["risk_spend"]["within_budget"] is True
+        projection = receipt["confidence_ledger_projection"]
+        assert projection["projection_scope"] == "n9_promotion_certificate"
+        assert projection["total_spend"] == {"denominator": 1, "numerator": 0}
+        assert projection["maintained_assumptions"] == [
+            "obligation_completeness",
+            "validator_soundness",
+        ]
+        rows = {row["obligation_class"]: row for row in projection["promotion_rows"]}
+        assert tuple(rows) == ("calibration", "data")
+        assert rows["calibration"]["instrument_id"] == "fixed_time_confidence_interval"
+        assert rows["data"]["instrument_id"] == "owner_verified_e_process"
+        assert all(row["outcome"] == "preflight_refusal" for row in rows.values())
+        assert all(row["anytime_valid"] is False for row in rows.values())
+        assert all(row["eligible_for_promotion"] is False for row in rows.values())
+        assert all(row["spend"] == {"denominator": 1, "numerator": 0} for row in rows.values())
+
     assert checker.validate_payload(payload) == {"status": "pass", "issues": []}
+
+
+@pytest.mark.parametrize("substitute_ref", [False, True])
+def test_n9_checker_rejects_unsupported_calibration_in_frozen_receipts(
+    *, substitute_ref: bool
+) -> None:
+    historical = subprocess.run(
+        ["git", "show", f"87908174d1:policy-engine/{checker.OUTPUT_PATH}"],
+        cwd=POLICY_ENGINE_ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    frozen = json.loads(historical)
+    if substitute_ref:
+        value = frozen["production_honest_shadow"]["owner_projection"]["value_receipt"]
+        value["calibration_receipt"]["calibration_record_ref"] = "s10://alleged-owner/calibration"
+        _rebind_synthetic_v6_contract(frozen)
+
+    report = checker.validate_payload(frozen)
+
+    assert report["status"] == "fail"
+    assert [
+        issue["receipt_key"]
+        for issue in report["issues"]
+        if issue["code"] == "synthetic_calibration_receipt_mismatch"
+    ] == [
+        "contract_lane_anytime_refusal",
+        "production_honest_shadow",
+        "non_promotable_contract_stamp",
+    ]
 
 
 def test_n9_contract_persists_live_om01_authority_witness() -> None:

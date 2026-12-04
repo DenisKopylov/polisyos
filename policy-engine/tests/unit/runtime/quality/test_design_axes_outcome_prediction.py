@@ -699,6 +699,8 @@ def test_prediction_authority_envelope_blocks_nested_forbidden_calibration_autho
 
 
 def test_prediction_authority_envelope_blocks_cross_bound_calibration_support_ref() -> None:
+    from polisyos.runtime.quality.generation_cycle import _value_calibration_receipt
+
     forecast_support = _s10("ForecastSupport")
     calibration_record = _s10("ForecastCalibrationRecord")
     verify_envelope = _s10("verify_prediction_authority_envelope")
@@ -717,6 +719,12 @@ def test_prediction_authority_envelope_blocks_cross_bound_calibration_support_re
 
     assert envelope.envelope_status == "blocked"
     assert "s10_prediction_authority_laundering" in envelope.issue_codes
+    value_receipt = _value_calibration_receipt(
+        inputs={"forecast_support": support, "forecast_calibration_record": calibration},
+        world_record=None,
+    )
+    assert value_receipt.status == "blocked"
+    assert value_receipt.issue_codes == ("s10_prediction_authority_laundering",)
 
 
 def test_prediction_authority_envelope_blocks_mismatched_calibration_record_ref() -> None:
@@ -739,12 +747,14 @@ def test_prediction_authority_envelope_blocks_mismatched_calibration_record_ref(
 
 
 def test_prediction_authority_envelope_preserves_bound_support_calibration_pass() -> None:
-    forecast_support = _s10("ForecastSupport")
-    calibration_record = _s10("ForecastCalibrationRecord")
+    from polisyos.runtime.quality.generation_cycle import _value_calibration_receipt
+
+    build_support = _s10("build_forecast_support")
+    build_calibration = _s10("build_forecast_calibration_record")
     verify_envelope = _s10("verify_prediction_authority_envelope")
 
-    support = forecast_support.model_validate(_forecast_support_payload())
-    calibration = calibration_record.model_validate(_calibration_payload())
+    support = build_support(**_forecast_support_payload())
+    calibration = build_calibration(**_calibration_payload())
     assert calibration.forecast_support_ref == support.support_ref
     assert calibration.calibration_ref == support.calibration_record_ref
 
@@ -757,6 +767,14 @@ def test_prediction_authority_envelope_preserves_bound_support_calibration_pass(
     assert envelope.issue_codes == []
     assert envelope.forecast_support_ref == support.support_ref
     assert envelope.calibration_record_ref == support.calibration_record_ref
+    assert envelope.denies_production_authority is True
+    value_receipt = _value_calibration_receipt(
+        inputs={"forecast_support": support, "forecast_calibration_record": calibration},
+        world_record=None,
+    )
+    assert value_receipt.status == "pass"
+    assert value_receipt.forecast_tier == "observable_calibrated"
+    assert value_receipt.calibration_record_ref == calibration.calibration_ref
 
 
 def test_prediction_authority_envelope_blocks_missing_record_denials_on_existing_instance() -> None:

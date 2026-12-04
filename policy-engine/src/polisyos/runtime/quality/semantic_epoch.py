@@ -1,8 +1,8 @@
 """Owner-native semantic epoch derivation and chronology composition.
 
-This module composes complete receipts supplied by L5, Lex, and Catalog
-Acquisition.  It never enumerates those owners' storage directly and it never
-turns a common commitment head into a native authority head.
+This module composes complete receipts supplied by L5, Lex, Catalog
+Acquisition, and the bounded Fabric source owner. Owner adapters read their
+own evidence. The common commitment head stays separate from native authority.
 """
 
 from __future__ import annotations
@@ -47,7 +47,9 @@ from_canonical_bytes = canon.from_canonical_bytes
 chronology_contract = contracts.chronology
 epoch_contract = contracts.epoch
 Digest = epoch_contract.Digest
-BoundaryOwnerKind = Literal["l5_schema_regime", "lex_amendment_window", "catalog_acquisition"]
+BoundaryOwnerKind = Literal[
+    "l5_schema_regime", "lex_amendment_window", "catalog_acquisition", "fabric_source_cut"
+]
 
 _SCOPE_PREFIX = b"polisyos.epoch.scope.v1\0"
 _BOUNDARY_REGISTRY_PREFIX = b"polisyos.epoch.boundary-registry.v1\0"
@@ -1852,6 +1854,14 @@ class EpochResolutionQuery(_EpochModel):
     requested_query_context_ref: Digest
 
 
+type EpochOwnerQuery = (
+    epoch_contract.L5SchemaRegimeResolutionQuery
+    | epoch_contract.LegalAmendmentWindowResolutionQuery
+    | epoch_contract.AcquisitionBoundaryResolutionQuery
+    | EpochResolutionQuery
+)
+
+
 def build_epoch_resolution_query_from_evidence(
     *,
     artifact_store: ArtifactStore,
@@ -2079,6 +2089,7 @@ class EpochBoundaryOwnerBatch(_EpochModel):
                 "native_membership",
                 "semantic_projection_verification",
             ),
+            "fabric_source_cut": ("source_cut_binding",),
         }[self.owner_kind]
         if self.owner_kind == "l5_schema_regime":
             roles_match = evidence_roles[:1] == required_roles and all(
@@ -2723,11 +2734,7 @@ class EpochBoundaryOwnerAdapter(Protocol):
         self,
         *,
         registration: EpochBoundarySourceRegistration,
-        owner_query: (
-            epoch_contract.L5SchemaRegimeResolutionQuery
-            | epoch_contract.LegalAmendmentWindowResolutionQuery
-            | epoch_contract.AcquisitionBoundaryResolutionQuery
-        ),
+        owner_query: EpochOwnerQuery,
         candidate_refs: tuple[ArtifactRef, ...] = (),
     ) -> EpochBoundaryOwnerBatch: ...
 
@@ -4483,11 +4490,7 @@ class L5EpochBoundaryOwnerAdapter:
         self,
         *,
         registration: EpochBoundarySourceRegistration,
-        owner_query: (
-            epoch_contract.L5SchemaRegimeResolutionQuery
-            | epoch_contract.LegalAmendmentWindowResolutionQuery
-            | epoch_contract.AcquisitionBoundaryResolutionQuery
-        ),
+        owner_query: EpochOwnerQuery,
         candidate_refs: tuple[ArtifactRef, ...] = (),
     ) -> EpochBoundaryOwnerBatch:
         if not isinstance(owner_query, epoch_contract.L5SchemaRegimeResolutionQuery):
@@ -4649,11 +4652,7 @@ class LexEpochBoundaryOwnerAdapter:
         self,
         *,
         registration: EpochBoundarySourceRegistration,
-        owner_query: (
-            epoch_contract.L5SchemaRegimeResolutionQuery
-            | epoch_contract.LegalAmendmentWindowResolutionQuery
-            | epoch_contract.AcquisitionBoundaryResolutionQuery
-        ),
+        owner_query: EpochOwnerQuery,
         candidate_refs: tuple[ArtifactRef, ...] = (),
     ) -> EpochBoundaryOwnerBatch:
         if not isinstance(owner_query, epoch_contract.LegalAmendmentWindowResolutionQuery):
@@ -4756,11 +4755,7 @@ class CatalogAcquisitionEpochBoundaryOwnerAdapter:
         self,
         *,
         registration: EpochBoundarySourceRegistration,
-        owner_query: (
-            epoch_contract.L5SchemaRegimeResolutionQuery
-            | epoch_contract.LegalAmendmentWindowResolutionQuery
-            | epoch_contract.AcquisitionBoundaryResolutionQuery
-        ),
+        owner_query: EpochOwnerQuery,
         candidate_refs: tuple[ArtifactRef, ...] = (),
     ) -> EpochBoundaryOwnerBatch:
         if not isinstance(owner_query, epoch_contract.AcquisitionBoundaryResolutionQuery):
@@ -5212,11 +5207,7 @@ class SemanticEpochService:
     @staticmethod
     def _owner_query_from_evidence(
         *, artifact_store: ArtifactStore, kind: BoundaryOwnerKind, query: EpochResolutionQuery
-    ) -> (
-        epoch_contract.L5SchemaRegimeResolutionQuery
-        | epoch_contract.LegalAmendmentWindowResolutionQuery
-        | epoch_contract.AcquisitionBoundaryResolutionQuery
-    ):
+    ) -> EpochOwnerQuery:
         def raw(ref: ArtifactRef) -> bytes:
             report = artifact_store.verify(ref)
             payload = artifact_store.get_bytes(ref)
@@ -5275,6 +5266,8 @@ class SemanticEpochService:
         )
         if expected_context != query.requested_query_context_ref:
             raise ValueError("epoch query context differs from its bound coordinates")
+        if kind == "fabric_source_cut":
+            return query
         common: dict[str, object] = {
             "authority_purpose": query.authority_purpose,
             "visibility_knowledge_cutoff_schema_profile": (
@@ -5350,11 +5343,7 @@ class SemanticEpochService:
 
     def _owner_query(
         self, *, kind: BoundaryOwnerKind, query: EpochResolutionQuery
-    ) -> (
-        epoch_contract.L5SchemaRegimeResolutionQuery
-        | epoch_contract.LegalAmendmentWindowResolutionQuery
-        | epoch_contract.AcquisitionBoundaryResolutionQuery
-    ):
+    ) -> EpochOwnerQuery:
         return SemanticEpochService._owner_query_from_evidence(
             artifact_store=self._artifact_store, kind=kind, query=query
         )
@@ -5437,6 +5426,22 @@ class SemanticEpochService:
                 query=query,
                 status="contested" if result.status == "contested" else "not_established",
                 codes=result.failure_codes,
+                prepared_ref=prepared_ref,
+                admitted_ref=admitted_ref,
+                owner_receipt_refs=tuple(
+                    ref
+                    for batch in result.reconciliation.owner_batches
+                    for ref in batch.all_owner_evidence_refs
+                ),
+            )
+        if any(
+            row.owner_kind == "fabric_source_cut" for row in result.reconciliation.owner_batches
+        ):
+            return self._negative(
+                mode=mode,
+                query=query,
+                status="not_established",
+                codes=("epoch_fabric_source_production_authority_not_established",),
                 prepared_ref=prepared_ref,
                 admitted_ref=admitted_ref,
                 owner_receipt_refs=tuple(

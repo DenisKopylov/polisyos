@@ -99,6 +99,35 @@ def _query(store: FileSystemCAS) -> epoch.EpochResolutionQuery:
     )
 
 
+def test_registered_fabric_source_reads_the_native_query_coordinates(tmp_path: Path) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    query = _query(cas)
+    registration = epoch.EpochBoundarySourceRegistration(
+        registration_id="bounded-source",
+        owner_kind="fabric_source_cut",
+        owner_source_ref=_digest("selected-source-binding"),
+        opaque_scope_binding_ref=query.scope_identity.scope_identity_ref,
+    )
+    registry = epoch.build_boundary_registry((registration,))
+    registry_path = tmp_path / "source-boundary-registry.json"
+    registry_path.write_text(
+        registry.model_dump_json(exclude={"registry_content_hash"}), encoding="utf-8"
+    )
+    assert epoch.load_boundary_registry(registry_path).registrations == (registration,)
+    assert (
+        epoch.SemanticEpochService._owner_query_from_evidence(
+            artifact_store=cas, kind=registration.owner_kind, query=query
+        )
+        == query
+    )
+
+    mismatched = query.model_copy(update={"requested_query_context_ref": _digest("wrong-query")})
+    with pytest.raises(ValueError, match="context differs from its bound coordinates"):
+        epoch.SemanticEpochService._owner_query_from_evidence(
+            artifact_store=cas, kind=registration.owner_kind, query=mismatched
+        )
+
+
 def _chronology_query() -> chronology_contract.NativeChronologyQuery:
     return chronology_contract.NativeChronologyQuery(
         domain=chronology_contract.ChronologyProofDomain(

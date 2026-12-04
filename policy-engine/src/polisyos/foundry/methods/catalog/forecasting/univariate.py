@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from math import isfinite
+from statistics import linear_regression
 from typing import Any, ClassVar, Literal, cast
 
 import numpy as np
@@ -119,9 +121,7 @@ def _theta_result(series: np.ndarray, *, horizon: int, alpha: float) -> dict[str
     linear_forecast = intercept + slope * np.arange(
         series.shape[0], series.shape[0] + horizon, dtype=float
     )
-    level = float(series[0])
-    for value in series[1:]:
-        level = alpha * float(value) + (1.0 - alpha) * level
+    level = _theta_smoothed_level(series, alpha)
     ses_forecast = np.full(horizon, level, dtype=float)
     forecast = 0.5 * linear_forecast + 0.5 * ses_forecast
     return {
@@ -129,6 +129,33 @@ def _theta_result(series: np.ndarray, *, horizon: int, alpha: float) -> dict[str
         "linear_component": linear_forecast.tolist(),
         "ses_component": ses_forecast.tolist(),
     }
+
+
+def _theta_smoothed_level(series: Sequence[float] | np.ndarray, alpha: float) -> float:
+    level = float(series[0])
+    for value in series[1:]:
+        level = alpha * float(value) + (1.0 - alpha) * level
+    return level
+
+
+def theta_centered_point_result(
+    series: Sequence[float], *, horizon: int, alpha: float
+) -> dict[str, list[float]]:
+    """Calculate a Theta point projection using the standard-library centred OLS."""
+
+    values = tuple(map(float, series))
+    if len(values) < 3 or not all(map(isfinite, values)):
+        raise ValueError("series must contain at least three finite observations")
+    if horizon < 1 or not 0.0 < alpha <= 1.0:
+        raise ValueError("horizon must be positive and alpha must be in (0, 1]")
+
+    slope, intercept = linear_regression(range(len(values)), values)
+    linear = [intercept + slope * step for step in range(len(values), len(values) + horizon)]
+    level = _theta_smoothed_level(values, alpha)
+    forecast = [0.5 * point + 0.5 * level for point in linear]
+    if not all(map(isfinite, (*linear, *forecast, level))):
+        raise ValueError("Theta point projection must remain finite")
+    return {"forecast": forecast, "linear_component": linear, "ses_component": [level] * horizon}
 
 
 def _reconcile_sample_paths(

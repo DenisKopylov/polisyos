@@ -1540,13 +1540,10 @@ def materialize_acceptance_case(
     )
 
 
-def verify_persisted_acceptance_case(
-    store: artifacts.FileSystemCAS,
-    receipt: AcceptanceCaseReceipt,
-) -> None:
-    """Reopen every durable acceptance artifact and rerun both consumers."""
-
-    frozen = AcceptanceCaseReceipt.model_validate(receipt.model_dump(mode="python"))
+def _verify_acceptance_artifacts(
+    store: artifacts.FileSystemCAS | artifacts.ReadOnlyFileSystemCAS,
+    frozen: AcceptanceCaseReceipt,
+) -> artifacts.ArtifactRef:
     for artifact_id in (
         frozen.nominal_series_artifact_id,
         frozen.deflator_series_artifact_id,
@@ -1556,11 +1553,21 @@ def verify_persisted_acceptance_case(
         parsed = artifacts.ArtifactID.model_validate(artifact_id)
         if not store.has(parsed) or not store.verify(parsed).ok:
             raise AcceptanceSelectionError("acceptance_persisted_artifact_drift", artifact_id)
-    certificate_ref = artifacts.ArtifactRef(
+    return artifacts.ArtifactRef(
         artifact_id=artifacts.ArtifactID.model_validate(frozen.certificate_artifact_id),
         kind=DERIVATION_CERTIFICATE_KIND,
         media_type="application/json",
     )
+
+
+def verify_persisted_acceptance_case(
+    store: artifacts.FileSystemCAS,
+    receipt: AcceptanceCaseReceipt,
+) -> None:
+    """Reopen every durable acceptance artifact and rerun both consumers."""
+
+    frozen = AcceptanceCaseReceipt.model_validate(receipt.model_dump(mode="python"))
+    certificate_ref = _verify_acceptance_artifacts(store, frozen)
     current = _consume_acceptance_methods(store, certificate_ref=certificate_ref)
     if current != frozen.consumers:
         raise AcceptanceSelectionError("acceptance_persisted_consumer_drift")

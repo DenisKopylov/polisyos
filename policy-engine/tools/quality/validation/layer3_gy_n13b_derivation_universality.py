@@ -56,8 +56,22 @@ DEFAULT_DERIVATION_FAMILY_REGISTRY = Path(
 DEFAULT_UNIVERSALITY_RECEIPT = Path(
     "architecture/policy_design_case/layer3_gy_n13b_derivation_universality.json"
 )
+DEFAULT_UNIVERSALITY_RECEIPT_V2 = Path(
+    "architecture/policy_design_case/layer3_gy_n13b_derivation_universality_v2.json"
+)
 
 UNIVERSALITY_SCHEMA_VERSION = "policyos.layer3.gy.n13b.derivation-universality.v1"
+UNIVERSALITY_SCHEMA_VERSION_V2 = "policyos.layer3.gy.n13b.derivation-universality.v2"
+_EPOCH_EXECUTION_RULE = "n13b-epoch-zero-cas-derivation.v2"
+_EPOCH_SOURCE_OWNERS = (
+    "src/polisyos/core/artifacts/_manifest_lifecycle.py",
+    "src/polisyos/core/artifacts/store.py",
+    "src/polisyos/core/derivations.py",
+    "src/polisyos/data_forge/domains/catalog/knowledge/acquisition_authority.py",
+    "src/polisyos/data_forge/domains/catalog/knowledge/derivation_catalog_selection.py",
+    "src/polisyos/runtime/quality/derived_observations.py",
+    "tools/quality/validation/layer3_gy_n13b_derivation_universality.py",
+)
 _SOURCE_PRODUCER = artifacts.ProducerInfo(
     component="tools.quality.validation.layer3_gy_n13b_derivation_universality",
     version="1.0.0",
@@ -299,6 +313,35 @@ class DerivationUniversalityReceipt(_StrictModel):
             for key, value in self.model_dump(mode="json").items()
             if key != "receipt_sha256"
         }
+
+
+class DerivationUniversalityReceiptV2(_StrictModel):
+    """Current CAS execution evidence with an immutable earlier receipt."""
+
+    schema_version: Literal[UNIVERSALITY_SCHEMA_VERSION_V2] = UNIVERSALITY_SCHEMA_VERSION_V2
+    execution_rule: Literal[_EPOCH_EXECUTION_RULE] = _EPOCH_EXECUTION_RULE
+    predecessor_path: Literal[
+        "architecture/policy_design_case/layer3_gy_n13b_derivation_universality.json"
+    ] = "architecture/policy_design_case/layer3_gy_n13b_derivation_universality.json"
+    predecessor_receipt_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    predecessor_file_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_owner_sha256: dict[str, str]
+    current_proof: DerivationUniversalityReceipt
+    receipt_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _exact_identity_is_recomputed(self) -> Self:
+        if tuple(sorted(self.source_owner_sha256)) != _EPOCH_SOURCE_OWNERS:
+            raise ValueError("universality v2 requires its exact execution owners")
+        identity = self.model_dump(mode="json", exclude={"receipt_sha256"})
+        if self.receipt_sha256 != content_sha256(identity):
+            raise ValueError("universality v2 identity must be recomputed")
+        return self
+
+
+type DerivationUniversalityEvidence = (
+    DerivationUniversalityReceipt | DerivationUniversalityReceiptV2
+)
 
 
 @dataclass(frozen=True)
@@ -1017,10 +1060,47 @@ def write_derivation_universality_receipt(
     output_path.write_bytes(derivation_universality_bytes(receipt))
 
 
-def derivation_universality_bytes(receipt: DerivationUniversalityReceipt) -> bytes:
+def derivation_universality_bytes(receipt: DerivationUniversalityEvidence) -> bytes:
     """Serialize one receipt through the sole canonical byte owner."""
 
     return canonical_json_bytes(receipt.model_dump(mode="json"))
+
+
+def version_derivation_universality(
+    repo_root: Path, current_proof: DerivationUniversalityReceipt
+) -> DerivationUniversalityReceiptV2:
+    """Bind an actual current proof to its immutable catalog and predecessor."""
+
+    previous_bytes = (repo_root / DEFAULT_UNIVERSALITY_RECEIPT).read_bytes()
+    previous = DerivationUniversalityReceipt.model_validate_json(previous_bytes)
+    if current_proof.receipt_sha256 == previous.receipt_sha256:
+        raise UniversalityProofError("universality_v2_reuses_predecessor")
+    if (
+        previous.registry_ref != current_proof.registry_ref
+        or previous.registry_sha256 != current_proof.registry_sha256
+        or previous.catalog_ref != current_proof.catalog_ref
+        or previous.catalog_sha256_before != current_proof.catalog_sha256_before
+        or previous.country_code != current_proof.country_code
+        or previous.full_series_denominator_count != current_proof.full_series_denominator_count
+        or tuple((proof.family_id, proof.method_version) for proof in previous.family_proofs)
+        != tuple((proof.family_id, proof.method_version) for proof in current_proof.family_proofs)
+    ):
+        raise UniversalityProofError("universality_v2_predecessor_cohort_drift")
+
+    values = {
+        "schema_version": UNIVERSALITY_SCHEMA_VERSION_V2,
+        "execution_rule": _EPOCH_EXECUTION_RULE,
+        "predecessor_path": DEFAULT_UNIVERSALITY_RECEIPT.as_posix(),
+        "predecessor_receipt_sha256": previous.receipt_sha256,
+        "predecessor_file_sha256": f"sha256:{hashlib.sha256(previous_bytes).hexdigest()}",
+        "source_owner_sha256": {
+            path: _file_sha256(repo_root / path) for path in _EPOCH_SOURCE_OWNERS
+        },
+        "current_proof": current_proof.model_dump(mode="json"),
+    }
+    return DerivationUniversalityReceiptV2.model_validate(
+        {**values, "receipt_sha256": content_sha256(values)}
+    )
 
 
 def parse_derivation_universality_receipt(path: Path) -> DerivationUniversalityReceipt:
@@ -1034,10 +1114,12 @@ def parse_derivation_universality_receipt(path: Path) -> DerivationUniversalityR
 __all__ = [
     "DEFAULT_DERIVATION_FAMILY_REGISTRY",
     "DEFAULT_UNIVERSALITY_RECEIPT",
+    "DEFAULT_UNIVERSALITY_RECEIPT_V2",
     "UNIVERSALITY_SCHEMA_VERSION",
     "CatalogCandidate",
     "CatalogPoint",
     "DerivationUniversalityReceipt",
+    "DerivationUniversalityReceiptV2",
     "FamilyExecutionProof",
     "RejectionCount",
     "RoleSelectionProof",
@@ -1045,5 +1127,6 @@ __all__ = [
     "build_derivation_universality_receipt",
     "derivation_universality_bytes",
     "parse_derivation_universality_receipt",
+    "version_derivation_universality",
     "write_derivation_universality_receipt",
 ]

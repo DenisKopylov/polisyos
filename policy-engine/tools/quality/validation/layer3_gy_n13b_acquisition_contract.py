@@ -20,7 +20,7 @@ from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
 
 if TYPE_CHECKING:
     from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
-        DerivationUniversalityReceipt,
+        DerivationUniversalityEvidence,
     )
 
 from .acquisition_admission_contract import (
@@ -295,9 +295,10 @@ def derive_n13b_acquisition_executor_contract(
     repo_root: Path,
     baseline_sha256: str,
     l5_sha256: str,
-    universality_receipt: DerivationUniversalityReceipt | None = None,
+    universality_receipt: DerivationUniversalityEvidence | None = None,
     generated_artifacts_bytes: bytes | None = None,
     baseline_path: Path | None = None,
+    consumer_replay_bytes: bytes | None = None,
 ) -> N13bAcquisitionExecutorContract:
     return _derive_n13b_acquisition_executor_contract_impl(
         repo_root=repo_root,
@@ -306,6 +307,7 @@ def derive_n13b_acquisition_executor_contract(
         universality_receipt=universality_receipt,
         generated_artifacts_bytes=generated_artifacts_bytes,
         baseline_path=baseline_path,
+        consumer_replay_bytes=consumer_replay_bytes,
         _dependencies=AdmissionDependencies(
             derive_lifecycle_manifest=derive_lifecycle_manifest,
             derive_metadata_probe_execution_evidence=derive_metadata_probe_execution_evidence,

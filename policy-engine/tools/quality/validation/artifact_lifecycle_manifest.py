@@ -11,9 +11,6 @@ from pydantic import Field, model_validator
 
 from polisyos.fabric.data_plane import content_sha256
 from tools.quality.validation.layer3_gy_n13b_acceptance import AcceptanceCaseReceipt
-from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
-    DEFAULT_UNIVERSALITY_RECEIPT,
-)
 
 from .acquisition_contract_support import (
     DEFAULT_DERIVED_ACCEPTANCE,
@@ -41,6 +38,7 @@ from .evidence_journal_custody import (
     _cas_manifest_view_relative,
     _n13b_lifecycle_families,
     _verify_n13b_source_integrity,
+    n13b_universality_output,
 )
 
 
@@ -175,6 +173,7 @@ def derive_lifecycle_manifest(
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise N13bContractError("generated_artifact_registry_unreadable") from exc
     families = _n13b_lifecycle_families(payload)
+    current_universality = n13b_universality_output(registry_bytes)
     _verify_n13b_source_integrity(root, families[1])
     outputs = tuple(sorted(str(value) for family in families for value in family["outputs"]))
     if required_cas_artifact_ids is not None:
@@ -289,9 +288,7 @@ def derive_lifecycle_manifest(
         "canonical_provision_registered": DEFAULT_N13B_PROVISION.as_posix() in registration_paths,
         "derived_artifact_registered": derived_path in registration_paths,
         "derivation_certificate_registered": certificate_path in registration_paths,
-        "universality_receipt_registered": (
-            DEFAULT_UNIVERSALITY_RECEIPT.as_posix() in registration_paths
-        ),
+        "universality_receipt_registered": (current_universality.as_posix() in registration_paths),
         "owner_registration_derivation_missing_closed": False,
     }
     values["owner_registration_derivation_missing_closed"] = (

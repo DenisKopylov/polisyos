@@ -31,7 +31,13 @@ from tools.quality.validation.layer3_gy_n13b_acceptance import (
 from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
     DEFAULT_DERIVATION_FAMILY_REGISTRY,
     DEFAULT_UNIVERSALITY_RECEIPT,
+    DEFAULT_UNIVERSALITY_RECEIPT_V2,
+    UNIVERSALITY_SCHEMA_VERSION_V2,
+    DerivationUniversalityEvidence,
     DerivationUniversalityReceipt,
+    DerivationUniversalityReceiptV2,
+    derivation_universality_bytes,
+    version_derivation_universality,
 )
 from tools.quality.validation.layer3_gy_n13b_reentry import N13bReentryTrace
 
@@ -71,6 +77,10 @@ from .demand_gap_projections import (
     derive_d2_source_growth_backlog,
     derive_local_lift_refusal,
 )
+from .derivation_consumer_replay import (
+    DEFAULT_ACCEPTANCE_CONSUMER_REPLAY,
+    AcceptanceConsumerReplayReceipt,
+)
 from .derivation_route_projections import (
     CapstoneRoutePreservation,
     DerivationProjection,
@@ -83,6 +93,8 @@ from .evidence_journal_custody import (
     JournalEvidenceProjection,
     derive_journal_evidence_projection,
     derive_n13b_generated_registry_update,
+    n13b_generated_output_declared,
+    n13b_universality_output,
 )
 
 
@@ -409,6 +421,19 @@ class N13bAcquisitionExecutorContractV4(_StrictModel):
             raise ValueError("D2 connector-gap sources must bind registered recurring receipts")
         if self.derivation_universality.source_receipt_sha256 not in evidence_identities:
             raise ValueError("universality projection must bind its frozen receipt")
+        current_universality_path = DEFAULT_UNIVERSALITY_RECEIPT_V2.as_posix()
+        if any(row.path == current_universality_path for row in self.lifecycle.registrations):
+            current_universality = next(
+                (row for row in self.evidence_bindings if row.path == current_universality_path),
+                None,
+            )
+            if (
+                current_universality is None
+                or current_universality.schema_version != UNIVERSALITY_SCHEMA_VERSION_V2
+                or current_universality.content_identity
+                != self.derivation_universality.source_receipt_sha256
+            ):
+                raise ValueError("universality projection must bind the selected v2 receipt")
         if (
             self.baseline_sha256 != self.authority_owner.baseline_sha256
             or self.l5_measurement_registry_sha256
@@ -608,9 +633,10 @@ def derive_n13b_acquisition_executor_contract(
     repo_root: Path,
     baseline_sha256: str,
     l5_sha256: str,
-    universality_receipt: DerivationUniversalityReceipt | None = None,
+    universality_receipt: DerivationUniversalityEvidence | None = None,
     generated_artifacts_bytes: bytes | None = None,
     baseline_path: Path | None = None,
+    consumer_replay_bytes: bytes | None = None,
     _dependencies: AdmissionDependencies,
 ) -> N13bAcquisitionExecutorContract:
     """Recompute the frozen N13b contract from explicitly supplied current inputs."""
@@ -654,20 +680,52 @@ def derive_n13b_acquisition_executor_contract(
         AcceptanceFallbackSelection,
     )
     acceptance = _read_model(root / DEFAULT_DERIVED_ACCEPTANCE, AcceptanceCaseReceipt)
-    if universality_receipt is None:
-        universality_receipt = _read_model(
-            root / DEFAULT_UNIVERSALITY_RECEIPT,
-            DerivationUniversalityReceipt,
+    universality_path = n13b_universality_output((root / DEFAULT_GENERATED_ARTIFACTS).read_bytes())
+    historical_universality_evidence: tuple[tuple[Path, BaseModel, str], ...] = ()
+    if universality_path == DEFAULT_UNIVERSALITY_RECEIPT_V2:
+        if universality_receipt is None:
+            try:
+                current_bytes = (root / universality_path).read_bytes()
+                universality_receipt = DerivationUniversalityReceiptV2.model_validate_json(
+                    current_bytes
+                )
+            except (OSError, ValueError) as exc:
+                raise N13bContractError("n13b_universality_v2_receipt_invalid") from exc
+            if current_bytes != derivation_universality_bytes(universality_receipt):
+                raise N13bContractError("n13b_derivation_universality_drift")
+        if not isinstance(universality_receipt, DerivationUniversalityReceiptV2):
+            raise N13bContractError("n13b_universality_epoch_mismatch")
+        universality_proof = universality_receipt.current_proof
+        if version_derivation_universality(root, universality_proof) != universality_receipt:
+            raise N13bContractError("n13b_universality_v2_owner_drift")
+        if universality_proof.catalog_sha256_before != baseline_sha256:
+            raise N13bContractError("n13b_universality_v2_catalog_drift")
+        archived_universality = _read_model(
+            root / DEFAULT_UNIVERSALITY_RECEIPT, DerivationUniversalityReceipt
+        )
+        historical_universality_evidence = (
+            (
+                DEFAULT_UNIVERSALITY_RECEIPT,
+                archived_universality,
+                archived_universality.receipt_sha256,
+            ),
         )
     else:
+        if universality_receipt is None:
+            universality_receipt = _read_model(
+                root / universality_path, DerivationUniversalityReceipt
+            )
+        if not isinstance(universality_receipt, DerivationUniversalityReceipt):
+            raise N13bContractError("n13b_universality_epoch_mismatch")
         universality_receipt = DerivationUniversalityReceipt.model_validate(
             universality_receipt.model_dump(mode="python")
         )
+        universality_proof = universality_receipt
     expected_registry_ref = f"repo://{DEFAULT_DERIVATION_FAMILY_REGISTRY.as_posix()}"
     expected_registry_sha256 = _file_sha256(root / DEFAULT_DERIVATION_FAMILY_REGISTRY)
     if (
-        universality_receipt.registry_ref != expected_registry_ref
-        or universality_receipt.registry_sha256 != expected_registry_sha256
+        universality_proof.registry_ref != expected_registry_ref
+        or universality_proof.registry_sha256 != expected_registry_sha256
     ):
         raise N13bContractError("n13b_derivation_registry_owner_drift")
     universality_receipt_bytes = canonical_json_bytes(universality_receipt.model_dump(mode="json"))
@@ -711,13 +769,25 @@ def derive_n13b_acquisition_executor_contract(
         generated_artifacts_bytes = actual_registry_bytes
     elif generated_artifacts_bytes != expected_registry_bytes:
         raise N13bContractError("n13b_generated_cas_registry_override_drift")
+
+    replay_declared = n13b_generated_output_declared(
+        generated_artifacts_bytes, DEFAULT_ACCEPTANCE_CONSUMER_REPLAY
+    )
+    if replay_declared and consumer_replay_bytes is None:
+        try:
+            consumer_replay_bytes = (root / DEFAULT_ACCEPTANCE_CONSUMER_REPLAY).read_bytes()
+        except OSError as exc:
+            raise N13bContractError("n13b_acceptance_consumer_replay_missing") from exc
+    elif not replay_declared and consumer_replay_bytes is not None:
+        raise N13bContractError("n13b_acceptance_consumer_replay_not_declared")
+    prospective_outputs = {universality_path.as_posix(): universality_receipt_bytes}
+    if consumer_replay_bytes is not None:
+        prospective_outputs[DEFAULT_ACCEPTANCE_CONSUMER_REPLAY.as_posix()] = consumer_replay_bytes
     lifecycle = _dependencies.derive_lifecycle_manifest(
         root,
         derived_artifact_id=acceptance.derived_artifact_id,
         certificate_artifact_id=acceptance.certificate_artifact_id,
-        prospective_outputs={
-            DEFAULT_UNIVERSALITY_RECEIPT.as_posix(): universality_receipt_bytes,
-        },
+        prospective_outputs=prospective_outputs,
         generated_artifacts_bytes=generated_artifacts_bytes,
         required_cas_artifact_ids=registry_update.required_cas_artifact_ids,
     )
@@ -725,10 +795,21 @@ def derive_n13b_acquisition_executor_contract(
     d2_source_growth = derive_d2_source_growth_backlog(
         tuple(receipt for _, receipt in recurring_carrier_receipts)
     )
-    derivation = derive_derivation_projection(
-        acceptance=acceptance,
-        cas_root=root / DEFAULT_N13B_CAS,
-    )
+    replay_evidence: tuple[tuple[Path, BaseModel, str], ...] = ()
+    if consumer_replay_bytes is None:
+        derivation = derive_derivation_projection(
+            acceptance=acceptance,
+            cas_root=root / DEFAULT_N13B_CAS,
+        )
+    else:
+        derivation = derive_derivation_projection(
+            acceptance=acceptance,
+            cas_root=root / DEFAULT_N13B_CAS,
+            predecessor_bytes=(root / DEFAULT_DERIVED_ACCEPTANCE).read_bytes(),
+            consumer_replay_bytes=consumer_replay_bytes,
+        )
+        replay = AcceptanceConsumerReplayReceipt.model_validate_json(consumer_replay_bytes)
+        replay_evidence = ((DEFAULT_ACCEPTANCE_CONSUMER_REPLAY, replay, replay.receipt_sha256),)
     derivation_universality = derive_derivation_universality_projection(universality_receipt)
     capstone = derive_capstone_route_preservation(census)
     authority_values = {
@@ -867,8 +948,10 @@ def derive_n13b_acquisition_executor_contract(
             acceptance_fallback.selection_sha256,
         ),
         (DEFAULT_DERIVED_ACCEPTANCE, acceptance, acceptance.receipt_sha256),
+        *replay_evidence,
+        *historical_universality_evidence,
         (
-            DEFAULT_UNIVERSALITY_RECEIPT,
+            universality_path,
             universality_receipt,
             universality_receipt.receipt_sha256,
         ),
@@ -882,9 +965,7 @@ def derive_n13b_acquisition_executor_contract(
                     path,
                     model,
                     identity,
-                    payload_override=(
-                        universality_receipt_bytes if path == DEFAULT_UNIVERSALITY_RECEIPT else None
-                    ),
+                    payload_override=prospective_outputs.get(path.as_posix()),
                 )
                 for path, model, identity in models_and_identities
             ),

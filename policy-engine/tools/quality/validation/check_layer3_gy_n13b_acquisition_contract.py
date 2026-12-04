@@ -23,8 +23,21 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from polisyos.core import artifacts
 from polisyos.fabric.data_plane import canonical_json_bytes
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
+from tools.quality.validation.acquisition_contract_support import (
+    DEFAULT_DERIVED_ACCEPTANCE,
+    DEFAULT_N13B_CAS,
+)
+from tools.quality.validation.derivation_consumer_replay import (
+    DEFAULT_ACCEPTANCE_CONSUMER_REPLAY,
+    build_acceptance_consumer_replay,
+)
+from tools.quality.validation.evidence_journal_custody import (
+    n13b_generated_output_declared,
+    n13b_universality_output,
+)
 from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
     DEFAULT_GENERATED_ARTIFACTS,
     DEFAULT_N13B_CONTRACT,
@@ -37,8 +50,11 @@ from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
 from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
     DEFAULT_DERIVATION_FAMILY_REGISTRY,
     DEFAULT_UNIVERSALITY_RECEIPT,
+    DEFAULT_UNIVERSALITY_RECEIPT_V2,
+    DerivationUniversalityEvidence,
     build_derivation_universality_receipt,
     derivation_universality_bytes,
+    version_derivation_universality,
 )
 
 POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
@@ -61,11 +77,15 @@ EVIDENCE_JOURNAL_TEST_PATH = Path("tests/unit/fabric/data_plane/test_live_attemp
 def declared_outputs() -> list[str]:
     """Return the committed JSON write closure, excluding frozen owner inputs."""
 
-    return [
+    registry_bytes = (POLICY_ENGINE_ROOT / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+    outputs = [
         DEFAULT_N13B_CONTRACT.as_posix(),
         DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
-        DEFAULT_UNIVERSALITY_RECEIPT.as_posix(),
+        n13b_universality_output(registry_bytes).as_posix(),
     ]
+    if n13b_generated_output_declared(registry_bytes, DEFAULT_ACCEPTANCE_CONSUMER_REPLAY):
+        outputs.append(DEFAULT_ACCEPTANCE_CONSUMER_REPLAY.as_posix())
+    return outputs
 
 
 @dataclass(frozen=True)
@@ -105,7 +125,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--universality-output",
         type=Path,
-        default=POLICY_ENGINE_ROOT / DEFAULT_UNIVERSALITY_RECEIPT,
     )
     return parser
 
@@ -122,9 +141,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--write",
         ),
     )
+    selected_universality = n13b_universality_output(
+        (POLICY_ENGINE_ROOT / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+    )
     args.derivation_registry, args.universality_output = _canonical_derivation_paths(
         registry_path=args.derivation_registry,
         universality_output=args.universality_output,
+        expected_universality_output=selected_universality,
     )
     baseline_before = _file_sha256(args.catalog_path)
     l5_sha = _file_sha256(args.l5_path)
@@ -142,8 +165,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         catalog_path=args.catalog_path,
         registry_path=args.derivation_registry,
     )
-    first_universality_bytes = derivation_universality_bytes(first_universality)
-    second_universality_bytes = derivation_universality_bytes(second_universality)
+    first_universality_evidence: DerivationUniversalityEvidence = first_universality
+    second_universality_evidence: DerivationUniversalityEvidence = second_universality
+    if selected_universality == DEFAULT_UNIVERSALITY_RECEIPT_V2:
+        first_universality_evidence = version_derivation_universality(
+            POLICY_ENGINE_ROOT, first_universality
+        )
+        second_universality_evidence = version_derivation_universality(
+            POLICY_ENGINE_ROOT, second_universality
+        )
+    first_universality_bytes = derivation_universality_bytes(first_universality_evidence)
+    second_universality_bytes = derivation_universality_bytes(second_universality_evidence)
     if first_universality_bytes != second_universality_bytes:
         raise N13bContractError("n13b_universality_writer_not_byte_stable")
     if not args.write:
@@ -162,21 +194,40 @@ def main(argv: Sequence[str] | None = None) -> int:
             "n13b_generated_cas_registry_drift",
         )
 
+    first_replay = second_replay = None
+    if args.write and n13b_generated_output_declared(
+        registry_update.registry_bytes, DEFAULT_ACCEPTANCE_CONSUMER_REPLAY
+    ):
+        predecessor = (POLICY_ENGINE_ROOT / DEFAULT_DERIVED_ACCEPTANCE).read_bytes()
+        first_replay, second_replay = (
+            canonical_json_bytes(
+                build_acceptance_consumer_replay(
+                    artifacts.FileSystemCAS(POLICY_ENGINE_ROOT / DEFAULT_N13B_CAS),
+                    predecessor,
+                ).model_dump(mode="json")
+            )
+            for _ in range(2)
+        )
+        if first_replay != second_replay:
+            raise N13bContractError("n13b_consumer_replay_writer_not_byte_stable")
+
     first = derive_n13b_acquisition_executor_contract(
         repo_root=POLICY_ENGINE_ROOT,
         baseline_sha256=baseline_before,
         l5_sha256=l5_sha,
-        universality_receipt=first_universality,
+        universality_receipt=first_universality_evidence,
         generated_artifacts_bytes=registry_update.registry_bytes,
         baseline_path=args.catalog_path,
+        consumer_replay_bytes=first_replay,
     )
     second = derive_n13b_acquisition_executor_contract(
         repo_root=POLICY_ENGINE_ROOT,
         baseline_sha256=baseline_before,
         l5_sha256=l5_sha,
-        universality_receipt=second_universality,
+        universality_receipt=second_universality_evidence,
         generated_artifacts_bytes=registry_update.registry_bytes,
         baseline_path=args.catalog_path,
+        consumer_replay_bytes=second_replay,
     )
     first_contract = canonical_json_bytes(first.model_dump(mode="json"))
     second_contract = canonical_json_bytes(second.model_dump(mode="json"))
@@ -184,13 +235,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     second_lifecycle = canonical_json_bytes(second.lifecycle.model_dump(mode="json"))
     if first_contract != second_contract or first_lifecycle != second_lifecycle:
         raise N13bContractError("n13b_writer_not_byte_stable")
+    if (
+        first.derivation_universality.source_receipt_sha256
+        != first_universality_evidence.receipt_sha256
+    ):
+        raise N13bContractError("n13b_universality_projection_receipt_drift")
     _require_baseline_unchanged(args.catalog_path, baseline_before)
 
     if args.write:
+        replay_outputs = ()
+        if first_replay is not None:
+            replay_outputs = (
+                (POLICY_ENGINE_ROOT / DEFAULT_ACCEPTANCE_CONSUMER_REPLAY, first_replay),
+            )
         _write_transaction(
             (
                 (generated_artifacts_path, registry_update.registry_bytes),
                 (args.universality_output, first_universality_bytes),
+                *replay_outputs,
                 (args.lifecycle_output, first_lifecycle),
                 (args.output, first_contract),
             ),
@@ -215,7 +277,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = _summary(first, status=status)
     report["byte_stable_passes"] = 2
     report["derivation_family_count"] = first_universality.family_count
-    report["derivation_universality_sha256"] = first_universality.receipt_sha256
     report["baseline_before_sha256"] = baseline_before
     report["baseline_after_sha256"] = _file_sha256(args.catalog_path)
     print(json.dumps(report, sort_keys=True))
@@ -227,7 +288,7 @@ def _summary(
     *,
     status: str,
 ) -> dict[str, object]:
-    return {
+    result: dict[str, object] = {
         "status": status,
         "contract_sha256": contract.contract_sha256,
         "lifecycle_manifest_sha256": contract.lifecycle.manifest_sha256,
@@ -256,6 +317,21 @@ def _summary(
         "capstone_laundered_route_count": contract.capstone_routes.laundered_route_count,
         "open_residuals": list(contract.residual_closure.open_residuals),
     }
+    replay = next(
+        (
+            row
+            for row in contract.evidence_bindings
+            if row.path == DEFAULT_ACCEPTANCE_CONSUMER_REPLAY.as_posix()
+        ),
+        None,
+    )
+    if replay is not None:
+        result["acceptance_consumer_replay"] = {
+            "path": replay.path,
+            "receipt_sha256": replay.content_identity,
+            "file_sha256": replay.file_sha256,
+        }
+    return result
 
 
 def run_corrupt_field_drift(
@@ -688,12 +764,11 @@ def _source_flip_cases() -> tuple[_SourceFlipCase, ...]:
         ),
         _SourceFlipCase(
             mutation_id="lifecycle_registration_forgery_guard_removed",
-            source_path=SOURCE_MODULE_PATH,
+            source_path=Path("tools/quality/validation/artifact_lifecycle_manifest.py"),
             replacements=(
                 (
-                    '        "universality_receipt_registered": (\n'
-                    "            DEFAULT_UNIVERSALITY_RECEIPT.as_posix() in registration_paths\n"
-                    "        ),\n",
+                    '        "universality_receipt_registered": '
+                    "(current_universality.as_posix() in registration_paths),\n",
                     '        "universality_receipt_registered": True,\n',
                 ),
             ),
@@ -848,22 +923,20 @@ def _check_exact(path: Path, expected: bytes, code: str) -> None:
 def _canonical_derivation_paths(
     *,
     registry_path: Path,
-    universality_output: Path,
+    universality_output: Path | None,
+    expected_universality_output: Path = DEFAULT_UNIVERSALITY_RECEIPT,
 ) -> tuple[Path, Path]:
     """Resolve and require the sole registry/receipt pair frozen by this owner."""
 
     expected_registry = (POLICY_ENGINE_ROOT / DEFAULT_DERIVATION_FAMILY_REGISTRY).resolve()
-    expected_output = (POLICY_ENGINE_ROOT / DEFAULT_UNIVERSALITY_RECEIPT).resolve()
+    expected_output = (POLICY_ENGINE_ROOT / expected_universality_output).resolve()
     actual_registry = (
         registry_path.resolve()
         if registry_path.is_absolute()
         else (POLICY_ENGINE_ROOT / registry_path).resolve()
     )
-    actual_output = (
-        universality_output.resolve()
-        if universality_output.is_absolute()
-        else (POLICY_ENGINE_ROOT / universality_output).resolve()
-    )
+    requested_output = universality_output or expected_universality_output
+    actual_output = (POLICY_ENGINE_ROOT / requested_output).resolve()
     if actual_registry != expected_registry or actual_output != expected_output:
         raise N13bContractError(
             "n13b_noncanonical_derivation_owner_paths",

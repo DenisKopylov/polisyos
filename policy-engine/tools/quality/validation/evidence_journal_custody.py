@@ -22,6 +22,10 @@ from polisyos.fabric.data_plane import (
     resolve_raw_response_body,
 )
 from tools.quality.validation.layer3_gy_n13b_acceptance import AcceptanceCaseReceipt
+from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
+    DEFAULT_UNIVERSALITY_RECEIPT,
+    DEFAULT_UNIVERSALITY_RECEIPT_V2,
+)
 
 from .acquisition_contract_support import (
     DEFAULT_DERIVED_ACCEPTANCE,
@@ -412,6 +416,24 @@ def _n13b_generated_family(
         for output in (row.get("outputs") or ())
     )
     return matches[0], other_outputs
+
+
+def n13b_generated_output_declared(registry_bytes: bytes, path: Path) -> bool:
+    """Check whether the canonical N13b writer owns a registered output."""
+
+    generated, _ = _n13b_lifecycle_families(tomllib.loads(registry_bytes.decode("utf-8")))
+    return path.as_posix() in generated["outputs"]
+
+
+def n13b_universality_output(registry_bytes: bytes) -> Path:
+    """Select the registered current universality receipt and retain the old one."""
+
+    generated, frozen = _n13b_lifecycle_families(tomllib.loads(registry_bytes.decode("utf-8")))
+    if DEFAULT_UNIVERSALITY_RECEIPT_V2.as_posix() not in generated["outputs"]:
+        return DEFAULT_UNIVERSALITY_RECEIPT
+    if DEFAULT_UNIVERSALITY_RECEIPT.as_posix() not in frozen["outputs"]:
+        raise N13bContractError("n13b_previous_universality_receipt_not_frozen")
+    return DEFAULT_UNIVERSALITY_RECEIPT_V2
 
 
 def _n13b_lifecycle_families(

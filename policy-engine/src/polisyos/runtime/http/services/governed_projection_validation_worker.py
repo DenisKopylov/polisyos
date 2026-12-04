@@ -17,12 +17,15 @@ import sys
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.runtime.http.services.governed_projection_dependencies import (
     DependencyTracker,
     signed_dependency_manifest_matches,
 )
+
+if TYPE_CHECKING:
+    from tools.quality.validation.artifact_lifecycle_manifest import N13bLifecycleManifest
 
 _SCHEMA_VERSION = "policyos.runtime.governed_projection.owner_validation.v2"
 _SHA256_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -497,9 +500,17 @@ def _validate_n13a_journal(root: Path) -> list[str]:
 def validate_acquisition_growth(root: Path) -> list[str]:
     """Validate acquisition-growth inputs against the N13b owner denominator."""
 
+    from tools.quality.validation.derivation_consumer_replay import (
+        DEFAULT_ACCEPTANCE_CONSUMER_REPLAY,
+    )
     from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
+        DEFAULT_N13B_CONTRACT,
+        DEFAULT_N13B_LIFECYCLE_MANIFEST,
         N13bLifecycleManifest,
         derive_lifecycle_manifest,
+    )
+    from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
+        DEFAULT_UNIVERSALITY_RECEIPT_V2,
     )
 
     schemas = {
@@ -513,10 +524,10 @@ def validate_acquisition_growth(root: Path) -> list[str]:
         "layer3_gy_n13a_worldbank_government_balance_carrier_liveness.json": (
             "policyos.layer3.gy.n13a.recurring_carrier_liveness.v1"
         ),
-        "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json": (
+        DEFAULT_N13B_CONTRACT.as_posix(): (
             "policyos.layer3.gy.n13b.acquisition_executor_contract.v5"
         ),
-        "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json": (
+        DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(): (
             "policyos.layer3.gy.n13b.lifecycle_manifest.v3"
         ),
         "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json": (
@@ -527,13 +538,15 @@ def validate_acquisition_growth(root: Path) -> list[str]:
         _load_json(root, path).get("schema_version") != schema for path, schema in schemas.items()
     ):
         return ["acquisition_growth_source_schema_mismatch"]
-    lifecycle = _load_json(
-        root,
-        "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json",
-    )
+    lifecycle = _load_json(root, DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix())
     registrations = lifecycle.get("registrations")
     if not isinstance(registrations, list):
         return ["acquisition_growth_lifecycle_denominator_mismatch"]
+    active_receipt_paths = {
+        DEFAULT_UNIVERSALITY_RECEIPT_V2.as_posix(),
+        DEFAULT_ACCEPTANCE_CONSUMER_REPLAY.as_posix(),
+    }
+    receipt_contents = {}
     for row in registrations:
         if not isinstance(row, Mapping):
             return ["acquisition_growth_lifecycle_content_binding_mismatch"]
@@ -560,6 +573,8 @@ def validate_acquisition_growth(root: Path) -> list[str]:
             return ["acquisition_growth_lifecycle_content_binding_mismatch"]
         if _sha256(raw) != expected_hash or len(raw) != expected_size:
             return ["acquisition_growth_lifecycle_content_binding_mismatch"]
+        if relative_path in active_receipt_paths:
+            receipt_contents[relative_path] = raw
     try:
         persisted_manifest = N13bLifecycleManifest.model_validate(lifecycle)
     except ValueError:
@@ -569,6 +584,91 @@ def validate_acquisition_growth(root: Path) -> list[str]:
         return ["acquisition_growth_lifecycle_declared_output_missing"]
     if persisted_manifest != owner_manifest:
         return ["acquisition_growth_owner_denominator_mismatch"]
+    selected_paths = {row.path for row in owner_manifest.registrations} & active_receipt_paths
+    if selected_paths:
+        if selected_paths != active_receipt_paths or receipt_contents.keys() != selected_paths:
+            return ["acquisition_growth_current_receipt_denominator_mismatch"]
+        return _validate_current_n13b_pair(root, owner_manifest, receipt_contents)
+    return []
+
+
+def _validate_current_n13b_pair(
+    root: Path, lifecycle: N13bLifecycleManifest, receipt_contents: Mapping[str, bytes]
+) -> list[str]:
+    """Bind the selected contract, standalone lifecycle and both current receipts."""
+
+    from polisyos.fabric.data_plane import canonical_json_bytes
+    from tools.quality.validation.derivation_consumer_replay import (
+        DEFAULT_ACCEPTANCE_CONSUMER_REPLAY,
+        AcceptanceConsumerReplayReceipt,
+    )
+    from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
+        DEFAULT_DERIVED_ACCEPTANCE,
+        DEFAULT_N13B_CONTRACT,
+        N13bAcquisitionExecutorContract,
+    )
+    from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
+        DEFAULT_UNIVERSALITY_RECEIPT,
+        DEFAULT_UNIVERSALITY_RECEIPT_V2,
+        DerivationUniversalityReceiptV2,
+    )
+
+    try:
+        executor = N13bAcquisitionExecutorContract.model_validate_json(
+            (root / DEFAULT_N13B_CONTRACT).read_bytes()
+        )
+    except (OSError, ValueError):
+        return ["acquisition_growth_current_executor_invalid"]
+    if executor.lifecycle != lifecycle:
+        return ["acquisition_growth_current_pair_mismatch"]
+
+    universality_path = DEFAULT_UNIVERSALITY_RECEIPT_V2.as_posix()
+    replay_path = DEFAULT_ACCEPTANCE_CONSUMER_REPLAY.as_posix()
+    try:
+        universality = DerivationUniversalityReceiptV2.model_validate_json(
+            receipt_contents[universality_path]
+        )
+        replay = AcceptanceConsumerReplayReceipt.model_validate_json(receipt_contents[replay_path])
+    except ValueError:
+        return ["acquisition_growth_current_receipt_invalid"]
+
+    bindings = {row.path: row for row in executor.evidence_bindings}
+    registered = {row.path: row for row in lifecycle.registrations}
+    for path, receipt, previous_path in (
+        (universality_path, universality, DEFAULT_UNIVERSALITY_RECEIPT.as_posix()),
+        (replay_path, replay, DEFAULT_DERIVED_ACCEPTANCE.as_posix()),
+    ):
+        row = registered[path]
+        binding = bindings.get(path)
+        previous = registered.get(previous_path)
+        predecessor = bindings.get(previous_path)
+        if (
+            row.role != "receipt"
+            or binding is None
+            or binding.file_sha256 != row.byte_sha256
+            or binding.byte_size != row.byte_size
+            or binding.schema_version != receipt.schema_version
+            or binding.content_identity != receipt.receipt_sha256
+            or previous is None
+            or previous.byte_sha256 != receipt.predecessor_file_sha256
+            or predecessor is None
+            or predecessor.file_sha256 != previous.byte_sha256
+            or predecessor.content_identity != receipt.predecessor_receipt_sha256
+            or canonical_json_bytes(receipt.model_dump(mode="json")) != receipt_contents[path]
+        ):
+            return ["acquisition_growth_current_receipt_binding_mismatch"]
+    if (
+        universality.current_proof.catalog_sha256_before != executor.baseline_sha256
+        or tuple(item.consumer_method_id for item in replay.consumers)
+        != executor.derivation.consumer_method_ids
+        or any(
+            str(item.consumption.certificate_artifact_id)
+            != executor.derivation.certificate_artifact_id
+            or str(item.consumption.derived_artifact_id) != executor.derivation.derived_artifact_id
+            for item in replay.consumers
+        )
+    ):
+        return ["acquisition_growth_current_receipt_scope_mismatch"]
     return []
 
 

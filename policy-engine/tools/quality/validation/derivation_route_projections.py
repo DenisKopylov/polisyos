@@ -18,7 +18,9 @@ from tools.quality.validation.layer3_gy_n13b_acceptance import (
     verify_persisted_acceptance_case,
 )
 from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
+    DerivationUniversalityEvidence,
     DerivationUniversalityReceipt,
+    DerivationUniversalityReceiptV2,
 )
 
 from .acquisition_contract_support import (
@@ -26,10 +28,15 @@ from .acquisition_contract_support import (
     _json_value,
     _StrictModel,
 )
+from .derivation_consumer_replay import verify_acceptance_consumer_replay
 
 
 class DerivationProjection(_StrictModel):
-    """Narrow D4–D6 acceptance projection over one verified CAS recipe."""
+    """Narrow D4–D6 acceptance projection over one verified CAS recipe.
+
+    Consumer IDs identify the certified input cohort. Current numerical results
+    and their rule reside in the separately bound consumer replay receipt.
+    """
 
     recipe_id: str = Field(pattern=r"^derivation-recipe:sha256:[0-9a-f]{64}$")
     recipe_projection: dict[str, Any]
@@ -82,14 +89,25 @@ def derive_derivation_projection(
     *,
     acceptance: AcceptanceCaseReceipt,
     cas_root: Path,
+    predecessor_bytes: bytes | None = None,
+    consumer_replay_bytes: bytes | None = None,
 ) -> DerivationProjection:
     """Reopen the CAS graph and bind the exact recipe/consumer acceptance case."""
 
     frozen = AcceptanceCaseReceipt.model_validate(acceptance.model_dump(mode="python"))
     store = artifacts.FileSystemCAS(Path(cas_root))
-    verify_persisted_acceptance_case(store, frozen)
+    if consumer_replay_bytes is None:
+        verify_persisted_acceptance_case(store, frozen)
+        consumer_receipts = frozen.consumers
+    else:
+        if predecessor_bytes is None:
+            raise ValueError("consumer replay requires the frozen predecessor bytes")
+        replay = verify_acceptance_consumer_replay(store, predecessor_bytes, consumer_replay_bytes)
+        if replay.predecessor_receipt_sha256 != frozen.receipt_sha256:
+            raise ValueError("consumer replay does not bind the accepted predecessor")
+        consumer_receipts = replay.consumers
     recipe = frozen.recipe.model_dump(mode="json")
-    consumers = tuple(sorted(row.consumer_method_id for row in frozen.consumers))
+    consumers = tuple(sorted(row.consumer_method_id for row in consumer_receipts))
     values = {
         "recipe_id": frozen.recipe.recipe_id,
         "recipe_projection": recipe,
@@ -101,7 +119,7 @@ def derive_derivation_projection(
         "first_materialization_cache_hit": frozen.first_materialization_cache_hit,
         "second_materialization_cache_hit": frozen.second_materialization_cache_hit,
         "consumer_method_ids": consumers,
-        "consumer_count": len(frozen.consumers),
+        "consumer_count": len(consumer_receipts),
         "distinct_consumer_count": len(set(consumers)),
         "observation_class": frozen.certificate.observation_class,
         "effective_authority": str(frozen.certificate.effective_authority),
@@ -182,11 +200,14 @@ class DerivationUniversalityProjection(_StrictModel):
 
 
 def derive_derivation_universality_projection(
-    receipt: DerivationUniversalityReceipt,
+    receipt: DerivationUniversalityEvidence,
 ) -> DerivationUniversalityProjection:
     """Bind only decisive genericity fields from the recomputing receipt."""
 
-    frozen = DerivationUniversalityReceipt.model_validate(receipt.model_dump(mode="python"))
+    proof = (
+        receipt.current_proof if isinstance(receipt, DerivationUniversalityReceiptV2) else receipt
+    )
+    frozen = DerivationUniversalityReceipt.model_validate(proof.model_dump(mode="python"))
     rows = tuple(
         UniversalityFamilyProjection(
             family_id=proof.family_id,
@@ -224,7 +245,7 @@ def derive_derivation_universality_projection(
         "unregistered_basis_refusal_code": frozen.unregistered_basis_refusal_code,
         "unregistered_basis_refusal_reason": frozen.unregistered_basis_refusal_reason,
         "network_call_count": frozen.network_call_count,
-        "source_receipt_sha256": frozen.receipt_sha256,
+        "source_receipt_sha256": receipt.receipt_sha256,
     }
     return DerivationUniversalityProjection(
         **values,

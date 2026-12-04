@@ -16,7 +16,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-import duckdb
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -27,6 +26,7 @@ from pydantic import (
 )
 
 from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality._duckdb_fts import connect_reference_fts
 from polisyos.runtime.quality.credal_reference import (
     CredalReference,
     CredalReferenceEdge,
@@ -37,6 +37,8 @@ from polisyos.runtime.quality.credal_reference import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import duckdb
 
 GROUNDING_RELATION_SCHEMA_VERSION_V1 = "policyos.runtime.grounding_relation_certificate.v1"
 GROUNDING_RELATION_SCHEMA_VERSION = "policyos.runtime.grounding_relation_certificate.v2"
@@ -1037,7 +1039,7 @@ class _DuckDbReferenceFtsIndex:
 
         expected_edge_count = len(self.reference.essential_edges)
         inserted_edge_count = 0
-        con = duckdb.connect(":memory:")
+        con = connect_reference_fts()
         try:
             con.execute(
                 """

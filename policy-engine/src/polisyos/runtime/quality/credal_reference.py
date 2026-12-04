@@ -41,6 +41,7 @@ from polisyos.data_forge.read_api.legal import (
     LegalSourceRelationVerificationMissingError,
 )
 from polisyos.pdc import SkgCausalPriorRef, gy_content_hash, gy_content_hash_rows
+from polisyos.runtime.quality._duckdb_fts import connect_reference_fts
 from polisyos.runtime.quality.intervention_substrate import (
     InterventionLeverRefusal,
     InterventionSubstrateError,
@@ -3764,7 +3765,7 @@ def _scipy_milp_status() -> dict[str, Any]:
 
 def _duckdb_fts_status() -> dict[str, Any]:
     try:
-        con = duckdb.connect(":memory:")
+        con = connect_reference_fts()
         try:
             con.execute("LOAD fts")
         finally:

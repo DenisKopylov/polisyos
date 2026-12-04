@@ -82,6 +82,8 @@ Ingestion and retrieval names remain typed operational contracts; their presence
 - [`ingestion/`](ingestion/) owns ingestion runtime semantics and provider
   resolution; connector-specific ingestion entrypoints live under
   [`connectors/ingestion/`](connectors/ingestion/).
+  [`ingestion/partition_capture.py`](ingestion/partition_capture.py) verifies
+  a complete local finite source cut for the data plane's conditional commit.
 - [`trust/`](trust/) owns trust comparison helpers and trust-envelope adapters.
 - [`quality/`](quality/) owns quality indicators, safety guardrails, fitness
   reports, and processing-guarantee contracts.

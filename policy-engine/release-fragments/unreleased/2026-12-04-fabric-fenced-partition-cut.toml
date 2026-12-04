@@ -1,0 +1,16 @@
+id = "2026-12-04-fabric-fenced-partition-cut"
+title = "Verify bounded source cuts before advancing partition progress"
+type = "added"
+component = "fabric"
+owner = "team-fabric"
+summary = "The bounded Fabric source path reopens its exact native capture, checks the active attempt and previous partition commit, and publishes a verifiable cursor history under the partition lock."
+evidence = ["tests/unit/fabric/data_plane/test_partition_capture.py", "tests/unit/fabric/data_plane/test_fenced_partition_frontier.py"]
+change_class = "internal-runtime-contract"
+surface_classification = "internal: Fabric bounded finite-source partition progress"
+compatibility = "Existing unverified cursor records and their partition runner remain readable. The bounded source path requires the upgraded cursor reader for newly fenced records."
+migration = "Start a separately identified verified plan and obtain its cut from the configured source owner. Retain the old unverified record for legacy resume."
+limitations = "Supports the specified complete local finite partition. Live-provider completeness, currentness, HTTP revalidation, document access and external rights use separate proofs."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []

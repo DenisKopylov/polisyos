@@ -55,6 +55,24 @@ requires the indexed-store protocol, including a filesystem `Path` root and the
 CAS operations used by quarantine records; stores without that capability are
 refused before report or replay starts.
 
+## Verified finite partition cuts
+
+`orchestrator.advance_bounded_source_partition()` reads a configured whole
+finite source through the CAP producer in
+[`ingestion/partition_capture.py`](../ingestion/partition_capture.py). Reuse
+the same ingestion plan identity for each successor of that source incarnation.
+The producer retains the complete owner witness with its selected manifest and
+binds the capture to the reserved attempt. `CursorStore` publishes the cut only
+while the expected prior receipt and the active attempt still match. A fresh
+reader can retrieve the current receipt with `find_partition_frontier()` and
+reopen current or historical published receipts with `load_partition_commit()`.
+
+The profile covers one complete local physical partition and its owner-defined
+ordered history. Existing ingestion plans can still read their legacy cursor
+states. Start a separate bounded plan to capture verified history from the
+source owner. Supporting a live provider, HTTP revalidation, or access to a
+document body requires the corresponding source and rights owners.
+
 ## Depends On / Depended On By
 
 - Depends on: `polisyos.fabric.ingestion`, `polisyos.fabric.connectors`,

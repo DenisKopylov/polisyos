@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from polisyos.core.artifacts.manifest import ArtifactRef
 
 
 class WatermarkType(str, Enum):
@@ -117,9 +119,41 @@ class PartitionCursorState(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class PartitionAttemptFence(BaseModel):
+    """Reservation for one bounded partition cut against its expected prior commit."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    attempt_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    plan_id: str
+    partition_id: str
+    connector_id: str
+    dataset_id: str
+    partition_key: str
+    tenant_id: str | None = None
+    cell_id: str | None = None
+    capture_scope_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    expected_prior_ref: ArtifactRef | None = None
+
+
+class PartitionCommitReceipt(BaseModel):
+    """Committed local partition cut with exact CAP, state and predecessor lineage."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["fabric.partition_commit_receipt.v1"] = (
+        "fabric.partition_commit_receipt.v1"
+    )
+    attempt: PartitionAttemptFence
+    state_ref: ArtifactRef
+    capture_ref: ArtifactRef
+
+
 __all__ = [
     "CursorState",
     "IncrementalCheckpoint",
+    "PartitionAttemptFence",
+    "PartitionCommitReceipt",
     "PartitionCursorState",
     "StreamCheckpoint",
     "StreamLifecycleState",

@@ -37,7 +37,11 @@ from polisyos.core.contracts.fabric import (
     EvidenceBundleRef,
     RetrievalSummary,
 )
-from polisyos.fabric.data_plane.cursor_store import AsyncCursorStoreAdapter, CursorStore
+from polisyos.fabric.data_plane.cursor_store import (
+    AsyncCursorStoreAdapter,
+    CursorStore,
+    CursorStoreConflict,
+)
 from polisyos.fabric.quality.processing_guarantees import (
     ProcessingGuarantee,
     ProcessingGuaranteeContract,
@@ -69,6 +73,7 @@ if TYPE_CHECKING:
     from polisyos.fabric.ingestion.ingestion_providers import (
         _BatchIngestionDependencies,
     )
+    from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
 
     ConnectorManifestInput = dict[str, Any] | Path | str | ConnectorManifestSpec
 
@@ -385,8 +390,9 @@ def build_partitioned_ingestion_plan(
     backend_hint: str = "local_async",
     tenant_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    plan_id: str | None = None,
 ) -> PartitionedIngestionPlan:
-    """Build a normalized plan for partitioned ingestion."""
+    """Build a normalized plan, optionally reusing a registered plan identity."""
     normalized: list[IngestionPartition] = []
     for index, raw in enumerate(partitions):
         raw_bounds = dict(raw.get("bounds", {}))
@@ -403,14 +409,105 @@ def build_partitioned_ingestion_plan(
                 metadata=dict(raw.get("metadata", {})),
             )
         )
+    if plan_id is None:
+        plan_id = f"{connector_id}:{dataset_id}:{uuid.uuid4().hex[:8]}"
     return PartitionedIngestionPlan(
-        plan_id=f"{connector_id}:{dataset_id}:{uuid.uuid4().hex[:8]}",
+        plan_id=plan_id,
         connector_id=connector_id,
         dataset_id=dataset_id,
         partition_key=partition_key,
         partitions=tuple(normalized),
         backend_hint=backend_hint,
         metadata=dict(metadata or {}),
+    )
+
+
+def advance_bounded_source_partition(
+    *,
+    plan: PartitionedIngestionPlan,
+    source_reader: FiniteSourceProgressReader,
+    connection_config: ConnectionConfig,
+    cas_root: Path,
+    expected_prior_ref: ArtifactRef | None,
+) -> ArtifactRef:
+    """Capture a registered whole finite partition and publish its verified cut.
+
+    The caller retains the same plan identity for successors in this source
+    incarnation. The returned receipt proves bounded source progress; general
+    ingestion, snapshots, provider currentness and publication rights are separate.
+
+    Raises:
+        CursorStoreConflict: The source identity or conditional commit does not match.
+    """
+    from polisyos.fabric.ingestion.partition_capture import (
+        capture_verified_partition_source,
+        read_verified_partition_capture,
+        resolve_partition_capture_access_scope,
+        resolve_partition_capture_scope,
+    )
+
+    extension = source_reader.extension
+    if len(plan.partitions) != 1 or (plan.connector_id, plan.dataset_id, plan.partition_key) != (
+        extension.connector_id,
+        extension.dataset_id,
+        extension.partition_key,
+    ):
+        raise CursorStoreConflict("plan does not name the one registered bounded source partition")
+    partition = plan.partitions[0]
+    tenant_id, _ = resolve_partition_capture_access_scope()
+    if (
+        not plan.plan_id
+        or not partition.partition_id
+        or partition.partition_key != plan.partition_key
+        or partition.tenant_id != tenant_id
+        or partition.time_partition is not None
+    ):
+        raise CursorStoreConflict("partition differs from the registered source selector or tenant")
+    root = tenant_scoped_cas_root(cas_root, tenant_id) if tenant_id else cas_root
+    store = _build_filesystem_artifact_store(root)
+    cursor_store = CursorStore(store, index_root=root)
+    if partition.source_cursor is not None:
+        prior = cursor_store.find_partition_state(plan.plan_id, partition.partition_id)
+        if prior is None or prior.source_cursor != partition.source_cursor:
+            raise CursorStoreConflict("starting cursor differs from the published partition")
+
+    state = PartitionCursorState(
+        plan_id=plan.plan_id,
+        partition_id=partition.partition_id,
+        connector_id=plan.connector_id,
+        dataset_id=plan.dataset_id,
+        partition_key=partition.partition_key,
+        partition_bounds=partition.bounds,
+        merge_policy=partition.merge_policy,
+        updated_at=_utc_now(),
+    )
+    capture_scope = resolve_partition_capture_scope(
+        reader=source_reader, connection=connection_config
+    )
+    attempt = cursor_store.begin_partition_attempt(
+        state, expected_prior_ref=expected_prior_ref, capture_scope=capture_scope
+    )
+    capture_ref = capture_verified_partition_source(
+        store, reader=source_reader, connection=connection_config, attempt_id=attempt.attempt_id
+    )
+    capture = read_verified_partition_capture(store, capture_ref)
+    state = state.model_copy(
+        update={
+            "status": "succeeded",
+            "source_cursor": capture.source_cursor,
+            "expected_cardinality": (
+                capture.cardinality
+                if partition.expected_cardinality is None
+                else partition.expected_cardinality
+            ),
+            "updated_at": _utc_now(),
+        }
+    )
+    return cursor_store.compare_and_commit_partition_state(
+        state,
+        expected_prior_ref=expected_prior_ref,
+        attempt_fence=attempt,
+        verified_receipt=capture_ref,
     )
 
 

@@ -4372,6 +4372,45 @@ def test_s10_refusal_is_report_driven_by_bad_did_report() -> None:
     assert receipt.false_clear_counts["uncalibrated_observable_promotion_false_clear_count"] == 1
 
 
+def test_n8_regime_probe_changes_only_the_s10_owner_context_expectation() -> None:
+    world = _world_record()
+    problem = _avg_income_problem()
+    candidate = _avg_income_candidate()
+    report = CausalEffectReport(
+        method=CausalMethod.DIFFERENCE_IN_DIFFERENCES,
+        estimand="ATT",
+        point_estimate=10.0,
+        standard_error=1.0,
+        confidence_interval=(8.0, 12.0),
+        inference_method="did",
+        diagnostics=[],
+        sample_size=64,
+        n_treated=1,
+        n_control=15,
+        pre_periods=2,
+        post_periods=1,
+    )
+    inputs = {
+        "candidate": candidate,
+        "problem": problem,
+        "world_record": world,
+        "method_result": SimpleNamespace(output={"report": report}),
+        "selected_method_fqn": "causal.inference.did.standard@1.0.0",
+    }
+    owner = RealValueOwnerGateway(repo_root=Path.cwd()).produce_forecast_inputs(**inputs)
+    other_context = "policy-context://other-regime"
+    observed = value_contract._AdversarialAuditGateway(
+        expected_policy_context_ref=other_context
+    ).produce_forecast_inputs(**inputs)
+
+    assert observed == {**owner, "policy_context_ref": other_context}
+    original = _value_calibration_receipt(inputs=owner, world_record=world)
+    changed = _value_calibration_receipt(inputs=observed, world_record=world)
+    assert original.issue_codes == ("uncalibrated_forecast_minted_value",)
+    assert changed.status == "blocked"
+    assert changed.issue_codes == ("regime_laundered_forecast_minted_value",)
+
+
 def test_report_only_did_interval_requires_owner_method_run_basis() -> None:
     """A transport label cannot promote a report-only CI to identified value bounds."""
     world = _world_record()

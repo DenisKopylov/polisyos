@@ -298,6 +298,11 @@ class ValueGateValidationResult:
         return self.dependency_discriminant_content_ref
 
 
+# Historical WMR reference from the frozen v2 mutation expectation.
+FROZEN_AUDIT_WORLD_MODEL_REF = (
+    "sha256:5e7e40f494e94986ddd5545faa256cb6ead5d564bc8abbc4c97ee4f23f535eb7"
+)
+
 FROZEN_MUTATION_PROOFS: dict[str, str] = {
     "value_input_read_from_runtime_hint": (
         "Production N8 path has zero value-input runtime_hints reads."
@@ -320,8 +325,7 @@ FROZEN_MUTATION_PROOFS: dict[str, str] = {
     ),
     "proxy_forecast_narrow_set_rejected": "Proxy identification cannot emit a narrow/point set.",
     "fixture_world_model_hash_rejected": (
-        "Placeholder WMR hash rejected; audit WMR is "
-        "sha256:5e7e40f494e94986ddd5545faa256cb6ead5d564bc8abbc4c97ee4f23f535eb7."
+        f"Placeholder WMR hash rejected; audit WMR is {FROZEN_AUDIT_WORLD_MODEL_REF}."
     ),
     "value_world_version_laundered": ("Receipt refuses V1 value as authority for V2 world hash."),
     "dominance_timeout_forced_not_unknown": (
@@ -397,7 +401,7 @@ FROZEN_MUTATION_PROOFS: dict[str, str] = {
 class _AuditAtom:
     intervention_id: str
     content_hash: str
-    target_world_slots: tuple[str, ...] = ("firm_survival",)
+    target_world_slots: tuple[str, ...]
     world_model_record_ref: str = "world_model_record_runtime_owner"
     treated_unit_ids: tuple[str, ...] = ()
     treatment_period: int | None = None
@@ -1080,12 +1084,14 @@ def _audit_world_record() -> Any:
         _build_boundary_world_model_record,
     )
 
+    problem = _audit_problem()
+    outcome = problem.outcome_of_interest.target_variable
     registry = _audit_registry()
     return _build_boundary_world_model_record(
         repo_root=_repo_root(),
-        problem=_audit_problem(),
-        outcome="avg_income",
-        policy_slot_ids=("avg_income",),
+        problem=problem,
+        outcome=outcome,
+        policy_slot_ids=(outcome,),
         substrate_registry=registry,
         selected_registry_entry_hashes=tuple(
             entry.entry_content_hash for entry in registry.entries
@@ -4036,9 +4042,10 @@ def _probe_empty_hints_owner_access() -> str:
     problem = _audit_problem()
     if problem.runtime_hints:
         raise AssertionError("audit problem unexpectedly contains value hints")
+    outcome = problem.outcome_of_interest.target_variable
     candidate = _AuditCandidate(
         "candidate_no_hints_gap",
-        _AuditAtom("candidate_no_hints_gap", _hash("4")),
+        _AuditAtom("candidate_no_hints_gap", _hash("4"), (outcome,)),
         ("grant", "firms", "panel", "no_hints"),
     )
     simulation = _audit_simulation(candidate.candidate_id)
@@ -4051,15 +4058,19 @@ def _probe_empty_hints_owner_access() -> str:
             requested_method_fqn="causal.inference.synthetic_control@1.0.0",
         )
     )
-    blockers = tuple(observation.authority_blockers)
-    if blockers != ("acquire_data:value_panel_data_missing",):
-        raise AssertionError(f"expected real panel-data acquisition gap, got {blockers}")
-    reason = str(observation.reason)
     if (
-        "substrate owner" not in reason
-        or "dataset_catalog.duckdb#variable/firm_survival" not in reason
+        observation.status != "value_blocked"
+        or observation.value_receipt is not None
+        or observation.authority_blockers != ("acquire_data:value_panel_data_missing",)
     ):
-        raise AssertionError(f"block did not show real substrate owner access: {reason}")
+        raise AssertionError(f"expected real panel-data acquisition gap, got {observation}")
+    gap = observation.acquisition_requirement
+    if (
+        gap is None
+        or gap.metadata.get("source") != "l1_dcat_variable_availability"
+        or gap.missing_requirement_fields != (f"canonical_variable_observations:{outcome}",)
+    ):
+        raise AssertionError(f"block did not carry an L1 owner gap for {outcome}: {observation}")
     return "Empty runtime_hints reached real substrate owner and blocked on L1 DCAT gap."
 
 
@@ -4087,12 +4098,13 @@ def _probe_audit_not_fed_by_hints() -> str:
 def _probe_missing_wmr_is_wiring_error() -> str:
     from polisyos.runtime.quality.generation_cycle import RealValueOwnerGateway
 
+    problem = _audit_problem()
+    outcome = problem.outcome_of_interest.target_variable
     candidate = _AuditCandidate(
         "candidate_missing_wmr",
-        _AuditAtom("candidate_missing_wmr", _hash("5")),
+        _AuditAtom("candidate_missing_wmr", _hash("5"), (outcome,)),
         ("grant", "firms", "panel", "missing_wmr"),
     )
-    problem = _audit_problem()
     precursor_simulation = _audit_simulation(candidate.candidate_id)
     simulation_without_wmr = SimulationPortObservation(
         candidate_id=candidate.candidate_id,
@@ -4207,10 +4219,7 @@ def _probe_bad_forecast_cases_blocked() -> str:
 
     cases = {
         "uncalibrated": {
-            "owner": _AdversarialAuditGateway(
-                forecast_tier="simulation_only_advisory",
-                calibration_status=None,
-            ),
+            "owner": _AdversarialAuditGateway(forecast_tier="simulation_only_advisory"),
             "method": "causal.inference.did.standard@1.0.0",
         },
         "unsupported": {
@@ -4224,6 +4233,8 @@ def _probe_bad_forecast_cases_blocked() -> str:
             "method": "causal.inference.did.standard@1.0.0",
         },
     }
+    problem = _audit_problem()
+    outcome = problem.outcome_of_interest.target_variable
     observed = []
     for name, config in cases.items():
         candidate = _AuditCandidate(
@@ -4231,14 +4242,13 @@ def _probe_bad_forecast_cases_blocked() -> str:
             _AuditAtom(
                 "candidate_bad_forecast",
                 _hash("4"),
-                target_world_slots=("avg_income",),
+                target_world_slots=(outcome,),
                 treated_unit_ids=("AM",),
                 treatment_period=2020,
             ),
             ("grant", "firms", "value", name),
         )
         simulation = _audit_simulation(candidate.candidate_id)
-        problem = _audit_problem()
         observation = _quiet_call(
             lambda candidate=candidate,
             simulation=simulation,
@@ -4258,7 +4268,7 @@ def _probe_bad_forecast_cases_blocked() -> str:
         inputs={
             "selection_diagram": {"invalid": "selection-diagram"},
             "query_treatment": "candidate_bad_forecast",
-            "query_outcome": "avg_income",
+            "query_outcome": outcome,
         },
         world_record=_audit_world_record(),
     )
@@ -4271,18 +4281,20 @@ def _probe_bad_forecast_cases_blocked() -> str:
 def _probe_mode_gates_block() -> str:
     from polisyos.runtime.quality.generation_cycle import RealValueOwnerGateway
 
+    problem = _audit_problem()
+    outcome = problem.outcome_of_interest.target_variable
     blocked = []
     for mode in ("sandbox_pilot", "field_pilot", "deployment"):
         candidate = _AuditCandidate(
             "candidate_mode_gate",
-            _AuditAtom("candidate_mode_gate", _hash("5")),
+            _AuditAtom("candidate_mode_gate", _hash("5"), (outcome,)),
             ("grant", "firms", "mode", mode),
         )
         simulation = _audit_simulation(candidate.candidate_id)
         observation = _run_validator_foundry_value_port(
             candidate=candidate,
             simulation=simulation,
-            problem=_audit_problem(),
+            problem=problem,
             evaluation_mode=mode,
             owner_gateway=RealValueOwnerGateway(repo_root=_repo_root()),
             requested_method_fqn="causal.inference.synthetic_control@1.0.0",
@@ -4296,11 +4308,13 @@ def _probe_mode_gates_block() -> str:
 def _probe_selection_not_fixed_default() -> str:
     from polisyos.foundry.methods.selection import select_value_method_for_problem
 
+    problem = _audit_problem()
+    outcome = problem.outcome_of_interest.target_variable
     selection = _quiet_call(
         lambda: select_value_method_for_problem(
             candidate={
                 "candidate_id": "candidate_panel",
-                "atom": {"target_world_slots": ("panel", "firm_survival")},
+                "atom": {"target_world_slots": ("panel", outcome)},
             },
             problem={
                 "design_problem_id": "selector_problem",
@@ -4407,8 +4421,7 @@ def _audit_value_candidate(candidate_id: str = "candidate_live_value") -> _Audit
 
 @dataclass(frozen=True)
 class _AdversarialAuditGateway:
-    forecast_tier: str = "observable_calibrated"
-    calibration_status: str | None = "pass"
+    forecast_tier: Literal["simulation_only_advisory"] | None = None
     expected_policy_context_ref: str | None = None
     selection_diagram: object | None = None
 
@@ -4437,20 +4450,28 @@ class _AdversarialAuditGateway:
         selected_method_fqn: str,
     ) -> Mapping[str, Any]:
         from polisyos.runtime.quality.generation_cycle import (
+            RealValueOwnerGateway,
             _build_s10_forecast_inputs,
+            _method_report,
             _s10_calibration_evidence_from_report,
         )
 
-        policy_context_ref = f"policy-context://{world_record.world_model_record_id}"
-        evidence = _s10_calibration_evidence_from_report(method_result.output.get("report"))
-        if self.calibration_status not in {None, "pass"}:
-            evidence = {
-                **evidence,
-                "calibration_status": self.calibration_status,
-                "numerator": 0,
-                "pass_rate": 0.0,
-                "floor_passed": False,
+        if self.forecast_tier is None:
+            owner_inputs = RealValueOwnerGateway(repo_root=_repo_root()).produce_forecast_inputs(
+                candidate=candidate,
+                problem=problem,
+                world_record=world_record,
+                method_result=method_result,
+                selected_method_fqn=selected_method_fqn,
+            )
+            return {
+                **owner_inputs,
+                "policy_context_ref": self.expected_policy_context_ref
+                or owner_inputs["policy_context_ref"],
             }
+
+        policy_context_ref = f"policy-context://{world_record.world_model_record_id}"
+        evidence = _s10_calibration_evidence_from_report(_method_report(method_result))
         return _build_s10_forecast_inputs(
             candidate=candidate,
             problem=problem,  # type: ignore[arg-type]
@@ -4458,7 +4479,7 @@ class _AdversarialAuditGateway:
             method_result=method_result,
             selected_method_fqn=selected_method_fqn,
             forecast_tier=self.forecast_tier,
-            calibration_status=self.calibration_status,
+            calibration_status=None,
             policy_context_ref=policy_context_ref,
             expected_policy_context_ref=self.expected_policy_context_ref or policy_context_ref,
             false_clear_counts=evidence["false_clear_counts"],  # type: ignore[arg-type]

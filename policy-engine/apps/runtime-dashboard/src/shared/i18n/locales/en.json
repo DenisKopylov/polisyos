@@ -8,7 +8,7 @@
     "current": "Open current edition",
     "calculationBasis": "Calculation basis",
     "basisUnavailable": "The verified calculation basis is unavailable in this edition.",
-    "basisProjected": "{completed} out of {selected} cases projected to complete",
+    "basisProjected": "{completed} out of {selected, plural, one {# case} other {# cases}} projected to complete",
     "basisRule": "{title} · rule revision {revision}",
     "basisVersion": "Comparison version",
     "basisMeasure": "Measurement version",

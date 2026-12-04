@@ -8,7 +8,7 @@
     "current": "Відкрити поточну редакцію",
     "calculationBasis": "Підстава розрахунку",
     "basisUnavailable": "Перевірена підстава розрахунку для цієї редакції недоступна.",
-    "basisProjected": "Прогнозоване завершення для {completed} із {selected} справ",
+    "basisProjected": "Прогнозоване завершення для {completed} із {selected, plural, one {# справи} few {# справ} many {# справ} other {# справи}}",
     "basisRule": "{title} · редакція норми {revision}",
     "basisVersion": "Версія порівняння",
     "basisMeasure": "Версія вимірювання",

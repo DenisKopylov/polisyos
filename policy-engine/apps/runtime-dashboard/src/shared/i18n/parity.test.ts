@@ -822,6 +822,25 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "shell.header.noRunsRequireReviewInSample",
   "shell.header.reviewSampleUnknown",
   "shell.header.runsInReviewSample",
+  "panels.workflow.dependencyTableLabel",
+  "panels.workflow.diagramLabel",
+  "policyRevision.basisEffectiveOn",
+  "policyRevision.basisExactComparison",
+  "policyRevision.basisHorizonOn",
+  "policyRevision.basisKnownOn",
+  "policyRevision.basisMeasure",
+  "policyRevision.basisObservedThrough",
+  "policyRevision.basisPreviousDays",
+  "policyRevision.basisProjected",
+  "policyRevision.basisRule",
+  "policyRevision.basisSources.current_rule",
+  "policyRevision.basisSources.delivery_journal",
+  "policyRevision.basisSources.described_process",
+  "policyRevision.basisSources.enactment_catalog",
+  "policyRevision.basisSources.measurement_definition",
+  "policyRevision.basisSources.source_population",
+  "policyRevision.basisUnavailable",
+  "policyRevision.basisVersion",
 ]);
 // PolicyOS local-plan surfaces are additive to the last fully checked catalog.
 const V32_ACTIVE_LOCALE_ROOTS = [
@@ -1011,14 +1030,48 @@ const V32_VARIABLE_USE_IDENTITIES = [
   "policyRevision.keepDecision#{actor}",
   "policyRevision.selection#{actor}",
 ];
-const V32_VARIABLE_MESSAGE_PATHS = new Set(
-  V32_VARIABLE_USE_IDENTITIES.map((identity) =>
-    identity.slice(0, identity.lastIndexOf("#{")),
-  ),
+
+type NumericUseClassification = "pluralized" | "invariant";
+
+type NumericUseDeclaration = {
+  classification: NumericUseClassification;
+  reason: string;
+};
+
+const POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS = new Map<
+  string,
+  NumericUseDeclaration
+>([
+  [
+    "policyRevision.basisProjected#{completed}",
+    {
+      classification: "invariant",
+      reason: "Projected completions are the numerator in the case ratio.",
+    },
+  ],
+  [
+    "policyRevision.basisProjected#{selected}",
+    {
+      classification: "pluralized",
+      reason: "The selected-case denominator controls the case noun.",
+    },
+  ],
+]);
+const POLICY_REVISION_RULE_REVISION_USE = "policyRevision.basisRule#{revision}";
+const POLICY_REVISION_BASIS_VARIABLE_USE_IDENTITIES = [
+  ...POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS.keys(),
+  POLICY_REVISION_RULE_REVISION_USE,
+  "policyRevision.basisRule#{title}",
+];
+const LOCAL_PLAN_VARIABLE_MESSAGE_PATHS = new Set(
+  [
+    ...V32_VARIABLE_USE_IDENTITIES,
+    ...POLICY_REVISION_BASIS_VARIABLE_USE_IDENTITIES,
+  ].map((identity) => identity.slice(0, identity.lastIndexOf("#{"))),
 );
 const NON_COUNT_MESSAGE_COUNT =
   BASE_NON_COUNT_MESSAGE_COUNT +
-  V32_VARIABLE_MESSAGE_PATHS.size +
+  LOCAL_PLAN_VARIABLE_MESSAGE_PATHS.size +
   MODEL_INPUT_CONTINUATION_MESSAGE_PATHS.length +
   E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size +
   new Set([
@@ -1059,6 +1112,7 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   ...MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES,
   ...E02_CLOSEOUT_VARIABLE_USE_IDENTITIES,
   ...V32_VARIABLE_USE_IDENTITIES,
+  ...POLICY_REVISION_BASIS_VARIABLE_USE_IDENTITIES,
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
@@ -1096,13 +1150,6 @@ const ACTIVE_VARIABLE_USE_COUNT =
 const MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES = [
   "pages.runs.modelInputUse.frontier#{revision}",
 ];
-
-type NumericUseClassification = "pluralized" | "invariant";
-
-type NumericUseDeclaration = {
-  classification: NumericUseClassification;
-  reason: string;
-};
 
 const NUMERIC_INVARIANT_USE_DECLARATIONS = new Map<
   string,
@@ -1850,6 +1897,7 @@ function mergeNumericUseDeclarations(
 const QUANTITATIVE_USE_DECLARATIONS = mergeNumericUseDeclarations(
   NUMERIC_AGREEMENT_COHORT_DECLARATIONS,
   NUMERIC_INVARIANT_USE_DECLARATIONS,
+  POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS,
 );
 
 const QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256 =
@@ -2299,6 +2347,10 @@ function parseNumericUseIdentity(
 }
 
 const NON_NUMERIC_VARIABLE_USE_DECLARATIONS = new Map<string, string>([
+  [
+    POLICY_REVISION_RULE_REVISION_USE,
+    "CalculationBasis displays the source rule_revision string as a revision label.",
+  ],
   [
     "pages.runs.causal.candidateReport.sourceDeclaredUnit#{unit}",
     "The candidate view renders the exact source-declared outcome unit as display text.",
@@ -3489,17 +3541,39 @@ describe("locale catalogs", () => {
     ).toEqual(["en:synthetic.malformed:message_parse_failed"]);
   });
 
+  it("inflects the selected-case denominator in each active locale", () => {
+    const path = "policyRevision.basisProjected";
+    for (const [selected, englishNoun, ukrainianNoun] of [
+      [1, "case", "справи"],
+      [2, "cases", "справ"],
+      [5, "cases", "справ"],
+    ] as const) {
+      const values = { completed: 0, selected };
+      expect(formatIcuMessage(getMessage(en, path), "en", values)).toBe(
+        `0 out of ${selected} ${englishNoun} projected to complete`,
+      );
+      expect(formatIcuMessage(getMessage(uk, path), "uk", values)).toBe(
+        `Прогнозоване завершення для 0 із ${selected} ${ukrainianNoun}`,
+      );
+    }
+  });
+
   it("freezes the active keyset and quantitative-use declaration set", () => {
     const activeScans = [
       collectMessageVariables(en, "en-US"),
       collectMessageVariables(uk, "uk-UA"),
     ];
     const activeLocaleKeys = collectPaths(en).sort(comparePaths);
-    const baseActiveLocaleKeys = activeLocaleKeys.filter(
-      (path) =>
-        !ADDITIVE_ACTIVE_LOCALE_KEYS.has(path) && !isV32ActiveLocalePath(path),
+    // Exact additions take precedence over the historical namespace roots.
+    const historicalActiveLocaleKeys = activeLocaleKeys.filter(
+      (path) => !ADDITIVE_ACTIVE_LOCALE_KEYS.has(path),
     );
-    const v32ActiveLocaleKeys = activeLocaleKeys.filter(isV32ActiveLocalePath);
+    const baseActiveLocaleKeys = historicalActiveLocaleKeys.filter(
+      (path) => !isV32ActiveLocalePath(path),
+    );
+    const v32ActiveLocaleKeys = historicalActiveLocaleKeys.filter(
+      isV32ActiveLocalePath,
+    );
     const activeNumericUseKeys = [
       ...new Set(
         activeScans
@@ -3558,6 +3632,7 @@ describe("locale catalogs", () => {
       ...MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES,
       ...E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
       ...V32_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
+      ...POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS.keys(),
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
@@ -3712,7 +3787,9 @@ describe("locale catalogs", () => {
       198 + V32_NUMERIC_USE_DECLARATIONS.length,
     );
     expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(
-      246 + V32_NUMERIC_USE_DECLARATIONS.length,
+      246 +
+        V32_NUMERIC_USE_DECLARATIONS.length +
+        POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS.size,
     );
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
@@ -3769,8 +3846,8 @@ describe("locale catalogs", () => {
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 37 });
     expect(allClassifications).toEqual({
-      pluralized: 11,
-      invariant: 235 + V32_NUMERIC_USE_DECLARATIONS.length,
+      pluralized: 12,
+      invariant: 236 + V32_NUMERIC_USE_DECLARATIONS.length,
     });
     expect(labelGuidedPaths.size).toBe(22);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {

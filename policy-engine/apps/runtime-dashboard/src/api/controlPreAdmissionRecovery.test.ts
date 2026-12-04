@@ -589,6 +589,7 @@ describe("control pre-admission recovery repository", () => {
         scope,
         request,
         first.idempotencyKey!,
+        first.claimId,
       ),
     ).toBe(true);
     expect(await repository.read(scope)).toMatchObject({
@@ -608,7 +609,12 @@ describe("control pre-admission recovery repository", () => {
 
     expect(first.idempotencyKey).toBe(externalKey);
     expect(
-      await repository.releaseKnownNoAttempt(scope, request, externalKey),
+      await repository.releaseKnownNoAttempt(
+        scope,
+        request,
+        externalKey,
+        first.claimId,
+      ),
     ).toBe(false);
     expect((await repository.read(scope))?.idempotencyKey).toBe(externalKey);
   });
@@ -635,6 +641,7 @@ describe("control pre-admission recovery repository", () => {
         scope,
         request,
         retry.idempotencyKey!,
+        retry.claimId,
       ),
     ).toBe(false);
     expect((await remounted.read(scope))?.idempotencyKey).toBe(
@@ -650,19 +657,26 @@ describe("control pre-admission recovery repository", () => {
     const retry = await reopened.claim(scope, request);
 
     expect(retry.idempotencyKey).toBe(first.idempotencyKey);
+    expect(retry.claimId).not.toBe(first.claimId);
     expect(
       await reopened.releaseKnownNoAttempt(
         scope,
         request,
         retry.idempotencyKey!,
+        retry.claimId,
       ),
     ).toBe(false);
     expect((await reopened.read(scope))?.idempotencyKey).toBe(
       first.idempotencyKey,
     );
+    await expect(
+      reopened.claim(scope, { ...request, nl_request: "Corrected policy" }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_intent_unresolved",
+    });
   });
 
-  it("keeps the shared launch key after two concurrent claims", async () => {
+  it("releases the shared key after both concurrent sends report no attempt", async () => {
     const port = memoryPort();
     const original = createControlPreAdmissionRecoveryRepository(port);
     const sibling = createControlPreAdmissionRecoveryRepository(port);
@@ -673,11 +687,93 @@ describe("control pre-admission recovery repository", () => {
 
     expect(one.idempotencyKey).toBe(two.idempotencyKey);
     expect(
-      await original.releaseKnownNoAttempt(scope, request, one.idempotencyKey!),
+      await original.releaseKnownNoAttempt(
+        scope,
+        request,
+        one.idempotencyKey!,
+        one.claimId,
+      ),
     ).toBe(false);
     expect((await sibling.read(scope))?.idempotencyKey).toBe(
       one.idempotencyKey,
     );
+    const corrected = { ...request, nl_request: "Corrected policy" };
+    await expect(sibling.claim(scope, corrected)).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_intent_unresolved",
+    });
+    expect(
+      await original.releaseKnownNoAttempt(
+        scope,
+        request,
+        one.idempotencyKey!,
+        one.claimId,
+      ),
+    ).toBe(false);
+    expect(
+      await sibling.releaseKnownNoAttempt(
+        scope,
+        request,
+        two.idempotencyKey!,
+        two.claimId,
+      ),
+    ).toBe(true);
+    const next = await sibling.claim(scope, corrected);
+    expect(next.idempotencyKey).not.toBe(one.idempotencyKey);
+    expect(
+      await original.releaseKnownNoAttempt(
+        scope,
+        corrected,
+        next.idempotencyKey!,
+        one.claimId,
+      ),
+    ).toBe(false);
+    expect((await sibling.read(scope))?.idempotencyKey).toBe(
+      next.idempotencyKey,
+    );
+  });
+
+  it("retains an internally generated key after an explicit manual retry", async () => {
+    const repository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    const first = await repository.claim(scope, request);
+    const key = first.idempotencyKey!;
+    const explicit = await repository.claim(scope, request, key);
+
+    expect(explicit.noAttemptReleaseState).toBe("retained");
+    for (const claim of [first, explicit]) {
+      expect(
+        await repository.releaseKnownNoAttempt(
+          scope,
+          request,
+          key,
+          claim.claimId,
+        ),
+      ).toBe(false);
+    }
+    expect((await repository.read(scope))?.idempotencyKey).toBe(key);
+  });
+
+  it("preserves old first-claim rows that lack a per-send identifier", async () => {
+    const port = memoryPort();
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    const first = await repository.claim(scope, request);
+    const record = (await repository.read(scope))!;
+    port.records.set(record.scopeKey, {
+      ...record,
+      noAttemptReleaseState: "first_internal_claim",
+    });
+
+    const retry = await repository.claim(scope, request);
+    expect(retry.idempotencyKey).toBe(first.idempotencyKey);
+    expect(retry.noAttemptReleaseState).toBe("retained");
+    expect(
+      await repository.releaseKnownNoAttempt(
+        scope,
+        request,
+        retry.idempotencyKey!,
+        retry.claimId,
+      ),
+    ).toBe(false);
   });
 
   it("retains an attempt key when the body differs or the server attempt is known", async () => {
@@ -689,6 +785,7 @@ describe("control pre-admission recovery repository", () => {
         scope,
         { ...request, nl_request: "different" },
         first.idempotencyKey!,
+        first.claimId,
       ),
     ).toBe(false);
     await repository.rememberAttemptId(scope, "a".repeat(32));
@@ -697,6 +794,7 @@ describe("control pre-admission recovery repository", () => {
         scope,
         request,
         first.idempotencyKey!,
+        first.claimId,
       ),
     ).toBe(false);
     expect((await repository.read(scope))?.idempotencyKey).toBe(

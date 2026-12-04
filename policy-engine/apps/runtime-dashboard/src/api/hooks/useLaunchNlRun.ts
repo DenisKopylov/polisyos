@@ -93,6 +93,9 @@ async function launchNlRun(
     if (attemptId !== null) {
       Object.assign(launchError, { preAdmissionAttemptId: attemptId });
     } else if (
+      response.status >= 400 &&
+      response.status < 500 &&
+      !response.redirected &&
       response.headers.get("X-Control-Pre-Admission-Outcome") === "not_created"
     ) {
       Object.assign(launchError, { preAdmissionNoAttempt: true });
@@ -164,6 +167,7 @@ export function useLaunchNlRun(scope: ControlPreAdmissionRecoveryScope | null) {
             scope,
             body,
             stableIdempotencyKey,
+            record.claimId,
           );
         }
         throw error;

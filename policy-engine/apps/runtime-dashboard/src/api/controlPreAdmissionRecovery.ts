@@ -13,6 +13,10 @@ export type ControlPreAdmissionRecoveryScope = Readonly<{
 
 export type { ControlPreAdmissionAttemptResponse } from "./validators";
 
+type NoAttemptReleaseState =
+  | "retained"
+  | Readonly<{ pendingClaimIds: readonly string[] }>;
+
 export type ControlPreAdmissionRecoveryRecord = Readonly<{
   scopeKey: string;
   scopeSha256: string;
@@ -26,7 +30,7 @@ export type ControlPreAdmissionRecoveryRecord = Readonly<{
   producerEventIds: readonly string[];
   lastSequence: number;
   lastEventId: string | null;
-  noAttemptReleaseState: "first_internal_claim" | "retained";
+  noAttemptReleaseState: NoAttemptReleaseState;
   updatedAt: string | null;
 }>;
 
@@ -97,7 +101,8 @@ const PREVIOUS_RECORD_KEYS = [
   "intentSha256",
   "lastEventId",
 ].sort();
-const NO_ATTEMPT_RELEASE_STATES = new Set(["first_internal_claim", "retained"]);
+const LOCAL_CLAIM_ID =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const SCOPE_SENTINELS = new Set([
   "anonymous",
   "cell-unknown",
@@ -227,6 +232,29 @@ function validateIdempotencyKey(key: string): void {
   }
 }
 
+function isPendingClaimSet(
+  value: unknown,
+): value is Readonly<{ pendingClaimIds: readonly string[] }> {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    Object.keys(value).join() !== "pendingClaimIds"
+  ) {
+    return false;
+  }
+  const { pendingClaimIds } = value as { pendingClaimIds: unknown };
+  if (!Array.isArray(pendingClaimIds)) return false;
+  const ids = Array.from(pendingClaimIds);
+  return (
+    ids.length > 0 &&
+    ids.every(
+      (item) => typeof item === "string" && LOCAL_CLAIM_ID.test(item),
+    ) &&
+    new Set(ids).size === ids.length
+  );
+}
+
 function validateRecord(
   value: unknown,
   expectedKey: string,
@@ -252,6 +280,11 @@ function validateRecord(
     : previous
       ? { ...raw, noAttemptReleaseState: "retained" }
       : raw;
+  // Historical rows have no per-send proof and cannot authorize a release.
+  const noAttemptReleaseState =
+    record.noAttemptReleaseState === "first_internal_claim"
+      ? "retained"
+      : record.noAttemptReleaseState;
   if (
     (!legacy && !previous && keySet !== RECORD_KEYS.join("\u0000")) ||
     record.scopeKey !== expectedKey ||
@@ -283,8 +316,11 @@ function validateRecord(
       record.lastEventId === null ||
       (typeof record.lastEventId === "string" && record.lastEventId.length > 0)
     ) ||
-    typeof record.noAttemptReleaseState !== "string" ||
-    !NO_ATTEMPT_RELEASE_STATES.has(record.noAttemptReleaseState) ||
+    (noAttemptReleaseState !== "retained" &&
+      (!isPendingClaimSet(noAttemptReleaseState) ||
+        record.idempotencyKey === null ||
+        record.attemptId !== null ||
+        record.status !== null)) ||
     !Array.isArray(record.producerEventIds) ||
     record.producerEventIds.some((item) => typeof item !== "string") ||
     !Number.isSafeInteger(record.lastSequence) ||
@@ -298,7 +334,10 @@ function validateRecord(
   }
   if (record.idempotencyKey !== null)
     validateIdempotencyKey(record.idempotencyKey as string);
-  return record as unknown as ControlPreAdmissionRecoveryRecord;
+  return {
+    ...record,
+    noAttemptReleaseState,
+  } as unknown as ControlPreAdmissionRecoveryRecord;
 }
 
 function validateAttemptEvidence(
@@ -680,6 +719,7 @@ export function createControlPreAdmissionRecoveryRepository(
       }
       const bodySha256 = await sha256Hex(requestJson, cryptoProvider);
       const candidateKey = requestedKey ?? cryptoProvider.randomUUID();
+      const claimId = cryptoProvider.randomUUID();
       validateIdempotencyKey(candidateKey);
       let claimConflict: ControlPreAdmissionRecoveryError | null = null;
       const value = await port.update(scopeKey, (existing) => {
@@ -702,25 +742,29 @@ export function createControlPreAdmissionRecoveryRepository(
             );
           }
           if (record.idempotencyKey !== null) {
-            const retainedRecord = {
-              ...record,
-              noAttemptReleaseState: "retained" as const,
-            };
             if (record.bodySha256 !== bodySha256) {
               claimConflict = new ControlPreAdmissionRecoveryError(
                 "control_pre_admission_recovery_intent_unresolved",
                 "A prior launch is still unresolved. Restore and retry that exact request before starting a different launch.",
               );
-              return retainedRecord;
+              return record;
             }
             if (requestedKey && requestedKey !== record.idempotencyKey) {
               claimConflict = new ControlPreAdmissionRecoveryError(
                 "control_pre_admission_recovery_key_conflict",
                 "The supplied key differs from the unresolved launch key; the request was not sent.",
               );
-              return retainedRecord;
+              return record;
             }
-            return retainedRecord;
+            const state = record.noAttemptReleaseState;
+            // The readwrite transaction records this send before it can leave the tab.
+            return {
+              ...record,
+              noAttemptReleaseState:
+                requestedKey === undefined && state !== "retained"
+                  ? { pendingClaimIds: [...state.pendingClaimIds, claimId] }
+                  : "retained",
+            };
           }
         }
         return {
@@ -737,19 +781,25 @@ export function createControlPreAdmissionRecoveryRepository(
           lastSequence: 0,
           lastEventId: null,
           noAttemptReleaseState:
-            requestedKey === undefined ? "first_internal_claim" : "retained",
+            requestedKey === undefined
+              ? { pendingClaimIds: [claimId] }
+              : "retained",
           updatedAt: null,
         } satisfies ControlPreAdmissionRecoveryRecord;
       });
       if (claimConflict !== null) throw claimConflict;
-      return validateRecord(value, scopeKey);
+      return { ...validateRecord(value, scopeKey), claimId };
     },
 
     async releaseKnownNoAttempt(
       scope: ControlPreAdmissionRecoveryScope | null | undefined,
       request: unknown,
       idempotencyKey: string,
+      claimId: string,
     ) {
+      if (typeof claimId !== "string" || !LOCAL_CLAIM_ID.test(claimId)) {
+        return false;
+      }
       const { scopeKey, scopeSha256 } = await identity(scope);
       const requestJson = canonicalJson(request);
       if (requestJson === undefined) return false;
@@ -770,14 +820,24 @@ export function createControlPreAdmissionRecoveryRepository(
             "Stored recovery state does not match the authenticated caller scope.",
           );
         }
+        const state = record.noAttemptReleaseState;
         if (
           record.idempotencyKey !== idempotencyKey ||
           record.bodySha256 !== bodySha256 ||
           record.attemptId !== null ||
           record.status !== null ||
-          record.noAttemptReleaseState !== "first_internal_claim"
+          state === "retained" ||
+          !state.pendingClaimIds.includes(claimId)
         ) {
           return record;
+        }
+        const remaining = state.pendingClaimIds.filter((id) => id !== claimId);
+        if (remaining.length > 0) {
+          // The response settles this send. A sibling may still have reached Runtime.
+          return {
+            ...record,
+            noAttemptReleaseState: { pendingClaimIds: remaining },
+          };
         }
         released = true;
         return {

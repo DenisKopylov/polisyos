@@ -23,18 +23,17 @@ import { controlPreAdmissionRecoveryRepository } from "@/api/controlPreAdmission
 vi.mock("@/api/controlPreAdmissionRecovery", () => {
   const records = new Map<string, { idempotencyKey: string }>();
   let nextKey = 0;
+  let nextClaim = 0;
   return {
     controlPreAdmissionRecoveryRepository: {
       claim: vi.fn(
         async (_scope: unknown, request: unknown, requestedKey?: string) => {
           const intent = JSON.stringify(request);
-          const existing = records.get(intent);
-          if (existing) return existing;
-          const record = {
+          const record = records.get(intent) ?? {
             idempotencyKey: requestedKey ?? `test-launch-key-${++nextKey}`,
           };
           records.set(intent, record);
-          return record;
+          return { ...record, claimId: `test-launch-claim-${++nextClaim}` };
         },
       ),
       rememberAttemptId: vi.fn(async () => undefined),
@@ -135,6 +134,7 @@ function snapshotLocalStorage(): Record<string, string | null> {
 describe("mutation hooks", () => {
   afterEach(() => {
     onlineManager.setOnline(true);
+    vi.clearAllMocks();
     vi.restoreAllMocks();
   });
 
@@ -284,6 +284,9 @@ describe("mutation hooks", () => {
     expect(firstHeader).toMatch(/^test-launch-key-\d+$/);
     expect(firstHeader).toBe(secondHeader);
     expect(result!.pre_admission_attempt_id).toBe("d".repeat(32));
+    expect(
+      controlPreAdmissionRecoveryRepository.releaseKnownNoAttempt,
+    ).not.toHaveBeenCalled();
   });
 
   it("releases a launch key only for the explicit no-attempt response", async () => {
@@ -309,10 +312,53 @@ describe("mutation hooks", () => {
     });
 
     expect(postSpy).toHaveBeenCalledTimes(1);
+    const claim = await vi.mocked(controlPreAdmissionRecoveryRepository.claim)
+      .mock.results[0].value;
     expect(
       controlPreAdmissionRecoveryRepository.releaseKnownNoAttempt,
-    ).toHaveBeenCalledWith(recoveryScope, body, "stable-no-attempt-key");
+    ).toHaveBeenCalledWith(
+      recoveryScope,
+      body,
+      "stable-no-attempt-key",
+      claim.claimId,
+    );
   });
+
+  it.each([
+    { status: 503, redirected: false },
+    { status: 422, redirected: true },
+  ])(
+    "keeps the key for an unqualified no-attempt header (%j)",
+    async ({ status, redirected }) => {
+      const response = new Response(
+        JSON.stringify({ detail: "unproved outcome" }),
+        {
+          headers: { "X-Control-Pre-Admission-Outcome": "not_created" },
+          status,
+        },
+      );
+      Object.defineProperty(response, "redirected", { value: redirected });
+      vi.spyOn(runtimeApiClient, "POST").mockResolvedValue({
+        data: undefined,
+        error: { detail: "unproved outcome" },
+        response,
+      } as never);
+      const { wrapper } = createQueryHookHarness();
+      const view = renderHook(() => useLaunchNlRun(recoveryScope), { wrapper });
+
+      await act(async () => {
+        await expect(
+          view.result.current.mutateAsync({
+            nl_request: "Keep the unresolved request",
+          } as never),
+        ).rejects.toThrow();
+      });
+
+      expect(
+        controlPreAdmissionRecoveryRepository.releaseKnownNoAttempt,
+      ).not.toHaveBeenCalled();
+    },
+  );
 
   it("fetches fresh actor-scoped pre-admission history by its opaque ID", async () => {
     const attempt = controlPreAdmissionAttemptFixture({

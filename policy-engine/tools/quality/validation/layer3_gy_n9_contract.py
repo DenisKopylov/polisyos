@@ -24,7 +24,9 @@ from polisyos.pdc import (
 )
 from polisyos.runtime.quality.confidence_ledger import (
     CONDITIONAL_VALIDITY_CLAUSE,
+    ConfidenceLedgerError,
     ConfidenceLedgerSession,
+    _recorded_n9_replay_basis,
 )
 from polisyos.runtime.quality.promotion_sequence import (
     CanonicalPromotionInput,
@@ -49,6 +51,7 @@ class _PromotionProducerBindings:
         [dict[str, Any], GyComparisonProjectionPlan], list[dict[str, Any]]
     ]
     source_flip_mutation_ids: tuple[str, ...]
+    recorded_source: bool = False
 
 
 def _run_with_isolated_confidence_ledger(
@@ -64,12 +67,17 @@ def _run_with_isolated_confidence_ledger(
     risk_scope = confidence_risk_scope_for_problem(promotion_input.design_problem_binding)
     with TemporaryDirectory(prefix=f"gy-n9-{scenario_id}-") as temp_dir:
         state_root = Path(temp_dir)
-        session = bindings.confidence_ledger_session._for_verification(
-            repo_root,
-            risk_scope=risk_scope,
-            artifact_store=FileSystemCAS(state_root / "cas"),
-            state_root=state_root / "state",
-        )
+        if bindings.recorded_source:
+            session = bindings.confidence_ledger_session._for_recorded_n9_replay(
+                repo_root, risk_scope=risk_scope, scratch_root=state_root
+            )
+        else:
+            session = bindings.confidence_ledger_session._for_verification(
+                repo_root,
+                risk_scope=risk_scope,
+                artifact_store=FileSystemCAS(state_root / "cas"),
+                state_root=state_root / "state",
+            )
         receipt = _run_canonical_promotion_sequence_for_verification(
             promotion_input,
             confidence_ledger_session=session,
@@ -84,7 +92,60 @@ def _run_with_isolated_confidence_ledger(
             if produce_om01_witness
             else None
         )
+        if bindings.recorded_source:
+            session._assert_recorded_n9_replay_current(repo_root)
         return receipt, admission, witness
+
+
+def source_replay_check(repo_root: Path) -> dict[str, Any]:
+    """Replay one synthetic N9 refusal on the retained recorder and reopen its CAS."""
+    before, _registry = _recorded_n9_replay_basis(repo_root)
+    promotion_input = input_owner._promotion_input()
+    risk_scope = confidence_risk_scope_for_problem(promotion_input.design_problem_binding)
+    with TemporaryDirectory(prefix="gy-n9-recorded-source-") as temp_dir:
+        scratch = Path(temp_dir)
+        writer = ConfidenceLedgerSession._for_recorded_n9_replay(
+            repo_root, risk_scope=risk_scope, scratch_root=scratch
+        )
+        receipt = _run_canonical_promotion_sequence_for_verification(
+            promotion_input, confidence_ledger_session=writer
+        )
+        admission = admit_canonical_promotion_receipt_for_comparison(
+            receipt, repo_root=repo_root, confidence_ledger_session=writer
+        )
+        witness = _live_om01_witness(repo_root, receipt=receipt, session=writer)
+        writer_ledger = writer.receipt()
+        reader = ConfidenceLedgerSession._for_recorded_n9_replay(
+            repo_root, risk_scope=risk_scope, scratch_root=scratch
+        )
+        reopened = CanonicalPromotionReceipt.model_validate_json(receipt.model_dump_json())
+        reader_admission = admit_canonical_promotion_receipt_for_comparison(
+            reopened, repo_root=repo_root, confidence_ledger_session=reader
+        )
+        projection = admission.projector(receipt.model_dump(mode="json"))
+        if (
+            reopened.promoted
+            or reopened.consumer_promotable
+            or reopened.authority_derivation_trace is not None
+            or reopened.risk_spend.total_declared_delta != 0
+            or reader.is_authority_session
+            or writer_ledger != reader.receipt()
+            or projection != reader_admission.projector(reopened.model_dump(mode="json"))
+            or before != reader._assert_recorded_n9_replay_current(repo_root)
+        ):
+            raise ConfidenceLedgerError("recorded_n9_replay_readback_mismatch")
+    return {
+        "status": "pass",
+        "scope": "one_synthetic_n9_refusal",
+        "promotion_authority": False,
+        "promoted": reopened.promoted,
+        "consumer_promotable": reopened.consumer_promotable,
+        "verification_provenance": reader.authority_provenance,
+        "source_basis": before,
+        "comparison_projection": projection,
+        "om01_live_control": witness,
+        "total_declared_delta": reopened.risk_spend.total_declared_delta,
+    }
 
 
 def _live_om01_witness(

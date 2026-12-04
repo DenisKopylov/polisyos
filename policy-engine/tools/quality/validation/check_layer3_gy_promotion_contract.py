@@ -22,10 +22,13 @@ import json
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import FrameType
 from typing import Any
 
 from polisyos.core.artifacts import FileSystemCAS
@@ -53,7 +56,9 @@ from polisyos.pdc._impl.layer2_design_search import (
 )
 from polisyos.runtime.quality.confidence_ledger import (
     CONDITIONAL_VALIDITY_CLAUSE,
+    ConfidenceLedgerError,
     ConfidenceLedgerSession,
+    _recorded_n9_replay_basis,
 )
 from polisyos.runtime.quality.credal_reference import (
     CREDAL_REFERENCE_LEGACY_SCHEMA_VERSION,
@@ -91,7 +96,13 @@ from polisyos.runtime.quality.promotion_sequence import (
     confidence_risk_scope_for_problem,
     parse_canonical_promotion_history_receipt,
 )
-from tools.lib.fs import measure_file_reads, measured_read_bytes
+from tools.lib.fs import (
+    SecureOutputRoot,
+    atomic_write_bytes,
+    exclusive_lock,
+    measure_file_reads,
+    measured_read_bytes,
+)
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 from tools.quality.validation import layer3_gy_n9_comparison_custody as _comparison_owner
 from tools.quality.validation import layer3_gy_n9_contract as _contract_owner
@@ -475,7 +486,7 @@ def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return {"status": "pass" if not issues else "fail", "issues": issues}
 
 
-def validate(repo_root: Path) -> dict[str, Any]:
+def validate(repo_root: Path, *, recorded_source: bool = False) -> dict[str, Any]:
     """Recompute the canonical contract and reject frozen-byte drift."""
 
     started = time.monotonic()
@@ -531,7 +542,11 @@ def validate(repo_root: Path) -> dict[str, Any]:
             measurement["selection_status"] = "partial"
             measurement["selectors"] = {
                 "frozen_output": OUTPUT_PATH,
-                "live_replay": "build_contract_json_for_write(repo_root)",
+                "live_replay": (
+                    "build_contract_json_for_write(repo_root, recorded_source=True)"
+                    if recorded_source
+                    else "build_contract_json_for_write(repo_root)"
+                ),
                 "comparison_custody": sorted(_COMPARISON_IDENTITY_FIELDS),
             }
             measurement["unresolved_by_construction"].extend(
@@ -588,7 +603,11 @@ def validate(repo_root: Path) -> dict[str, Any]:
 
         try:
             report = validate_payload(frozen_payload)
-            expected_json = build_contract_json_for_write(repo_root)
+            expected_json = (
+                build_contract_json_for_write(repo_root, recorded_source=True)
+                if recorded_source
+                else build_contract_json_for_write(repo_root)
+            )
         except _PromotionContractReconciliationDriftError as exc:
             report = locals().get("report", {"issues": []})
             report["issues"].append({"code": exc.code, "details": exc.details})
@@ -666,15 +685,23 @@ def write(repo_root: Path) -> None:
     path.write_text(build_contract_json_for_write(repo_root), encoding="utf-8")
 
 
-def build_contract_json_for_write(repo_root: Path) -> str:
+def build_contract_json_for_write(repo_root: Path, *, recorded_source: bool = False) -> str:
     """Return byte-stable canonical JSON for the reissued N9 contract."""
 
-    payload, plan = _build_payload_with_comparison_plan(repo_root)
+    payload, plan = (
+        _build_recorded_payload(repo_root)
+        if recorded_source
+        else _build_payload_with_comparison_plan(repo_root)
+    )
+    _finalize_contract_payload(payload, plan)
+    payload = _reconcile_frozen_contract(repo_root, payload, plan)
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def _finalize_contract_payload(payload: dict[str, Any], plan: GyComparisonProjectionPlan) -> None:
     payload.pop("capture_wall_time_seconds", None)
     _set_comparison_identity(payload, plan)
     payload["contract_content_hash"] = _contract_content_hash(payload)
-    payload = _reconcile_frozen_contract(repo_root, payload, plan)
-    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
 run_source_flip_mutations = _mutation_owner.run_source_flip_mutations
@@ -891,6 +918,206 @@ def _ensure_src_path(repo_root: Path) -> None:
     src = repo_root / "src"
     if str(src) not in sys.path:
         sys.path.insert(0, str(src))
+
+
+def _build_recorded_payload(repo_root: Path) -> tuple[dict[str, Any], GyComparisonProjectionPlan]:
+    return _contract_owner._build_payload_with_comparison_plan(
+        repo_root, bindings=replace(_producer_bindings(), recorded_source=True)
+    )
+
+
+def _observe_recorded_grounding_fixture(repo_root: Path) -> Callable[[], dict[str, Any]]:
+    """Record the actual native owner's opening of its exact CG2 fixture."""
+    owner = repo_root / "src/polisyos/runtime/quality/grounding_bind.py"
+    fixture = owner.with_name("grounding_bind_contract_fixture.json")
+    if fixture.resolve(strict=True) != fixture:
+        raise ConfidenceLedgerError("recorded_n9_grounding_fixture_alias")
+    initial = measured_read_bytes(fixture)
+    owner_opens = 0
+
+    def audit(event: str, arguments: tuple[object, ...]) -> None:
+        nonlocal owner_opens
+        if event != "open" or arguments[0] != str(fixture):
+            return
+        frame: FrameType | None = sys._getframe(1)
+        while frame is not None:
+            if (
+                frame.f_code.co_filename == str(owner)
+                and frame.f_code.co_name == "load_contract_testing_calibration_claim_status"
+            ):
+                owner_opens += 1
+                return
+            frame = frame.f_back
+
+    sys.addaudithook(audit)
+
+    def finish() -> dict[str, Any]:
+        if not owner_opens or measured_read_bytes(fixture) != initial:
+            raise ConfidenceLedgerError("recorded_n9_grounding_fixture_not_verified")
+        return {
+            "path": fixture.relative_to(repo_root).as_posix(),
+            "sha256": sha256(initial).hexdigest(),
+            "actual_owner_open_count": owner_opens,
+        }
+
+    return finish
+
+
+def _write_recorded_current_contract(repo_root: Path, output: Path) -> dict[str, Any]:
+    """Produce a separate canonical contract in the recorded verification scope."""
+    path = output.resolve()
+    if path != output or path.is_relative_to(repo_root) or path.exists():
+        raise ValueError("recorded_n9_current_output_must_be_new_and_isolated")
+    basis, _registry = _recorded_n9_replay_basis(repo_root)
+    historical_path = repo_root / OUTPUT_PATH
+    with measure_file_reads(repo_root) as reads:
+        historical = measured_read_bytes(historical_path)
+        ground_fixture_receipt = _observe_recorded_grounding_fixture(repo_root)
+        payload, plan = _build_recorded_payload(repo_root)
+        grounding_fixture = ground_fixture_receipt()
+        _finalize_contract_payload(payload, plan)
+        verdict = validate_payload(payload)
+        historical_verdict = validate_payload(json.loads(historical))
+        try:
+            _reconcile_frozen_contract(repo_root, copy.deepcopy(payload), plan)
+        except _PromotionContractReconciliationDriftError as error:
+            historical_reconciliation = {
+                "status": "refused",
+                "issue": error.code,
+                "stage": error.details.get("stage"),
+            }
+        else:
+            historical_reconciliation = {"status": "reconciled"}
+        if (
+            measured_read_bytes(historical_path) != historical
+            or _recorded_n9_replay_basis(repo_root)[0] != basis
+        ):
+            raise ConfidenceLedgerError("recorded_n9_replay_basis_changed")
+        report = {
+            **verdict,
+            "scope": "recorded_source_verification_contract",
+            "promotion_authority": False,
+            "source_basis": basis,
+            "grounding_fixture": grounding_fixture,
+            "historical_contract_sha256": sha256(historical).hexdigest(),
+            "historical_validation": historical_verdict,
+            "historical_reconciliation": historical_reconciliation,
+        }
+        if verdict["status"] == "pass":
+            wire = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            with SecureOutputRoot(path.parent) as publication:
+                publication.write_bytes(path, wire)
+            if measured_read_bytes(path) != wire:
+                raise ValueError("recorded_n9_current_output_readback_mismatch")
+            report.update(
+                {
+                    "current_output": str(path),
+                    "current_output_sha256": sha256(wire).hexdigest(),
+                    "current_output_bytes": len(wire),
+                }
+            )
+        report["measurement"] = reads.snapshot()
+        return report
+
+
+def _check_recorded_selected_contract(repo_root: Path) -> dict[str, Any]:
+    """Run the strict default comparison algorithm on a recorded-source replay."""
+    basis, _registry = _recorded_n9_replay_basis(repo_root)
+    ground_fixture_receipt = _observe_recorded_grounding_fixture(repo_root)
+    report = validate(repo_root, recorded_source=True)
+    if report["status"] == "pass":
+        report["grounding_fixture"] = ground_fixture_receipt()
+    if _recorded_n9_replay_basis(repo_root)[0] != basis:
+        raise ConfidenceLedgerError("recorded_n9_replay_basis_changed")
+    return {
+        **report,
+        "scope": "recorded_source_strict_selected_contract",
+        "promotion_authority": False,
+        "source_basis": basis,
+    }
+
+
+def _write_recorded_selected_contract(repo_root: Path) -> dict[str, Any]:
+    """Publish only the contract that passed the current canonical comparison."""
+    basis, _registry = _recorded_n9_replay_basis(repo_root)
+    path = repo_root / OUTPUT_PATH
+    if path.resolve() != path:
+        raise ConfidenceLedgerError("recorded_n9_canonical_output_alias")
+
+    def current_bytes() -> bytes | None:
+        try:
+            return measured_read_bytes(path)
+        except FileNotFoundError:
+            return None
+
+    with measure_file_reads(repo_root) as reads:
+        before = current_bytes()
+        ground_fixture_receipt = _observe_recorded_grounding_fixture(repo_root)
+        wire = build_contract_json_for_write(repo_root, recorded_source=True).encode("utf-8")
+        report = validate_payload(json.loads(wire))
+        if report["status"] == "pass":
+            grounding_fixture = ground_fixture_receipt()
+            if _recorded_n9_replay_basis(repo_root)[0] != basis or current_bytes() != before:
+                raise ConfidenceLedgerError("recorded_n9_canonical_write_inputs_changed")
+            if before != wire:
+                with exclusive_lock(path.with_suffix(".json.lock")):
+                    if current_bytes() != before:
+                        raise ConfidenceLedgerError("recorded_n9_canonical_write_inputs_changed")
+                    atomic_write_bytes(path, wire)
+            if measured_read_bytes(path) != wire:
+                raise ConfidenceLedgerError("recorded_n9_canonical_write_readback_mismatch")
+            report.update(
+                {
+                    "output": OUTPUT_PATH,
+                    "output_sha256": sha256(wire).hexdigest(),
+                    "output_changed": before != wire,
+                    "grounding_fixture": grounding_fixture,
+                }
+            )
+        return {
+            **report,
+            "scope": "recorded_source_selected_contract_write",
+            "promotion_authority": False,
+            "source_basis": basis,
+            "measurement": reads.snapshot(),
+        }
+
+
+def source_replay_check_main(argv: list[str] | None = None) -> int:
+    """Run the recorded-source qualification or publish a separate verification contract."""
+    parser = argparse.ArgumentParser(description=source_replay_check_main.__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--current-output", type=Path)
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--write", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        repo_root = _repo_root()
+        if args.check:
+            report = _check_recorded_selected_contract(repo_root)
+        elif args.write:
+            report = _write_recorded_selected_contract(repo_root)
+        elif args.current_output is not None:
+            report = _write_recorded_current_contract(repo_root, args.current_output)
+        else:
+            report = _contract_owner.source_replay_check(repo_root)
+    except ConfidenceLedgerError as error:
+        report = {"status": "unrun", "reason_code": error.code, "promotion_authority": False}
+    except _PromotionContractReconciliationDriftError as error:
+        report = {
+            "status": "fail",
+            "issues": [{"code": error.code, "details": error.details}],
+            "promotion_authority": False,
+        }
+    except ValueError as error:
+        report = {
+            "status": "fail",
+            "reason_code": "recorded_n9_replay_failed",
+            "detail": str(error),
+            "promotion_authority": False,
+        }
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return {"pass": 0, "fail": 1, "unrun": 2}[report["status"]]
 
 
 def main(argv: list[str] | None = None) -> int:

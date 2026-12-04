@@ -1804,7 +1804,7 @@ uv run python tools/quality/validation/check_layer3_gy_value_outer_set_strangle_
 
 - Family id: `policy-design-case-layer3-gy-n9-promotion-contract`
 - Lifecycle: `generated_committed`
-- Source of truth: src/polisyos/pdc/_impl/gy_waist.py, src/polisyos/pdc/_impl/layer2_design_search.py, src/polisyos/runtime/quality/generation_cycle.py, src/polisyos/runtime/quality/generation_source.py, src/polisyos/runtime/quality/promotion_sequence.py, src/polisyos/runtime/quality/confidence_ledger.py, architecture/production_quality/confidence_ledger.toml, src/polisyos/runtime/quality/grounding_bind.py, src/polisyos/runtime/quality/credal_reference.py, src/polisyos/core/contracts/value_outer_set.py, src/polisyos/scientist/methods/search/judge_stack.py, and tools/quality/validation/check_layer3_gy_promotion_contract.py
+- Source of truth: src/polisyos/pdc/_impl/gy_waist.py, src/polisyos/pdc/_impl/layer2_design_search.py, src/polisyos/runtime/quality/generation_cycle.py, src/polisyos/runtime/quality/generation_source.py, src/polisyos/runtime/quality/promotion_sequence.py, src/polisyos/runtime/quality/confidence_ledger.py, architecture/production_quality/confidence_ledger.toml, src/polisyos/runtime/quality/grounding_bind.py, src/polisyos/runtime/quality/grounding_bind_contract_fixture.json, src/polisyos/runtime/quality/credal_reference.py, src/polisyos/core/contracts/value_outer_set.py, src/polisyos/scientist/methods/search/judge_stack.py, tools/authority_bootstrap.py, and tools/quality/validation/check_layer3_gy_promotion_contract.py
 - Generator: Layer 3 GY-N9 canonical promotion validator generated from the live N6/N9 sequence and isolated deterministic N11 confidence-ledger replay scopes
 - Verifier: Layer 3 GY-N9 recomputing promotion contract validator, exact canonical-byte check, nested N11 projection/conditionality drift, rederive audit, and source-flip mutations
 - Promotion target: registered canonical in-cycle promotion sequence over Ring-2, CGF/CG2, N8, S6/S7/S8, G4, and the current-head N11 promotion-certificate projection; fixed-time confidence remains a typed zero-spend refusal
@@ -1821,7 +1821,7 @@ uv run python tools/quality/validation/check_layer3_gy_value_outer_set_strangle_
 Canonical regeneration commands:
 
 ```bash
-JAX_PLATFORMS=cpu uv run --extra analytics --extra solvers --extra test python -m tools.quality.validation.check_layer3_gy_promotion_contract --write --output-format json
+tools/authority --wheel-dir "${POLICYOS_N9_WHEEL_DIRECTORY:?select the retained N9 provider wheel directory}" --native-profile locked-wheel-providers promotion-contract-replay --fts-directory "${POLICYOS_N9_FTS_DIRECTORY:?select the retained signed reference FTS directory}" --write
 ```
 
 ## `Policy Design Case Layer 3 GY-N10a owner-derived second-domain pack`

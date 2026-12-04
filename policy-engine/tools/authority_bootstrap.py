@@ -11,6 +11,7 @@ parent cannot attest its own startup.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import base64
 import csv
@@ -73,11 +74,18 @@ _OWNER_CAPTURE_EXPORTS = frozenset(
         "_check_loaded_execution_observation_currentness",
     }
 )
+_N9_REPLAY_MODE = "promotion-contract-replay"
+_N9_REGISTRY_PATH = "architecture/production_quality/confidence_ledger.toml"
 _ENTRY_TARGETS = {
     "tools": ("tools.cli", "main", True),
     "confidence-ledger": (
         "tools.quality.validation.check_layer3_gy_confidence_ledger",
         "authority_main",
+        True,
+    ),
+    _N9_REPLAY_MODE: (
+        "tools.quality.validation.check_layer3_gy_promotion_contract",
+        "source_replay_check_main",
         True,
     ),
     "runtime": ("tools.ops_runners.runtime_cli", "main", True),
@@ -704,7 +712,9 @@ def _git(*arguments: str) -> bytes:
     ).stdout
 
 
-def _selected_snapshot() -> tuple[
+def _selected_snapshot(
+    *, include_n9_registry: bool = False
+) -> tuple[
     dict[str, tuple[str, str]], dict[str, list[str]], list[str], dict[str, str], bytes, bytes
 ]:
     """Select tracked source bytes; compare host inputs and loaded files separately."""
@@ -717,6 +727,16 @@ def _selected_snapshot() -> tuple[
         "policy-engine/pyproject.toml",
         "policy-engine/uv.lock",
     )
+    required_inputs = {
+        "tools/authority",
+        "tools/authority_bootstrap.py",
+        "tools/loaded_execution_capture.py",
+        "pyproject.toml",
+        "uv.lock",
+    }
+    if include_n9_registry:
+        names = (*names, f"policy-engine/{_N9_REGISTRY_PATH}")
+        required_inputs.add(_N9_REGISTRY_PATH)
     listing = _git("ls-tree", "-rz", "--full-tree", "HEAD", "--", *names)
     selected: list[tuple[str, str]] = []
     for row in listing.split(b"\0"):
@@ -726,11 +746,7 @@ def _selected_snapshot() -> tuple[
         mode, kind, oid = metadata.decode("ascii").split(" ")
         path = path_bytes.decode("utf-8")
         relative = path.removeprefix("policy-engine/")
-        if _module_name(relative) is None and relative not in (
-            "pyproject.toml",
-            "uv.lock",
-            "tools/authority",
-        ):
+        if _module_name(relative) is None and relative not in required_inputs:
             continue
         if kind != "blob" or mode not in ("100644", "100755"):
             raise RuntimeError("selected_source_mode_unsupported")
@@ -776,13 +792,7 @@ def _selected_snapshot() -> tuple[
                 else:
                     for provider, bindings in candidates.items():
                         exports.setdefault(provider, set()).update(bindings)
-            if relative in (
-                "tools/authority",
-                "tools/authority_bootstrap.py",
-                "tools/loaded_execution_capture.py",
-                "uv.lock",
-                "pyproject.toml",
-            ):
+            if relative in required_inputs:
                 source_path = _PRODUCT / relative
                 if (
                     source_path.resolve(strict=True) != source_path
@@ -799,30 +809,27 @@ def _selected_snapshot() -> tuple[
             process.kill()
             process.wait(timeout=5)
             raise
-    if process.returncode != 0 or set(extras) != {
-        "tools/authority",
-        "tools/authority_bootstrap.py",
-        "tools/loaded_execution_capture.py",
-        "uv.lock",
-        "pyproject.toml",
-    }:
+    if process.returncode != 0 or set(extras) != required_inputs:
         raise RuntimeError("selected_host_inputs_missing")
     if (
         _git("rev-parse", "HEAD").strip().decode("ascii") != head
         or _git("rev-parse", "HEAD^{tree}").strip().decode("ascii") != tree
     ):
         raise RuntimeError("selected_source_frame_changed")
+    source_frame = {
+        "head": head,
+        "tree": tree,
+        "lock_sha256": _sha(extras["uv.lock"]),
+        "pyproject_sha256": _sha(extras["pyproject.toml"]),
+        "host_launcher_sha256": _sha(extras["tools/authority"]),
+    }
+    if include_n9_registry:
+        source_frame["n9_registry_sha256"] = _sha(extras[_N9_REGISTRY_PATH])
     return (
         sources,
         {name: sorted(bindings) for name, bindings in sorted(exports.items()) if name in sources},
         sorted(unparsed),
-        {
-            "head": head,
-            "tree": tree,
-            "lock_sha256": _sha(extras["uv.lock"]),
-            "pyproject_sha256": _sha(extras["pyproject.toml"]),
-            "host_launcher_sha256": _sha(extras["tools/authority"]),
-        },
+        source_frame,
         extras["tools/authority_bootstrap.py"],
         extras["tools/loaded_execution_capture.py"],
     )
@@ -1390,6 +1397,32 @@ raise SystemExit(module._child_main(channel, request))
 """
 
 
+def _n9_replay_unavailable(code: str) -> int:
+    """Report an unavailable pre-dispatch requirement for the N9 replay."""
+
+    print(json.dumps({"status": "unrun", "verdict": "UNRUN", "issues": [{"code": code}]}))
+    return 2
+
+
+def _n9_replay_fts_arguments(argv: Sequence[str]) -> tuple[Path, list[str]]:
+    """Select the reference extension directory only for the finite N9 host."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--fts-directory", type=Path)
+    selected, remaining = parser.parse_known_args(argv)
+    if selected.fts_directory is None:
+        raise ValueError("promotion_contract_replay_fts_directory_required")
+    try:
+        directory = selected.fts_directory.resolve(strict=True)
+        has_material = directory.is_dir() and any(
+            path.is_file() for path in directory.glob("*/*/fts.duckdb_extension")
+        )
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("promotion_contract_replay_fts_material_unavailable") from exc
+    if not has_material:
+        raise ValueError("promotion_contract_replay_fts_material_unavailable")
+    return directory, remaining
+
+
 def _launch(
     mode: str,
     argv: Sequence[str],
@@ -1406,6 +1439,20 @@ def _launch(
         wheel_directory is None or native_profile != "locked_wheel_providers"
     ):
         raise RuntimeError("confidence_ledger_requires_locked_wheel_profile")
+    parent_startup_isolated = bool(
+        sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
+    )
+    n9_replay = mode == _N9_REPLAY_MODE
+    reference_fts_directory = None
+    if n9_replay:
+        if wheel_directory is None or native_profile != "locked_wheel_providers":
+            return _n9_replay_unavailable("promotion_contract_replay_requires_locked_wheel_profile")
+        if not parent_startup_isolated or sys.flags.optimize:
+            return _n9_replay_unavailable("promotion_contract_replay_parent_startup_invalid")
+        try:
+            reference_fts_directory, argv = _n9_replay_fts_arguments(argv)
+        except ValueError as exc:
+            return _n9_replay_unavailable(str(exc))
     if (
         not (_PRODUCT / "src/polisyos").is_dir()
         or not (_PRODUCT / "uv.lock").is_file()
@@ -1422,7 +1469,7 @@ def _launch(
             source_frame,
             host_source,
             recorder_source,
-        ) = _selected_snapshot()
+        ) = _selected_snapshot(include_n9_registry=n9_replay)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"source execution evidence unavailable: {type(exc).__name__}", file=sys.stderr)
         return _invoke_entry(mode, list(argv), candidate_reason="source_snapshot_unavailable")
@@ -1444,17 +1491,17 @@ def _launch(
         "recorder_path": str(_PRODUCT / "tools/loaded_execution_capture.py"),
         "recorder_source": base64.b64encode(recorder_source).decode("ascii"),
         "recorder_sha256": _sha(recorder_source),
-        "parent_startup_isolated": bool(
-            sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-        ),
+        "parent_startup_isolated": parent_startup_isolated,
     }
     payload = json.dumps(request, separators=(",", ":")).encode("utf-8")
     if len(payload) > _MAX_MESSAGE:
         raise RuntimeError("host_channel_message_size_invalid")
     process: subprocess.Popen[bytes] | None = None
     child_environment = _sanitized_environment()
-    if mode == "confidence-ledger":
+    if mode == "confidence-ledger" or n9_replay:
         child_environment["JAX_PLATFORMS"] = "cpu"
+    if reference_fts_directory is not None:
+        child_environment["POLISYOS_DUCKDB_FTS_DIRECTORY"] = str(reference_fts_directory)
     try:
         # Only the selected checkout interpreter receives the fixed child
         # trampoline; arguments are passed without a shell.
@@ -2198,6 +2245,19 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
         channel.sendall(b"candidate\n")
         _close_host_capture(session)
         return 1
+    if mode == _N9_REPLAY_MODE and (
+        capture_failure is not None
+        or selector is None
+        or selector_failure is not None
+        or native_profile != "locked_wheel_providers"
+        or request.get("parent_startup_isolated") is not True
+        or type(request.get("wheel_directory")) is not str
+        or "n9_registry_sha256" not in source_frame_values
+    ):
+        session["phase"] = "failed"
+        channel.sendall(b"candidate\n")
+        _close_host_capture(session)
+        return _n9_replay_unavailable("promotion_contract_replay_capture_unavailable")
     channel.sendall(b"installed\n" if capture_failure is None else b"candidate\n")
     return_code = 0
     prepared_receipt: dict[str, object] | None = None
@@ -2384,6 +2444,8 @@ def _attach_tools_handoff() -> None:
 
 
 def _invoke_entry(mode: str, arguments: list[str], *, candidate_reason: str | None = None) -> int:
+    if mode == _N9_REPLAY_MODE and candidate_reason is not None:
+        return _n9_replay_unavailable(candidate_reason)
     # An unavailable source snapshot stays candidate work, including when the
     # parent was started with -I -S and has no checkout or venv site on sys.path.
     site = Path(sys.prefix) / "lib/python3.14/site-packages"
@@ -2748,7 +2810,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             "usage: authority_bootstrap.py [--wheel-dir DIRECTORY] "
             "[--native-profile selected-modules|locked-wheel-providers] "
-            "{tools|confidence-ledger|runtime|foundry|server|polisy|causal-capabilities|"
+            "{tools|confidence-ledger|promotion-contract-replay|"
+            "runtime|foundry|server|polisy|causal-capabilities|"
             "ukraine-data|test|diagnose} [arguments...]"
         )
     if args[0] == "confidence-ledger" and (

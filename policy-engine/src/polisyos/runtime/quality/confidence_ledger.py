@@ -1714,6 +1714,53 @@ class ConfidenceLedgerSession:
             certificate_verifier=certificate_verifier,
         )
 
+    @classmethod
+    def _for_recorded_n9_replay(
+        cls,
+        repo_root: Path,
+        *,
+        risk_scope: ConfidenceRiskBudgetScope,
+        scratch_root: Path,
+    ) -> ConfidenceLedgerSession:
+        """Open the named source replay with a private CAS and no appointed authority."""
+        root = repo_root.resolve(strict=True)
+        basis, registry = _recorded_n9_replay_basis(root)
+        scratch = scratch_root.resolve(strict=True)
+        cas_home, ledger_home = scratch / "cas", scratch / "ledger"
+        if (
+            scratch.is_relative_to(root)
+            or not scratch.is_dir()
+            or any(path.resolve() != path for path in (cas_home, ledger_home))
+        ):
+            raise ConfidenceLedgerError("recorded_n9_replay_state_not_isolated")
+        session = object.__new__(cls)
+        session._initialize(
+            registry=registry,
+            risk_scope=risk_scope,
+            schedule_profile_id=None,
+            artifact_store=artifacts.FileSystemCAS(cas_home),
+            state_root=ledger_home,
+            certificate_resolver=None,
+            certificate_verifier=None,
+            authority_provenance="verification",
+            authority_repo_root=None,
+            deployment_identity=_identity("policy-engine-deployment", basis),
+            deployment_quick_fence=None,
+        )
+        return session
+
+    def _assert_recorded_n9_replay_current(self, repo_root: Path) -> dict[str, object]:
+        """Reopen the bounded source and registry selection at the replay endpoint."""
+        basis, registry = _recorded_n9_replay_basis(repo_root.resolve(strict=True))
+        if (
+            self.is_authority_session
+            or self.authority_provenance != "verification"
+            or self.deployment_identity != _identity("policy-engine-deployment", basis)
+            or self.registry.content_hash != registry.content_hash
+        ):
+            raise ConfidenceLedgerError("recorded_n9_replay_basis_changed")
+        return basis
+
     @property
     def risk_scope(self) -> ConfidenceRiskBudgetScope:
         """Return the bound owner risk scope."""
@@ -7123,6 +7170,121 @@ def _retained_n5_host_capture() -> tuple[_LoadedExecutionObservationSeal, dict[s
     if capture.completed(__name__) is not seal.owner_execution:
         return None
     return seal, session
+
+
+def _recorded_n9_replay_basis(
+    root: Path,
+) -> tuple[dict[str, object], ConfidenceLedgerRegistry]:
+    """Reconcile the fixed N9 source owners, registry and locked validator at one endpoint."""
+    if root != _loaded_policy_engine_root():
+        raise ConfidenceLedgerError("recorded_n9_replay_source_root_mismatch")
+    try:
+        live = _retained_n5_host_capture()
+        if live is None:
+            raise ConfidenceLedgerError("recorded_n9_source_recorder_unavailable")
+        seal, host_session = live
+        if (
+            _passive_capture_lookup(host_session, "phase") != "collecting"
+            or _passive_capture_lookup(host_session, "native_capture_profile")
+            != "locked_wheel_providers"
+            or seal.native_validator is None
+        ):
+            raise ConfidenceLedgerError("recorded_n9_source_profile_unavailable")
+        current = _check_loaded_execution_observation_currentness(seal.capture)
+        if (
+            current["held_binding_endpoint_currentness"] != "current_at_endpoint"
+            or current["native_validation_provider_endpoint_currentness"] != "current_at_endpoint"
+        ):
+            raise ConfidenceLedgerError("recorded_n9_source_recorder_not_current")
+        snapshot = _passive_capture_lookup(host_session, "n11_worker_source_snapshot")
+        frame = _passive_capture_lookup(snapshot, "source_frame")
+        roster = _passive_capture_lookup(snapshot, "sources")
+        if (
+            _passive_capture_lookup(snapshot, "root") != str(root)
+            or type(frame) is not types.MappingProxyType
+            or type(roster) is not types.MappingProxyType
+        ):
+            raise ConfidenceLedgerError("recorded_n9_source_frame_unavailable")
+        source_frame: dict[str, str] = {}
+        for field in ("head", "tree", "lock_sha256", "pyproject_sha256", "n9_registry_sha256"):
+            field_value = _passive_capture_lookup(frame, field)
+            length = 40 if field in {"head", "tree"} else 64
+            if (
+                type(field_value) is not str
+                or len(field_value) != length
+                or any(char not in "0123456789abcdef" for char in field_value)
+            ):
+                raise ConfidenceLedgerError("recorded_n9_source_frame_unavailable", field)
+            source_frame[field] = field_value
+        canonical_files = (
+            (Path("uv.lock"), "lock_sha256"),
+            (Path("pyproject.toml"), "pyproject_sha256"),
+            (DEFAULT_REGISTRY_RELATIVE_PATH, "n9_registry_sha256"),
+        )
+        canonical_bytes: dict[Path, bytes] = {}
+        for relative, digest_field in canonical_files:
+            path = root / relative
+            raw = path.read_bytes()
+            if (
+                path.resolve(strict=True) != path
+                or hashlib.sha256(raw).hexdigest() != source_frame[digest_field]
+            ):
+                raise ConfidenceLedgerError("recorded_n9_replay_source_changed", str(relative))
+            canonical_bytes[relative] = raw
+        owner_names = frozenset(
+            {
+                __name__,
+                "polisyos.runtime.quality.promotion_sequence",
+                "tools.quality.validation.layer3_gy_n9_contract",
+                "tools.quality.validation.layer3_gy_n9_contract_inputs",
+                "tools.quality.validation.check_layer3_gy_promotion_contract",
+            }
+        )
+        capture = cast("Any", seal.capture)
+        capture.assert_retained(owner_names)
+        owners: dict[str, tuple[str, str]] = {}
+        for owner in sorted(owner_names):
+            selected = _passive_capture_lookup(roster, owner)
+            execution = capture.completed(owner)
+            relative, expected = execution.relative_path, execution.source_sha256
+            path = root / relative
+            if (
+                type(selected) is not tuple
+                or selected != (relative, expected)
+                or path.resolve(strict=True) != path
+                or Path(execution.origin) != path
+                or hashlib.sha256(path.read_bytes()).hexdigest() != expected
+            ):
+                raise ConfidenceLedgerError("recorded_n9_replay_source_changed", owner)
+            owners[owner] = (relative, expected)
+        promotion_owner = capture.completed("polisyos.runtime.quality.promotion_sequence")
+        contract_owner = capture.completed("tools.quality.validation.layer3_gy_n9_contract")
+        for name in (
+            "_run_canonical_promotion_sequence_for_verification",
+            "_validate_canonical_promotion_receipt_for_verification",
+            "admit_canonical_promotion_receipt_for_comparison",
+        ):
+            function = capture.completed_binding(promotion_owner.module.__name__, name)
+            if (
+                type(function) is not types.FunctionType
+                or not _code_tree_contains(promotion_owner.code, function.__code__)
+                or _passive_capture_lookup(vars(contract_owner.module), name) is not function
+            ):
+                raise ConfidenceLedgerError("recorded_n9_replay_owner_binding_changed", name)
+        registry = load_confidence_ledger_registry(
+            tomllib.loads(canonical_bytes[DEFAULT_REGISTRY_RELATIVE_PATH].decode("utf-8"))
+        )
+    except ConfidenceLedgerError:
+        raise
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+        raise ConfidenceLedgerError("recorded_n9_source_recorder_unavailable") from error
+    return {
+        "scope": "recorded_n9_source_verification_only",
+        "source_frame": source_frame,
+        "owner_sources": owners,
+        "native_validator": seal.native_validator.projection(),
+        "registry_content_hash": registry.content_hash,
+    }, registry
 
 
 def _observe_n5_early_python_provider(

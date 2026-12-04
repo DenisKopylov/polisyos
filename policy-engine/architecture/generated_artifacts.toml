@@ -649,6 +649,43 @@ check_command = [
 ]
 
 [[family]]
+id = "policy-design-case-layer3-gx-report-documentation"
+label = "Policy Design Case Layer 3 GX report documentation"
+owner = "team-runtime"
+approval_owner = "team-runtime"
+lifecycle = "source_committed"
+generator = "Maintenance guidance authored by the GX report owner"
+gy_lifecycle_family = true
+verifier = "Layer 3 generated and public lifecycle source integrity checker"
+promotion_target = "Documentation custody"
+stale_output_behavior = "fail"
+source_of_truth = "Authored maintenance guidance beside the committed GX route reports"
+source_committed_rationale = "These READMEs document the scope and maintenance of the common, tourism, and Ukraine MSME report directories. The GX producer owns the separate generated reports."
+outputs = [
+  "architecture/policy_design_case/layer3_gx_reports/README.md",
+  "architecture/policy_design_case/layer3_gx_reports/tourism_local_development_ceiling_probe/README.md",
+  "architecture/policy_design_case/layer3_gx_reports/ua-msme-affordable-loans-2022/README.md",
+]
+source_integrity_sha256."architecture/policy_design_case/layer3_gx_reports/README.md" = "sha256:63be73033e716524967fddc82e8a87e353fc035a3d43c1d18682cfa1791d70d2"
+source_integrity_sha256."architecture/policy_design_case/layer3_gx_reports/tourism_local_development_ceiling_probe/README.md" = "sha256:4db16b0b9457e541768ef970a8fc72841a81737a58627fdc085e4b49c933d3b0"
+source_integrity_sha256."architecture/policy_design_case/layer3_gx_reports/ua-msme-affordable-loans-2022/README.md" = "sha256:d7236cf54640475c45d76e494024162f8db3a563e41a767ecbe2535c61835f4c"
+regenerate_commands = [
+  ".venv/bin/python -m tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit --check --json",
+]
+commit_policy = "committed"
+freshness_rule = "Review changes with the maintenance owner and bind the revised documentation bytes."
+drift_gate = "automated"
+workflow = "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py"
+check_cwd = "."
+check_command = [
+  ".venv/bin/python",
+  "-m",
+  "tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit",
+  "--check",
+  "--json",
+]
+
+[[family]]
 id = "abi-schema-snapshots"
 label = "ABI schema snapshots"
 owner = "team-polisyos"
@@ -3402,8 +3439,9 @@ verifier = "Existing semantic owner and generated artifact lifecycle accounting"
 promotion_target = "Custody and audit projection only; registration grants no task completion or evidence authority"
 stale_output_behavior = "fail"
 source_of_truth = "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py"
-source_committed_rationale = "Governed source vocabularies read by lifecycle_bridge, acquisition_executor, substrate_registry and intervention_substrate; no current producer emits these registry definitions."
+source_committed_rationale = "The lifecycle bridge, acquisition executor, substrate registry, intervention substrate and construct registry read these authored vocabularies."
 outputs = [
+  "architecture/policy_design_case/construct_registry_v1.yaml",
   "architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json",
   "architecture/policy_design_case/layer3_gy_epoch_boundary_source_registry.json",
   "architecture/policy_design_case/layer3_gy_l5_schema_regime_registry.json",
@@ -3411,6 +3449,7 @@ outputs = [
   "architecture/policy_design_case/layer3_gy_l6_owner_authority_bindings.json",
   "architecture/policy_design_case/layer3_gy_semantic_facet_registry.json",
 ]
+source_integrity_sha256."architecture/policy_design_case/construct_registry_v1.yaml" = "sha256:1d7eed4930ff5ef4dd3614867ea2c579c85efef437ac9f838db964d2172ecd9e"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json" = "sha256:1bdc2e1005b5ee2fc78cda31353b78dfe5447704445bb3238eb072cca1300deb"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_epoch_boundary_source_registry.json" = "sha256:54595732e5155e932434d950d80177d1ff65a8d6f239a26a0cef06e77fc6ac9e"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_l5_schema_regime_registry.json" = "sha256:d73926566e533f32aa3348c86a92270824942ba221f51ece0ebddcf39d79cfe3"

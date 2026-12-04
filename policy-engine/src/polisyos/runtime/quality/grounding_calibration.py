@@ -35,6 +35,7 @@ from polisyos.runtime.quality.grounding_bind import (
 from polisyos.runtime.quality.grounding_relation import GroundingRelationEngine
 from polisyos.runtime.quality.intervention_substrate import (
     InterventionSubstrateError,
+    default_l6_bundle_paths,
     load_l6_intervention_substrate,
     resolve_intervention_lever,
 )
@@ -554,7 +555,7 @@ def build_owner_frame_inputs(
     # Independent input identity enumeration from the actual original JSON owner source.
     import json
 
-    path = repo_root / bundle.source_refs["intervention_knob_dictionary"].removeprefix("repo:")
+    path = default_l6_bundle_paths(repo_root)["intervention_knob_dictionary"]
     pairs = json.loads(path.read_bytes(), object_pairs_hook=lambda pairs: pairs)
     original_ids = {key for key, _value in pairs}
     if original_ids != {row.input_id for row in rows} or len(pairs) != len(rows):

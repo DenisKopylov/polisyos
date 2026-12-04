@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -48,6 +49,9 @@ _DEFAULT_VERIFICATION_DIR = Path(".polisyos/provider_verification")
 _GONKA_SMOKE_LOCK = asyncio.Lock()
 _MAX_VERIFICATION_REQUEST_IDS = 64
 _MAX_VERIFICATION_NOTES = 64
+_PREFLIGHT_COMPLETION_TIMEOUT_ENV = "POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S"
+_PREFLIGHT_COMPLETION_TIMEOUT_MIN_S = 1.0
+_PREFLIGHT_COMPLETION_TIMEOUT_MAX_S = 60.0
 _PROVIDER_VERIFICATION_LOAD_ERRORS = (
     OSError,
     TypeError,
@@ -527,7 +531,7 @@ def _preflight_producer_event_reference(
 
 
 _PREFLIGHT_CACHE: dict[
-    tuple[str, tuple[str, ...], str, str | None], tuple[float, ProviderPreflightReport]
+    tuple[str, tuple[str, ...], str, str | None, float], tuple[float, ProviderPreflightReport]
 ] = {}
 type _PreflightCompletionCacheKey = tuple[str, tuple[str, ...], str, str | None, str]
 
@@ -561,6 +565,35 @@ def _preflight_prompt_cache_settings(ttl_s: int) -> tuple[int, float] | None:
         return None
     effective_ttl = min(max(float(ttl_s), 0.0), configured_ttl)
     return (min(configured_size, 128), effective_ttl) if effective_ttl > 0 else None
+
+
+def _resolve_preflight_completion_timeout_s(
+    *,
+    timeout_s: float,
+    completion_timeout_s: float | None,
+) -> float:
+    """Resolve the completion-only deadline, bounded independently of metadata fetches."""
+
+    configured: object = completion_timeout_s
+    if configured is None:
+        configured = os.getenv(_PREFLIGHT_COMPLETION_TIMEOUT_ENV)
+        if configured is None:
+            # Preserve legacy caller behavior; GatewayLLMClient applies its
+            # existing minimum clamp to this original timeout.
+            return timeout_s
+    if isinstance(configured, bool):
+        raise ValueError("provider_preflight_completion_timeout_invalid")
+    try:
+        resolved = float(configured)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("provider_preflight_completion_timeout_invalid") from exc
+    if (
+        not math.isfinite(resolved)
+        or resolved < _PREFLIGHT_COMPLETION_TIMEOUT_MIN_S
+        or resolved > _PREFLIGHT_COMPLETION_TIMEOUT_MAX_S
+    ):
+        raise ValueError("provider_preflight_completion_timeout_invalid")
+    return resolved
 
 
 class _PreflightGatewayClientAdapter:
@@ -979,6 +1012,7 @@ async def run_provider_preflight(
     api_key: str | None = None,
     api_key_env: str | None = None,
     timeout_s: float = 10.0,
+    completion_timeout_s: float | None = None,
     ttl_s: int = 300,
     fetch_json: Any | None = None,
     client_factory: Any = GatewayLLMClient,
@@ -988,7 +1022,13 @@ async def run_provider_preflight(
     producer_budget_key: str | None = None,
     require_producer_settlement: bool = False,
 ) -> ProviderPreflightReport:
-    """Run a short real-provider gate before expensive NL workflows."""
+    """Run a short real-provider gate before expensive NL workflows.
+
+    Metadata fetches retain timeout_s. The tiny completion uses an explicit
+    completion_timeout_s or POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S
+    when configured; both override forms are bounded to 1 through 60 seconds.
+    Without either override, the existing timeout_s completion behavior remains.
+    """
     resolved_provider = (
         provider or os.getenv("POLISYOS_LLM_GATEWAY_PROVIDER") or "gateway"
     ).strip()
@@ -1063,6 +1103,11 @@ async def run_provider_preflight(
             api_key_env=resolved_env,
             api_key_fingerprint=api_key_fingerprint,
         )
+
+    effective_completion_timeout_s = _resolve_preflight_completion_timeout_s(
+        timeout_s=timeout_s,
+        completion_timeout_s=completion_timeout_s,
+    )
 
     producer_accounting_requested = (
         require_producer_settlement
@@ -1177,6 +1222,7 @@ async def run_provider_preflight(
         api_key_fingerprint or "",
         producer_scope_key,
     )
+    report_cache_key = (*cache_key, effective_completion_timeout_s)
     accounting_enabled = producer_scope_key is not None
     cache_scope_bytes = json.dumps(
         {
@@ -1189,7 +1235,7 @@ async def run_provider_preflight(
         separators=(",", ":"),
     ).encode("utf-8")
     cache_scope_digest = hashlib.sha256(cache_scope_bytes).hexdigest()
-    cached = _PREFLIGHT_CACHE.get(cache_key) if not accounting_enabled else None
+    cached = _PREFLIGHT_CACHE.get(report_cache_key) if not accounting_enabled else None
     now_monotonic = time.monotonic()
     if cached is not None and now_monotonic - cached[0] <= max(0, ttl_s):
         return cached[1].model_copy(update={"cache_hit": True})
@@ -1212,7 +1258,7 @@ async def run_provider_preflight(
             api_key=resolved_api_key,
             model=requested_models[0],
             provider=resolved_provider,
-            timeout_s=timeout_s,
+            timeout_s=effective_completion_timeout_s,
         )
         prepared = prepare_cached_request(
             adapter,
@@ -1411,7 +1457,7 @@ async def run_provider_preflight(
             model=requested_models[0],
             provider_hint=resolved_provider,
             max_retries=0,
-            timeout_s=timeout_s,
+            timeout_s=effective_completion_timeout_s,
         )
     observed_producer_events: list[dict[str, Any]] = []
     preflight_client: Any = client
@@ -1448,6 +1494,7 @@ async def run_provider_preflight(
         details: dict[str, Any] = {
             "request_id": getattr(response, "request_id", None),
             "content_preview": str(getattr(response, "content", ""))[:80],
+            "completion_timeout_s": effective_completion_timeout_s,
         }
         if isinstance(degraded_events, list) and degraded_events:
             details["degraded_events"] = degraded_events
@@ -1519,7 +1566,9 @@ async def run_provider_preflight(
             model=requested_models[0] if requested_models else None,
             retryable=retryable,
         )
-        failure_details: dict[str, Any] = {}
+        failure_details: dict[str, Any] = {
+            "completion_timeout_s": effective_completion_timeout_s,
+        }
         if accounting_enabled:
             producer_event_reference = None
             if len(observed_producer_events) == 1:
@@ -1544,7 +1593,7 @@ async def run_provider_preflight(
                         name="tiny_completion",
                         status="unknown",
                         latency_ms=int((time.perf_counter() - started) * 1000),
-                        details={},
+                        details=failure_details,
                         error=message,
                     )
                 )
@@ -1610,7 +1659,7 @@ async def run_provider_preflight(
                 max_entries=completion_cache_settings[0],
             )
     else:
-        _PREFLIGHT_CACHE[cache_key] = (now_monotonic, report)
+        _PREFLIGHT_CACHE[report_cache_key] = (now_monotonic, report)
     return report
 
 

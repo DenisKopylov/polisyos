@@ -314,6 +314,123 @@ async def test_provider_preflight_success_is_cached_by_model_base_url_and_key() 
 
 
 @pytest.mark.asyncio
+async def test_provider_preflight_report_cache_partitions_by_completion_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = importlib.import_module(
+        "polisyos.scientist.orchestration.llm.provider_verification"
+    )
+    _isolate_loopback_preflight_environment(monkeypatch)
+    monkeypatch.setattr(module, "_PREFLIGHT_CACHE", {})
+    monkeypatch.setenv("POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S", "10")
+    calls: list[str] = []
+    configured_timeouts: list[float] = []
+    metadata_timeouts: list[float] = []
+
+    async def _fetch_json(url: str, **options: Any) -> dict[str, Any]:
+        metadata_timeouts.append(float(options["timeout_s"]))
+        if url.endswith("/health"):
+            return {"status": "ok"}
+        if url.endswith("/v1/models") or url.endswith("/models"):
+            return {"data": [{"id": "model-a"}]}
+        if url.endswith("/api/models/capabilities"):
+            return {"models": [{"model": "model-a"}]}
+        if url.endswith("/api/pricing"):
+            return {"model-a": {"per_token": 0.0}}
+        raise AssertionError(f"unexpected URL: {url}")
+
+    class _Client:
+        def __init__(self, *, timeout_s: float, **_options: Any) -> None:
+            configured_timeouts.append(timeout_s)
+
+        async def generate(self, *_args: Any, **_kwargs: Any) -> object:
+            calls.append("completion")
+            return SimpleNamespace(
+                content='{"status":"ok"}',
+                request_id=f"req-{len(calls)}",
+                provider="configured-loopback-gateway",
+                usage=SimpleNamespace(total_tokens=1),
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    kwargs = {
+        "models": ["model-a"],
+        "base_url": "https://proxy.gonka.gg/v1",
+        "provider": "configured-loopback-gateway",
+        "api_key": "sk-provider-preflight-cache-key",
+        "fetch_json": _fetch_json,
+        "client_factory": lambda **options: _Client(**options),
+    }
+    first = await run_provider_preflight(**kwargs)
+    same_profile = await run_provider_preflight(**kwargs)
+    monkeypatch.setenv("POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S", "11")
+    changed_profile = await run_provider_preflight(**kwargs)
+
+    assert first.status == same_profile.status == changed_profile.status == "ok"
+    assert same_profile.cache_hit is True
+    assert changed_profile.cache_hit is False
+    assert calls == ["completion", "completion"]
+    assert configured_timeouts == [10.0, 11.0]
+    assert metadata_timeouts == [10.0] * 8
+    assert _tiny_completion_details(changed_profile)["completion_timeout_s"] == 11.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout_s", [0.5, 120.0])
+async def test_provider_preflight_without_override_preserves_legacy_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout_s: float,
+) -> None:
+    _isolate_loopback_preflight_environment(monkeypatch)
+    metadata_timeouts: list[float] = []
+    completion_timeouts: list[float] = []
+
+    async def _fetch_json(url: str, **options: Any) -> dict[str, Any]:
+        metadata_timeouts.append(float(options["timeout_s"]))
+        if url.endswith("/health"):
+            return {"status": "ok"}
+        if url.endswith("/v1/models") or url.endswith("/models"):
+            return {"data": [{"id": "model-a"}]}
+        if url.endswith("/api/models/capabilities"):
+            return {"models": [{"model": "model-a"}]}
+        if url.endswith("/api/pricing"):
+            return {"model-a": {"per_token": 0.0}}
+        raise AssertionError(f"unexpected URL: {url}")
+
+    class _Client:
+        def __init__(self, *, timeout_s: float, **_options: Any) -> None:
+            completion_timeouts.append(timeout_s)
+
+        async def generate(self, *_args: Any, **_kwargs: Any) -> object:
+            return SimpleNamespace(
+                content='{"status":"ok"}',
+                request_id="req-legacy-timeout",
+                provider="legacy-timeout-gateway",
+                usage=SimpleNamespace(total_tokens=1),
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    report = await run_provider_preflight(
+        models=["model-a"],
+        base_url="https://proxy.gonka.gg/v1",
+        provider="legacy-timeout-gateway",
+        api_key="sk-provider-preflight-legacy-timeout-key",
+        timeout_s=timeout_s,
+        fetch_json=_fetch_json,
+        client_factory=lambda **options: _Client(**options),
+    )
+
+    assert report.status == "ok"
+    assert metadata_timeouts == [timeout_s] * 4
+    assert completion_timeouts == [timeout_s]
+    assert _tiny_completion_details(report)["completion_timeout_s"] == timeout_s
+
+
+@pytest.mark.asyncio
 async def test_provider_preflight_completion_timeout_is_retryable() -> None:
     async def _fetch_json(url: str, **_kwargs: Any) -> dict[str, Any]:
         if url.endswith("/health"):
@@ -645,6 +762,7 @@ def _isolate_loopback_preflight_environment(monkeypatch: pytest.MonkeyPatch) -> 
         "http_proxy",
         "https_proxy",
         "all_proxy",
+        "POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
@@ -1575,11 +1693,133 @@ async def prepared_preflight_gateway(monkeypatch, tmp_path):
         await runner.cleanup()
 
 
+@pytest.mark.asyncio
+async def test_provider_preflight_default_timeout_keeps_metadata_at_ten_seconds(
+    monkeypatch,
+    prepared_preflight_gateway,
+) -> None:
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+
+    module, kwargs, state, ledger_path, binding = prepared_preflight_gateway
+    metadata_timeouts: list[float] = []
+
+    async def capture_fetch_timeout(url: str, **options: Any) -> Any:
+        metadata_timeouts.append(float(options["timeout_s"]))
+        return await module._default_fetch_json(url, **options)
+
+    report = await run_provider_preflight(**kwargs, fetch_json=capture_fetch_timeout)
+
+    assert report.status == "ok"
+    assert metadata_timeouts == [10.0] * 4
+    assert len(state["gateways"]) == 1
+    assert state["gateways"][0].timeout_s == 10.0
+    assert len(state["bodies"]) == 1
+    assert _prepared_preflight_event(report)["settlement_status"] == "committed"
+    records = FileBudgetLedger(ledger_path).list_producer_events_for_run(binding)
+    assert len(records) == 1 and records[0].status == "committed"
+    assert _tiny_completion_details(report)["completion_timeout_s"] == 10.0
+
+
+@pytest.mark.asyncio
+async def test_provider_preflight_completion_deadline_can_exceed_metadata_timeout(
+    monkeypatch,
+    prepared_preflight_gateway,
+) -> None:
+    module, kwargs, state, ledger_path, binding = prepared_preflight_gateway
+    monkeypatch.setenv("POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S", "3")
+    state["wait_for_response"] = True
+    metadata_timeouts: list[float] = []
+
+    async def capture_fetch_timeout(url: str, **options: Any) -> Any:
+        metadata_timeouts.append(float(options["timeout_s"]))
+        return await module._default_fetch_json(url, **options)
+
+    pending = asyncio.create_task(
+        run_provider_preflight(
+            **kwargs,
+            timeout_s=1.0,
+            fetch_json=capture_fetch_timeout,
+        )
+    )
+    try:
+        await asyncio.wait_for(state["entered"].wait(), timeout=3)
+        await asyncio.sleep(1.2)
+        assert not pending.done()
+        state["release"].set()
+        report = await pending
+    finally:
+        state["release"].set()
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+
+    assert report.status == "ok"
+    assert metadata_timeouts == [1.0] * 4
+    assert len(state["gateways"]) == 1
+    assert state["gateways"][0].timeout_s == 3.0
+    assert len(state["bodies"]) == 1
+    assert _prepared_preflight_event(report)["settlement_status"] == "committed"
+    records = FileBudgetLedger(ledger_path).list_producer_events_for_run(binding)
+    assert len(records) == 1 and records[0].status == "committed"
+    assert _tiny_completion_details(report)["completion_timeout_s"] == 3.0
+
+
+@pytest.mark.asyncio
+async def test_provider_preflight_completion_timeout_keeps_unknown_settlement(
+    prepared_preflight_gateway,
+) -> None:
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+
+    _module, kwargs, state, ledger_path, binding = prepared_preflight_gateway
+    state["wait_for_response"] = True
+    try:
+        report = await run_provider_preflight(**kwargs, completion_timeout_s=1.0)
+    finally:
+        state["release"].set()
+
+    records = FileBudgetLedger(ledger_path).list_producer_events_for_run(binding)
+    assert len(records) == 1 and records[0].status == "unknown"
+    assert records[0].pre_admission_attempt_id == "a" * 32
+    assert len(state["bodies"]) == 1
+    assert report.status == "failed"
+    assert report.retryable is False
+    assert report.failure is not None
+    assert report.failure["retryable"] is False
+    assert _tiny_completion_details(report)["completion_timeout_s"] == 1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completion_timeout_s", [0.5, 60.1])
+async def test_provider_preflight_completion_timeout_is_bounded_before_provider_io(
+    completion_timeout_s: float,
+) -> None:
+    fetches: list[str] = []
+
+    async def unexpected_fetch(url: str, **_options: Any) -> dict[str, Any]:
+        fetches.append(url)
+        raise AssertionError("invalid completion deadline must fail before provider I/O")
+
+    with pytest.raises(ValueError, match="provider_preflight_completion_timeout_invalid"):
+        await run_provider_preflight(
+            models=["model-a"],
+            api_key="sk-provider-preflight-deadline-test",
+            completion_timeout_s=completion_timeout_s,
+            fetch_json=unexpected_fetch,
+        )
+    assert fetches == []
+
+
 def _prepared_preflight_event(report: Any) -> dict[str, Any]:
     assert report.status == "ok"
     return next(check for check in report.checks if check.name == "tiny_completion").details[
         "producer_event"
     ]
+
+
+def _tiny_completion_details(report: Any) -> dict[str, Any]:
+    return next(check for check in report.checks if check.name == "tiny_completion").details
 
 
 @pytest.mark.asyncio

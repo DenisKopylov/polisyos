@@ -95,6 +95,7 @@ through `RuntimeExecutionPolicyResolver`.
 | --------------------------------------- | ---------------- | ------------------------------------------------------- |
 | `POLISYOS_LLM_GATEWAY_API_KEY`          | empty            | Backend credential passed to the configured LLM gateway |
 | `POLISYOS_LLM_GATEWAY_TIMEOUT_S`        | `60`             | Gateway request timeout in seconds                      |
+| `POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S` | `10` | Pre-admission provider completion timeout in seconds (1–60); metadata checks keep their configured timeout |
 | `POLISYOS_LLM_GATEWAY_MAX_RETRIES`      | `1`              | Gateway retry budget                                    |
 | `POLISYOS_LLM_FALLBACK_URLS`            | empty            | Comma-separated fallback gateway URLs                   |
 | `POLISYOS_LLM_CAPTURE_PROMPT`           | empty / disabled | Enable prompt capture in gateway diagnostics            |

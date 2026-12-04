@@ -20,6 +20,9 @@ from tools.quality.validation import check_layer3_gy_phase2_artifacts as checker
 
 def test_phase2_collection_keeps_actual_c1_when_foundry_consumption_is_missing(monkeypatch):
     """Red-first: the existing real builder aborts before returning C1 evidence."""
+    from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+        load_layer3_gx_data_home,
+    )
     from polisyos.runtime.quality.workspace.loop import WorkspaceLoop
 
     original = WorkspaceLoop.run_intent
@@ -54,6 +57,25 @@ def test_phase2_collection_keeps_actual_c1_when_foundry_consumption_is_missing(m
     recorded = c1["family_collection"]["scenario_attempts"]
     assert [item["request"] for item in recorded] == actual_calls
     assert [item["scenario"] for item in recorded] == [name for name, _ in checker.PHASE2_SCENARIOS]
+    gx_data_home = load_layer3_gx_data_home(root)
+    assert gx_data_home.status == "ready"
+    assert gx_data_home.pinned_request is not None
+    role_constructs = {
+        item.role: item.construct_ref
+        for item in gx_data_home.pinned_request.requested_constructs
+        if item.role in {"cause", "effect"}
+    }
+    geography = next(row.value for row in gx_data_home.scope_rows if row.scope_key == "geography")
+    assert {"cause", "effect"} <= set(role_constructs)
+    assert all(
+        request["objectives"][0]["metric_id"] == role_constructs["effect"]
+        and request["outcome_of_interest"]["target_variable"] == role_constructs["effect"]
+        and request["candidate_lever_space"]["candidate_levers"][0]["operator_kind"]
+        == role_constructs["cause"]
+        and request["jurisdiction_time"]["region"] == geography
+        and request["authority_profile"]["requested_authority_level"] == "research"
+        for request in actual_calls
+    )
     print(
         json.dumps(
             {

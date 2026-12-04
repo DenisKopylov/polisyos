@@ -954,7 +954,7 @@ class _ValidatorGenerationPort:
     """Emit one candidate through N4 shape without claiming owner authority."""
 
     async def __call__(self, problem: DesignProblem, *, cycle_index: int) -> object:
-        del problem, cycle_index
+        del cycle_index
         candidate_id = "gy-n12-validator-candidate"
         candidate_hash = "sha256:" + "4" * 64
         return {
@@ -967,7 +967,7 @@ class _ValidatorGenerationPort:
                         "content_hash": candidate_hash,
                         "status": "candidate_unverified",
                         "world_model_record_ref": "world_model_record_validator",
-                        "target_world_slots": ("firm_survival",),
+                        "target_world_slots": (problem.outcome_of_interest.target_variable,),
                     },
                     "diversity_key": ("grant", "firms", "validator", "baseline"),
                     "status": "candidate_unverified",

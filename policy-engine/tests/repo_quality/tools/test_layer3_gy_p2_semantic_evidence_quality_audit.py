@@ -56,6 +56,22 @@ def test_gy_p2_semantic_evidence_quality_validator_passes_current_artifact() -> 
     assert validator.validate(_load_audit()) == []
 
 
+def test_gy_p2_semantic_evidence_quality_binds_case_to_pinned_effect() -> None:
+    validator = _validator()
+    audit = _load_audit()
+    effect_construct = validator._pinned_gx_effect_construct()
+    effect_case = _catalog_case(audit, effect_construct)
+
+    assert (
+        effect_case["construct_precision_at_5"],
+        effect_case["scope_precision_at_5"],
+        effect_case["route_admissible_precision_at_5"],
+    ) == (0.0, 1.0, 0.0)
+    assert effect_case["required_country"] is None
+    assert effect_case["country_filter_returned"] is None
+    assert validator.validate(audit) == []
+
+
 def test_gy_p2_semantic_evidence_quality_rejects_catalog_precision_greenwash() -> None:
     validator = _validator()
     audit = _load_audit()
@@ -82,6 +98,35 @@ def test_gy_p2_semantic_evidence_quality_rejects_country_filter_greenwash() -> N
     assert "summary_semantics_drift" in codes
     assert "catalog_country_filter_drift" in codes
     assert "catalog_case_country_filter_greenwash" in codes
+
+
+def test_gy_p2_semantic_evidence_quality_rejects_country_filter_on_pinned_effect_case() -> None:
+    validator = _validator()
+    audit = _load_audit()
+    effect_construct = validator._pinned_gx_effect_construct()
+    effect_case = _catalog_case(audit, effect_construct)
+    effect_case["required_country"] = "UA"
+    effect_case["country_filter_returned"] = 1
+
+    assert "catalog_nonroute_case_country_scope_drift" in _codes(validator.validate(audit))
+
+
+def test_gy_p2_semantic_evidence_quality_rejects_pinned_effect_case_identity_drift() -> None:
+    validator = _validator()
+    audit = _load_audit()
+    effect_construct = validator._pinned_gx_effect_construct()
+    _catalog_case(audit, effect_construct)["case_id"] = "renamed_case"
+
+    assert "catalog_benchmark_case_population_drift" in _codes(validator.validate(audit))
+
+
+def test_gy_p2_semantic_evidence_quality_rejects_pinned_effect_precision_drift() -> None:
+    validator = _validator()
+    audit = _load_audit()
+    effect_construct = validator._pinned_gx_effect_construct()
+    _catalog_case(audit, effect_construct)["scope_precision_at_5"] = 0.0
+
+    assert "catalog_case_precision_drift" in _codes(validator.validate(audit))
 
 
 def test_gy_p2_semantic_evidence_quality_rejects_metric_binding_greenwash() -> None:

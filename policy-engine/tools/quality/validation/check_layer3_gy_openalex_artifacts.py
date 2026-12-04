@@ -60,7 +60,6 @@ HELD_OUT_ACCURACY_CASES: tuple[dict[str, Any], ...] = (
             "alleviation in South Africa."
         ),
         "expected_supported": True,
-        "source_fixture": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
     },
     {
         "label_id": "openalex-heldout-credit-rct-negative",
@@ -77,7 +76,6 @@ HELD_OUT_ACCURACY_CASES: tuple[dict[str, Any], ...] = (
         "claim_direction": "mixed",
         "gold_span_text": "Data was collected throughself-administered questionnaire in a survey.",
         "expected_supported": False,
-        "source_fixture": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
     },
     {
         "label_id": "openalex-heldout-collateral-credit-positive",
@@ -100,7 +98,6 @@ HELD_OUT_ACCURACY_CASES: tuple[dict[str, Any], ...] = (
             "of borrowers and collateral, spurring borrower delinquency on outstanding claims."
         ),
         "expected_supported": True,
-        "source_fixture": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
     },
     {
         "label_id": "openalex-heldout-collateral-opposite-negative",
@@ -123,7 +120,6 @@ HELD_OUT_ACCURACY_CASES: tuple[dict[str, Any], ...] = (
             "of borrowers and collateral, spurring borrower delinquency on outstanding claims."
         ),
         "expected_supported": False,
-        "source_fixture": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
     },
 )
 
@@ -405,12 +401,38 @@ def _claim_payload_from_accuracy_case(case: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _registered_fixture_for_accuracy_case(repo_root: Path, case: dict[str, Any]) -> str:
+    """Select the unique registered response fixture containing the case work."""
+
+    config = _read_required_json(repo_root / CONFIG_PATH)
+    paths = config.get("provenance", {}).get("recorded_response_fixtures")
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("openalex_accuracy_registered_fixture_population_missing")
+    openalex_id = str(case.get("openalex_id") or "")
+    query = str(case.get("query") or "")
+    matches = []
+    for relative in paths:
+        path = str(relative)
+        payload = _read_required_json(repo_root / path)
+        results = payload.get("results")
+        if not isinstance(results, list):
+            raise ValueError(f"openalex_accuracy_registered_fixture_results_invalid:{path}")
+        if any(
+            isinstance(row, dict) and str(row.get("id") or "") == openalex_id for row in results
+        ):
+            matches.append(path)
+    if len(matches) != 1:
+        raise ValueError("openalex_accuracy_registered_fixture_selection_not_unique")
+    _recorded_fixture_payload(repo_root, matches[0], query=query)
+    return matches[0]
+
+
 def _evidence_payload_from_accuracy_case(repo_root: Path, case: dict[str, Any]) -> dict[str, Any]:
     span_text = str(case.get("gold_span_text") or "")
     work = _work_from_fixture(
         _recorded_fixture_payload(
             repo_root,
-            str(case.get("source_fixture") or ""),
+            _registered_fixture_for_accuracy_case(repo_root, case),
             query=str(case.get("query") or ""),
         ),
         str(case.get("openalex_id") or ""),
@@ -432,7 +454,7 @@ def _span_exists_in_source(repo_root: Path, case: dict[str, Any]) -> bool:
         work = _work_from_fixture(
             _recorded_fixture_payload(
                 repo_root,
-                str(case.get("source_fixture") or ""),
+                _registered_fixture_for_accuracy_case(repo_root, case),
                 query=str(case.get("query") or ""),
             ),
             str(case.get("openalex_id") or ""),

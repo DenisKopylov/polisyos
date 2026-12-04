@@ -955,11 +955,39 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | Non
     """Attempt the full fixed family, retaining typed failures without false zeros."""
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.runtime.quality.design_problem import DesignProblem
+    from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+        load_layer3_gx_data_home,
+    )
     from polisyos.runtime.quality.workspace.loop import WorkspaceLoop
     from polisyos.runtime.quality.workspace.workflow_playbook_projection import (
         build_workflow_playbook_registry,
         select_playbook_for_intent,
     )
+
+    gx_data_home = load_layer3_gx_data_home(repo_root)
+    pinned_request = gx_data_home.pinned_request
+    if gx_data_home.status != "ready" or pinned_request is None:
+        raise ValueError("phase2_pinned_gx_data_home_not_ready")
+    if pinned_request.authority_purpose != "pinned_route_replay_input_only":
+        raise ValueError("phase2_pinned_gx_authority_purpose_drift")
+    if not {"claim_authority", "policy_recommendation"} <= set(pinned_request.may_not_use_for):
+        raise ValueError("phase2_pinned_gx_prohibited_use_boundary_missing")
+
+    role_constructs: dict[str, str] = {}
+    for requested in pinned_request.requested_constructs:
+        if requested.role in {"cause", "effect"}:
+            if requested.role in role_constructs:
+                raise ValueError("phase2_pinned_gx_role_not_unique")
+            role_constructs[requested.role] = requested.construct_ref
+    if set(role_constructs) != {"cause", "effect"}:
+        raise ValueError("phase2_pinned_gx_roles_missing")
+
+    geography_rows = [row for row in gx_data_home.scope_rows if row.scope_key == "geography"]
+    if len(geography_rows) != 1:
+        raise ValueError("phase2_pinned_gx_geography_not_unique")
+    geography = geography_rows[0].value
+    if geography != pinned_request.g2_request.get("target_context_id"):
+        raise ValueError("phase2_pinned_gx_geography_drift")
 
     def _design_problem(
         *,
@@ -988,7 +1016,7 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | Non
                     "mandate": "Phase-2 validator mandate.",
                 },
                 "jurisdiction_time": {
-                    "region": "UA",
+                    "region": geography,
                     "valid_time": "2026-05-15",
                     "as_of": "2026-05-12",
                     "policy_time": "2026-05-15",
@@ -998,7 +1026,7 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | Non
                     {
                         "objective_id": "estimate_effect",
                         "description": "Estimate the causal effect.",
-                        "metric_id": "firm_survival",
+                        "metric_id": role_constructs["effect"],
                         "direction": "maximize",
                     }
                 ],
@@ -1011,19 +1039,21 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | Non
                     }
                 ],
                 "outcome_of_interest": {
-                    "target_variable": "firm_survival",
-                    "metric_id": "firm_survival",
-                    "estimand": "P(firm_survival | do(credit_access))",
+                    "target_variable": role_constructs["effect"],
+                    "metric_id": role_constructs["effect"],
+                    "estimand": (
+                        f"P({role_constructs['effect']} | do({role_constructs['cause']}))"
+                    ),
                     "direction": "maximize",
                 },
                 "candidate_lever_space": {
-                    "allowed_operator_kinds": ["credit_access"],
+                    "allowed_operator_kinds": [role_constructs["cause"]],
                     "candidate_levers": [
                         {
-                            "lever_id": "credit_access",
-                            "operator_kind": "credit_access",
+                            "lever_id": role_constructs["cause"],
+                            "operator_kind": role_constructs["cause"],
                             "instrument": "credit support",
-                            "target_slot": "credit_access",
+                            "target_slot": role_constructs["cause"],
                         }
                     ],
                 },

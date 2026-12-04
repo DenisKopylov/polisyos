@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,102 @@ def _owner_by_id(ledger: dict[str, object], owner_id: str) -> dict[str, object]:
         if owner.get("owner_id") == owner_id:
             return owner
     raise AssertionError(f"owner not found: {owner_id}")
+
+
+def test_disposition_probes_replay_the_selected_recipe_and_reject_unbound_outcomes(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+        LAYER3_GX_DATA_HOME_CASES_PATH,
+        LAYER3_GX_PINNED_REQUEST_FILENAME,
+        resolve_layer3_gx_data_home_selection,
+    )
+
+    owner = check_layer3_gy_generation_cycle_disposition_ledger
+    path = tmp_path / owner._PROBE_INPUT_PATH
+    path.parent.mkdir(parents=True)
+    recipe = json.loads((REPO_ROOT / owner._PROBE_INPUT_PATH).read_text())
+    selection = resolve_layer3_gx_data_home_selection(REPO_ROOT, case=recipe["case_ref"])
+    request_path = selection.data_home_artifact_path(LAYER3_GX_PINNED_REQUEST_FILENAME)
+    for source in (LAYER3_GX_DATA_HOME_CASES_PATH, request_path):
+        target = tmp_path / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO_ROOT / source).read_bytes())
+
+    recipe["atom"]["intervention"]["intervention_id"] = "alternate_proof_intervention"
+    recipe["atom"]["query_target"]["conditioning"] = ["baseline_program_participation"]
+    path.write_text(json.dumps(recipe))
+
+    sample = owner._sample_intervention_atom_binding_inputs(tmp_path)
+    atom = sample["atom"]
+    assert atom.intervention_id == "alternate_proof_intervention"
+    assert atom.to_query_target().conditioning == ("baseline_program_participation",)
+    round_trip = owner._intervention_atom_binding_round_trip_report(sample)
+    assert round_trip["status"] == "pass"
+    assert round_trip["issues"] == []
+    assert owner._evaluate_strangle_condition(
+        tmp_path, {"kind": "design_problem_front_door_gateway_tool_calling"}
+    )
+
+    original_outcomes = recipe["atom"]["query_target"]["outcome_variables"]
+    recipe["atom"]["query_target"]["outcome_variables"] = ["unbound_outcome"]
+    path.write_text(json.dumps(recipe))
+    issues: list[dict[str, object]] = []
+    assert not owner._check_strangle_condition(
+        tmp_path,
+        {"kind": "intervention_atom_binding_round_trip_preserves_halves"},
+        issues,
+    )
+    assert _issue_codes({"issues": issues}) == {"generation_cycle_probe_input_unavailable"}
+    assert "probe constructs do not bind" in str(issues[0]["detail"])
+
+    recipe["atom"]["query_target"]["outcome_variables"] = original_outcomes
+    recipe["atom"]["predecessor"]["schedule"] = {
+        "start_step": 3,
+        "end_step": 7,
+        "duration_steps": 5,
+    }
+    path.write_text(json.dumps(recipe))
+    issues.clear()
+    assert not owner._check_strangle_condition(
+        tmp_path,
+        {"kind": "intervention_atom_binding_round_trip_preserves_halves"},
+        issues,
+    )
+    assert _issue_codes({"issues": issues}) == {"generation_cycle_probe_input_unavailable"}
+    assert "matching enabled same-step predecessor" in str(issues[0]["detail"])
+
+
+def test_disposition_probe_refuses_certificate_with_another_selected_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.ir.analytics import interference
+    from polisyos.ir.artifacts import ArtifactStore, InputRef
+    from polisyos.ir.registry.refs import InterferenceCertificateRef
+
+    owner = check_layer3_gy_generation_cycle_disposition_ledger
+    persist = interference.persist_interference_certificate
+
+    def wrong_profile(
+        store: ArtifactStore,
+        certificate: interference.InterferenceCertificate,
+        *,
+        inputs: list[InputRef] | None = None,
+    ) -> InterferenceCertificateRef:
+        ref = persist(store, certificate, inputs=inputs)
+        assert inputs and inputs[0].manifest_profile_sha256
+        assert inputs[0].manifest_profile_sha256 != ref.manifest_profile_sha256
+        return ref.model_copy(update={"manifest_profile_sha256": inputs[0].manifest_profile_sha256})
+
+    monkeypatch.setattr(interference, "persist_interference_certificate", wrong_profile)
+    issues: list[dict[str, object]] = []
+    assert not owner._check_strangle_condition(
+        REPO_ROOT,
+        {"kind": "intervention_atom_binding_round_trip_preserves_halves"},
+        issues,
+    )
+    assert _issue_codes({"issues": issues}) == {"generation_cycle_probe_input_unavailable"}
+    assert "synthetic interference CAS verification failed" in str(issues[0]["detail"])
 
 
 def test_layer3_gy_generation_cycle_disposition_ledger_is_recomputed_green() -> None:
@@ -780,12 +877,26 @@ def test_intervention_atom_round_trip_sample_uses_non_default_projection_values(
     assert query_target.target_kind is QueryTargetKind.CONTRAST
     assert causal_context.interaction_complex_ref is not None
     assert causal_context.interference_certificate_ref is not None
+    assert causal_context.interaction_complex_ref.manifest_profile_sha256
+    assert causal_context.interference_certificate_ref.manifest_profile_sha256
     assert identification_plan.conditions[0].required is False
     assert atom.status == "grounded"
     assert atom.direct_effect_bundle.enabled is False
     assert atom.direct_effect_bundle.schedule["end_step"] == 6
     assert atom.causal_do_expr.assignments[0].value is not None
     assert atom.intended_downstream_estimand.target_kind is QueryTargetKind.CONTRAST
+    ordered_policy = sample["ordered_policy"]
+    predecessor, enabled_action = ordered_policy["interventions"]
+    assert ordered_policy["schema_version"] == "1.1"
+    assert predecessor["enabled"] and enabled_action["enabled"]
+    assert enabled_action["execution_prerequisites"] == [predecessor["intervention_id"]]
+    assert (
+        sample["linked_ordered_steps"][predecessor["intervention_id"]]
+        == (sample["linked_ordered_steps"][enabled_action["intervention_id"]])
+    )
+    assert atom.to_trinity_intervention_spec().execution_prerequisites == [
+        predecessor["intervention_id"]
+    ]
     sample_non_default = check_layer3_gy_generation_cycle_disposition_ledger._intervention_atom_binding_sample_non_default_report(
         sample
     )

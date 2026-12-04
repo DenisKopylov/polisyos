@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import (
@@ -110,6 +111,19 @@ class _StrictModel(BaseModel):
     """Strict immutable base for CG2 runtime DTOs."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _ContractTestingCalibrationFixture(_StrictModel):
+    """Owner-bound status control for non-promotable CG2 contract tests."""
+
+    fixture_id: Literal["cg2_contract_seed_anchor_status_control"]
+    schema_version: Literal["policyos.runtime.cg2.contract_testing_calibration_fixture.v1"]
+    owner: Literal["polisyos.runtime.quality.grounding_bind._owned_seed_anchor"]
+    consumer: Literal["GroundingBindGate.for_contract_testing"]
+    authority_scope: Literal["contract_testing"]
+    fixture_purpose: Literal["positive_status_refusal_control"]
+    may_not_use_for: tuple[Literal["production_calibration"], Literal["production_promotability"]]
+    status_under_test: CalibrationStatus
 
 
 class GroundingBindPolicy(_StrictModel):
@@ -1562,6 +1576,14 @@ def _owned_calibration_store(
     )
 
 
+def load_contract_testing_calibration_claim_status() -> CalibrationStatus:
+    """Read the owner-bound status control used only for CG2 contract tests."""
+    fixture = _ContractTestingCalibrationFixture.model_validate_json(
+        files(__package__).joinpath("grounding_bind_contract_fixture.json").read_bytes()
+    )
+    return fixture.status_under_test
+
+
 def _owned_seed_anchor(
     reference_epoch: str,
     *,
@@ -1578,7 +1600,7 @@ def _owned_seed_anchor(
         operator_family=operator_family,
         reference_region=reference_region,
         relation_type=relation_type,
-        status="calibrated",
+        status=load_contract_testing_calibration_claim_status(),
         reference_epoch=reference_epoch,
         sample_count=sample_count,
         provenance="cg2_contract_seed_anchor",

@@ -451,7 +451,7 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
                     "tools/quality/validation/check_layer3_gy_composition_artifacts.py"
                 ),
                 "binding": {
-                    "graph_hash": "sha256:other-graph",
+                    "graph_hash": _recomputed_foreign_graph_hash(independent_graph),
                     "boundary_ref": "boundary://other-edge",
                     "source_module_ref": "ws-other-a",
                     "target_module_ref": "ws-other-b",
@@ -488,6 +488,15 @@ def build_live_composition_artifacts(repo_root: Path) -> dict[str, dict[str, Any
         "depth_n_strangle_receipt": strangle_receipt.model_dump(mode="json"),
     }
     return {CERTIFICATES_PATH: _normalise_payload_for_artifact(payload)}
+
+
+def _recomputed_foreign_graph_hash(graph: Any) -> str:
+    """Return a valid content digest for a distinct graph used by the negative control."""
+
+    from polisyos.pdc import gy_content_hash
+
+    foreign_graph = graph.model_copy(update={"graph_id": f"{graph.graph_id}.foreign"})
+    return gy_content_hash(foreign_graph.model_dump(mode="json"))
 
 
 def _build_lane0_depth_n_run(

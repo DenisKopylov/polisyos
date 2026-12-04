@@ -16,7 +16,11 @@ from polisyos.ir.analytics.interventions import (
     VariableAssignment,
     identification_plan_for_intervention,
 )
-from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
+from polisyos.ir.governance.policy_spec import (
+    ORDERED_POLICY_SPEC_SCHEMA_VERSION,
+    InterventionSpec,
+    PolicySpec,
+)
 from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
 from polisyos.ir.governance.schedule import ScheduleSpec
 from polisyos.ir.governance.selector_expr import SelectorPredicate
@@ -211,6 +215,40 @@ def test_candidate_action_binds_to_content_addressed_atom_and_round_trips() -> N
 
     assert trinity_round_trip.model_dump(mode="json") == intervention.model_dump(mode="json")
     assert causal_round_trip.model_dump(mode="json") == causal.model_dump(mode="json")
+
+
+def test_ordered_action_prerequisite_survives_fresh_cas_readback(tmp_path: Path) -> None:
+    """The same-step dependency remains bound to the atom and its Trinity reconstruction."""
+    prerequisite = _intervention(intervention_id="eligibility_review")
+    alternate = _intervention(intervention_id="availability_check")
+    action = _intervention(execution_prerequisites=["eligibility_review"])
+    bundle = _bundle(prerequisite)
+    policy = PolicySpec.model_validate(
+        {
+            **bundle.policy_spec.model_dump(mode="python"),
+            "schema_version": ORDERED_POLICY_SPEC_SCHEMA_VERSION,
+            "interventions": [prerequisite, alternate, action],
+        }
+    )
+    linked_bundle, report = link_trinity(
+        bundle.model_copy(update={"policy_spec": policy}), _registries()
+    )
+    assert report.ok, [issue.model_dump(mode="json") for issue in report.issues]
+    link = next(
+        item
+        for item in linked_bundle.bindings.interventions
+        if item.intervention_id == action.intervention_id
+    )
+    atom = _build_atom(intervention=action, linked=link)
+    ref = persist_intervention_atom_binding(FileSystemCAS(tmp_path / "ordered-atoms"), atom)
+    reader = FileSystemCAS(tmp_path / "ordered-atoms")
+    readback = read_core_json_artifact(reader, ref).value
+    restored = InterventionAtomBinding.model_validate(readback)
+    assert restored.to_trinity_intervention_spec().execution_prerequisites == ["eligibility_review"]
+
+    readback["direct_effect_bundle"]["execution_prerequisites"] = ["availability_check"]
+    with pytest.raises(ValueError, match="content_hash_mismatch"):
+        InterventionAtomBinding.model_validate(readback)
 
 
 @pytest.mark.parametrize("value", [0.5, 2, "0.5", True])

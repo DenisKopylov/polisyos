@@ -862,7 +862,7 @@ def corrupt_field_drift_check(
     lever_entries.append(
         {
             "lever_id": "first_vertical_lever",
-            "instrument": "policy.credit_access",
+            "instrument": _first_vertical_control_instrument(root),
             "status": "candidate_unbound",
         }
     )
@@ -6818,6 +6818,15 @@ def _first_vertical_comparator(root: Path) -> dict[str, Any]:
         "transport_comparison_status": value_projection["transport_comparison_status"],
         "lever_vocabulary": [item for item in levers if item],
     }
+
+
+def _first_vertical_control_instrument(root: Path) -> str:
+    """Select the overlap-control instrument from the bound first-vertical comparator."""
+
+    instruments = _list_of_strings(_first_vertical_comparator(root).get("lever_vocabulary"))
+    if not instruments:
+        raise ValueError("first_vertical_comparator_lever_vocabulary_missing")
+    return instruments[0]
 
 
 def _run_query(

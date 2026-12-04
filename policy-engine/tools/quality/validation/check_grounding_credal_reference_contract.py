@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.pdc import gy_content_hash
 
 OUTPUT_PATH = "architecture/policy_design_case/grounding_credal_reference_contract.json"
@@ -397,21 +398,58 @@ def write(repo_root: Path, *, payload: dict[str, Any] | None = None) -> None:
 
 
 def corrupt_field_drift_check(repo_root: Path | None = None) -> dict[str, Any]:
-    """Prove corrupt decisive fields turn the contract red."""
+    """Prove a changed, valid reference digest is rejected against the live artifact."""
 
+    repo_root = (repo_root or _default_repo_root()).resolve()
     live = build_live_payload(repo_root)
+    baseline = validate(repo_root, live_payload=live)
+    baseline_codes = [issue["code"] for issue in baseline["issues"]]
+    if baseline["status"] != "pass":
+        return {
+            "status": "fail",
+            "issues": [{"code": "corrupt_field_drift_baseline_not_current"}],
+            "baseline_issue_codes": baseline_codes,
+        }
+
+    current_hash = live["reference"]["reference_hash"]
+    negative_hash: str | None = None
+    negative_hash_source: str | None = None
+    for source_name, material in (
+        ("reference.sample_edges", live["reference"]["sample_edges"]),
+        ("reference.component_versions", live["reference"]["component_versions"]),
+        ("reference.denominator_status", live["reference"]["denominator_status"]),
+    ):
+        candidate_hash = gy_content_hash(material)
+        if candidate_hash != current_hash:
+            negative_hash = candidate_hash
+            negative_hash_source = source_name
+            break
+    if negative_hash is None or negative_hash_source is None:
+        return {
+            "status": "fail",
+            "issues": [{"code": "distinct_reference_hash_probe_unavailable"}],
+            "baseline_issue_codes": baseline_codes,
+        }
+
     corrupted = _copy(live)
-    corrupted["reference"]["reference_hash"] = "sha256:corrupt"
-    corrupted["probes"]["contested_l2_set_valued"]["is_set_valued"] = False
-    corrupted["probes"]["contested_l2_set_valued"]["all_essential_confirmed"] = True
-    report = validate_payload(corrupted)
+    corrupted["reference"]["reference_hash"] = negative_hash
+    report = validate(repo_root, live_payload=corrupted)
+    codes = [issue["code"] for issue in report["issues"]]
+    rejected_hash = (
+        report["status"] == "fail"
+        and "grounding_credal_reference_contract_drift" in codes
+        and "grounding_credal_reference_hash_invalid" not in codes
+    )
     return {
-        "status": "pass" if report["status"] == "fail" else "fail",
-        "issues": []
-        if report["status"] == "fail"
-        else [{"code": "corrupt_field_drift_not_detected"}],
+        "status": "pass" if rejected_hash else "fail",
+        "issues": [] if rejected_hash else [{"code": "corrupt_field_drift_not_detected"}],
+        "baseline_issue_codes": baseline_codes,
+        "negative_hash_source": negative_hash_source,
+        "reference_hash_before": current_hash,
+        "reference_hash_probe": negative_hash,
+        "negative_hash_shape_preserved": "grounding_credal_reference_hash_invalid" not in codes,
         "corrupt_report_status": report["status"],
-        "corrupt_issue_codes": [issue["code"] for issue in report["issues"]],
+        "corrupt_issue_codes": codes,
     }
 
 
@@ -435,8 +473,16 @@ def _core_issues(
     if not excluded_scope:
         issues.append({"code": "grounding_credal_reference_scope_exclusions_missing"})
     reference = payload.get("reference", {})
-    if not str(reference.get("reference_hash", "")).startswith("sha256:"):
+    reference_hash = reference.get("reference_hash")
+    if not reference_hash:
         issues.append({"code": "grounding_credal_reference_hash_missing"})
+    else:
+        try:
+            parsed_hash = ArtifactID.model_validate(reference_hash)
+            if str(parsed_hash) != reference_hash:
+                raise ValueError("reference hash is not canonical")
+        except ValueError:
+            issues.append({"code": "grounding_credal_reference_hash_invalid"})
     if not str(reference.get("reference_epoch", "")).startswith("kref:"):
         issues.append({"code": "grounding_credal_reference_epoch_missing"})
     denominator = reference.get("denominator_status", {})

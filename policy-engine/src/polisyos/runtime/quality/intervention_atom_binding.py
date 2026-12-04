@@ -82,6 +82,7 @@ class DirectEffectBundle(_StrictModel):
     params: dict[str, Any] = Field(default_factory=dict)
     schedule: dict[str, Any]
     priority: int | None = None
+    execution_prerequisites: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     mechanism_id: str = Field(..., min_length=1)
     mechanism_config_overrides: dict[str, Any] = Field(default_factory=dict)
     transform_refs: tuple[str, ...] = ()
@@ -285,6 +286,7 @@ class InterventionAtomBinding(_StrictModel):
                 "schedule": self.direct_effect_bundle.schedule,
                 "params": self.direct_effect_bundle.params,
                 "priority": self.direct_effect_bundle.priority,
+                "execution_prerequisites": list(self.direct_effect_bundle.execution_prerequisites),
                 "enabled": self.direct_effect_bundle.enabled,
                 "lex_provision_ref": self.direct_effect_bundle.lex_provision_ref,
                 "target_population_type": self.target_selector.target_population_type,
@@ -568,6 +570,7 @@ def build_intervention_atom_binding(
             params=intervention.params,
             schedule=intervention.schedule.model_dump(mode="json"),
             priority=intervention.priority,
+            execution_prerequisites=tuple(intervention.execution_prerequisites),
             mechanism_id=linked_intervention.mechanism_id,
             mechanism_config_overrides=dict(mechanism_config_overrides or {}),
             transform_refs=tuple(transform_refs),

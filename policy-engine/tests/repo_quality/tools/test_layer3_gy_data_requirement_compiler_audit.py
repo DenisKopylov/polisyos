@@ -41,6 +41,43 @@ def test_gy_data_requirement_compiler_audit_validator_passes_current_artifact() 
     assert validator.validate(_load_audit()) == []
 
 
+def test_gy_data_requirement_compiler_audit_binds_unmapped_probe_to_pinned_cause() -> None:
+    validator = _validator()
+    audit = _load_audit()
+    cause_construct = validator._pinned_gx_cause_construct()
+    probe_id = f"g1_release_backed_unmapped_{cause_construct}_compile"
+    summary_field = f"g1_release_backed_unmapped_{cause_construct}_emits_specs"
+
+    assert audit["probes"][probe_id]["construct"] == cause_construct
+    assert audit["probes"][probe_id]["spec_count"] == 0
+    assert audit["summary"][summary_field] is False
+    assert validator.validate(audit) == []
+
+
+def test_gy_data_requirement_compiler_audit_rejects_unmapped_compile_greenwash() -> None:
+    validator = _validator()
+    audit = _load_audit()
+    cause_construct = validator._pinned_gx_cause_construct()
+    probe_id = f"g1_release_backed_unmapped_{cause_construct}_compile"
+    summary_field = f"g1_release_backed_unmapped_{cause_construct}_emits_specs"
+    audit["probes"][probe_id]["spec_count"] = 1
+    audit["summary"][summary_field] = True
+
+    codes = _codes(validator.validate(audit))
+    assert "unmapped_g1_probe_greenwash" in codes
+    assert "summary_semantics_drift" in codes
+
+
+def test_gy_data_requirement_compiler_audit_rejects_unmapped_construct_rebinding() -> None:
+    validator = _validator()
+    audit = _load_audit()
+    cause_construct = validator._pinned_gx_cause_construct()
+    probe_id = f"g1_release_backed_unmapped_{cause_construct}_compile"
+    audit["probes"][probe_id]["construct"] = "unrelated_construct"
+
+    assert "unmapped_g1_probe_construct_drift" in _codes(validator.validate(audit))
+
+
 def test_gy_data_requirement_compiler_audit_rejects_route_pinned_greenwash() -> None:
     validator = _validator()
     audit = _load_audit()

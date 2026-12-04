@@ -1,0 +1,228 @@
+{
+  "atom": {
+    "causal_context": {
+      "assumptions": [
+        "target_selector_content_bound",
+        "positivity_by_region_sector"
+      ],
+      "available_data_refs": [
+        "data_snapshot:ua_msme_credit_panel",
+        "data_snapshot:ua_wartime_firm_survival"
+      ],
+      "source_domain": "observed_ua_msme_panel",
+      "target_domain": "wartime_msme"
+    },
+    "decimal_parameters": {
+      "eligibility_floor": "75000.00",
+      "rate": "0.20"
+    },
+    "estimand_metric_id": "msme_survival_rate",
+    "estimand_unit_id": "ratio",
+    "interference": {
+      "certificate": {
+        "estimability_checks": {
+          "pre_outcome_selection": "not_applicable",
+          "topology_evidence": "not_applicable"
+        },
+        "exposure_assumptions": [
+          "fractional_exposure_in_two_unit_test_recipe"
+        ],
+        "fallback_mode": "pairwise",
+        "mode_requested": "pairwise",
+        "mode_used": "pairwise",
+        "reduction_error_bound": null,
+        "supported_query_family": "pairwise_projection_queries"
+      },
+      "exposure_mapping": "fractional",
+      "hyperedges": [
+        [
+          "synthetic_unit_a",
+          "synthetic_unit_b"
+        ]
+      ],
+      "nodes": [
+        "synthetic_unit_a",
+        "synthetic_unit_b"
+      ],
+      "reduction_policy": "pairwise_projection"
+    },
+    "intervention": {
+      "enabled": false,
+      "execution_prerequisites": [
+        "prepare_income_adjustment"
+      ],
+      "identification_mode": "interference_aware",
+      "intervention_id": "credit_access_subsidy",
+      "kind": "tax_subsidy",
+      "lex_provision_ref": "lex://ua/msme-credit-guarantee/section-4",
+      "measurement_expectations": {
+        "legacy_note": "Track firm survival after credit access changes.",
+        "panel_window": "2026Q1-2026Q4"
+      },
+      "notes": [
+        "non_default_round_trip_probe"
+      ],
+      "priority": 7,
+      "schedule": {
+        "duration_steps": 5,
+        "end_step": 6,
+        "start_step": 2
+      },
+      "strategic_response_expected": true,
+      "target": {
+        "field": "id",
+        "kind": "predicate",
+        "operator": "==",
+        "value": "all"
+      },
+      "target_population_type": "wartime_msme",
+      "target_region_ids": [
+        "UA-30",
+        "UA-46"
+      ],
+      "target_sector_ids": [
+        "manufacturing",
+        "logistics"
+      ],
+      "transmission_channels": [
+        "budget_channel",
+        "compliance_channel"
+      ]
+    },
+    "predecessor": {
+      "enabled": true,
+      "intervention_id": "prepare_income_adjustment",
+      "kind": "tax_subsidy",
+      "params": {
+        "rate": "0.10"
+      },
+      "priority": 3,
+      "schedule": {
+        "duration_steps": 5,
+        "end_step": 6,
+        "start_step": 2
+      },
+      "target": {
+        "field": "id",
+        "kind": "predicate",
+        "operator": "==",
+        "value": "all"
+      },
+      "target_population_type": "wartime_msme",
+      "target_region_ids": [
+        "UA-30",
+        "UA-46"
+      ],
+      "target_sector_ids": [
+        "manufacturing",
+        "logistics"
+      ]
+    },
+    "query_target": {
+      "conditioning": [
+        "baseline_credit_access"
+      ],
+      "functional": "average_treatment_effect",
+      "outcome_variables": [
+        "firm_survival"
+      ],
+      "target_kind": "contrast"
+    }
+  },
+  "authority_purpose": "synthetic_validator_control_only",
+  "case_ref": "ua-msme-affordable-loans-2022",
+  "design_problem": {
+    "authority_profile": {
+      "authority_refs": [],
+      "mandate": "Cabinet research mandate.",
+      "requested_authority_level": "research",
+      "requester_authority": "research"
+    },
+    "candidate_lever_space": {
+      "allowed_operator_kinds": [
+        "credit_guarantee"
+      ],
+      "candidate_levers": [
+        {
+          "instrument": "credit guarantee",
+          "lever_id": "credit_access_guarantee",
+          "operator_kind": "credit_guarantee",
+          "target_slot": "credit_access"
+        }
+      ]
+    },
+    "constraints": [
+      {
+        "admissibility_basis": "request_text",
+        "constraint_id": "budget_cap",
+        "description": "Stay within the stated UAH 10b budget cap.",
+        "evidence_ref": null,
+        "hard": true,
+        "source_text": "UAH 10b budget cap"
+      }
+    ],
+    "design_problem_id": "design_problem_ua_msme_credit",
+    "domain": "social",
+    "evidence_acquisition_needs": {
+      "needs": [
+        {
+          "artifact_ref": null,
+          "need_id": "credit_panel",
+          "question": "Measure credit access and firm survival.",
+          "required_for": "outcome_of_interest",
+          "source_hint": "measurement_root",
+          "status": "required"
+        }
+      ]
+    },
+    "ir_problem_frame_ref": null,
+    "jurisdiction_time": {
+      "as_of": "2026-05-12",
+      "data_time": "2024-2026",
+      "policy_time": "2026-05-15",
+      "region": "UA",
+      "time_semantics": {
+        "end_date": null,
+        "frequency": "Q",
+        "notes": [],
+        "start_date": "2024-01-01",
+        "step_count": 8
+      },
+      "valid_time": "2026-05-15"
+    },
+    "model_spec_ref": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "nl_provenance": {
+      "raw_request": "Design a wartime MSME credit guarantee for Ukraine within the stated UAH 10b budget cap.",
+      "source_context": {
+        "run_id": "run-gy-n1-validator"
+      },
+      "source_surface": "validator"
+    },
+    "objectives": [
+      {
+        "description": "Increase MSME survival.",
+        "direction": "maximize",
+        "metric_id": "msme_survival_rate",
+        "objective_id": "increase_msme_survival"
+      }
+    ],
+    "outcome_of_interest": {
+      "direction": "maximize",
+      "estimand": "P(firm_survival | do(credit_access))",
+      "metric_id": "msme_survival_rate",
+      "target_variable": "firm_survival"
+    },
+    "policy_request_frame_ref": null,
+    "problem_statement": "Wartime MSMEs face liquidity constraints.",
+    "runtime_hints": {},
+    "schema_version": "policyos.runtime.design_problem.v3",
+    "stakeholders": [
+      {
+        "name": "wartime MSMEs",
+        "role": "beneficiary",
+        "stakeholder_id": "wartime_msmes"
+      }
+    ]
+  },
+  "schema_version": "policyos.tools.layer3_gy_generation_cycle_probe_inputs.v2"
+}

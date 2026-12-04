@@ -27,17 +27,34 @@ import json
 import os
 import re
 import sys
+import tempfile
 import tomllib
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from polisyos.ir.analytics.interference import InterferenceCertificate
+from polisyos.ir.analytics.interventions import InterventionContext, QueryTarget
+from polisyos.ir.governance.policy_spec import InterventionSpec
+from polisyos.runtime.quality.design_problem import DesignProblem
+from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+    LAYER3_GX_PINNED_REQUEST_FILENAME,
+    Layer3GXPinnedRequest,
+    resolve_layer3_gx_data_home_selection,
+)
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 
 os.environ["JAX_PLATFORM_NAME"] = "cpu"
 os.environ["JAX_PLATFORMS"] = "cpu"
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_PROBE_INPUT_PATH = Path(
+    "tools/quality/validation/fixtures/layer3_gy_generation_cycle_probe_inputs.json"
+)
 DEFAULT_LEDGER_PATH = Path(
     "architecture/policy_design_case/layer3_gy_generation_cycle_disposition_ledger.json"
 )
@@ -581,6 +598,104 @@ def _validate_source_reconciliation(
             )
 
 
+class _AtomInterferenceProbeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    nodes: tuple[str, ...]
+    hyperedges: tuple[tuple[str, ...], ...]
+    exposure_mapping: Literal["fractional"]
+    reduction_policy: Literal["pairwise_projection"]
+    certificate: InterferenceCertificate
+
+
+class _AtomProbeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    intervention: InterventionSpec
+    predecessor: InterventionSpec
+    decimal_parameters: dict[str, Decimal]
+    query_target: QueryTarget
+    causal_context: InterventionContext
+    interference: _AtomInterferenceProbeInput
+    estimand_metric_id: str
+    estimand_unit_id: str
+
+
+class _GenerationProbeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.tools.layer3_gy_generation_cycle_probe_inputs.v2"]
+    authority_purpose: Literal["synthetic_validator_control_only"]
+    case_ref: str = Field(min_length=1)
+    design_problem: DesignProblem
+    atom: _AtomProbeInput
+
+
+class _ProbeInputError(ValueError):
+    """A selected validator control could not load its typed input."""
+
+
+def _load_probe_inputs(repo_root: Path) -> _GenerationProbeInput:
+    try:
+        probe = _GenerationProbeInput.model_validate_json(
+            (repo_root / _PROBE_INPUT_PATH).read_bytes()
+        )
+        atom = probe.atom
+        if atom.intervention.params or any(
+            ref is not None
+            for ref in (
+                atom.causal_context.selection_diagram_ref,
+                atom.causal_context.interaction_complex_ref,
+                atom.causal_context.interference_certificate_ref,
+            )
+        ):
+            raise ValueError("probe parameters and context references must be derived from inputs")
+        if (
+            atom.intervention.execution_prerequisites != [atom.predecessor.intervention_id]
+            or not atom.predecessor.enabled
+            or atom.predecessor.schedule != atom.intervention.schedule
+            or atom.predecessor.priority is None
+            or atom.intervention.priority is None
+            or atom.predecessor.priority >= atom.intervention.priority
+        ):
+            raise ValueError("probe requires a matching enabled same-step predecessor")
+        selection = resolve_layer3_gx_data_home_selection(repo_root, case=probe.case_ref)
+        request_path = selection.data_home_artifact_path(LAYER3_GX_PINNED_REQUEST_FILENAME)
+        request = Layer3GXPinnedRequest.model_validate_json((repo_root / request_path).read_bytes())
+        causes = {row.construct_ref for row in request.requested_constructs if row.role == "cause"}
+        effects = tuple(
+            row.construct_ref for row in request.requested_constructs if row.role == "effect"
+        )
+        problem = probe.design_problem
+        if (
+            request.case_id != selection.case_id
+            or causes
+            != {lever.target_slot for lever in problem.candidate_lever_space.candidate_levers}
+            or effects != (problem.outcome_of_interest.target_variable,)
+            or effects != probe.atom.query_target.outcome_variables
+        ):
+            raise ValueError(f"probe constructs do not bind to {request_path.as_posix()}")
+        return probe
+    except (OSError, ValueError) as exc:
+        raise _ProbeInputError(str(exc)) from exc
+
+
+def _check_strangle_condition(
+    repo_root: Path, condition: object, issues: list[dict[str, Any]]
+) -> bool:
+    try:
+        return _evaluate_strangle_condition(repo_root, condition)
+    except _ProbeInputError as exc:
+        issues.append(
+            {
+                "code": "generation_cycle_probe_input_unavailable",
+                "path": _PROBE_INPUT_PATH.as_posix(),
+                "detail": str(exc),
+            }
+        )
+        return False
+
+
 def _validate_strangle_obligations(
     repo_root: Path,
     owners: list[dict[str, Any]],
@@ -612,9 +727,10 @@ def _validate_strangle_obligations(
         task_status = (tasks.get(consuming_task) or {}).get("status")
         if task_status == "landed":
             summary["landed_checked"] += 1
-            condition_holds = _evaluate_strangle_condition(
+            condition_holds = _check_strangle_condition(
                 repo_root,
                 receipt.get("strangle_condition"),
+                issues,
             )
             if status != "strangled" or not condition_holds:
                 issues.append(
@@ -629,9 +745,10 @@ def _validate_strangle_obligations(
             else:
                 summary["strangled"] += 1
         elif status == "strangled":
-            condition_holds = _evaluate_strangle_condition(
+            condition_holds = _check_strangle_condition(
                 repo_root,
                 receipt.get("strangle_condition"),
+                issues,
             )
             if not condition_holds:
                 issues.append(
@@ -685,13 +802,13 @@ def _evaluate_strangle_condition(repo_root: Path, condition: object) -> bool:
     if kind == "workspace_run_intent_rejects_raw_dict":
         return _workspace_run_intent_rejects_raw_dict()
     if kind == "design_problem_bridge_projects_existing_surfaces":
-        return _design_problem_bridge_projects_existing_surfaces()
+        return _design_problem_bridge_projects_existing_surfaces(repo_root)
     if kind == "design_problem_front_door_gateway_tool_calling":
-        return _design_problem_front_door_gateway_tool_calling()
+        return _design_problem_front_door_gateway_tool_calling(repo_root)
     if kind == "intervention_atom_binding_round_trip_preserves_halves":
-        return _intervention_atom_binding_round_trip_preserves_halves()
+        return _intervention_atom_binding_round_trip_preserves_halves(repo_root)
     if kind == "intervention_atom_binding_measurement_expectations_metadata_only":
-        return _intervention_atom_binding_measurement_expectations_metadata_only()
+        return _intervention_atom_binding_measurement_expectations_metadata_only(repo_root)
     if kind == "world_model_record_bridge_landed":
         return _world_model_record_bridge_landed(repo_root)
     if kind == "production_data_substrate_registry_landed":
@@ -1035,8 +1152,8 @@ def _workspace_run_intent_rejects_raw_dict() -> bool:
     return False
 
 
-def _design_problem_bridge_projects_existing_surfaces() -> bool:
-    problem = _sample_design_problem()
+def _design_problem_bridge_projects_existing_surfaces(repo_root: Path) -> bool:
+    problem = _load_probe_inputs(repo_root).design_problem
     scientist_frame = problem.to_scientist_problem_frame()
     ir_frame = problem.to_ir_problem_frame()
     request_frame = problem.to_policy_request_frame()
@@ -1049,7 +1166,7 @@ def _design_problem_bridge_projects_existing_surfaces() -> bool:
     )
 
 
-def _design_problem_front_door_gateway_tool_calling() -> bool:
+def _design_problem_front_door_gateway_tool_calling(repo_root: Path) -> bool:
     from polisyos.runtime.http.services.control.nl_pipeline import (
         build_design_problem_from_nl_request,
     )
@@ -1057,6 +1174,8 @@ def _design_problem_front_door_gateway_tool_calling() -> bool:
         GatewayLLMResponse,
         GatewayToolCall,
     )
+
+    case = _load_probe_inputs(repo_root).design_problem
 
     class _Gateway:
         def __init__(self) -> None:
@@ -1075,7 +1194,7 @@ def _design_problem_front_door_gateway_tool_calling() -> bool:
                     GatewayToolCall(
                         id="call-design-problem",
                         name="emit_design_problem",
-                        arguments=_sample_design_problem().model_dump(mode="json"),
+                        arguments=case.model_dump(mode="json"),
                     )
                 ],
             )
@@ -1104,11 +1223,11 @@ def _design_problem_front_door_gateway_tool_calling() -> bool:
     async def _run() -> bool:
         gateway = _Gateway()
         problem = await build_design_problem_from_nl_request(
-            nl_request=(
-                "Design a wartime MSME credit guarantee for Ukraine within the stated "
-                "UAH 10b budget cap."
-            ),
-            context={"jurisdiction": "UA", "requested_authority_level": "research"},
+            nl_request=case.nl_provenance.raw_request,
+            context={
+                "jurisdiction": case.jurisdiction_time.region,
+                "requested_authority_level": case.authority_profile.requested_authority_level,
+            },
             model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
             gateway_client=gateway,
             span_support_client=_SpanSupportClient(),
@@ -1116,7 +1235,7 @@ def _design_problem_front_door_gateway_tool_calling() -> bool:
         kwargs = gateway.generate_kwargs or {}
         tool_choice = kwargs.get("tool_choice")
         return (
-            problem.design_problem_id == "design_problem_ua_msme_credit"
+            problem.design_problem_id == case.design_problem_id
             and isinstance(kwargs.get("tools"), list)
             and isinstance(tool_choice, dict)
             and tool_choice.get("function", {}).get("name") == "emit_design_problem"
@@ -1125,114 +1244,105 @@ def _design_problem_front_door_gateway_tool_calling() -> bool:
     return asyncio.run(_run())
 
 
-def _sample_design_problem() -> Any:
-    from polisyos.runtime.quality.design_problem import DesignProblem
+def _read_back_probe_causal_context(
+    recipe: _AtomProbeInput, selector_ref: str
+) -> InterventionContext:
+    """Select and read the synthetic context artifacts from a fresh local CAS."""
 
-    return DesignProblem.model_validate(
-        {
-            "design_problem_id": "design_problem_ua_msme_credit",
-            "problem_statement": "Wartime MSMEs face liquidity constraints.",
-            "domain": "social",
-            "nl_provenance": {
-                "raw_request": (
-                    "Design a wartime MSME credit guarantee for Ukraine within the stated "
-                    "UAH 10b budget cap."
-                ),
-                "source_surface": "validator",
-                "source_context": {"run_id": "run-gy-n1-validator"},
-            },
-            "authority_profile": {
-                "requester_authority": "research",
-                "requested_authority_level": "research",
-                "mandate": "Cabinet research mandate.",
-            },
-            "jurisdiction_time": {
-                "region": "UA",
-                "valid_time": "2026-05-15",
-                "as_of": "2026-05-12",
-                "policy_time": "2026-05-15",
-                "data_time": "2024-2026",
-                "time_semantics": {
-                    "frequency": "Q",
-                    "start_date": "2024-01-01",
-                    "step_count": 8,
-                },
-            },
-            "objectives": [
-                {
-                    "objective_id": "increase_msme_survival",
-                    "description": "Increase MSME survival.",
-                    "metric_id": "msme_survival_rate",
-                    "direction": "maximize",
-                }
-            ],
-            "constraints": [
-                {
-                    "constraint_id": "budget_cap",
-                    "description": "Stay within the stated UAH 10b budget cap.",
-                    "hard": True,
-                    "admissibility_basis": "request_text",
-                    "source_text": "UAH 10b budget cap",
-                }
-            ],
-            "stakeholders": [
-                {
-                    "stakeholder_id": "wartime_msmes",
-                    "name": "wartime MSMEs",
-                    "role": "beneficiary",
-                }
-            ],
-            "outcome_of_interest": {
-                "target_variable": "firm_survival",
-                "metric_id": "msme_survival_rate",
-                "estimand": "P(firm_survival | do(credit_access))",
-                "direction": "maximize",
-            },
-            "candidate_lever_space": {
-                "allowed_operator_kinds": ["credit_guarantee"],
-                "candidate_levers": [
-                    {
-                        "lever_id": "credit_access_guarantee",
-                        "operator_kind": "credit_guarantee",
-                        "instrument": "credit guarantee",
-                        "target_slot": "credit_access",
-                    }
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.ir.analytics.interference import (
+        InteractionComplex,
+        load_interaction_complex,
+        load_interference_certificate,
+        persist_interaction_complex,
+        persist_interference_certificate,
+    )
+    from polisyos.ir.artifacts import InputRef
+    from polisyos.ir.artifacts.io import get_json_artifact, put_json_artifact
+    from polisyos.ir.registry.refs import ArtifactRefModel
+
+    evidence = recipe.interference
+    exposure_payload = {
+        "authority_purpose": "synthetic_validator_control_only",
+        "exposure_mapping": evidence.exposure_mapping,
+        "nodes": list(evidence.nodes),
+        "hyperedges": [list(edge) for edge in evidence.hyperedges],
+    }
+    try:
+        with tempfile.TemporaryDirectory(prefix="gy-n2-atom-probe-") as directory:
+            cas_root = Path(directory) / "cas"
+            writer = ensure_ir_artifact_store(FileSystemCAS(cas_root))
+            exposure_ref = ArtifactRefModel.from_selected_write(
+                put_json_artifact(
+                    writer,
+                    exposure_payload,
+                    kind="ir.interference_exposure_operator",
+                    schema_name="tools.validator.gy_n2_synthetic_exposure",
+                    schema_version="1.0",
+                    return_selected_profile=True,
+                )
+            )
+            interaction = InteractionComplex(
+                nodes=evidence.nodes,
+                hyperedges=evidence.hyperedges,
+                exposure_operator_ref=exposure_ref,
+                reduction_policy=evidence.reduction_policy,
+            )
+            interaction_ref = persist_interaction_complex(
+                writer,
+                interaction,
+                inputs=[
+                    InputRef(
+                        artifact_id=exposure_ref.artifact_id,
+                        role="synthetic_exposure_operator",
+                        manifest_profile_sha256=exposure_ref.manifest_profile_sha256,
+                    )
                 ],
-            },
-            "evidence_acquisition_needs": {
-                "needs": [
-                    {
-                        "need_id": "credit_panel",
-                        "question": "Measure credit access and firm survival.",
-                        "required_for": "outcome_of_interest",
-                        "status": "required",
-                        "source_hint": "measurement_root",
-                    }
-                ]
-            },
-            "model_spec_ref": "sha256:" + "2" * 64,
+            )
+            certificate_ref = persist_interference_certificate(
+                writer,
+                evidence.certificate,
+                inputs=[
+                    InputRef(
+                        artifact_id=interaction_ref.artifact_id,
+                        role="synthetic_interaction_complex",
+                        manifest_profile_sha256=interaction_ref.manifest_profile_sha256,
+                    )
+                ],
+            )
+            reader = ensure_ir_artifact_store(FileSystemCAS(cas_root))
+            if (
+                get_json_artifact(reader, exposure_ref.model_dump(mode="json")) != exposure_payload
+                or load_interaction_complex(reader, interaction_ref) != interaction
+                or load_interference_certificate(reader, certificate_ref) != evidence.certificate
+            ):
+                raise ValueError("artifact readback differs from the recipe")
+    except (OSError, ValueError) as exc:
+        raise _ProbeInputError(f"synthetic interference CAS verification failed: {exc}") from exc
+
+    return recipe.causal_context.model_copy(
+        update={
+            "selection_diagram_ref": selector_ref,
+            "interaction_complex_ref": interaction_ref,
+            "interference_certificate_ref": certificate_ref,
         }
     )
 
 
-def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
-    from decimal import Decimal
-
+def _sample_intervention_atom_binding_inputs(
+    repo_root: Path = _REPO_ROOT,
+) -> dict[str, Any]:
     from polisyos.ir.analytics.interventions import (
         IdentificationBackend,
-        InterventionContext,
         InterventionReduction,
         NodeIntervention,
         ProofKernelInterventionType,
-        QueryTarget,
-        QueryTargetKind,
         VariableAssignment,
         identification_plan_for_intervention,
     )
-    from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
+    from polisyos.ir.governance.policy_spec import ORDERED_POLICY_SPEC_SCHEMA_VERSION, PolicySpec
     from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
-    from polisyos.ir.governance.schedule import ScheduleSpec
-    from polisyos.ir.governance.selector_expr import SelectorPredicate
     from polisyos.ir.kernel import (
         DEFAULT_MECHANISM_REGISTRY,
         DEFAULT_MERGE_RULE_REGISTRY,
@@ -1244,15 +1354,6 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
     )
     from polisyos.ir.linker import link_trinity
     from polisyos.ir.model_layer.model_spec import ModelSpec
-    from polisyos.ir.model_layer.types import SelectorOperator
-    from polisyos.ir.observation.contracts import (
-        IdentificationMode,
-        StrategicResponseChannel,
-    )
-    from polisyos.ir.registry.refs import (
-        InteractionComplexRef,
-        InterferenceCertificateRef,
-    )
     from polisyos.ir.registry.registry_fragments import RegistryBundle
     from polisyos.ir.trinity import TrinityBundle
     from polisyos.pdc import gy_content_hash
@@ -1272,55 +1373,54 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
         intervention_atom_target_selector_ref,
     )
 
-    intervention = InterventionSpec(
-        intervention_id="credit_access_subsidy",
-        kind="tax_subsidy",
-        target=SelectorPredicate(field="id", operator=SelectorOperator.EQUALS, value="all"),
-        schedule=ScheduleSpec(start_step=2, end_step=6, duration_steps=5),
-        params={"rate": Decimal("0.20"), "eligibility_floor": Decimal("75000.00")},
-        priority=7,
-        enabled=False,
-        lex_provision_ref="lex://ua/msme-credit-guarantee/section-4",
-        target_population_type="wartime_msme",
-        target_sector_ids=["manufacturing", "logistics"],
-        target_region_ids=["UA-30", "UA-46"],
-        measurement_expectations={
-            "legacy_note": "Track firm survival after credit access changes.",
-            "panel_window": "2026Q1-2026Q4",
-        },
-        identification_mode=IdentificationMode.INTERFERENCE_AWARE,
-        strategic_response_expected=True,
-        transmission_channels=[
-            StrategicResponseChannel.BUDGET_CHANNEL,
-            StrategicResponseChannel.COMPLIANCE_CHANNEL,
-        ],
-        notes=["non_default_round_trip_probe"],
+    recipe = _load_probe_inputs(repo_root).atom
+    intervention = recipe.intervention.model_copy(update={"params": recipe.decimal_parameters})
+    enabled_policy = PolicySpec(
+        schema_version=ORDERED_POLICY_SPEC_SCHEMA_VERSION,
+        policy_id="policy_ua_msme_credit",
+        problem_frame_ref="sha256:" + "a" * 64,
+        interventions=[recipe.predecessor, intervention.model_copy(update={"enabled": True})],
     )
     bundle = TrinityBundle(
         problem_frame=ProblemFrame(
             problem_id="problem_ua_msme_credit", domain=ProblemDomain.FISCAL
         ),
-        policy_spec=PolicySpec(
-            policy_id="policy_ua_msme_credit",
-            problem_frame_ref="sha256:" + "a" * 64,
-            interventions=[intervention],
-        ),
+        policy_spec=enabled_policy,
         model_spec=ModelSpec(
             model_id="model_ua_msme",
             data_snapshot_ref="sha256:" + "b" * 64,
         ),
     )
+    registries = RegistryBundle(
+        mechanisms=DEFAULT_MECHANISM_REGISTRY,
+        slots=DEFAULT_SLOT_REGISTRY,
+        merge_rules=DEFAULT_MERGE_RULE_REGISTRY,
+        selector_fields=DEFAULT_SELECTOR_FIELD_REGISTRY,
+        units=DEFAULT_UNITS_REGISTRY,
+        metrics=DEFAULT_METRIC_REGISTRY,
+        constraints=ConstraintRegistry(constraints={}),
+    )
+    enabled_links, enabled_report = link_trinity(bundle, registries)
+    ordered_steps = {
+        row.intervention_id: (row.schedule_start, row.schedule_end)
+        for row in enabled_links.bindings.interventions
+    }
+    if (
+        not enabled_report.ok
+        or set(ordered_steps) != {recipe.predecessor.intervention_id, intervention.intervention_id}
+        or len(set(ordered_steps.values())) != 1
+    ):
+        raise _ProbeInputError("enabled same-step probe actions could not be linked")
+
+    # The inactive variant exercises the atom's non-default enabled field through its own link.
+    projection_policy = PolicySpec.model_validate(
+        {
+            **enabled_policy.model_dump(mode="python"),
+            "interventions": [recipe.predecessor, intervention],
+        }
+    )
     linked_bundle, report = link_trinity(
-        bundle,
-        RegistryBundle(
-            mechanisms=DEFAULT_MECHANISM_REGISTRY,
-            slots=DEFAULT_SLOT_REGISTRY,
-            merge_rules=DEFAULT_MERGE_RULE_REGISTRY,
-            selector_fields=DEFAULT_SELECTOR_FIELD_REGISTRY,
-            units=DEFAULT_UNITS_REGISTRY,
-            metrics=DEFAULT_METRIC_REGISTRY,
-            constraints=ConstraintRegistry(constraints={}),
-        ),
+        bundle.model_copy(update={"policy_spec": projection_policy}), registries
     )
     if not report.ok:
         raise AssertionError(report.issues)
@@ -1333,23 +1433,9 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
             ),
         )
     )
-    query_target = QueryTarget(
-        target_kind=QueryTargetKind.CONTRAST,
-        outcome_variables=("firm_survival",),
-        conditioning=("baseline_credit_access",),
-        functional="average_treatment_effect",
-    )
-    context = InterventionContext(
-        source_domain="observed_ua_msme_panel",
-        target_domain="wartime_msme",
-        selection_diagram_ref=intervention_atom_target_selector_ref(intervention),
-        interaction_complex_ref=InteractionComplexRef(artifact_id="sha256:" + "4" * 64),
-        interference_certificate_ref=InterferenceCertificateRef(artifact_id="sha256:" + "5" * 64),
-        available_data_refs=(
-            "data_snapshot:ua_msme_credit_panel",
-            "data_snapshot:ua_wartime_firm_survival",
-        ),
-        assumptions=("target_selector_content_bound", "positivity_by_region_sector"),
+    query_target = recipe.query_target
+    context = _read_back_probe_causal_context(
+        recipe, intervention_atom_target_selector_ref(intervention)
     )
     base_identification_plan = identification_plan_for_intervention(causal)
     identification_conditions = tuple(
@@ -1375,11 +1461,11 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
         target_kind=query_target.target_kind,
         outcome_variables=query_target.outcome_variables,
         conditioning_set=query_target.conditioning,
-        source_population="observed_ua_msme_panel",
-        target_population="wartime_msme",
+        source_population=context.source_domain,
+        target_population=context.target_domain,
         functional=query_target.functional,
-        metric_id="msme_survival_rate",
-        unit_id="ratio",
+        metric_id=recipe.estimand_metric_id,
+        unit_id=recipe.estimand_unit_id,
     )
     plan_payload = identification_plan.model_dump(mode="json")
     expected_plan_ref = IdentificationPlanRef(
@@ -1397,7 +1483,11 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
         notes=tuple(identification_plan.notes),
     )
     proof_type = ProofKernelInterventionType(causal.intervention_type)
-    linked_intervention = linked_bundle.bindings.interventions[0]
+    linked_intervention = next(
+        row
+        for row in linked_bundle.bindings.interventions
+        if row.intervention_id == intervention.intervention_id
+    )
     selector_ref = intervention_atom_target_selector_ref(intervention)
     write_variables = tuple(sorted(assignment.variable for assignment in causal.assignments))
     normalization_certificate_hash = "sha256:" + "d" * 64
@@ -1437,6 +1527,7 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
             params=intervention.params,
             schedule=intervention.schedule.model_dump(mode="json"),
             priority=intervention.priority,
+            execution_prerequisites=tuple(intervention.execution_prerequisites),
             mechanism_id=linked_intervention.mechanism_id,
             mechanism_config_overrides={"merge_policy": "sum_income_delta"},
             transform_refs=("transform:subsidy_rate_to_income_delta",),
@@ -1495,10 +1586,10 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
         producer_ref="validator:intervention_atom_binding",
         provenance_refs=provenance_refs,
         operator_proof_type_map={"tax_subsidy": "node"},
-        estimand_metric_id="msme_survival_rate",
-        estimand_unit_id="ratio",
-        source_population="observed_ua_msme_panel",
-        target_population="wartime_msme",
+        estimand_metric_id=recipe.estimand_metric_id,
+        estimand_unit_id=recipe.estimand_unit_id,
+        source_population=context.source_domain,
+        target_population=context.target_domain,
         mechanism_config_overrides={"merge_policy": "sum_income_delta"},
         transform_refs=("transform:subsidy_rate_to_income_delta",),
         coerce_refs=("coerce:decimal_rate",),
@@ -1515,11 +1606,9 @@ def _sample_intervention_atom_binding_inputs() -> dict[str, Any]:
         "expected_plan_ref": expected_plan_ref,
         "expected_atom_dump": expected_atom.model_dump(mode="json"),
         "atom": atom,
+        "ordered_policy": enabled_policy.model_dump(mode="json"),
+        "linked_ordered_steps": ordered_steps,
     }
-
-
-def _sample_intervention_atom_binding() -> Any:
-    return _sample_intervention_atom_binding_inputs()["atom"]
 
 
 def _intervention_atom_binding_sample_default_justifications() -> dict[str, str]:
@@ -1668,13 +1757,16 @@ def _intervention_atom_binding_sample_non_default_report(
     }
 
 
-def _intervention_atom_binding_round_trip_report() -> dict[str, Any]:
+def _intervention_atom_binding_round_trip_report(
+    sample: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     from polisyos.runtime.quality.intervention_atom_binding import (
         InterventionAtomBinding,
         consume_intervention_atom_for_cycle,
     )
 
-    sample = _sample_intervention_atom_binding_inputs()
+    if sample is None:
+        sample = _sample_intervention_atom_binding_inputs()
     atom = sample["atom"]
     expected_atom_dump = sample["expected_atom_dump"]
     actual_atom_dump = atom.model_dump(mode="json")
@@ -1746,17 +1838,19 @@ def _intervention_atom_binding_round_trip_report() -> dict[str, Any]:
     }
 
 
-def _intervention_atom_binding_round_trip_preserves_halves() -> bool:
-    return _intervention_atom_binding_round_trip_report()["status"] == "pass"
+def _intervention_atom_binding_round_trip_preserves_halves(repo_root: Path) -> bool:
+    sample = _sample_intervention_atom_binding_inputs(repo_root)
+    return _intervention_atom_binding_round_trip_report(sample)["status"] == "pass"
 
 
-def _intervention_atom_binding_measurement_expectations_metadata_only() -> bool:
-    atom = _sample_intervention_atom_binding()
+def _intervention_atom_binding_measurement_expectations_metadata_only(repo_root: Path) -> bool:
+    sample = _sample_intervention_atom_binding_inputs(repo_root)
+    atom = sample["atom"]
     return (
         bool(atom.measurement_expectations)
         and atom.measurement_expectations_authority == "supporting_metadata"
         and atom.authoritative_action_outcome_link is atom.intended_downstream_estimand
-        and atom.intended_downstream_estimand.metric_id == "msme_survival_rate"
+        and atom.intended_downstream_estimand.metric_id == sample["expected_estimand"].metric_id
     )
 
 

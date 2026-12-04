@@ -32,6 +32,7 @@ from polisyos.runtime.quality.grounding_bind import (
     CalibrationStratumRecord,
     GroundingBindGate,
     GroundingCalibrationLedger,
+    load_contract_testing_calibration_claim_status,
 )
 from polisyos.runtime.quality.grounding_phrasing_defense import (
     GroundingPhrasingDefenseEngine,
@@ -2564,7 +2565,7 @@ def _fabricated_calibration_ledger(
         operator_family=operator,
         reference_region=region,
         relation_type=relation_type,
-        status="calibrated",
+        status=load_contract_testing_calibration_claim_status(),
         reference_epoch=reference.reference_epoch,
         sample_count=999,
         provenance="cg6_benchmark_fabricated_caller_calibration",

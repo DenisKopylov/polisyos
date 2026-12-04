@@ -14,8 +14,10 @@ from unittest.mock import Mock, patch
 import pytest
 from pydantic import ValidationError
 
+from polisyos.pdc import gy_content_hash
 from tools.lib.fs import measured_read_bytes
 from tools.quality.validation import check_grounding_bind_contract as cg2
+from tools.quality.validation import check_grounding_credal_reference_contract as credal
 from tools.quality.validation import check_grounding_relation_contract as cg1
 
 
@@ -333,6 +335,81 @@ class GroundingContractVerdictTests(unittest.TestCase):
                     "error": "FileNotFoundError",
                 }
             ]
+
+
+def test_credal_checker_rejects_malformed_digest_with_shape_markers() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    payload = json.loads((repo_root / credal.OUTPUT_PATH).read_text(encoding="utf-8"))
+    code = "grounding_credal_reference_hash_invalid"
+    assert code not in {issue["code"] for issue in credal.validate_payload(payload)["issues"]}
+    for material in (
+        payload["reference"]["sample_edges"],
+        payload["reference"]["component_versions"],
+    ):
+        corrupted = json.loads(json.dumps(payload))
+        corrupted["reference"]["reference_hash"] = gy_content_hash(material)[:-1]
+        report = credal.validate_payload(corrupted)
+        assert report["status"] == "fail"
+        assert code in {issue["code"] for issue in report["issues"]}
+
+
+def test_credal_checker_rejects_valid_digest_content_drift() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    payload = json.loads((repo_root / credal.OUTPUT_PATH).read_text(encoding="utf-8"))
+    baseline = credal.validate(repo_root, live_payload=payload)
+    assert baseline["status"] == "pass"
+
+    original_reference = payload["reference"]
+    original_hash = original_reference["reference_hash"]
+    negative_hash = next(
+        (
+            candidate_hash
+            for material in (
+                original_reference["sample_edges"],
+                original_reference["component_versions"],
+            )
+            if (candidate_hash := gy_content_hash(material)) != original_hash
+        ),
+        None,
+    )
+    assert negative_hash is not None
+    assert negative_hash != original_hash
+
+    corrupted = json.loads(json.dumps(payload))
+    corrupted["reference"]["reference_hash"] = negative_hash
+    assert set(corrupted["reference"]) == set(original_reference)
+    assert all(
+        corrupted["reference"][key] == value
+        for key, value in original_reference.items()
+        if key != "reference_hash"
+    )
+    report = credal.validate(repo_root, live_payload=corrupted)
+    codes = {issue["code"] for issue in report["issues"]}
+    assert report["status"] == "fail"
+    assert "grounding_credal_reference_contract_drift" in codes
+    assert "grounding_credal_reference_hash_invalid" not in codes
+
+    output = io.StringIO()
+    with (
+        patch.object(credal, "build_live_payload", return_value=payload),
+        redirect_stdout(output),
+    ):
+        exit_code = credal.main(
+            [
+                "--repo-root",
+                str(repo_root),
+                "--corrupt-field-drift-check",
+                "--output-format",
+                "json",
+            ]
+        )
+    control_report = json.loads(output.getvalue())
+    assert exit_code == 0
+    assert control_report["status"] == "pass"
+    assert control_report["reference_hash_before"] != control_report["reference_hash_probe"]
+    assert control_report["negative_hash_shape_preserved"] is True
+    assert "grounding_credal_reference_contract_drift" in control_report["corrupt_issue_codes"]
+    assert "grounding_credal_reference_hash_invalid" not in control_report["corrupt_issue_codes"]
 
 
 if __name__ == "__main__":

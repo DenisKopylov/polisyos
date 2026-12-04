@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -12,6 +13,22 @@ from tools.quality.validation import check_layer3_gy_epoch_chronology_contract a
 from tools.quality.validation import check_layer3_gy_value_gate_contract as n8
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_validator_generation_targets_the_typed_outcome_variable() -> None:
+    problem = checker._problem()
+    port = checker._ValidatorGenerationPort()
+
+    baseline = asyncio.run(port(problem, cycle_index=0))["candidates"][0]["atom"]
+    changed_outcome = problem.outcome_of_interest.model_copy(
+        update={"target_variable": "retention"}
+    )
+    changed_problem = problem.model_copy(update={"outcome_of_interest": changed_outcome})
+    changed = asyncio.run(port(changed_problem, cycle_index=0))["candidates"][0]["atom"]
+
+    assert baseline["intervention_id"] == changed["intervention_id"]
+    assert baseline["target_world_slots"] == (problem.outcome_of_interest.target_variable,)
+    assert changed["target_world_slots"] == ("retention",)
 
 
 def _receipt_hash(payload: dict[str, object]) -> str:

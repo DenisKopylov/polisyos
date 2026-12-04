@@ -194,6 +194,14 @@
             "title": "Enabled",
             "type": "boolean"
           },
+          "execution_prerequisites": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Execution Prerequisites",
+            "type": "array"
+          },
           "identification_mode": {
             "anyOf": [
               {

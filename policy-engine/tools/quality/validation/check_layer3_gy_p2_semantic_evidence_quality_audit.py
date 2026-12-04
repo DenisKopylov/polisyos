@@ -82,6 +82,24 @@ def _violation(code: str, detail: object) -> dict[str, Any]:
     return {"code": code, "detail": detail}
 
 
+def _pinned_gx_effect_construct() -> str:
+    """Read the strict effect identity from the current pinned GX request."""
+
+    from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+        load_layer3_gx_data_home,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    data_home = load_layer3_gx_data_home(repo_root)
+    request = data_home.pinned_request
+    if data_home.status != "ready" or request is None:
+        raise ValueError("pinned_gx_data_home_not_ready")
+    effect_rows = [row for row in request.requested_constructs if row.role == "effect"]
+    if len(effect_rows) != 1:
+        raise ValueError("pinned_gx_effect_role_not_unique")
+    return effect_rows[0].construct_ref
+
+
 def validate(audit: dict[str, Any]) -> list[dict[str, Any]]:
     """Return audit integrity violations."""
 
@@ -166,13 +184,29 @@ def validate(audit: dict[str, Any]) -> list[dict[str, Any]]:
         for row in _list(benchmark.get("cases"))
         if isinstance(row, dict)
     }
+    try:
+        effect_construct = _pinned_gx_effect_construct()
+    except (OSError, ValueError) as exc:
+        effect_construct = None
+        violations.append(_violation("pinned_gx_effect_unavailable", str(exc)))
     expected_case_precisions = {
         "ua_msme_credit": (0.4, 0.0, 0.0),
         "pl_energy_affordability": (0.4, 0.0, 0.0),
         "pk_cash_transfer": (1.0, 0.0, 0.0),
         "ua_displacement": (1.0, 0.0, 0.0),
-        "firm_survival": (0.0, 1.0, 0.0),
     }
+    if effect_construct is not None:
+        expected_case_precisions[effect_construct] = (0.0, 1.0, 0.0)
+    if set(cases) != set(expected_case_precisions):
+        violations.append(
+            _violation(
+                "catalog_benchmark_case_population_drift",
+                {
+                    "missing": sorted(set(expected_case_precisions) - set(cases)),
+                    "unexpected": sorted(set(cases) - set(expected_case_precisions)),
+                },
+            )
+        )
     for case_id, expected in expected_case_precisions.items():
         row = _dict(cases.get(case_id))
         actual = (
@@ -182,7 +216,13 @@ def validate(audit: dict[str, Any]) -> list[dict[str, Any]]:
         )
         if actual != expected:
             violations.append(_violation("catalog_case_precision_drift", {case_id: actual}))
-        if case_id != "firm_survival" and row.get("country_filter_returned") != 0:
+        if case_id == effect_construct:
+            if (
+                row.get("required_country") is not None
+                or row.get("country_filter_returned") is not None
+            ):
+                violations.append(_violation("catalog_nonroute_case_country_scope_drift", case_id))
+        elif row.get("required_country") is None or row.get("country_filter_returned") != 0:
             violations.append(_violation("catalog_case_country_filter_greenwash", case_id))
         if not str(row.get("route_diagnosis") or "").strip():
             violations.append(_violation("catalog_case_missing_diagnosis", case_id))

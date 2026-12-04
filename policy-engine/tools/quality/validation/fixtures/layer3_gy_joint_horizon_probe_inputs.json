@@ -1,0 +1,116 @@
+{
+  "authority_purpose": "synthetic_validator_control_only",
+  "case_ref": "ua-msme-affordable-loans-2022",
+  "baseline_state": {
+    "balance_delta": 0.0,
+    "firm_survival": 1.0,
+    "income_delta": 0.0
+  },
+  "ncm": {
+    "endogenous_vars": [
+      "income_delta",
+      "balance_delta",
+      "firm_survival"
+    ],
+    "exogenous_specs": [
+      {
+        "associated_endogenous": "income_delta",
+        "distribution_family": "normal",
+        "distribution_params": {},
+        "domain": "real",
+        "is_shared": false,
+        "schema_version": "1.0",
+        "shared_with": [],
+        "variable": "u_income"
+      },
+      {
+        "associated_endogenous": "balance_delta",
+        "distribution_family": "normal",
+        "distribution_params": {},
+        "domain": "real",
+        "is_shared": false,
+        "schema_version": "1.0",
+        "shared_with": [],
+        "variable": "u_balance"
+      },
+      {
+        "associated_endogenous": "firm_survival",
+        "distribution_family": "normal",
+        "distribution_params": {},
+        "domain": "real",
+        "is_shared": false,
+        "schema_version": "1.0",
+        "shared_with": [],
+        "variable": "u_survival"
+      }
+    ],
+    "fit_method": "symbolic",
+    "independence_model": "dag_markov",
+    "is_acyclic": true,
+    "markov_condition_verified": true,
+    "schema_version": "1.0",
+    "scm_spec": null,
+    "source_graph_ref": null,
+    "structural_equations": [
+      {
+        "equation_params": {
+          "coefficients": {},
+          "intercept": 0.0
+        },
+        "equation_type": "linear",
+        "exogenous": "u_income",
+        "is_recursive": true,
+        "mechanism_ref": null,
+        "parents": [],
+        "schema_version": "1.0",
+        "variable": "income_delta"
+      },
+      {
+        "equation_params": {
+          "coefficients": {},
+          "intercept": 0.0
+        },
+        "equation_type": "linear",
+        "exogenous": "u_balance",
+        "is_recursive": true,
+        "mechanism_ref": null,
+        "parents": [],
+        "schema_version": "1.0",
+        "variable": "balance_delta"
+      },
+      {
+        "equation_params": {
+          "noise_expression": "1.0 + (2.0 * income_delta) + (3.0 * balance_delta) + (5.0 * income_delta * balance_delta) + u"
+        },
+        "equation_type": "nonlinear",
+        "exogenous": "u_survival",
+        "is_recursive": true,
+        "mechanism_ref": null,
+        "parents": [
+          "income_delta",
+          "balance_delta"
+        ],
+        "schema_version": "1.0",
+        "variable": "firm_survival"
+      }
+    ]
+  },
+  "objective_ref": "objective://firm-survival",
+  "query_target": {
+    "conditioning": [
+      "baseline_credit_access"
+    ],
+    "functional": "average_treatment_effect",
+    "outcome_variables": [
+      "firm_survival"
+    ],
+    "target_kind": "expectation"
+  },
+  "schema_version": "policyos.tools.layer3_gy_joint_horizon_probe_inputs.v1",
+  "world_credal_state_before": {
+    "firm_survival": {
+      "high": 0.8,
+      "low": 0.2
+    }
+  }
+}

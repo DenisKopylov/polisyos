@@ -30,9 +30,10 @@ import time
 from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import jax.numpy as jnp
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import SchemaInfo
@@ -69,7 +70,7 @@ from polisyos.ir.analytics.interventions import (
     VariableAssignment,
     identification_plan_for_intervention,
 )
-from polisyos.ir.analytics.ncm import ExogenousSpec, NCMSpec, StructuralEquation
+from polisyos.ir.analytics.ncm import NCMSpec, StructuralEquation
 from polisyos.ir.analytics.phase4_dynamics import load_abm_result
 from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
 from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
@@ -118,6 +119,11 @@ from polisyos.runtime.quality.joint_simulation_horizon import (
     build_content_bound_simulation_receipt,
     verify_simulation_receipt,
 )
+from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+    LAYER3_GX_PINNED_REQUEST_FILENAME,
+    Layer3GXPinnedRequest,
+    resolve_layer3_gx_data_home_selection,
+)
 from polisyos.runtime.quality.world_model_record import (
     BranchMode,
     DataForgeBindingRef,
@@ -133,6 +139,10 @@ from polisyos.runtime.quality.world_model_record import (
 )
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_PROBE_INPUT_PATH = Path(
+    "tools/quality/validation/fixtures/layer3_gy_joint_horizon_probe_inputs.json"
+)
 OUTPUT_PATH = "architecture/policy_design_case/layer3_gy_joint_simulation_horizon_contract.json"
 SCHEMA_VERSION = "policyos.policy_design_case.layer3_gy.joint_simulation_horizon_contract.v2"
 EXPECTED_QA_REFERENCE_SCHEMA_VERSION = (
@@ -154,6 +164,59 @@ _N5_RESULT_REQUIRED_WIRE_FIELDS = frozenset(
     }
 )
 ABM_STUB_SOURCE_FLIP_MUTATION_ID = "source_flip_abm_production_stub_restored"
+
+
+class _JointHorizonProbeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.tools.layer3_gy_joint_horizon_probe_inputs.v1"]
+    authority_purpose: Literal["synthetic_validator_control_only"]
+    case_ref: str = Field(min_length=1)
+    query_target: QueryTarget
+    ncm: NCMSpec
+    objective_ref: str = Field(min_length=1)
+    baseline_state: dict[str, float]
+    world_credal_state_before: dict[str, dict[str, float]]
+
+    @model_validator(mode="after")
+    def _check_query_model_binding(self) -> _JointHorizonProbeInput:
+        outcomes = self.query_target.outcome_variables
+        equations = {equation.variable: equation for equation in self.ncm.structural_equations}
+        if not self.ncm.is_acyclic or len(outcomes) != 1 or outcomes[0] not in equations:
+            raise ValueError("probe requires an outcome equation in the acyclic model")
+        outcome = outcomes[0]
+        parents = equations[outcome].parents
+        if not parents or parents[0] not in equations:
+            raise ValueError("probe requires an outcome parent for the cycle control")
+        if set(self.ncm.endogenous_vars) != set(equations) or set(equations) != set(
+            self.baseline_state
+        ):
+            raise ValueError("probe baseline must assign the declared model variables")
+        if set(self.world_credal_state_before) != {outcome}:
+            raise ValueError("probe credal reading must bind to the selected outcome")
+        return self
+
+
+class _ProbeInputError(ValueError):
+    """The registered controller control could not load its typed input."""
+
+
+def _load_probe_input(repo_root: Path) -> _JointHorizonProbeInput:
+    try:
+        probe = _JointHorizonProbeInput.model_validate_json(
+            (repo_root / _PROBE_INPUT_PATH).read_bytes()
+        )
+        selection = resolve_layer3_gx_data_home_selection(repo_root, case=probe.case_ref)
+        request_path = selection.data_home_artifact_path(LAYER3_GX_PINNED_REQUEST_FILENAME)
+        request = Layer3GXPinnedRequest.model_validate_json((repo_root / request_path).read_bytes())
+        effects = tuple(
+            row.construct_ref for row in request.requested_constructs if row.role == "effect"
+        )
+        if request.case_id != selection.case_id or effects != probe.query_target.outcome_variables:
+            raise ValueError(f"probe outcome does not bind to {request_path.as_posix()}")
+        return probe
+    except (OSError, ValueError) as exc:
+        raise _ProbeInputError(str(exc)) from exc
 
 
 def declared_outputs() -> list[str]:
@@ -715,30 +778,31 @@ def _validate_replication_uncertainty_gate(gate: Mapping[str, Any]) -> list[dict
 def build_live_payload(repo_root: Path) -> dict[str, Any]:
     """Recompute the N5 contract by exercising the live controller."""
 
+    probe = _load_probe_input(repo_root)
     controller = JointSimulationHorizonController()
-    static_result = controller.run(_request())
-    dynamic_result = controller.run(_dynamic_request())
+    static_request = _request(probe=probe)
+    dynamic_request = _dynamic_request(probe=probe)
+    static_result = controller.run(static_request)
+    dynamic_result = controller.run(dynamic_request)
     two_draw_result = controller.run(
-        _dynamic_request().model_copy(update={"replications": 2, "seed": 1})
+        dynamic_request.model_copy(update={"replications": 2, "seed": 1})
     )
-    none_result = controller.run(_declared_request(_request(), "none"))
-    time_unrolled_result = controller.run(
-        _declared_request(_dynamic_request(), "time_unrolled_SCM")
-    )
+    none_result = controller.run(_declared_request(static_request, "none"))
+    time_unrolled_result = controller.run(_declared_request(dynamic_request, "time_unrolled_SCM"))
     with tempfile.TemporaryDirectory(prefix="gy-n5-program-graph-") as tmp_dir:
-        program_graph_result = controller.run(_program_graph_request(Path(tmp_dir)))
+        program_graph_result = controller.run(_program_graph_request(Path(tmp_dir), probe=probe))
     coupling_blocked = controller.run(
-        _request().model_copy(update={"coupling_graph": _coupling_graph("shared_resource")})
+        static_request.model_copy(update={"coupling_graph": _coupling_graph("shared_resource")})
     )
-    coupled_supported = controller.run(_coupled_request())
-    queue_output_shape_gate = controller.run(_queue_tag_counterexample_request())
+    coupled_supported = controller.run(_coupled_request(probe=probe))
+    queue_output_shape_gate = controller.run(_queue_tag_counterexample_request(probe=probe))
     unbacked_semantics = controller.run(
-        _request().model_copy(
+        static_request.model_copy(
             update={
                 "engine_plan": (
-                    _request()
-                    .engine_plan[0]
-                    .model_copy(update={"declared_equilibrium_semantics": "game_model"}),
+                    static_request.engine_plan[0].model_copy(
+                        update={"declared_equilibrium_semantics": "game_model"}
+                    ),
                 )
             }
         )
@@ -807,7 +871,7 @@ def build_live_payload(repo_root: Path) -> dict[str, Any]:
             "abm_stub_strangle": _abm_stub_strangle_probe(repo_root),
         },
     }
-    payload["behavioral_mutations"] = _mutation_reports(dynamic_result, payload)
+    payload["behavioral_mutations"] = _mutation_reports(dynamic_result, payload, probe=probe)
     return payload
 
 
@@ -1034,7 +1098,19 @@ def check(repo_root: Path) -> dict[str, Any]:
     """Validate fresh raw behavior before comparing the stored expected-QA reference."""
 
     output_path = repo_root / OUTPUT_PATH
-    live = build_live_payload(repo_root)
+    try:
+        live = build_live_payload(repo_root)
+    except _ProbeInputError as exc:
+        return {
+            "status": "fail",
+            "issues": [
+                {
+                    "code": "joint_horizon_probe_input_unavailable",
+                    "path": _PROBE_INPUT_PATH.as_posix(),
+                    "detail": str(exc),
+                }
+            ],
+        }
     live_report = validate_payload(live)
     if live_report["status"] != "pass":
         return {
@@ -1252,7 +1328,9 @@ def run_source_flip_mutations(repo_root: Path) -> tuple[dict[str, Any], ...]:
     return (_run_abm_stub_source_flip(repo_root),)
 
 
-def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _mutation_reports(
+    result: Any, live_payload: Mapping[str, Any], *, probe: _JointHorizonProbeInput
+) -> list[dict[str, Any]]:
     reports: list[dict[str, Any]] = []
 
     fake_receipt = result.receipt.model_copy(update={"trajectory_hash": _ref("e")})
@@ -1263,7 +1341,7 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
     else:
         reports.append({"mutation": "fabricated_proof_ref", "status": "green"})
 
-    housing = _request(policy_domain="housing_zoning").model_copy(
+    housing = _request(probe=probe, policy_domain="housing_zoning").model_copy(
         update={
             "engine_plan": (
                 EnginePlan(
@@ -1287,7 +1365,9 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
         }
     )
 
-    cyclic_result = JointSimulationHorizonController().run(_request(ncm=_cyclic_ncm()))
+    cyclic_result = JointSimulationHorizonController().run(
+        _request(probe=probe, ncm=_cyclic_ncm(probe))
+    )
     reports.append(
         {
             "mutation": "cyclic_objective_silently_grounded",
@@ -1298,7 +1378,9 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
         }
     )
 
-    feedback_request = _request().model_copy(update={"coupling_graph": _coupling_graph("feedback")})
+    feedback_request = _request(probe=probe).model_copy(
+        update={"coupling_graph": _coupling_graph("feedback")}
+    )
     production_feedback = JointSimulationHorizonController().run(feedback_request)
     bypass_feedback = JointSimulationHorizonController.for_contract_testing(
         disable_coupling_gate=True
@@ -1316,11 +1398,11 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
     )
 
     unbacked_plan = (
-        _request()
+        _request(probe=probe)
         .engine_plan[0]
         .model_copy(update={"declared_equilibrium_semantics": "game_model"})
     )
-    unbacked_request = _request().model_copy(update={"engine_plan": (unbacked_plan,)})
+    unbacked_request = _request(probe=probe).model_copy(update={"engine_plan": (unbacked_plan,)})
     production_unbacked = JointSimulationHorizonController().run(unbacked_request)
     trusted_unbacked = JointSimulationHorizonController.for_contract_testing(
         trust_declared_equilibrium_semantics=True
@@ -1332,13 +1414,13 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
             if production_unbacked.engine_decisions[0].decision == "unsupported"
             and not production_unbacked.trajectories
             and trusted_unbacked.engine_decisions[0].decision == "selected"
-            and trusted_unbacked.equilibrium_semantics.get("objective://firm-survival")
+            and trusted_unbacked.equilibrium_semantics.get(unbacked_plan.objective_ref)
             == "game_model"
             else "green",
         }
     )
 
-    queue_request = _queue_tag_counterexample_request()
+    queue_request = _queue_tag_counterexample_request(probe=probe)
     production_queue = JointSimulationHorizonController().run(queue_request)
     trusted_queue_opened = False
     try:
@@ -1360,7 +1442,7 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
         }
     )
 
-    gated_request = _request().model_copy(
+    gated_request = _request(probe=probe).model_copy(
         update={"coupling_graph": _coupling_graph("shared_resource")}
     )
     try:
@@ -1374,7 +1456,7 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
 
     try:
         JointSimulationHorizonController().run(
-            _request(world_model_record_ref="pending_world_model_record_ref")
+            _request(probe=probe, world_model_record_ref="pending_world_model_record_ref")
         )
     except JointSimulationControllerError:
         reports.append({"mutation": "pending_wmr_ref", "status": "red"})
@@ -1383,7 +1465,7 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
 
     shrunk_result = JointSimulationHorizonController.for_contract_testing(
         shrink_world_credal_state=True
-    ).run(_dynamic_request())
+    ).run(_dynamic_request(probe=probe))
     shrunk = copy.deepcopy(dict(live_payload))
     shrunk["positive_gate"]["dynamic_horizon"] = _result_gate(
         shrunk_result,
@@ -1401,7 +1483,7 @@ def _mutation_reports(result: Any, live_payload: Mapping[str, Any]) -> list[dict
 
     try:
         JointSimulationHorizonController.for_contract_testing(fabricate_interaction_terms=True).run(
-            _dynamic_request()
+            _dynamic_request(probe=probe)
         )
     except ValueError:
         fabricated_rejected_at_producer = True
@@ -2288,6 +2370,7 @@ def _atom(
     engine_variable: str,
     value: float,
     world_model_record_ref: str,
+    query_target: QueryTarget,
 ) -> InterventionAtomBinding:
     intervention = _intervention(intervention_id=intervention_id)
     causal = NodeIntervention(
@@ -2299,11 +2382,7 @@ def _atom(
         intervention=intervention,
         linked_intervention=_linked(intervention),
         causal_intervention=causal,
-        query_target=QueryTarget(
-            outcome_variables=("firm_survival",),
-            conditioning=("baseline_credit_access",),
-            functional="average_treatment_effect",
-        ),
+        query_target=query_target,
         identification_plan=identification_plan_for_intervention(causal),
         causal_context=InterventionContext(
             source_domain="observed_ua_msme_panel",
@@ -2421,64 +2500,25 @@ def _world_record(*, policy_domain: str = "fiscal_credit") -> WorldModelRecord:
     )
 
 
-def _ncm_with_cross_term() -> NCMSpec:
-    return NCMSpec(
-        endogenous_vars=["income_delta", "balance_delta", "firm_survival"],
-        exogenous_specs=[
-            ExogenousSpec(variable="u_income", associated_endogenous="income_delta"),
-            ExogenousSpec(variable="u_balance", associated_endogenous="balance_delta"),
-            ExogenousSpec(variable="u_survival", associated_endogenous="firm_survival"),
-        ],
-        structural_equations=[
-            StructuralEquation(
-                variable="income_delta",
-                parents=[],
-                exogenous="u_income",
-                equation_type="linear",
-                equation_params={"intercept": 0.0, "coefficients": {}},
-            ),
-            StructuralEquation(
-                variable="balance_delta",
-                parents=[],
-                exogenous="u_balance",
-                equation_type="linear",
-                equation_params={"intercept": 0.0, "coefficients": {}},
-            ),
-            StructuralEquation(
-                variable="firm_survival",
-                parents=["income_delta", "balance_delta"],
-                exogenous="u_survival",
-                equation_type="nonlinear",
-                equation_params={
-                    "noise_expression": (
-                        "1.0 + (2.0 * income_delta) + (3.0 * balance_delta) "
-                        "+ (5.0 * income_delta * balance_delta) + u"
-                    ),
-                },
-            ),
-        ],
-        is_acyclic=True,
-        markov_condition_verified=True,
-        independence_model="dag_markov",
-        fit_method="symbolic",
-    )
-
-
-def _cyclic_ncm() -> NCMSpec:
-    return _ncm_with_cross_term().model_copy(
+def _cyclic_ncm(probe: _JointHorizonProbeInput) -> NCMSpec:
+    outcome = probe.query_target.outcome_variables[0]
+    equations = {equation.variable: equation for equation in probe.ncm.structural_equations}
+    outcome_equation = equations[outcome]
+    parent = equations[outcome_equation.parents[0]]
+    return probe.ncm.model_copy(
         update={
             "is_acyclic": False,
             "structural_equations": [
                 StructuralEquation(
-                    variable="income_delta",
-                    parents=["firm_survival"],
-                    exogenous="u_income",
+                    variable=parent.variable,
+                    parents=[outcome],
+                    exogenous=parent.exogenous,
                     equation_type="linear",
                 ),
                 StructuralEquation(
-                    variable="firm_survival",
-                    parents=["income_delta"],
-                    exogenous="u_survival",
+                    variable=outcome,
+                    parents=[parent.variable],
+                    exogenous=outcome_equation.exogenous,
                     equation_type="linear",
                 ),
             ],
@@ -2488,10 +2528,12 @@ def _cyclic_ncm() -> NCMSpec:
 
 def _request(
     *,
+    probe: _JointHorizonProbeInput | None = None,
     ncm: NCMSpec | None = None,
     world_model_record_ref: str | None = None,
     policy_domain: str = "fiscal_credit",
 ) -> JointSimulationRequest:
+    probe = probe or _load_probe_input(_REPO_ROOT)
     record = _world_record(policy_domain=policy_domain)
     ref = world_model_record_ref or record.world_model_record_id
     atoms = (
@@ -2501,6 +2543,7 @@ def _request(
             engine_variable="income_delta",
             value=1.0,
             world_model_record_ref=ref,
+            query_target=probe.query_target,
         ),
         _atom(
             intervention_id="balance_grant",
@@ -2508,29 +2551,30 @@ def _request(
             engine_variable="balance_delta",
             value=1.0,
             world_model_record_ref=ref,
+            query_target=probe.query_target,
         ),
     )
     return JointSimulationRequest(
         world_model_record_ref=ref,
         world_model_record=record,
         intervention_atoms=atoms,
-        selected_outcomes=("firm_survival",),
-        baseline_state={"income_delta": 0.0, "balance_delta": 0.0, "firm_survival": 1.0},
+        selected_outcomes=probe.query_target.outcome_variables,
+        baseline_state=probe.baseline_state,
         horizon=HorizonSpec(start=0, end=0, step=1),
         engine_plan=(
             EnginePlan(
                 engine_kind="ncm_parallel_worlds",
-                objective_ref="objective://firm-survival",
-                ncm_spec=ncm or _ncm_with_cross_term(),
+                objective_ref=probe.objective_ref,
+                ncm_spec=ncm or probe.ncm,
                 variable_map={
                     "agents.income": "income_delta",
                     "government.balance": "balance_delta",
-                    "firm_survival": "firm_survival",
+                    **{name: name for name in probe.query_target.outcome_variables},
                 },
                 eligibility_conditions=("acyclic", "counterfactual_do_worlds"),
             ),
         ),
-        world_credal_state_before={"firm_survival": {"low": 0.2, "high": 0.8}},
+        world_credal_state_before=probe.world_credal_state_before,
     )
 
 
@@ -2542,8 +2586,10 @@ def _declared_request(
     return request.model_copy(update={"engine_plan": (plan,)})
 
 
-def _program_graph_request(tmp_path: Path) -> JointSimulationRequest:
-    return _request().model_copy(
+def _program_graph_request(
+    tmp_path: Path, *, probe: _JointHorizonProbeInput | None = None
+) -> JointSimulationRequest:
+    return _request(probe=probe).model_copy(
         update={
             "engine_plan": (_program_graph_plan(tmp_path),),
             "selected_outcomes": ("mean_income",),
@@ -2656,7 +2702,8 @@ def _program_graph_plan(tmp_path: Path) -> EnginePlan:
     )
 
 
-def _dynamic_request() -> JointSimulationRequest:
+def _dynamic_request(*, probe: _JointHorizonProbeInput | None = None) -> JointSimulationRequest:
+    probe = probe or _load_probe_input(_REPO_ROOT)
     record = _world_record()
     ref = record.world_model_record_id
     atoms = (
@@ -2666,6 +2713,7 @@ def _dynamic_request() -> JointSimulationRequest:
             engine_variable="exogenous_inflows.0",
             value=2.0,
             world_model_record_ref=ref,
+            query_target=probe.query_target,
         ),
         _atom(
             intervention_id="demand_inflow",
@@ -2673,6 +2721,7 @@ def _dynamic_request() -> JointSimulationRequest:
             engine_variable="exogenous_inflows.1",
             value=3.0,
             world_model_record_ref=ref,
+            query_target=probe.query_target,
         ),
     )
     return JointSimulationRequest(
@@ -2705,8 +2754,8 @@ def _dynamic_request() -> JointSimulationRequest:
     )
 
 
-def _coupled_request() -> JointSimulationRequest:
-    return _request(policy_domain="unemployment_claims_benefit").model_copy(
+def _coupled_request(*, probe: _JointHorizonProbeInput | None = None) -> JointSimulationRequest:
+    return _request(probe=probe, policy_domain="unemployment_claims_benefit").model_copy(
         update={
             "coupling_graph": _coupling_graph("shared_resource"),
             "selected_outcomes": ("final_queue_length",),
@@ -2742,10 +2791,12 @@ def _coupled_request() -> JointSimulationRequest:
     )
 
 
-def _queue_tag_counterexample_request() -> JointSimulationRequest:
+def _queue_tag_counterexample_request(
+    *, probe: _JointHorizonProbeInput | None = None
+) -> JointSimulationRequest:
     """Create a scalar queue result that must not claim dynamic trajectory output."""
 
-    return _request(policy_domain="unemployment_claims_benefit").model_copy(
+    return _request(probe=probe, policy_domain="unemployment_claims_benefit").model_copy(
         update={
             "selected_outcomes": ("final_queue_length",),
             "baseline_state": {"final_queue_length": 0.0},

@@ -91,6 +91,28 @@ ALLOWED_GAP_LABELS = {
     "verification_missing",
 }
 
+_UNMAPPED_G1_PROBE_PREFIX = "g1_release_backed_unmapped_"
+_G1_COMPILE_PROBE_SUFFIX = "_compile"
+_G1_EMITS_SPECS_SUFFIX = "_emits_specs"
+
+
+def _pinned_gx_cause_construct() -> str:
+    """Read the strict cause identity from the current pinned GX request."""
+
+    from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
+        load_layer3_gx_data_home,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    data_home = load_layer3_gx_data_home(repo_root)
+    request = data_home.pinned_request
+    if data_home.status != "ready" or request is None:
+        raise ValueError("pinned_gx_data_home_not_ready")
+    cause_rows = [row for row in request.requested_constructs if row.role == "cause"]
+    if len(cause_rows) != 1:
+        raise ValueError("pinned_gx_cause_role_not_unique")
+    return cause_rows[0].construct_ref
+
 
 def _nested(mapping: dict[str, Any], path: tuple[str, ...]) -> Any:
     value: Any = mapping
@@ -178,6 +200,73 @@ def validate(audit: dict[str, Any]) -> list[dict[str, Any]]:
         violations.append({"code": "missing_summary", "detail": "summary missing"})
         summary = {}
 
+    unmapped_summary_field: str | None = None
+    try:
+        cause_construct = _pinned_gx_cause_construct()
+    except (OSError, ValueError) as exc:
+        cause_construct = None
+        violations.append(
+            {
+                "code": "pinned_gx_cause_unavailable",
+                "detail": str(exc),
+            }
+        )
+    if cause_construct is not None:
+        expected_probe_id = (
+            f"{_UNMAPPED_G1_PROBE_PREFIX}{cause_construct}{_G1_COMPILE_PROBE_SUFFIX}"
+        )
+        unmapped_summary_field = (
+            f"{expected_probe_id[: -len(_G1_COMPILE_PROBE_SUFFIX)]}{_G1_EMITS_SPECS_SUFFIX}"
+        )
+        probes = audit.get("probes")
+        if not isinstance(probes, dict):
+            probes = {}
+        actual_probe_ids = sorted(
+            key
+            for key in probes
+            if isinstance(key, str)
+            and key.startswith(_UNMAPPED_G1_PROBE_PREFIX)
+            and key.endswith(_G1_COMPILE_PROBE_SUFFIX)
+        )
+        if actual_probe_ids != [expected_probe_id]:
+            violations.append(
+                {
+                    "code": "unmapped_g1_probe_population_drift",
+                    "detail": actual_probe_ids,
+                }
+            )
+        probe = probes.get(expected_probe_id)
+        if not isinstance(probe, dict):
+            violations.append({"code": "missing_unmapped_g1_probe", "detail": expected_probe_id})
+        else:
+            if probe.get("construct") != cause_construct:
+                violations.append(
+                    {
+                        "code": "unmapped_g1_probe_construct_drift",
+                        "detail": probe.get("construct"),
+                    }
+                )
+            if (
+                probe.get("resolver") != "build_g1_requirement_to_capability_resolver"
+                or probe.get("resolver_status") != "blocked_acquisition_required"
+                or probe.get("spec_count") != 0
+            ):
+                violations.append({"code": "unmapped_g1_probe_greenwash", "detail": probe})
+        actual_unmapped_fields = {
+            key
+            for key in summary
+            if isinstance(key, str)
+            and key.startswith(f"{_UNMAPPED_G1_PROBE_PREFIX}")
+            and key.endswith(_G1_EMITS_SPECS_SUFFIX)
+        }
+        if actual_unmapped_fields != {unmapped_summary_field}:
+            violations.append(
+                {
+                    "code": "unmapped_g1_summary_field_population_drift",
+                    "detail": sorted(actual_unmapped_fields),
+                }
+            )
+
     expected_summary = {
         "classification": "near_route",
         "route_pinned": False,
@@ -197,7 +286,6 @@ def validate(audit: dict[str, Any]) -> list[dict[str, Any]]:
         "scenario_contract_surfaces_compiled_specs_for_pinned_scenario": False,
         "scenario_contract_legacy_projection_present": True,
         "g1_release_backed_mapped_compile_emits_specs": True,
-        "g1_release_backed_unmapped_credit_access_emits_specs": False,
         "normal_fetch_plan_consumes_data_requirement_specs": False,
         "normal_fetch_plan_carries_source_contract_binding_status": False,
         "normal_fetch_execute_enforces_data_requirement_binding": False,
@@ -209,6 +297,8 @@ def validate(audit: dict[str, Any]) -> list[dict[str, Any]]:
         "scenario_contract_data_requirement_spec_count": 0,
         "census_data_requirement_row_count": 0,
     }
+    if unmapped_summary_field is not None:
+        expected_summary[unmapped_summary_field] = False
     for key, expected in expected_summary.items():
         if summary.get(key) != expected:
             violations.append(

@@ -247,6 +247,33 @@ def test_recorded_source_preflight_refuses_unknown_or_invalid_capture_time() -> 
             )
 
 
+def test_heldout_case_uses_registered_source_and_fails_when_registration_is_removed(
+    tmp_path: Path,
+) -> None:
+    gate = check_layer3_gy_openalex_artifacts
+    case = gate.HELD_OUT_ACCURACY_CASES[0]
+    source = gate._registered_fixture_for_accuracy_case(REPO_ROOT, case)
+    config = json.loads((REPO_ROOT / gate.CONFIG_PATH).read_text(encoding="utf-8"))
+    assert source in config["provenance"]["recorded_response_fixtures"]
+    assert gate._span_exists_in_source(REPO_ROOT, case) is True
+
+    registered_path = "registered/response.json"
+    copied_fixture = tmp_path / registered_path
+    copied_fixture.parent.mkdir(parents=True)
+    copied_fixture.write_bytes((REPO_ROOT / source).read_bytes())
+    config["provenance"]["recorded_response_fixtures"] = [registered_path]
+    config_path = tmp_path / gate.CONFIG_PATH
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    assert gate._registered_fixture_for_accuracy_case(tmp_path, case) == registered_path
+    assert gate._span_exists_in_source(tmp_path, case) is True
+
+    config["provenance"]["recorded_response_fixtures"] = []
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert gate._span_exists_in_source(tmp_path, case) is False
+
+
 def test_current_artifact_reader_requires_an_object_and_checks_empty_content(tmp_path) -> None:
     gate = check_layer3_gy_openalex_artifacts
     path = tmp_path / "current-artifact.json"

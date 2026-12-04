@@ -1560,6 +1560,7 @@ def _fabricated_calibration_ledger(certificate: Any, reference: Any) -> Any:
     from polisyos.runtime.quality.grounding_bind import (
         CalibrationStratumRecord,
         GroundingCalibrationLedger,
+        load_contract_testing_calibration_claim_status,
     )
 
     signature = _first_signature(certificate)
@@ -1569,7 +1570,7 @@ def _fabricated_calibration_ledger(certificate: Any, reference: Any) -> Any:
                 operator_family=str(signature.get("op") or "unknown"),
                 reference_region=str(signature.get("scope") or "unknown"),
                 relation_type=str(certificate.selected_relation),
-                status="calibrated",
+                status=load_contract_testing_calibration_claim_status(),
                 reference_epoch=reference.reference_epoch,
                 sample_count=0,
             ),
@@ -1583,6 +1584,7 @@ def _spoofed_calibration_ledger(certificate: Any, reference: Any) -> Any:
     from polisyos.runtime.quality.grounding_bind import (
         CalibrationStratumRecord,
         GroundingCalibrationLedger,
+        load_contract_testing_calibration_claim_status,
     )
 
     signature = _first_signature(certificate)
@@ -1596,7 +1598,7 @@ def _spoofed_calibration_ledger(certificate: Any, reference: Any) -> Any:
         operator_family=operator,
         reference_region=region,
         relation_type=relation,
-        status="calibrated",
+        status=load_contract_testing_calibration_claim_status(),
         reference_epoch=reference.reference_epoch,
         sample_count=999,
         provenance="cg2_contract_seed_anchor",

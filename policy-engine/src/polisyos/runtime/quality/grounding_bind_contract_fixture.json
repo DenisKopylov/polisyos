@@ -1,0 +1,13 @@
+{
+  "authority_scope": "contract_testing",
+  "consumer": "GroundingBindGate.for_contract_testing",
+  "fixture_id": "cg2_contract_seed_anchor_status_control",
+  "fixture_purpose": "positive_status_refusal_control",
+  "may_not_use_for": [
+    "production_calibration",
+    "production_promotability"
+  ],
+  "owner": "polisyos.runtime.quality.grounding_bind._owned_seed_anchor",
+  "schema_version": "policyos.runtime.cg2.contract_testing_calibration_fixture.v1",
+  "status_under_test": "calibrated"
+}

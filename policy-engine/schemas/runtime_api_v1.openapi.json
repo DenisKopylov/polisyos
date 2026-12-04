@@ -66710,7 +66710,7 @@
                       "detail": "The selected artifact manifest reads exceed or cannot prove the batch byte budget.",
                       "error": "artifact_batch_manifest_read_budget_exceeded",
                       "extensions": {
-                        "artifact_ref_or_route": "/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "artifact_ref_or_route": "/api/v1/artifacts/sha256:80285685466288cb9ef413d6960e0721fd7c96962befa62c36aaf2e2b064f084",
                         "consumed_source_bytes": 1999999,
                         "limit_source_bytes": 2000000,
                         "observed_source_bytes": 2,
@@ -66731,7 +66731,7 @@
                       "detail": "The selected artifact manifest reads exceed or cannot prove the batch byte budget.",
                       "error": "artifact_batch_manifest_read_usage_unavailable",
                       "extensions": {
-                        "artifact_ref_or_route": "/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "artifact_ref_or_route": "/api/v1/artifacts/sha256:80285685466288cb9ef413d6960e0721fd7c96962befa62c36aaf2e2b064f084",
                         "consumed_source_bytes": 4096,
                         "limit_source_bytes": 2000000,
                         "requested_id_count": 1
@@ -77009,7 +77009,14 @@
         "summary": "Get durable control job status",
         "tags": [
           "control-plane"
-        ]
+        ],
+        "x-polisyos-action-permission": "runs.view",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "path_parameter": "job_id",
+          "resource_kind": "runtime.control_job.status",
+          "source": "owned_existing_path"
+        }
       }
     },
     "/api/v1/control/jobs/{job_id}/cancel": {

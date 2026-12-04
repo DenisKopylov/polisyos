@@ -383,7 +383,7 @@ def test_phase2_state_carries_the_real_recorded_binding_without_faking_stage_int
 
     from polisyos.runtime.quality.workspace import loop as owner
 
-    problem = _design_problem(causal_variables=["credit_access", "firm_survival"])
+    problem = _design_problem(causal_variables=["clinic_access", "patient_followup"])
     observed: list[dict[str, object]] = []
     original = owner.WorkspaceLoop._phase2_observational_data_ref
 
@@ -424,6 +424,24 @@ def test_phase2_state_carries_the_real_recorded_binding_without_faking_stage_int
         state.artifacts_index["foundry_input_binding_receipt_ref"] == state.observational_data_ref
     )
     assert "ukraine_foundry_intake_receipt_ref" not in state.artifacts_index
+
+    assert state.params["causal_variables"] == ["clinic_access", "patient_followup"]
+    causal_graph = state.params["data_causal_graph"]
+    assert causal_graph["nodes"] == [
+        {"id": "clinic_access", "role": "treatment"},
+        {"id": "patient_followup", "role": "outcome"},
+    ]
+    assert causal_graph["edges"] == [
+        {"source": "clinic_access", "target": "patient_followup", "relation": "policy_effect"},
+    ]
+
+    with pytest.raises(owner.Phase2MethodSelectionError, match="phase2_causal_roles_mismatch"):
+        WorkspaceLoop()._phase2_state(
+            workspace_id="binding-transport",
+            intent={**problem.to_workspace_intent(), "causal_variables": ["clinic_access"]},
+            design_problem=problem,
+        )
+    assert len(observed) == 1
 
 
 def test_phase2_recorded_binding_refusal_is_a_typed_terminal(monkeypatch) -> None:

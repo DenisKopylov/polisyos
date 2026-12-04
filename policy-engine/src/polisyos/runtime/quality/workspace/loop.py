@@ -1813,29 +1813,15 @@ class WorkspaceLoop:
             canon_spec=CanonSpec(forbid_floats=False),
         )
 
-    def _phase2_causal_variables(self, *, intent: dict[str, Any]) -> list[str]:
-        variables = intent.get("causal_variables")
-        if isinstance(variables, list) and variables:
-            return [str(item) for item in variables]
-        return ["credit_access", "firm_survival"]
-
-    def _phase2_data_causal_graph(self, *, causal_variables: list[str]) -> dict[str, Any]:
-        treatment = causal_variables[0] if causal_variables else "credit_access"
-        outcome = causal_variables[1] if len(causal_variables) > 1 else "firm_survival"
+    def _phase2_data_causal_graph(self, *, treatment: str, outcome: str) -> dict[str, Any]:
         return {
             "producer": "polisyos.runtime.quality.workspace.loop._phase2_data_causal_graph",
             "nodes": [
                 {"id": treatment, "role": "treatment"},
                 {"id": outcome, "role": "outcome"},
-                {"id": "baseline_firm_size", "role": "covariate"},
             ],
             "edges": [
                 {"source": treatment, "target": outcome, "relation": "policy_effect"},
-                {
-                    "source": "baseline_firm_size",
-                    "target": outcome,
-                    "relation": "confounder",
-                },
             ],
         }
 
@@ -1895,7 +1881,13 @@ class WorkspaceLoop:
         method_fqn = method_selection.selected_method_fqn
         if method_fqn is None:
             raise Phase2MethodSelectionError(method_selection, "selected_method_fqn_missing")
-        causal_variables = self._phase2_causal_variables(intent=intent)
+        causal_variables: list[str] = design_problem.to_workspace_intent()["causal_variables"]
+        treatment, outcome = causal_variables
+        if (
+            treatment == outcome
+            or intent.get("causal_variables", causal_variables) != causal_variables
+        ):
+            raise Phase2MethodSelectionError(method_selection, "phase2_causal_roles_mismatch")
         if supplied_binding is None:
             try:
                 binding = produce_recorded_panel_method_input(
@@ -1927,7 +1919,7 @@ class WorkspaceLoop:
                 "policy_question": intent.get("policy_question"),
                 "causal_variables": causal_variables,
                 "data_causal_graph": self._phase2_data_causal_graph(
-                    causal_variables=causal_variables
+                    treatment=treatment, outcome=outcome
                 ),
                 "observational_data_ref": str(getattr(observational_data_ref, "artifact_id", "")),
                 "random_seed": int(intent.get("random_seed", 42) or 42),

@@ -931,6 +931,40 @@ def test_design_problem_provider_constraint_exposes_existing_time_rule() -> None
         )
 
 
+def test_design_problem_provider_constraint_requires_non_empty_objectives() -> None:
+    """The provider schema exposes the native non-empty objective invariant."""
+
+    from jsonschema import Draft202012Validator
+
+    canonical_before = json.dumps(
+        DesignProblem.model_json_schema(),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    provider_schema = design_problem_provider_constraint_schema()
+    canonical_after = json.dumps(
+        DesignProblem.model_json_schema(),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    validator = Draft202012Validator(provider_schema)
+    payload = _design_problem_tool_args()
+
+    assert canonical_after == canonical_before
+    assert "objectives" in provider_schema["required"]
+    assert provider_schema["properties"]["objectives"]["minItems"] == 1
+    assert validator.is_valid(payload)
+
+    missing_objectives = _design_problem_tool_args()
+    missing_objectives.pop("objectives")
+    assert not validator.is_valid(missing_objectives)
+
+    payload["objectives"] = []
+    assert not validator.is_valid(payload)
+    with pytest.raises(ValueError, match="design_problem_objectives_empty"):
+        DesignProblem.model_validate(payload)
+
+
 def test_design_problem_provider_schema_matches_versioned_slot_grammar() -> None:
     """The current provider contract emits v3 while saved v1/v2 use their own schema."""
 

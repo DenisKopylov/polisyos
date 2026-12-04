@@ -776,10 +776,11 @@ def _inline_json_schema_refs(schema: Mapping[str, Any]) -> dict[str, Any]:
 def design_problem_provider_constraint_schema() -> dict[str, Any]:
     """Return the request-only schema projection used for constrained generation.
 
-    Pydantic keeps cross-field ``model_validator`` rules outside its exported JSON
-    schema.  The provider projection mirrors the existing TimeSemantics completeness
-    rule so generation can see it, while the canonical model remains the sole
-    admission authority and re-validates every emitted candidate.
+    Pydantic does not express these custom validator invariants in its exported JSON
+    schema. The provider projection mirrors the existing TimeSemantics completeness
+    rule and non-empty objective invariant so generation can see them, while the
+    canonical model remains the sole admission authority and re-validates every
+    emitted candidate.
     """
 
     schema = _inline_json_schema_refs(DesignProblem.model_json_schema())
@@ -800,6 +801,12 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
     required_fields = schema.get("required")
     if not isinstance(required_fields, list):
         raise ValueError("design_problem_provider_required_fields_invalid")
+    objectives_schema = schema_properties.get("objectives")
+    if not isinstance(objectives_schema, dict) or objectives_schema.get("type") != "array":
+        raise ValueError("design_problem_provider_objectives_schema_invalid")
+    objectives_schema["minItems"] = 1
+    if "objectives" not in required_fields:
+        required_fields.append("objectives")
     if "schema_version" not in required_fields:
         required_fields.append("schema_version")
     try:

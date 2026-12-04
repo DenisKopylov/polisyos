@@ -4766,6 +4766,7 @@ def _run_durable_workspace_loop_observation(
                 registry_providers=providers,
                 decision_validity_service=decision_validity_service,
                 promotion_runtime=promotion_runtime,
+                repo_root=repo_root.resolve(),
                 policy_resolver=RuntimeExecutionPolicyResolver(
                     default_profile="dev",
                     worker_backend="external",

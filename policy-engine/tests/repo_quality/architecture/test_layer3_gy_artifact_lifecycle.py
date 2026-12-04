@@ -2629,6 +2629,64 @@ def test_layer3_gy_legacy_inferred_bounds_are_fenced_out_of_src() -> None:
     assert offenders == []
 
 
+def test_gy_l_uses_selected_source_root_for_catalog_consumption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import duckdb
+
+    from polisyos.data_forge.read_api.catalog import CatalogReadSourceError, DatasetCatalogStore
+    from polisyos.runtime.http.services.control import run_lifecycle
+    from polisyos.runtime.quality.substrate_registry import default_substrate_catalog_paths
+
+    selected = tmp_path / "selected"
+    installed = tmp_path / "installed"
+    install_module = (
+        installed / "site-packages/polisyos/runtime/http/services/control/run_lifecycle.py"
+    )
+    monkeypatch.setattr(run_lifecycle, "__file__", str(install_module))
+    selected_database = default_substrate_catalog_paths(selected).l1_dcat_path
+    installed_database = default_substrate_catalog_paths(installed).l1_dcat_path
+    for database, row in ((selected_database, 1), (installed_database, 2)):
+        database.parent.mkdir(parents=True)
+        with duckdb.connect(str(database)) as connection:
+            connection.execute("CREATE TABLE test_fixture(id INTEGER)")
+            connection.execute("INSERT INTO test_fixture VALUES (?)", [row])
+
+    class StopAfterCatalogSelectionError(Exception):
+        pass
+
+    original = run_lifecycle.ControlPlaneService.__init__
+
+    def observe_source(service, *args, **kwargs):
+        original(service, *args, **kwargs)
+        try:
+            raise StopAfterCatalogSelectionError(service.catalog_serving_source)
+        finally:
+            service.close()
+
+    monkeypatch.setattr(run_lifecycle.ControlPlaneService, "__init__", observe_source)
+    owner = check_layer3_gy_loop_artifacts
+    request = owner.canonical_loop_requests()[0]
+    with pytest.raises(StopAfterCatalogSelectionError) as observed:
+        owner._run_durable_workspace_loop_observation(
+            fixture_id=request.fixture_id, repo_root=selected, catalog_mode=request.catalog_mode
+        )
+    source = observed.value.args[0]
+    baseline, _, _ = DatasetCatalogStore.identify_read_sources(
+        source.database_path, overlay_path=source.overlay_path
+    )
+    assert source.repo_root == selected
+    assert baseline.source_path == str(selected_database)
+    installed_baseline, _, _ = DatasetCatalogStore.identify_read_sources(installed_database)
+    assert installed_baseline.content_sha256 != baseline.content_sha256
+    selected_database.unlink()
+    with pytest.raises(CatalogReadSourceError, match="catalog_read_source_unavailable"):
+        DatasetCatalogStore.identify_read_sources(
+            source.database_path, overlay_path=source.overlay_path
+        )
+    assert DatasetCatalogStore.identify_read_sources(installed_database)[0] == installed_baseline
+
+
 @pytest.fixture(scope="module")
 def gy_l_complete_live_population():
     """Execute the actual canonical producer once for this bounded test wave."""

@@ -93,7 +93,7 @@ export default function SimulationResultsViewer({
         ) : null}
 
         {model.envelope ? (
-          <div className="border-line bg-canvas/30 mt-3 space-y-3 rounded-xl border p-3">
+          <div className="border-line bg-canvas/30 mt-3 space-y-3 rounded-xl border p-3 print:break-inside-avoid">
             {model.envelope.reportedInterval ? (
               <ReportedIntervalSummary
                 interval={model.envelope.reportedInterval}

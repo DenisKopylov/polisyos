@@ -379,7 +379,7 @@ export default function DecisionCardView({
               return (
                 <article
                   key={metric.name}
-                  className="bg-canvas/30 border-line rounded-lg border p-2 text-sm"
+                  className="bg-canvas/30 border-line rounded-lg border p-2 text-sm print:break-inside-avoid"
                 >
                   <p className="text-muted text-xs uppercase">{metric.name}</p>
                   <p className="font-semibold">

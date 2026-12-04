@@ -8,10 +8,12 @@ import os
 import subprocess
 import sys
 import tomllib
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from polisyos.core.contracts import CatalogRunProfile
+    from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerInput
 
 _PROJECTION_BASE_PATH = "/api/v1/exports/governed-projections"
 CONFIDENCE_LEDGER_GUARDED_SOURCE_PATH = (
@@ -906,6 +909,9 @@ class _OwnerValidationWorkerResult(_StrictModel):
     bound_catalog_run_profile: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    bound_installed_owner: dict[str, str] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     semantic_projection_hash: str | None
     semantic_projection_hash_rule_version: str | None
     dependency_aggregate_identity: str
@@ -1301,6 +1307,7 @@ def _run_owner_validation(
     loaded: _LoadedSource,
     payload: _StrictModel,
     catalog_run_profile: CatalogRunProfile | None = None,
+    installed_depth_owner: InstalledDepthOwnerInput | None = None,
 ) -> ProjectionSourceValidation:
     observed_schema = _source_schema_version(loaded.parsed)
     if (
@@ -1341,7 +1348,7 @@ def _run_owner_validation(
         catalog_run_profile,
     )
     # A selected N13A Catalog may resolve to a publisher outside the tracked root.
-    cache_enabled = definition.projection_id not in {
+    cache_enabled = installed_depth_owner is None and definition.projection_id not in {
         GuardedProjectionId.CONFIDENCE_LEDGER_RISK_SPEND,
         ProjectionId.VALUE_GATE,
         ProjectionId.N13A_ACQUISITION_CENSUS,
@@ -1378,23 +1385,49 @@ def _run_owner_validation(
             request["catalog_run_profile"] = catalog_run_profile
         worker_path = Path(__file__).with_name("governed_projection_validation_worker.py")
         environment = _owner_validation_environment(resolved_root)
-        source_root = Path(__file__).resolve().parents[4]
-        python_paths = [str(source_root), str(source_root.parent)]
-        existing_pythonpath = environment.get("PYTHONPATH")
-        if existing_pythonpath:
-            python_paths.append(existing_pythonpath)
-        environment["PYTHONPATH"] = os.pathsep.join(python_paths)
-        try:
-            completed = subprocess.run(  # noqa: S603 - fixed interpreter and worker argv
-                [sys.executable, str(worker_path)],
-                cwd=repository_root,
-                env=environment,
-                input=json.dumps(request, separators=(",", ":"), sort_keys=True),
-                capture_output=True,
-                check=False,
-                text=True,
-                timeout=_OWNER_VALIDATION_TIMEOUT_SECONDS,
+        argv = [sys.executable]
+        if installed_depth_owner is None:
+            source_root = Path(__file__).resolve().parents[4]
+            python_paths = [str(source_root), str(source_root.parent)]
+            existing_pythonpath = environment.get("PYTHONPATH")
+            if existing_pythonpath:
+                python_paths.append(existing_pythonpath)
+            environment["PYTHONPATH"] = os.pathsep.join(python_paths)
+        else:
+            from polisyos.runtime.quality.installed_depth_owner import (
+                InstalledDepthOwnerError,
+                verify_installed_depth_owner,
             )
+
+            try:
+                installation = verify_installed_depth_owner(
+                    installed_depth_owner,
+                    worker_file=worker_path.resolve(),
+                )
+            except InstalledDepthOwnerError as exc:
+                return _owner_bridge_failure(loaded, exc.code)
+            if installation.repository_root != resolved_root:
+                return _owner_bridge_failure(loaded, "installed_owner_data_root_mismatch")
+            request["installed_depth_owner"] = installed_depth_owner.model_dump(mode="json")
+            argv.extend(("-I", "-B"))
+        try:
+            with ExitStack() as resources:
+                if installed_depth_owner is not None:
+                    # The signed wheel contains source. Do not load an ambient .pyc for it.
+                    cache_root = resources.enter_context(
+                        TemporaryDirectory(prefix="polisyos-depth-owner-")
+                    )
+                    argv.extend(("-X", f"pycache_prefix={cache_root}"))
+                completed = subprocess.run(  # noqa: S603 - fixed interpreter and worker argv
+                    [*argv, str(worker_path)],
+                    cwd=repository_root,
+                    env=environment,
+                    input=json.dumps(request, separators=(",", ":"), sort_keys=True),
+                    capture_output=True,
+                    check=False,
+                    text=True,
+                    timeout=_OWNER_VALIDATION_TIMEOUT_SECONDS,
+                )
         except subprocess.TimeoutExpired as exc:
             raise OwnerValidationTimeoutError(
                 definition.projection_id,
@@ -1419,6 +1452,7 @@ def _run_owner_validation(
             )
         expected_bindings = dict(loaded.component_bindings)
         expected_dependency_bindings = _component_dependency_bindings(loaded)
+        expected_installed = installed_depth_owner.identity if installed_depth_owner else None
         receipt_mismatch = (
             result.projection_id is not definition.projection_id
             or result.validator_id != definition.owner_validator_id
@@ -1427,6 +1461,10 @@ def _run_owner_validation(
             or result.bound_source_identities != expected_bindings
             or result.bound_projection_payload_hash != payload_hash
             or result.bound_catalog_run_profile != catalog_run_profile
+            or (
+                (result.status == "passed" or result.bound_installed_owner is not None)
+                and result.bound_installed_owner != expected_installed
+            )
             or result.dependency_aggregate_identity
             != hash_export_projection(result.dependency_bindings)
             or any(
@@ -1478,10 +1516,15 @@ class GovernedProjectionService:
     """Project governed files lazily and cache their parsed content by SHA-256."""
 
     def __init__(
-        self, repository_root: Path, *, catalog_run_profile: CatalogRunProfile | None = None
+        self,
+        repository_root: Path,
+        *,
+        catalog_run_profile: CatalogRunProfile | None = None,
+        installed_depth_owner: InstalledDepthOwnerInput | None = None,
     ) -> None:
         self._repository_root = repository_root
         self._catalog_run_profile = catalog_run_profile
+        self._installed_depth_owner = installed_depth_owner
         self._path_cache: dict[Path, _FileObservation] = {}
         self._parsed_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._projection_cache: dict[tuple[ProjectionId | GuardedProjectionId, str], bytes] = {}
@@ -1682,6 +1725,17 @@ class GovernedProjectionService:
                         loaded=loaded,
                         payload=payload,
                         catalog_run_profile=self._catalog_run_profile,
+                    )
+                elif (
+                    resolved_id is ProjectionId.DEPTH_N_CYCLE_BOARD
+                    and self._installed_depth_owner is not None
+                ):
+                    validation = _run_owner_validation(
+                        repository_root=self._repository_root,
+                        definition=definition,
+                        loaded=loaded,
+                        payload=payload,
+                        installed_depth_owner=self._installed_depth_owner,
                     )
                 else:
                     validation = _run_owner_validation(

@@ -101,6 +101,7 @@ if TYPE_CHECKING:
         GenericCycleSimulationAdmissionOwner,
         GenericCycleSimulationProfileV1,
     )
+    from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerInput
     from polisyos.runtime.quality.public_counterexample import PublicCounterexampleOwner
     from polisyos.runtime.quality.substrate_registry import (
         CatalogServingSourceSelection,
@@ -290,6 +291,7 @@ class RuntimeContainerConfig:
     process_worker_profile_revision: str | None = None
     catalog_run_profile: CatalogRunProfile | None = None
     catalog_source_selection: CatalogServingSourceSelection | None = None
+    installed_depth_owner: InstalledDepthOwnerInput | None = field(default=None, kw_only=True)
     fastlane_resolution_policy: FastLaneResolutionPolicy = field(
         default_factory=FastLaneResolutionPolicy
     )
@@ -308,6 +310,11 @@ class RuntimeContainerConfig:
         """Reject incomplete runtime profiles during composition."""
         if type(self.fastlane_resolution_policy) is not FastLaneResolutionPolicy:
             raise TypeError("fastlane_resolution_policy_must_be_typed")
+        if self.installed_depth_owner is not None:
+            from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerInput
+
+            if type(self.installed_depth_owner) is not InstalledDepthOwnerInput:
+                raise TypeError("installed_depth_owner_must_be_typed")
         profile = common_async_tools.resolve_shared_executor_profile(
             capacity=self.process_worker_capacity,
             revision=self.process_worker_profile_revision,

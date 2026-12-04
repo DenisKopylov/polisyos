@@ -113,6 +113,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationProfileV1,
     )
+    from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerInput
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 
 FastAPI: Any | None
@@ -167,6 +168,7 @@ def create_runtime_api_app(
     process_worker_profile_revision: str | None = None,
     catalog_run_profile: CatalogRunProfile | None = None,
     catalog_source_selection: CatalogServingSourceSelection | None = None,
+    installed_depth_owner: InstalledDepthOwnerInput | None = None,
     fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
     repo_root: Path | None = None,
     enable_csrf_protection: bool | None = None,
@@ -204,6 +206,8 @@ def create_runtime_api_app(
     root for owner-bound reads; it does not change CAS/output roots or
     package-resource resolution. ``fastlane_resolution_policy`` is a trusted
     composition setting for candidate-list bounds; requests cannot override it.
+    ``installed_depth_owner`` pins the wheel and data manifests for a deployed
+    Depth-N reader. It does not change request authorization.
 
     Organization authority, onboarding, private sources, source search, model context and
     source claim review are explicit local development inputs. They require enforced
@@ -466,6 +470,7 @@ def create_runtime_api_app(
             process_worker_profile_revision=process_worker_profile_revision,
             catalog_run_profile=catalog_run_profile,
             catalog_source_selection=catalog_source_selection,
+            installed_depth_owner=installed_depth_owner,
             fastlane_resolution_policy=fastlane_resolution_policy,
             repo_root=repo_root,
         ),

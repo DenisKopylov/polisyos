@@ -87,9 +87,20 @@ def _get_profiled_projection_service(
     return GovernedProjectionService(root, catalog_run_profile=profile)
 
 
-def _get_projection_service_for_request(request: Request) -> GovernedProjectionService:
+def _get_projection_service_for_request(
+    request: Request,
+    *,
+    installed_depth: bool = False,
+) -> GovernedProjectionService:
     container = get_runtime_container(request)
     profile = container.config.catalog_run_profile if container is not None else None
+    installed = container.config.installed_depth_owner if container is not None else None
+    if installed_depth and installed is not None:
+        return GovernedProjectionService(
+            installed.repository_root,
+            catalog_run_profile=profile,
+            installed_depth_owner=installed,
+        )
     if profile is None:
         return _get_projection_service()
     return _get_profiled_projection_service(_repository_root(), profile)
@@ -99,10 +110,11 @@ def _get_cycle_board_projection_service(request: Request) -> CycleBoardProjectio
     context = get_runtime_api_context(request)
     access_scope = require_access_scope(request)
     container = get_runtime_container(request)
+    installed = container.config.installed_depth_owner if container is not None else None
     return CycleBoardProjectionService(
-        projection_service=_get_projection_service_for_request(request),
+        projection_service=_get_projection_service_for_request(request, installed_depth=True),
         run_index=context.run_index,
-        repository_root=_repository_root(),
+        repository_root=installed.repository_root if installed is not None else _repository_root(),
         movement_service=container.acquisition_movement_service if container is not None else None,
         stage_trace_resolver=RunPaperProjectionService(
             store=context.store,
@@ -276,7 +288,10 @@ if router is not None:
             kind=f"runtime.governed_projection.{projection_id.value}",
         )
         try:
-            return _get_projection_service_for_request(request).get(
+            return _get_projection_service_for_request(
+                request,
+                installed_depth=projection_id is ProjectionId.DEPTH_N_CYCLE_BOARD,
+            ).get(
                 projection_id,
                 artifact_content_hash=artifact_content_hash,
                 projection_hash=projection_hash,

@@ -47,13 +47,11 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
-from tools.quality.validation.universality_preflight import assert_universality_preflight
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
+from tools.quality.validation.universality_preflight import resolve_universality_owner_root
 
 # This is intentionally before argparse, artifact reads, caches, and PolicyOS owner imports.
 try:
-    assert_universality_preflight(REPO_ROOT)
+    REPO_ROOT = resolve_universality_owner_root(Path(__file__))
 except Exception as exc:  # pragma: no cover - exercised by a fresh child process
     error = str(exc)
     code = error.partition(":")[0] or type(exc).__name__

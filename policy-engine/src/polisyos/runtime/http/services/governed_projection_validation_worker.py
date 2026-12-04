@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 from polisyos.runtime.http.services.governed_projection_dependencies import (
     DependencyTracker,
+    signed_dependency_manifest_matches,
 )
 
 _SCHEMA_VERSION = "policyos.runtime.governed_projection.owner_validation.v2"
@@ -903,7 +904,8 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
         result["issue_codes"] = ["validation_request_invalid"]
         return result
     root = Path(raw_root).resolve()
-    tracker = DependencyTracker(root)
+    raw_installed = request.get("installed_depth_owner")
+    tracker = DependencyTracker(root, ignore_transient=raw_installed is None)
     for relative_path in bindings:
         try:
             tracker.record(root / _safe_relative_path(relative_path))
@@ -923,7 +925,33 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
             prerequisite = _n13a_catalog_prerequisite(root, catalog_run_profile)
     not_run = False
     after_issues: list[str] = []
-    with tracker:
+    installed = None
+    with contextlib.ExitStack() as scopes:
+        if raw_installed is not None:
+            if projection_id != "depth-n-cycle-board":
+                issues.append("installed_owner_projection_unsupported")
+            else:
+                from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerInput
+                from tools.quality.validation.universality_preflight import (
+                    installed_universality_owner,
+                )
+
+                try:
+                    inputs = InstalledDepthOwnerInput.model_validate(raw_installed)
+                    if inputs.repository_root.resolve() != root:
+                        issues.append("installed_owner_data_root_mismatch")
+                    else:
+                        installed = scopes.enter_context(
+                            installed_universality_owner(
+                                inputs,
+                                worker_file=Path(__file__).resolve(),
+                            )
+                        )
+                        result["bound_installed_owner"] = dict(installed.identity)
+                except (RuntimeError, ValueError, OSError) as exc:
+                    code = getattr(exc, "code", None) or "installed_owner_inputs_invalid"
+                    issues.append(str(code))
+        scopes.enter_context(tracker)
         component_issues = _verify_components(root, bindings)
         issues.extend(component_issues)
         validator = _VALIDATORS.get(projection_id)
@@ -994,6 +1022,11 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
     tracker.record_loaded_modules()
     dependency_bindings, dependency_issues = tracker.receipt()
     issues.extend(dependency_issues)
+    if installed is not None and not signed_dependency_manifest_matches(
+        installed.artifacts,
+        dependency_bindings,
+    ):
+        issues.append("installed_owner_data_dependency_not_in_manifest")
     normalized = sorted({str(code) for code in issues if str(code)})
     result["issue_codes"] = normalized
     if not_run and not after_issues and not dependency_issues:

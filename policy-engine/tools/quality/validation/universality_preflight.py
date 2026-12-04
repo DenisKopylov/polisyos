@@ -3,20 +3,35 @@
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tools.quality.validation.checkout_guard import assert_current_checkout
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from polisyos.runtime.quality.credal_reference import GroundingBackendAvailability
+    from polisyos.runtime.quality.installed_depth_owner import (
+        InstalledDepthOwnerInput,
+        VerifiedInstalledDepthOwner,
+    )
 
 __all__ = [
     "CgSubstrateUnavailableError",
     "WrongInterpreterResolvedError",
     "assert_repository_interpreter",
     "assert_universality_preflight",
+    "installed_universality_owner",
+    "resolve_universality_owner_root",
 ]
+
+_INSTALLED_OWNER: ContextVar[VerifiedInstalledDepthOwner | None] = ContextVar(
+    "installed_universality_owner",
+    default=None,
+)
 
 
 class CgSubstrateUnavailableError(RuntimeError):
@@ -93,6 +108,43 @@ def assert_universality_preflight(
 
     resolved_package_path = assert_current_checkout(repo_root)
     assert_repository_interpreter(repo_root)
+    return resolved_package_path, _require_grounding_backend()
+
+
+@contextmanager
+def installed_universality_owner(
+    inputs: InstalledDepthOwnerInput,
+    *,
+    worker_file: Path,
+) -> Iterator[VerifiedInstalledDepthOwner]:
+    """Activate the signed installation for this isolated owner invocation."""
+    from polisyos.runtime.quality.installed_depth_owner import verify_installed_depth_owner
+
+    verified = verify_installed_depth_owner(inputs, worker_file=worker_file)
+    token = _INSTALLED_OWNER.set(verified)
+    try:
+        yield verified
+    finally:
+        _INSTALLED_OWNER.reset(token)
+
+
+def resolve_universality_owner_root(owner_file: Path) -> Path:
+    """Return the old source root or the verified installed owner's separate data root."""
+    installed = _INSTALLED_OWNER.get()
+    owner = owner_file.resolve()
+    if installed is None:
+        root = owner.parents[3]
+        assert_universality_preflight(root)
+        return root
+    if installed.owner_file != owner:
+        from polisyos.runtime.quality.installed_depth_owner import InstalledDepthOwnerError
+
+        raise InstalledDepthOwnerError("installed_owner_module_origin_mismatch")
+    _require_grounding_backend()
+    return installed.repository_root
+
+
+def _require_grounding_backend() -> GroundingBackendAvailability:
     try:
         from polisyos.runtime.quality.credal_reference import (
             build_grounding_backend_availability,
@@ -108,4 +160,4 @@ def assert_universality_preflight(
         solver_name = str(availability.solver.get("name") or "required_solver")
         solver_error = str(availability.solver.get("error") or "unavailable")
         raise CgSubstrateUnavailableError(f"cg_substrate_unavailable:{solver_name}:{solver_error}")
-    return resolved_package_path, availability
+    return availability

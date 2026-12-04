@@ -12,6 +12,10 @@ import stat
 import sys
 from contextlib import suppress
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _IGNORED_DEPENDENCY_PARTS = frozenset(
     {".git", ".tmp", ".venv", "__pycache__", "_cache", "node_modules"}
@@ -31,8 +35,10 @@ def _hash_mapping(value: dict[str, str]) -> str:
 class DependencyTracker:
     """Record byte and directory identities consulted by one owner validation."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, ignore_transient: bool = True) -> None:
         self._root = Path(os.path.abspath(root))
+        self._ignored_parts = _IGNORED_DEPENDENCY_PARTS if ignore_transient else frozenset()
+        self._track_root = not ignore_transient
         self._initial: dict[str, str] = {}
         self._original_builtin_open = builtins.open
         self._original_io_open = io.open
@@ -57,7 +63,9 @@ class DependencyTracker:
             relative = absolute.relative_to(self._root)
         except ValueError:
             return None
-        if not relative.parts or any(part in _IGNORED_DEPENDENCY_PARTS for part in relative.parts):
+        if (not relative.parts and not self._track_root) or any(
+            part in self._ignored_parts for part in relative.parts
+        ):
             return None
         return relative.as_posix(), absolute
 
@@ -92,7 +100,7 @@ class DependencyTracker:
             try:
                 with self._original_scandir(path) as iterator:
                     for entry in iterator:
-                        if entry.name in _IGNORED_DEPENDENCY_PARTS:
+                        if entry.name in self._ignored_parts:
                             continue
                         try:
                             entry_mode = entry.stat(follow_symlinks=False).st_mode
@@ -209,4 +217,25 @@ def dependency_manifest_matches(root: Path, bindings: dict[str, str]) -> bool:
     return True
 
 
-__all__ = ["DependencyTracker", "dependency_manifest_matches"]
+def signed_dependency_manifest_matches(
+    files: Mapping[str, str],
+    observed: Mapping[str, str],
+) -> bool:
+    """Derive allowable file, directory and absence identities from the signed inventory."""
+    directories: dict[str, dict[str, str]] = {}
+    for name in files:
+        child = Path(name)
+        kind = "file"
+        while child.parts:
+            parent = child.parent
+            directories.setdefault(parent.as_posix(), {})[child.name] = kind
+            child = parent
+            kind = "directory"
+    expected = dict(files)
+    expected.update(
+        {name: f"directory:{_hash_mapping(children)}" for name, children in directories.items()}
+    )
+    return all(expected.get(name, "missing") == identity for name, identity in observed.items())
+
+
+__all__ = ["DependencyTracker", "dependency_manifest_matches", "signed_dependency_manifest_matches"]

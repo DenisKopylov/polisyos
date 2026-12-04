@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -25,7 +26,11 @@ from polisyos.fabric import (
     SourceUseRequest,
 )
 from polisyos.fabric.docs import DocumentSpan, read_document_span
-from polisyos.scientist.evidence.claims.ledger import _persist_claim_ledger
+from polisyos.scientist.evidence.claims.ledger import (
+    _claim_ledger_inputs,
+    _load_claim_ledger,
+    _persist_claim_ledger,
+)
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
     ClaimPublishability,
@@ -39,7 +44,7 @@ from polisyos.scientist.evidence.claims.readiness import normalize_claim_readine
 from polisyos.scientist.evidence.decision_readiness import DecisionReadiness
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from polisyos.core.artifacts import ArtifactSigner, Ed25519Verifier, FileSystemCAS
     from polisyos.core.security import AccessScope
@@ -451,17 +456,14 @@ def read_source_claim(
         or result.status is not SignatureVerificationStatus.VALID
         or result.expected_identity != review.reviewer_id
         or result.signer_identity != review.reviewer_id
-        or not any(
-            appointment.tenant_id == scope.tenant_id
-            and appointment.cell_id == scope.cell_id
-            and appointment.holder_issuer_id == source.holder.issuer_id
-            and appointment.reviewer_id == review.reviewer_id
-            and appointment.reviewer_id != source.holder.issuer_id
-            and appointment.role == role
-            and appointment.purpose == candidate.source_request.purpose
-            and appointment.audience == candidate.source_request.audience
-            and appointment.valid_until > now
-            for appointment in appointments
+        or not _reviewer_is_appointed(
+            appointments,
+            scope=scope,
+            request=candidate.source_request,
+            holder_issuer_id=source.holder.issuer_id,
+            reviewer_id=review.reviewer_id,
+            role=role,
+            now=now,
         )
     ):
         record.blocked_reasons.append("source_claim_review_authority_unresolved")
@@ -589,6 +591,110 @@ def _project_scoped_source_claim(
     return None
 
 
+def _reviewer_is_appointed(
+    appointments: Sequence[SourceClaimReviewAppointment],
+    *,
+    scope: AccessScope,
+    request: SourceUseRequest,
+    holder_issuer_id: str,
+    reviewer_id: str,
+    role: ClaimEvidenceRole,
+    now: datetime,
+) -> bool:
+    return any(
+        appointment.tenant_id == scope.tenant_id
+        and appointment.cell_id == scope.cell_id
+        and appointment.holder_issuer_id == holder_issuer_id
+        and appointment.reviewer_id == reviewer_id
+        and reviewer_id != holder_issuer_id
+        and appointment.role == role
+        and appointment.purpose == request.purpose
+        and appointment.audience == request.audience
+        and appointment.valid_until > now
+        for appointment in appointments
+    )
+
+
+def _source_claim_projection(record: ClaimRecord, candidate_ref: ArtifactRef) -> ClaimLedger:
+    source_refs = [candidate_ref, *record.evidence_refs, *record.reviewer_refs]
+    source_refs.extend(ref for ref in record.counterevidence_refs if ref not in source_refs)
+    return ClaimLedger(
+        run_id=record.run_id,
+        claims=[record],
+        source_artifact_refs=source_refs,
+        created_by_node_id="scientist.evidence.claims.source_semantics",
+    )
+
+
+@contextmanager
+def hold_reviewed_factual_measure_projection(
+    store: FileSystemCAS,
+    candidate_ref: ArtifactRef,
+    *,
+    review_ref: ArtifactRef,
+    ledger_ref: ArtifactRef,
+    rights: SourceRightsJournal,
+    scope: AccessScope,
+    verifier: Ed25519Verifier,
+    appointments: Sequence[SourceClaimReviewAppointment],
+    target: SourceClaimTarget,
+) -> Iterator[tuple[ClaimRecord, FactualMeasure]]:
+    """Verify a selected internal Claim Ledger under its active source grant.
+
+    The statement must match the fresh independent review and the requested
+    observation scope. While yielding its record and applied measure, hold the
+    exact current source-use grant through the caller's local effect.
+    """
+    record, result = read_source_claim_view(
+        store,
+        candidate_ref,
+        review_ref=review_ref,
+        rights=rights,
+        scope=scope,
+        verifier=verifier,
+        appointments=appointments,
+        target=target,
+    )
+    if (
+        not isinstance(result, FactualMeasure)
+        or record.publishability is not ClaimPublishability.INTERNAL_ONLY
+        or record.reviewer_refs != [review_ref]
+        or len(record.evidence_refs) != 1
+        or ledger_ref.manifest_profile_sha256 is None
+    ):
+        raise SourceAccessRefusal("reviewed_factual_measure_not_established")
+    projection = _source_claim_projection(record, candidate_ref)
+    if _load_claim_ledger(store, ledger_ref) != projection or store.get_manifest(
+        ledger_ref
+    ).inputs != _claim_ledger_inputs(source_artifact_refs=projection.source_artifact_refs):
+        raise SourceAccessRefusal("reviewed_factual_measure_projection_mismatch")
+    request = source_claim_use_request(store, candidate_ref)
+    if not _binding_matches(rights, ledger_ref, request):
+        raise SourceAccessRefusal("reviewed_factual_measure_ledger_unbound")
+    with rights.admit(scope, request, ("read", "derive", "release", "store")) as head:
+        signature = store.verify_signature(review_ref, verifier, strict_identity=True)
+        now = datetime.now(UTC)
+        if (
+            now >= head.grant.expires_at
+            or record.metadata.get("source_rights_event_sha256") != head.grant_event_sha256
+            or signature.status is not SignatureVerificationStatus.VALID
+            or not signature.signer_identity
+            or signature.expected_identity != signature.signer_identity
+            or signature.signer_identity == scope.user_sub
+            or not _reviewer_is_appointed(
+                appointments,
+                scope=scope,
+                request=request,
+                holder_issuer_id=head.grant.holder.issuer_id,
+                reviewer_id=signature.signer_identity,
+                role="factual",
+                now=now,
+            )
+        ):
+            raise SourceAccessRefusal("reviewed_factual_measure_authority_unavailable")
+        yield record, result
+
+
 def persist_source_claim_projection(
     store: FileSystemCAS,
     candidate_ref: ArtifactRef,
@@ -610,17 +716,10 @@ def persist_source_claim_projection(
         appointments=appointments,
     )
     candidate = _load_selected(store, candidate_ref, _CANDIDATE, SourceClaimCandidate)
-    source_refs = [candidate_ref, *record.evidence_refs, *record.reviewer_refs]
-    source_refs.extend(ref for ref in record.counterevidence_refs if ref not in source_refs)
     with rights.admit(scope, candidate.source_request, ("store",)):
         ledger_ref = _persist_claim_ledger(
             store,
-            ClaimLedger(
-                run_id=record.run_id,
-                claims=[record],
-                source_artifact_refs=source_refs,
-                created_by_node_id="scientist.evidence.claims.source_semantics",
-            ),
+            _source_claim_projection(record, candidate_ref),
         )
         ref = artifact_ref_for_manifest(store.get_manifest(ledger_ref))
     rights.bind_artifacts(scope, candidate.source_request, (ref,))

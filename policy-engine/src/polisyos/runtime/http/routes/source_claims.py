@@ -39,6 +39,9 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import Ed25519Verifier, FileSystemCAS
     from polisyos.core.security import AccessScope
     from polisyos.fabric.ingestion import SourceRightsJournal
+    from polisyos.runtime.http.services.reviewed_source_claims import (
+        ReviewedFactualMeasureRunSelection,
+    )
     from polisyos.scientist.evidence.claims import (
         SourceClaimReviewAppointment,
         SourceClaimTarget,
@@ -76,6 +79,7 @@ class SourceClaimReadProfile:
     verifier: Ed25519Verifier
     appointments: tuple[SourceClaimReviewAppointment, ...]
     selections: tuple[SourceClaimReadSelection, ...]
+    run_selections: tuple[ReviewedFactualMeasureRunSelection, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject ambiguous deployment selections for any claim and recipient."""
@@ -84,6 +88,11 @@ class SourceClaimReadProfile:
         }
         if not keys or len(keys) != len(self.selections):
             raise ValueError("Source claim read requires unique configured selections.")
+        frames = {item.framing_slot for item in self.run_selections}
+        if len(frames) != len(self.run_selections) or any(
+            item.claim not in self.selections for item in self.run_selections
+        ):
+            raise ValueError("Reviewed factual inputs require unique frames and selected claims.")
 
 
 class SourceClaimReadResponse(BaseModel):

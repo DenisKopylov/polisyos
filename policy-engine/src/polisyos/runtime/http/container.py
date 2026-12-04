@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from polisyos.core.contracts import CatalogRunProfile
     from polisyos.fabric import PrivateSourceService
     from polisyos.runtime.http.execution_policy import ResolvedExecutionPolicy
+    from polisyos.runtime.http.routes.source_claims import SourceClaimReadProfile
     from polisyos.runtime.http.security import RuntimeSecurityConfig
     from polisyos.runtime.http.services.control.evaluation_safety import (
         EvaluationSafetyAuthoritiesSource,
@@ -300,6 +301,7 @@ class RuntimeContainerConfig:
     organization_authority: OrganizationAuthorityLedger | None = None
     private_source_service: PrivateSourceService | None = None
     source_retirement: SourceRetirementService | None = None
+    reviewed_source_claims: SourceClaimReadProfile | None = None
     _resolved_process_worker_profile: common_async_tools.SharedExecutorProfile = field(
         init=False,
         repr=False,
@@ -964,6 +966,7 @@ class RuntimeServiceContainer:
                     organization_authority=self.config.organization_authority,
                     private_source_service=self.config.private_source_service,
                     source_retirement=self.config.source_retirement,
+                    reviewed_source_claims=self.config.reviewed_source_claims,
                     local_paid_methodjob_profile=self.config.overrides.local_paid_methodjob_profile,
                     blueprint_hte_profile=self.config.overrides.blueprint_hte_profile,
                     run_design_workspace_profiles=(

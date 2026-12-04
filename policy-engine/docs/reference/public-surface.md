@@ -6993,7 +6993,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 67 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
-| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 93 |
+| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 94 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 92 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
@@ -7139,7 +7139,7 @@ run_job
 - Facade: `eager_exports`
 - Summary: Claim/evidence/readiness spine for Scientist artifacts.
 
-<details><summary>Entrypoint exports (93)</summary>
+<details><summary>Entrypoint exports (94)</summary>
 
 ```text
 CLAIMS_REF_KEY
@@ -7212,6 +7212,7 @@ claim_by_id
 deterministic_claim_id
 diff_claim_ledgers
 has_decision_bearing_content
+hold_reviewed_factual_measure_projection
 is_claim_spine_enabled
 is_fail_on_naked_claims_enabled
 ledger_has_publication_blockers

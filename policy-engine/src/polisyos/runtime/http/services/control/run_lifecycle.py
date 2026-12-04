@@ -2152,6 +2152,7 @@ if TYPE_CHECKING:
         ContractCompatibilityTarget as _ContractCompatibilityTarget,
     )
     from polisyos.pdc import ArtifactRef as EvalSafetyArtifactRef
+    from polisyos.runtime.http.routes.source_claims import SourceClaimReadProfile
     from polisyos.runtime.http.services.acquisition_action_service import (
         AcquisitionActionService,
         CandidateExperimentRouteMutationRequest,
@@ -8591,6 +8592,7 @@ class ControlPlaneService(
         local_paid_methodjob_profile: LocalPaidMethodJobProfile | None = None,
         organization_authority: OrganizationAuthorityLedger | None = None,
         source_retirement: SourceRetirementService | None = None,
+        reviewed_source_claims: SourceClaimReadProfile | None = None,
         private_source_service: PrivateSourceService | None = None,
         run_design_workspace_profiles: tuple[RunDesignWorkspaceProfile, ...] = (),
         cycle_substrate_context_admission_owner: _CycleSubstrateContextAdmissionOwner | None = None,
@@ -8745,6 +8747,7 @@ class ControlPlaneService(
                 raise ValueError("organization_authority_requires_typed_dev_profile")
         self._organization_authority = organization_authority
         self._source_retirement = source_retirement
+        self._reviewed_source_claims = reviewed_source_claims
         if private_source_service is not None:
             from polisyos.fabric import PrivateSourceService
 

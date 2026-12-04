@@ -350,6 +350,22 @@ def create_runtime_api_app(
         or source_retirement.cas.root != normalized_cas_root.resolve()
     ):
         raise RuntimeBootstrapError("Source currentness requires the runtime's exact local CAS.")
+    reviewed_claims = (
+        source_claims if source_claims is not None and source_claims.run_selections else None
+    )
+    if reviewed_claims is not None and (
+        source_retirement is None
+        or reviewed_claims.rights is not source_retirement.rights
+        or any(
+            (selection.claim.tenant_id, selection.claim.cell_id)
+            not in source_retirement.served_scopes
+            for selection in reviewed_claims.run_selections
+        )
+        or (container_overrides is not None and container_overrides.control_service is not None)
+    ):
+        raise RuntimeBootstrapError(
+            "Reviewed factual inputs require the same source rights and runtime-owned Control."
+        )
     public_root = normalized_cas_root.resolve()
     restricted_stores = (
         context_candidates.cas if context_candidates is not None else None,
@@ -456,6 +472,7 @@ def create_runtime_api_app(
             organization_authority=organization_authority,
             private_source_service=private_source_service,
             source_retirement=source_retirement,
+            reviewed_source_claims=reviewed_claims,
             artifact_redaction_hooks=artifact_redaction_hooks,
             metrics_factory=metrics_factory,
             tracer_factory=tracer_factory,

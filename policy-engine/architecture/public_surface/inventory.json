@@ -15650,8 +15650,8 @@
         {
           "module": "polisyos.scientist.evidence.claims",
           "facade_mode_observed": "eager_exports",
-          "export_count": 93,
-          "known_export_count": 93,
+          "export_count": 94,
+          "known_export_count": 94,
           "exports": [
             "CLAIMS_REF_KEY",
             "CLAIM_LEDGER_KIND",
@@ -15723,6 +15723,7 @@
             "deterministic_claim_id",
             "diff_claim_ledgers",
             "has_decision_bearing_content",
+            "hold_reviewed_factual_measure_projection",
             "is_claim_spine_enabled",
             "is_fail_on_naked_claims_enabled",
             "ledger_has_publication_blockers",
@@ -15771,8 +15772,8 @@
                 "path": "src/polisyos/scientist/evidence/claims/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 6320,
-                "sha256": "2835da0d2e6c35966f5da700ae1ed1038b608b57463a3133b1e27a386c8d47e6"
+                "bytes": 6414,
+                "sha256": "aa2e008bb5de2e27df785557d63db55ec9413f6f7dfd8981af197afda52c0071"
               },
               {
                 "path": "src/polisyos/scientist/evidence/claims",

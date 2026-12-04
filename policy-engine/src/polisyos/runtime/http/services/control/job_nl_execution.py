@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         ControlJobResumeRequest,
     )
     from polisyos.core.security import AccessScope
+    from polisyos.runtime.http.routes.source_claims import SourceClaimReadProfile
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
     )
@@ -46,6 +47,9 @@ if TYPE_CHECKING:
         ControlJobRecord,
         GenericModelInputInitialFrontierCAS,
         NLCandidatePauseSelection,
+    )
+    from polisyos.runtime.http.services.reviewed_source_claims import (
+        ReviewedFactualMeasureRunSelection,
     )
     from polisyos.runtime.http.services.source_retirement import SourceRetirementService
     from polisyos.runtime.quality.acquisition_evaluation import (
@@ -469,10 +473,127 @@ class ControlNLJobExecutionMixin:
                 ) from exc
             yield selected
 
+    def _selected_nl_reviewed_factual_measure(
+        self, context: _ControlNLJobContext
+    ) -> tuple[SourceClaimReadProfile, ReviewedFactualMeasureRunSelection] | None:
+        """Fence the configured frame selection before any candidate producer call."""
+        from polisyos.runtime.quality.problem_framing import (
+            FRAMING_CONTEXT_KEY,
+            ProblemFramingSelectionRequest,
+        )
+
+        profile = getattr(self, "_reviewed_source_claims", None)
+        if profile is None or FRAMING_CONTEXT_KEY not in context.compiler_context:
+            return None
+        try:
+            framing = ProblemFramingSelectionRequest.model_validate(
+                context.compiler_context[FRAMING_CONTEXT_KEY]
+            )
+        except ValueError:
+            # Let the framing owner classify an unreadable request on its normal path.
+            return None
+        slot = (str(framing.revision_ref.artifact_id), framing.frame_id)
+        selection = next(
+            (item for item in profile.run_selections if item.framing_slot == slot), None
+        )
+        if selection is None:
+            return None
+        from polisyos.core.contracts import DataSourceBinding
+        from polisyos.runtime.http.authorization import CANONICAL_ROLE_AUTHORIZATION_SOURCE
+        from polisyos.runtime.http.permissions import RuntimePermission
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionAdmissionError,
+        )
+
+        from .job_attempt_publication import _validate_nl_authorization_receipt
+        from .nl_pipeline import NaturalLanguagePipelineRefusalError
+
+        try:
+            scope, _, _ = self._control_store._read_control_job_creation_envelope(
+                context.job, expected_actor_issuer_sha256=selection.actor_issuer_sha256
+            )
+            permission = _validate_nl_authorization_receipt(
+                context.payload.get("nl_authorization_receipt")
+            )["permission_snapshot"]
+            raw_source = context.payload.get("data_source")
+            requested = DataSourceBinding.model_validate(raw_source).data_snapshot_ref
+            claim = selection.claim
+            if (
+                (scope.tenant_id, scope.cell_id, scope.actor_subject)
+                != (claim.tenant_id, claim.cell_id, claim.subject)
+                or scope != context.execution_scope
+                or scope.status != "established"
+                or not scope.actor_authenticated
+                or permission["subject"] != scope.actor_subject
+                or permission["tenant_id"] != scope.tenant_id
+                or set(permission["roles"]) != set(scope.actor_roles)
+                or permission["authorization_source"] != CANONICAL_ROLE_AUTHORIZATION_SOURCE
+                or RuntimePermission.RUNS_REVIEW.value not in permission["granted_permissions"]
+                or context.job.effective_execution_profile != "dev"
+                or context.intent_band is not ExecutionIntentBand.CANDIDATE_ONLY
+                or framing != selection.framing
+                or requested != selection.data_snapshot_ref
+            ):
+                raise ValueError("reviewed_factual_measure_selection_changed")
+        except (ControlJobExecutionAdmissionError, ValueError) as exc:
+            raise NaturalLanguagePipelineRefusalError(
+                "nl_source_use_refused", "The reviewed factual input selection is unavailable."
+            ) from exc
+        return profile, selection
+
+    def _attach_nl_reviewed_factual_measure(
+        self,
+        context: _ControlNLJobContext,
+        selected: tuple[SourceClaimReadProfile, ReviewedFactualMeasureRunSelection],
+        proposal: N4CandidateProposalExecution,
+    ) -> None:
+        """Recheck the selected input immediately before publishing the native candidate."""
+        from polisyos.runtime.http.services.adapters.core_run import derive_control_job_core_run_id
+        from polisyos.runtime.http.services.reviewed_source_claims import (
+            attach_reviewed_factual_measure,
+        )
+
+        from .nl_pipeline import NaturalLanguagePipelineRefusalError
+
+        configured = self._nl_source_context(context)
+        core = context.core_run_context
+        job = context.job
+        if (
+            configured is None
+            or core is None
+            or job.run_id is None
+            or core.run_manifest.run_id
+            != derive_control_job_core_run_id(
+                job_id=job.job_id, control_run_id=job.run_id, attempt=context.admission.attempt
+            )
+        ):
+            raise NaturalLanguagePipelineRefusalError(
+                "nl_source_use_refused", "The reviewed factual input has no owned Core run."
+            )
+        owner, scope = configured
+        profile, selection = selected
+        self._control_store.verify_llm_producer_admission(expected=context.admission)
+        try:
+            attach_reviewed_factual_measure(
+                profile,
+                selection,
+                owner=owner,
+                scope=scope,
+                problem=proposal.design_problem,
+                control_run_id=job.run_id,
+                job_id=job.job_id,
+                core=core,
+            )
+        except (OSError, ValueError) as exc:
+            raise NaturalLanguagePipelineRefusalError(
+                "nl_source_use_refused", "The reviewed factual input is unavailable."
+            ) from exc
+
     def _execute_control_nl_job(
         self, context: _ControlNLJobContext
     ) -> CompiledRecursiveGenerationCycleRun | None:
         """Compile one admitted NL job and persist any terminal candidate lane."""
+        reviewed_factual_measure = self._selected_nl_reviewed_factual_measure(context)
         resume = None
         if context.job.attempt > 1:
             selection = self._control_store.current_nl_job_resume_selection()
@@ -577,6 +698,17 @@ class ControlNLJobExecutionMixin:
                         "Could not attach candidate failure diagnostic: %s", diagnostic_error
                     )
             raise
+        if reviewed_factual_measure is not None and isinstance(
+            compiled, N4CandidateProposalExecution
+        ):
+            from polisyos.runtime.quality.design_generation import DesignGenerationOrganRun
+
+            # The ordinary source fence below uses the same journal. Acquire the
+            # reviewed input fence before that transaction, even for unbound public data.
+            if not isinstance(compiled.proposal, DesignGenerationOrganRun):
+                self._attach_nl_reviewed_factual_measure(
+                    context, reviewed_factual_measure, compiled
+                )
         with self._guard_nl_source_use(context, for_model=False):
             if isinstance(compiled, N4CandidateScenarioProposalOnlyExecution):
                 self._complete_nl_scenario_proposal_only(context, compiled)

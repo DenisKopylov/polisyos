@@ -100,6 +100,7 @@ from polisyos.scientist.evidence.claims.source_semantics import (
     LegalApplicability,
     SourceClaimReviewAppointment,
     SourceClaimTarget,
+    hold_reviewed_factual_measure_projection,
     read_source_claim_view,
     source_claim_use_request,
 )
@@ -187,6 +188,7 @@ __all__ = [
     "deterministic_claim_id",
     "diff_claim_ledgers",
     "has_decision_bearing_content",
+    "hold_reviewed_factual_measure_projection",
     "is_claim_spine_enabled",
     "is_fail_on_naked_claims_enabled",
     "ledger_has_publication_blockers",

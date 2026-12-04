@@ -801,3 +801,24 @@ def test_candidate_acquisition_metric_excerpt_accepts_sentence_punctuation() -> 
         coordinate_overrides={"construct_ref": ("economic.gdp", "economic.gdp.")}
     )
     intent.validate_request_support(f"{_CANDIDATE_SCOPE_REQUEST} economic.gdp.")
+
+
+def test_candidate_acquisition_construct_ref_preserves_literal_user_wording() -> None:
+    request = _CANDIDATE_SCOPE_REQUEST.replace("economic.gdp", "economic growth")
+    normalized_id = _candidate_acquisition_intent_for_text_checks(
+        coordinate_overrides={
+            "construct_ref": ("economic_growth", "economic growth"),
+        }
+    )
+    with pytest.raises(
+        ValueError,
+        match="candidate_acquisition_value_not_in_excerpt:construct_ref",
+    ):
+        normalized_id.validate_request_support(request)
+
+    literal_term = _candidate_acquisition_intent_for_text_checks(
+        coordinate_overrides={
+            "construct_ref": ("economic growth", "economic growth"),
+        }
+    )
+    literal_term.validate_request_support(request)

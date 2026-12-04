@@ -353,10 +353,27 @@ class EvidenceNeed(_StrictModel):
 
 
 class CandidateAcquisitionCoordinateV1(_StrictModel):
-    """One candidate coordinate and a literal excerpt where it was stated."""
+    """One candidate coordinate and its literal raw-request excerpt."""
 
-    value: str = Field(..., min_length=1, strict=True)
-    source_excerpt: str = Field(..., min_length=1, strict=True)
+    value: str = Field(
+        ...,
+        min_length=1,
+        strict=True,
+        description=(
+            "Preserve human-language construct terms as written. Do not rewrite them as slugs "
+            "or registry IDs unless the identifier appears in source_excerpt. Geography and "
+            "time use their existing typed representations."
+        ),
+    )
+    source_excerpt: str = Field(
+        ...,
+        min_length=1,
+        strict=True,
+        description=(
+            "Copy verbatim from raw_request. Do not paraphrase, normalize, or synthesize this "
+            "supporting excerpt."
+        ),
+    )
 
     @field_validator("value", "source_excerpt")
     @classmethod

@@ -520,6 +520,19 @@ async def test_design_problem_front_door_uses_gateway_tool_calling_and_preflight
     assert "schema_version" in tool_schema["required"]
     assert "$defs" not in tool_schema
     assert "$ref" not in json.dumps(tool_schema)
+    construct_coordinate = (
+        tool_schema["properties"]["candidate_acquisition_intent"]["properties"]["intents"][
+            "items"
+        ]["properties"]["construct_ref"]["properties"]
+    )
+    assert (
+        "Preserve human-language construct terms as written."
+        in construct_coordinate["value"]["description"]
+    )
+    assert (
+        "Copy verbatim from raw_request."
+        in construct_coordinate["source_excerpt"]["description"]
+    )
     time_object = tool_schema["properties"]["jurisdiction_time"]["properties"]["time_semantics"][
         "anyOf"
     ][0]
@@ -861,9 +874,14 @@ async def test_design_problem_prompt_exposes_non_empty_collection_contract() -> 
     assert problem.stakeholders
     assert problem.objectives
     assert problem.candidate_lever_space.candidate_levers
-    assert design_problem_compiler_source_semantics_invariant() in str(
-        gateway.generate_calls[0]["system"]
-    )
+    system_prompt = str(gateway.generate_calls[0]["system"])
+    assert design_problem_compiler_source_semantics_invariant() in system_prompt
+    assert "source_excerpt copied verbatim from raw_request." in system_prompt
+    assert (
+        "do not turn a human phrase into a slug or registry ID unless that exact identifier "
+        "appears there."
+    ) in system_prompt
+    assert "Geography and time use their existing typed representations." in system_prompt
 
 
 def test_design_problem_output_budget_is_derived_from_characterization() -> None:

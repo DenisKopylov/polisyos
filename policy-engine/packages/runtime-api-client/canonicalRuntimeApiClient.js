@@ -626,6 +626,17 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async getCycleBoardHealthProjection(params) {
+    const path = `/api/v1/exports/governed-projections/cycle-board-health`;
+    const query = this.buildQuery({
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async getDepthNCycleBoardProjection(params) {
     const path = `/api/v1/exports/governed-projections/depth-n-cycle-board`;
     const query = this.buildQuery({

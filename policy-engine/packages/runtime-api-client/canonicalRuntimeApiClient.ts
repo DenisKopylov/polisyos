@@ -665,6 +665,12 @@ export type CycleBoardCompositionSource =
 export type CycleBoardCoverageGap =
   RuntimeApiComponents["schemas"]["CycleBoardCoverageGap"];
 
+export type CycleBoardHealthProjection =
+  RuntimeApiComponents["schemas"]["CycleBoardHealthProjection"];
+
+export type CycleBoardHealthSignal =
+  RuntimeApiComponents["schemas"]["CycleBoardHealthSignal"];
+
 export type CycleBoardMovementGap =
   RuntimeApiComponents["schemas"]["CycleBoardMovementGap"];
 
@@ -3712,6 +3718,25 @@ export class RuntimeApiClient {
       | ArtifactMissingConfidenceLedgerRiskSpendPacket
       | InvalidConfidenceLedgerRiskSpendPacket
     >("GET", path, query, undefined, undefined);
+  }
+
+  async getCycleBoardHealthProjection(params: {
+    export_projection_hash?: string | null;
+  }): Promise<CycleBoardHealthProjection> {
+    const path = `/api/v1/exports/governed-projections/cycle-board-health`;
+    const query = this.buildQuery({
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
+    });
+    return this.request<CycleBoardHealthProjection>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
   }
 
   async getDepthNCycleBoardProjection(params: {

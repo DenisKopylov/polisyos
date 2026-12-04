@@ -1520,6 +1520,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/exports/governed-projections/cycle-board-health": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get bounded G8 health observations for the Cycle Board */
+    get: operations["get_cycle_board_health_projection"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/exports/governed-projections/depth-n-cycle-board": {
     parameters: {
       query?: never;
@@ -4813,6 +4830,11 @@ export interface components {
      * @description Runtime principal payload with permissions bound to the server vocabulary.
      */
     AuthMeResponse: {
+      /**
+       * Auth Session Revision
+       * @description Opaque cache revision of the verified credential and projected authority.
+       */
+      auth_session_revision?: string | null;
       /** Cell Id */
       cell_id?: string | null;
       /** Display Name */
@@ -9230,6 +9252,120 @@ export interface components {
        * @constant
        */
       unknown_scope: "future production recursive-cycle DesignProblems";
+    };
+    /**
+     * CycleBoardHealthProjection
+     * @description Descriptive G8 health signals, without a campaign qualification claim.
+     */
+    CycleBoardHealthProjection: {
+      /** Authoritative For */
+      authoritative_for: ["stored_g1_report_readout"];
+      /** Campaign */
+      campaign?: null;
+      /**
+       * Causal Interpretation
+       * @default not_established
+       * @constant
+       */
+      causal_interpretation: "not_established";
+      /**
+       * Current Index Freshness
+       * @default not_established
+       * @constant
+       */
+      current_index_freshness: "not_established";
+      /** May Not Use For */
+      may_not_use_for: [
+        "campaign_qualification",
+        "source_verification",
+        "current_index_freshness",
+        "search_ceiling",
+        "domain_ceiling",
+        "causal_interpretation",
+        "closeout_authority",
+        "publication_authority",
+      ];
+      /**
+       * Observation Scope
+       * @default operator_global_stored_g1_probe
+       * @constant
+       */
+      observation_scope: "operator_global_stored_g1_probe";
+      /** Projection Hash */
+      projection_hash: string;
+      /**
+       * Projection Rule Version
+       * @default policyos.runtime.cycle_board_health.v1
+       * @constant
+       */
+      projection_rule_version: "policyos.runtime.cycle_board_health.v1";
+      /** Replay Address */
+      replay_address: string;
+      /**
+       * Schema Version
+       * @default policyos.runtime.cycle_board_health.v1
+       * @constant
+       */
+      schema_version: "policyos.runtime.cycle_board_health.v1";
+      /**
+       * Search Ceiling
+       * @default not_established
+       * @constant
+       */
+      search_ceiling: "not_established";
+      /** Signals */
+      signals: components["schemas"]["CycleBoardHealthSignal"][];
+      /** Source Dependency Hash */
+      source_dependency_hash: string;
+      /**
+       * Source Verification
+       * @default not_established
+       * @constant
+       */
+      source_verification: "not_established";
+      /**
+       * Status
+       * @default not_established
+       * @constant
+       */
+      status: "not_established";
+    };
+    /**
+     * CycleBoardHealthSignal
+     * @description One descriptive owner signal with explicit missingness and source.
+     */
+    CycleBoardHealthSignal: {
+      /** Denominator */
+      denominator?: number | null;
+      /** Metric Id */
+      metric_id: string;
+      /** Numerator */
+      numerator?: number | null;
+      /** Owner */
+      owner: string;
+      /** Reason */
+      reason?: string | null;
+      /**
+       * Source Refs
+       * @default []
+       */
+      source_refs: string[];
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "reported" | "not_established";
+      /**
+       * Uncertainty
+       * @default not_established
+       */
+      uncertainty: string;
+      /** Value */
+      value?: number | null;
+      /** Window End */
+      window_end?: string | null;
+      /** Window Start */
+      window_start?: string | null;
     };
     /**
      * CycleBoardMovementGap
@@ -38961,6 +39097,101 @@ export interface operations {
       };
       /** @description Requested representation is not supported for this resource. */
       406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  get_cycle_board_health_projection: {
+    parameters: {
+      query?: {
+        export_projection_hash?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["CycleBoardHealthProjection"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description The Cycle Board health replay no longer matches its sources. */
+      409: {
         headers: {
           [name: string]: unknown;
         };

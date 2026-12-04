@@ -4480,6 +4480,19 @@
         "additionalProperties": false,
         "description": "Runtime principal payload with permissions bound to the server vocabulary.",
         "properties": {
+          "auth_session_revision": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque cache revision of the verified credential and projected authority.",
+            "title": "Auth Session Revision"
+          },
           "cell_id": {
             "anyOf": [
               {
@@ -14884,6 +14897,257 @@
           "known_row_count"
         ],
         "title": "CycleBoardCoverageGap",
+        "type": "object"
+      },
+      "CycleBoardHealthProjection": {
+        "additionalProperties": false,
+        "description": "Descriptive G8 health signals, without a campaign qualification claim.",
+        "properties": {
+          "authoritative_for": {
+            "maxItems": 1,
+            "minItems": 1,
+            "prefixItems": [
+              {
+                "const": "stored_g1_report_readout",
+                "type": "string"
+              }
+            ],
+            "title": "Authoritative For",
+            "type": "array"
+          },
+          "campaign": {
+            "title": "Campaign",
+            "type": "null"
+          },
+          "causal_interpretation": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Causal Interpretation",
+            "type": "string"
+          },
+          "current_index_freshness": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Current Index Freshness",
+            "type": "string"
+          },
+          "may_not_use_for": {
+            "maxItems": 8,
+            "minItems": 8,
+            "prefixItems": [
+              {
+                "const": "campaign_qualification",
+                "type": "string"
+              },
+              {
+                "const": "source_verification",
+                "type": "string"
+              },
+              {
+                "const": "current_index_freshness",
+                "type": "string"
+              },
+              {
+                "const": "search_ceiling",
+                "type": "string"
+              },
+              {
+                "const": "domain_ceiling",
+                "type": "string"
+              },
+              {
+                "const": "causal_interpretation",
+                "type": "string"
+              },
+              {
+                "const": "closeout_authority",
+                "type": "string"
+              },
+              {
+                "const": "publication_authority",
+                "type": "string"
+              }
+            ],
+            "title": "May Not Use For",
+            "type": "array"
+          },
+          "observation_scope": {
+            "const": "operator_global_stored_g1_probe",
+            "default": "operator_global_stored_g1_probe",
+            "title": "Observation Scope",
+            "type": "string"
+          },
+          "projection_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Projection Hash",
+            "type": "string"
+          },
+          "projection_rule_version": {
+            "const": "policyos.runtime.cycle_board_health.v1",
+            "default": "policyos.runtime.cycle_board_health.v1",
+            "title": "Projection Rule Version",
+            "type": "string"
+          },
+          "replay_address": {
+            "title": "Replay Address",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "policyos.runtime.cycle_board_health.v1",
+            "default": "policyos.runtime.cycle_board_health.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "search_ceiling": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Search Ceiling",
+            "type": "string"
+          },
+          "signals": {
+            "items": {
+              "$ref": "#/components/schemas/CycleBoardHealthSignal"
+            },
+            "title": "Signals",
+            "type": "array"
+          },
+          "source_dependency_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Dependency Hash",
+            "type": "string"
+          },
+          "source_verification": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Source Verification",
+            "type": "string"
+          },
+          "status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_dependency_hash",
+          "projection_hash",
+          "replay_address",
+          "authoritative_for",
+          "may_not_use_for",
+          "signals"
+        ],
+        "title": "CycleBoardHealthProjection",
+        "type": "object"
+      },
+      "CycleBoardHealthSignal": {
+        "additionalProperties": false,
+        "description": "One descriptive owner signal with explicit missingness and source.",
+        "properties": {
+          "denominator": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Denominator"
+          },
+          "metric_id": {
+            "title": "Metric Id",
+            "type": "string"
+          },
+          "numerator": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numerator"
+          },
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "source_refs": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "reported",
+              "not_established"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "uncertainty": {
+            "default": "not_established",
+            "title": "Uncertainty",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "window_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window End"
+          },
+          "window_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Start"
+          }
+        },
+        "required": [
+          "metric_id",
+          "owner",
+          "status"
+        ],
+        "title": "CycleBoardHealthSignal",
         "type": "object"
       },
       "CycleBoardMovementGap": {
@@ -71044,7 +71308,13 @@
         "summary": "Get control-plane capability manifest",
         "tags": [
           "control-plane"
-        ]
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.control.capabilities",
+          "source": "tenant_collection"
+        }
       }
     },
     "/api/v1/control/capabilities/search": {
@@ -79352,7 +79622,13 @@
         "summary": "List available LLM model profiles",
         "tags": [
           "control-plane"
-        ]
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.control.llm_profiles",
+          "source": "tenant_collection"
+        }
       }
     },
     "/api/v1/control/observation-lifecycle/{plan_id}": {
@@ -84715,7 +84991,7 @@
         "x-polisyos-action-permission": "runs.view",
         "x-polisyos-resource-binding": {
           "allow_empty_body": true,
-          "resource_kind": "runtime.run_collection.nl_framing",
+          "resource_kind": "runtime.run_collection.nl_framing.read",
           "source": "tenant_collection"
         }
       }
@@ -94081,6 +94357,374 @@
         "x-polisyos-resource-binding": {
           "allow_empty_body": true,
           "resource_kind": "runtime.governed_projection.confidence_ledger_risk_spend",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/exports/governed-projections/cycle-board-health": {
+      "get": {
+        "operationId": "get_cycle_board_health_projection",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "export_projection_hash",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^sha256:[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Export Projection Hash"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "default": {
+                    "summary": "get_cycle_board_health_projection response example",
+                    "value": {
+                      "authoritative_for": [
+                        "stored_g1_report_readout"
+                      ],
+                      "campaign": null,
+                      "causal_interpretation": "not_established",
+                      "current_index_freshness": "not_established",
+                      "may_not_use_for": [
+                        "campaign_qualification",
+                        "source_verification",
+                        "current_index_freshness",
+                        "search_ceiling",
+                        "domain_ceiling",
+                        "causal_interpretation",
+                        "closeout_authority",
+                        "publication_authority"
+                      ],
+                      "observation_scope": "operator_global_stored_g1_probe",
+                      "projection_hash": "sha256:8466ff72496be96f9c19f50fe309d650353d4153b8b849f3270568bf90ec156e",
+                      "projection_rule_version": "policyos.runtime.cycle_board_health.v1",
+                      "replay_address": "/api/v1/exports/governed-projections/cycle-board-health?export_projection_hash=sha256%3A8466ff72496be96f9c19f50fe309d650353d4153b8b849f3270568bf90ec156e",
+                      "schema_version": "policyos.runtime.cycle_board_health.v1",
+                      "search_ceiling": "not_established",
+                      "signals": [
+                        {
+                          "denominator": null,
+                          "metric_id": "envelope-expansion-rate",
+                          "numerator": null,
+                          "owner": "team-runtime-quality",
+                          "reason": "campaign_measurement_not_established",
+                          "source_refs": [
+                            "repo://architecture/policy_design_case/layer3_health_metric_ledgers.toml#envelope-expansion-rate"
+                          ],
+                          "status": "not_established",
+                          "uncertainty": "not_established",
+                          "value": null,
+                          "window_end": null,
+                          "window_start": null
+                        },
+                        {
+                          "denominator": null,
+                          "metric_id": "adapter-semantic-loss",
+                          "numerator": null,
+                          "owner": "team-runtime-quality",
+                          "reason": "campaign_measurement_not_established",
+                          "source_refs": [
+                            "repo://architecture/policy_design_case/layer3_health_metric_ledgers.toml#adapter-semantic-loss"
+                          ],
+                          "status": "not_established",
+                          "uncertainty": "not_established",
+                          "value": null,
+                          "window_end": null,
+                          "window_start": null
+                        },
+                        {
+                          "denominator": null,
+                          "metric_id": "governance-throughput",
+                          "numerator": null,
+                          "owner": "principal-governance",
+                          "reason": "campaign_measurement_not_established",
+                          "source_refs": [
+                            "repo://architecture/policy_design_case/layer3_health_metric_ledgers.toml#governance-throughput"
+                          ],
+                          "status": "not_established",
+                          "uncertainty": "not_established",
+                          "value": null,
+                          "window_end": null,
+                          "window_start": null
+                        },
+                        {
+                          "denominator": null,
+                          "metric_id": "demand-pull-vs-abstention",
+                          "numerator": null,
+                          "owner": "team-runtime-quality",
+                          "reason": "campaign_measurement_not_established",
+                          "source_refs": [
+                            "repo://architecture/policy_design_case/layer3_health_metric_ledgers.toml#demand-pull-vs-abstention"
+                          ],
+                          "status": "not_established",
+                          "uncertainty": "not_established",
+                          "value": null,
+                          "window_end": null,
+                          "window_start": null
+                        },
+                        {
+                          "denominator": null,
+                          "metric_id": "search-recall@known-seeds+index-staleness",
+                          "numerator": null,
+                          "owner": "team-runtime-quality",
+                          "reason": "campaign_measurement_not_established",
+                          "source_refs": [
+                            "repo://architecture/policy_design_case/layer3_health_metric_ledgers.toml#search-recall@known-seeds+index-staleness"
+                          ],
+                          "status": "not_established",
+                          "uncertainty": "not_established",
+                          "value": null,
+                          "window_end": null,
+                          "window_start": null
+                        }
+                      ],
+                      "source_dependency_hash": "sha256:e75532dc5f071033397a302f5f70217ab98a3062d710c148748e36d56e6a8918",
+                      "source_verification": "not_established",
+                      "status": "not_established"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CycleBoardHealthProjection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "cycle_board_health_replay_conflict": {
+                    "summary": "The stored Cycle Board health source changed.",
+                    "value": {
+                      "code": "cycle_board_health_replay_conflict",
+                      "detail": "cycle_board_health_replay_conflict while processing request.",
+                      "error": "cycle_board_health_replay_conflict",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_cycle_board_health_replay_conflict",
+                      "status": 409,
+                      "status_code": 409,
+                      "title": "Cycle board health replay conflict",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "The Cycle Board health replay no longer matches its sources."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/exports/governed-projections/cycle-board-health",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Get bounded G8 health observations for the Cycle Board",
+        "tags": [
+          "runtime-exports"
+        ],
+        "x-polisyos-action-permission": "runs.review",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.governed_projection.depth_n_cycle_board",
           "source": "tenant_collection"
         }
       }

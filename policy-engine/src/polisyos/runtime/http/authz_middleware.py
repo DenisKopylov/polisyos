@@ -17,6 +17,7 @@ from polisyos.common.logger import get_logger
 from polisyos.core.security import (
     AccessScope,
     AuthzInput,
+    DelegationVerificationError,
     OPAClient,
     get_current_access_scope_or_none,
     reset_current_access_scope,
@@ -1539,15 +1540,22 @@ class AuthzMiddleware:
                     expected_audience=self._service_spiffe_id,
                     trusted_issuers=self._trusted_delegators or frozenset({peer_spiffe_id}),
                 )
-            except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            except (
+                AttributeError,
+                DelegationVerificationError,
+                KeyError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ):
                 return (
                     scope,
                     provenance,
                     self._deny_or_shadow(
                         request,
                         reason="invalid_delegation",
-                        detail=str(exc),
-                        fail_closed=unsafe,
+                        detail="Delegation token could not be verified",
+                        fail_closed=True,
                     ),
                 )
             scope = claims.to_access_scope()

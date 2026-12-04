@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, cast
@@ -1801,6 +1802,99 @@ def _build_permissionless_client(runtime_api_env):
         ),
     )
     return client, claims_bearer
+
+
+def test_unverifiable_delegation_is_refused_before_the_run_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.core.security import delegation
+    from polisyos.runtime.http.authz_middleware import AuthzMiddleware
+    from polisyos.runtime.http.cell_router_middleware import CellRouterMiddleware
+    from polisyos.runtime.http.jwt_auth_middleware import JWTAuthMiddleware
+
+    manager = DelegationTokenManager(
+        signing_key="local-http-delegation-test-key-32-bytes", clock_skew_seconds=0
+    )
+    peer = "spiffe://polisyos.test/delegator"
+    audience = "spiffe://polisyos.test/runtime"
+    bearer = _fixture_bearer("unverifiable-delegation")
+    opa = _CaptureOPA()
+    tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
+    registry = CellRegistry()
+    registry.register_cell(cell)
+    registry.register_tenant(
+        TenantSpec(tenant_id=tenant, name="Owned test tenant", region=cell.region), cell.cell_id
+    )
+    provider = _IdentityProvider(
+        claims_by_token={
+            bearer: _claims(tenant_id=tenant, cell_id=cell.cell_id, jti="jwt-delegation-owner")
+        }
+    )
+    app = FastAPI()
+    app.add_middleware(
+        AuthzMiddleware,
+        runtime_app=app,
+        opa_client=opa,
+        delegation_manager=manager,
+        trusted_delegators=frozenset({peer}),
+        service_spiffe_id=audience,
+    )
+    app.add_middleware(CellRouterMiddleware, registry=registry)
+    app.add_middleware(JWTAuthMiddleware, identity_provider=provider)
+    path = "/api/v1/runs/local-delegation-verifier"
+
+    @app.get(path)
+    def _read(request: Request) -> dict[str, object]:
+        effective = cast("AccessScope", request.state.authz_effective_scope)
+        return {
+            "reader": effective.user_sub,
+            "roles": sorted(role.value for role in effective.roles),
+        }
+
+    scope = AccessScope(
+        tenant_id=tenant,
+        cell_id=cell.cell_id,
+        principal_type="user",
+        user_sub="delegated-run-reader",
+        roles=frozenset({PolicyOSRole.VIEWER}),
+        max_pii_tier=PIIAccessLevel.NONE,
+        mfa_verified=True,
+        jwt_jti="jwt-delegation-owner",
+    )
+    current = manager.issue_token(scope=scope, issuer=peer, audience=audience)
+    earlier = datetime.now(UTC) - timedelta(minutes=5)
+    with monkeypatch.context() as issue_time:
+        issue_time.setattr(delegation, "datetime", SimpleNamespace(now=earlier.astimezone))
+        expired = manager.issue_token(scope=scope, issuer=peer, audience=audience)
+    wrong_issuer = manager.issue_token(
+        scope=scope, issuer="spiffe://polisyos.test/other-delegator", audience=audience
+    )
+    wrong_cell = manager.issue_token(
+        scope=replace(scope, cell_id="other-cell"), issuer=peer, audience=audience
+    )
+    headers = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant, "l5d-client-id": peer}
+
+    with TestClient(app) as client:
+        assert client.get(path, headers=headers).status_code == 200
+        admitted = client.get(path, headers={**headers, "X-PolicyOS-Context": current})
+        assert admitted.status_code == 200, admitted.json()
+        assert admitted.json() == {"reader": "delegated-run-reader", "roles": ["viewer"]}
+        policy_calls = len(opa.inputs)
+        assert policy_calls > 0
+
+        for token in (expired, wrong_issuer):
+            response = client.get(path, headers={**headers, "X-PolicyOS-Context": token})
+            assert response.status_code == 403, response.json()
+            problem = response.json()
+            assert problem["code"] == "invalid_delegation"
+            assert problem["detail"] == "Delegation token could not be verified"
+            assert "reader" not in problem and "roles" not in problem
+
+        cell_refusal = client.get(path, headers={**headers, "X-PolicyOS-Context": wrong_cell})
+        assert cell_refusal.status_code == 403, cell_refusal.json()
+        assert cell_refusal.json()["code"] == "cell_binding_mismatch"
+        assert len(opa.inputs) == policy_calls
 
 
 class _AuthorizationAuditCapture:

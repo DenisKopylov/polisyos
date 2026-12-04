@@ -314,20 +314,35 @@ def test_canonical_producer_persists_independently_readable_execution_origin(
         kind="polisyos.epoch.transition_dependency_receipt",
     )
     legacy_store = artifacts.FileSystemCAS(tmp_path / "legacy-cas")
-    legacy_ref, _, _ = cascade._persist_model(
+    legacy_ref, _, legacy_bytes = cascade._persist_model(
         store=legacy_store,
         value=dependencies,
         kind="polisyos.epoch.transition_dependency_receipt",
         selected_profile=False,
     )
     assert legacy_ref.manifest_profile_sha256 is None
-    assert legacy_store.get_manifest(legacy_ref).canon is None
-    with pytest.raises(CanonicalProfileRefusalError, match="canon_profile_absent"):
+    with pytest.raises(ValueError, match=r"^chronology_artifact_profile_mismatch$"):
         cascade._read_model(
             store=legacy_store,
             ref=legacy_ref,
             model=cascade.EpochDependencyDenominatorReceipt,
-            kind="polisyos.epoch.transition_dependency_receipt",
+            kind=legacy_ref.kind,
+        )
+
+    selected_legacy_ref = legacy_store.put_bytes(
+        legacy_bytes,
+        artifacts.ArtifactWriteOptions(kind=legacy_ref.kind, media_type=legacy_ref.media_type),
+        return_selected_profile=True,
+    )
+    assert selected_legacy_ref.artifact_id == legacy_ref.artifact_id
+    assert selected_legacy_ref.manifest_profile_sha256 is not None
+    assert legacy_store.get_manifest(selected_legacy_ref).canon is None
+    with pytest.raises(CanonicalProfileRefusalError, match="canon_profile_absent"):
+        cascade._read_model(
+            store=legacy_store,
+            ref=selected_legacy_ref,
+            model=cascade.EpochDependencyDenominatorReceipt,
+            kind=legacy_ref.kind,
         )
 
     restarted = _module().FileEpochTransitionOriginOwner(

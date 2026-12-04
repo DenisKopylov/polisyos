@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 CANDIDATE_KIND = "runtime.model_context.candidate"
 _RULE_VERSION = "context_candidate.v1"
 _MAX_OUTPUT_CHARS = 12_000
+_DEFAULT_COMPLETION_TOKENS = 384
 _Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")]
 _Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
 _Quantity = Annotated[str, Field(pattern=r"^-?[0-9]{1,12}(\.[0-9]{1,6})?$")]
@@ -345,6 +346,23 @@ def _response_format(pack: _ContextPack) -> dict[str, object]:
     }
 
 
+def _completion_token_limit(
+    config: GatewayLLMConfig,
+    model_name: str,
+    route_budgets: Mapping[str, GatewayRouteBudget] | None,
+) -> int:
+    """Keep the shared request within every eligible route's declared token ceiling."""
+    routes = {config.base_url, *config.fallback_urls}
+    ceilings = (
+        budget.tariff.max_completion_tokens
+        for url, budget in (route_budgets or {}).items()
+        if url in routes
+        and (budget.tariff.provider_route, budget.tariff.model) == (url, model_name)
+        and budget.tariff.response_format_allowed
+    )
+    return min(ceilings, default=_DEFAULT_COMPLETION_TOKENS)
+
+
 def _recompute_calculation(
     selection: ContextSelection, pack: _ContextPack
 ) -> ContextCalculationReading | None:
@@ -499,6 +517,8 @@ async def produce_context_candidate(
         except SourceAccessRefusal as exc:
             raise LLMSettlementOwnershipError("model_context_model_use_refused") from exc
 
+    if route_budgets is not None:
+        route_budgets = dict(route_budgets)
     client = create_traced_gateway_client(
         model_name=model_name,
         config=replace(config, capture_prompt=False),
@@ -531,7 +551,7 @@ async def produce_context_candidate(
                 user=_model_prompt(selection, pack),
                 response_format=_response_format(pack),
                 temperature=0,
-                max_tokens=384,
+                max_tokens=_completion_token_limit(config, model_name, route_budgets),
             )
         except LLMSettlementOwnershipError:
             reason = "model_context_dispatch_refused"

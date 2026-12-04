@@ -141,6 +141,7 @@ export function useLaunchNlRun(scope: ControlPreAdmissionRecoveryScope | null) {
           await controlPreAdmissionRecoveryRepository.rememberAttemptId(
             scope,
             result.pre_admission_attempt_id,
+            record,
           );
         }
         return result;
@@ -156,6 +157,7 @@ export function useLaunchNlRun(scope: ControlPreAdmissionRecoveryScope | null) {
           await controlPreAdmissionRecoveryRepository.rememberAttemptId(
             scope,
             attemptId,
+            record,
           );
         } else if (
           typeof error === "object" &&

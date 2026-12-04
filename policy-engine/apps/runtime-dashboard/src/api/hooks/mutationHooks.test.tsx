@@ -21,7 +21,10 @@ import { queryKeys } from "@/api/queryKeys";
 import { controlPreAdmissionRecoveryRepository } from "@/api/controlPreAdmissionRecovery";
 
 vi.mock("@/api/controlPreAdmissionRecovery", () => {
-  const records = new Map<string, { idempotencyKey: string }>();
+  const records = new Map<
+    string,
+    { idempotencyKey: string; launchGenerationId: string }
+  >();
   let nextKey = 0;
   let nextClaim = 0;
   return {
@@ -29,11 +32,13 @@ vi.mock("@/api/controlPreAdmissionRecovery", () => {
       claim: vi.fn(
         async (_scope: unknown, request: unknown, requestedKey?: string) => {
           const intent = JSON.stringify(request);
+          const claimId = `test-launch-claim-${++nextClaim}`;
           const record = records.get(intent) ?? {
             idempotencyKey: requestedKey ?? `test-launch-key-${++nextKey}`,
+            launchGenerationId: claimId,
           };
           records.set(intent, record);
-          return { ...record, claimId: `test-launch-claim-${++nextClaim}` };
+          return { ...record, claimId };
         },
       ),
       rememberAttemptId: vi.fn(async () => undefined),
@@ -238,6 +243,15 @@ describe("mutation hooks", () => {
       body: { nl_request: "Run a bounded policy simulation" },
       params: { header: { "Idempotency-Key": "stable-launch-key" } },
     });
+    const claim = await vi.mocked(controlPreAdmissionRecoveryRepository.claim)
+      .mock.results[0].value;
+    expect(
+      controlPreAdmissionRecoveryRepository.rememberAttemptId,
+    ).toHaveBeenCalledWith(
+      recoveryScope,
+      result!.pre_admission_attempt_id,
+      claim,
+    );
   });
 
   it("reuses a generated exact-intent key after an ambiguous request failure", async () => {

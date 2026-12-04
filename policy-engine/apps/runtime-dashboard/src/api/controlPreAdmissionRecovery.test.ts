@@ -144,6 +144,17 @@ function response(
   };
 }
 
+async function observeCurrent(
+  repository: ReturnType<typeof createControlPreAdmissionRecoveryRepository>,
+  attempt: ControlPreAdmissionAttemptResponse,
+) {
+  const observed = await repository.read(scope);
+  if (!observed) throw new Error("Expected a recovery record");
+  const result = await repository.observe(scope, attempt, observed);
+  if (!result) throw new Error("Expected the same launch generation");
+  return result;
+}
+
 describe("control pre-admission recovery repository", () => {
   it("normalizes producer defaults while rejecting a missing supplied call state", () => {
     const source = response("started");
@@ -240,12 +251,12 @@ describe("control pre-admission recovery repository", () => {
     const repository =
       createControlPreAdmissionRecoveryRepository(memoryPort());
     const started = await repository.claim(scope, request);
-    await repository.observe(scope, response("settled"));
+    await observeCurrent(repository, response("settled"));
     expect((await repository.read(scope))?.idempotencyKey).toBe(
       started.idempotencyKey,
     );
 
-    const refused = await repository.observe(scope, response("refused"));
+    const refused = await observeCurrent(repository, response("refused"));
     expect(refused.idempotencyKey).toBeNull();
     expect(refused.attemptId).toBe("a".repeat(32));
     expect(refused.producerEventIds).toEqual(["producer-event-a"]);
@@ -258,15 +269,15 @@ describe("control pre-admission recovery repository", () => {
       createControlPreAdmissionRecoveryRepository(memoryPort());
     const started = await repository.claim(scope, request);
     await expect(
-      repository.observe(scope, response("admitted")),
+      observeCurrent(repository, response("admitted")),
     ).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
       started.idempotencyKey,
     );
-    const admitted = await repository.observe(
-      scope,
+    const admitted = await observeCurrent(
+      repository,
       response("admitted", "job-a"),
     );
     expect(admitted.idempotencyKey).toBeNull();
@@ -283,7 +294,7 @@ describe("control pre-admission recovery repository", () => {
       "unavailable";
     mixed.producer_event_observation = "unavailable";
 
-    const recovered = await repository.observe(scope, mixed);
+    const recovered = await observeCurrent(repository, mixed);
     expect(recovered.idempotencyKey).toBe(first.idempotencyKey);
     expect(recovered.producerEventIds).toEqual(["producer-event-a"]);
     expect((await repository.claim(scope, request)).idempotencyKey).toBe(
@@ -295,8 +306,8 @@ describe("control pre-admission recovery repository", () => {
     const repository =
       createControlPreAdmissionRecoveryRepository(memoryPort());
     const first = await repository.claim(scope, request);
-    const refused = await repository.observe(
-      scope,
+    const refused = await observeCurrent(
+      repository,
       response("refused", null, "research", "no_call"),
     );
     expect(refused.idempotencyKey).toBeNull();
@@ -312,7 +323,7 @@ describe("control pre-admission recovery repository", () => {
     const first = await repository.claim(scope, request);
     const malformed = response("refused", null, "research", "no_call");
     malformed.history[1].producer_no_call_reason = null;
-    await expect(repository.observe(scope, malformed)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, malformed)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -327,7 +338,7 @@ describe("control pre-admission recovery repository", () => {
     const malformed = response("failed", null, "research", "unavailable");
     malformed.history[1].producer_no_call_reason =
       "provider_preflight_not_started";
-    await expect(repository.observe(scope, malformed)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, malformed)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -345,7 +356,7 @@ describe("control pre-admission recovery repository", () => {
       "producer_no_call_reason",
       "producer_run_binding_not_established",
     );
-    await expect(repository.observe(scope, malformed)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, malformed)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -363,7 +374,7 @@ describe("control pre-admission recovery repository", () => {
       "producer_no_call_reason",
       "invented_reason",
     );
-    await expect(repository.observe(scope, malformed)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, malformed)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -377,8 +388,8 @@ describe("control pre-admission recovery repository", () => {
       const repository =
         createControlPreAdmissionRecoveryRepository(memoryPort());
       const first = await repository.claim(scope, request);
-      const unresolved = await repository.observe(
-        scope,
+      const unresolved = await observeCurrent(
+        repository,
         response(status, null, "research", "unavailable"),
       );
       expect(unresolved.idempotencyKey).toBe(first.idempotencyKey);
@@ -395,8 +406,8 @@ describe("control pre-admission recovery repository", () => {
         createControlPreAdmissionRecoveryRepository(memoryPort());
       const first = await repository.claim(scope, request);
       await expect(
-        repository.observe(
-          scope,
+        observeCurrent(
+          repository,
           response(status, null, "research", "no_call"),
         ),
       ).rejects.toMatchObject({
@@ -416,7 +427,7 @@ describe("control pre-admission recovery repository", () => {
     unsupportedReason.history[1].failure_code = "preflight_failed";
 
     await expect(
-      repository.observe(scope, unsupportedReason),
+      observeCurrent(repository, unsupportedReason),
     ).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
@@ -429,8 +440,8 @@ describe("control pre-admission recovery repository", () => {
     const repository =
       createControlPreAdmissionRecoveryRepository(memoryPort());
     await repository.claim(scope, request);
-    const admitted = await repository.observe(
-      scope,
+    const admitted = await observeCurrent(
+      repository,
       response("admitted", "dev-job", "dev", "not_applicable"),
     );
     expect(admitted.idempotencyKey).toBeNull();
@@ -477,7 +488,7 @@ describe("control pre-admission recovery repository", () => {
         createControlPreAdmissionRecoveryRepository(memoryPort());
       const first = await repository.claim(scope, request);
       await expect(
-        repository.observe(scope, mutate(response("refused"))),
+        observeCurrent(repository, mutate(response("refused"))),
       ).rejects.toMatchObject({
         code: "control_pre_admission_recovery_owner_binding_invalid",
       });
@@ -491,19 +502,19 @@ describe("control pre-admission recovery repository", () => {
     const repository =
       createControlPreAdmissionRecoveryRepository(memoryPort());
     await repository.claim(scope, request);
-    await repository.observe(scope, response("settled"));
+    await observeCurrent(repository, response("settled"));
     const changedRun = response("failed");
     changedRun.run_id = "run-other";
     changedRun.owner_binding.run_id = "run-other";
-    await expect(repository.observe(scope, changedRun)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, changedRun)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_run_conflict",
     });
 
     const devRepository =
       createControlPreAdmissionRecoveryRepository(memoryPort());
     await devRepository.claim(scope, { ...request, execution_profile: "dev" });
-    await devRepository.observe(
-      scope,
+    await observeCurrent(
+      devRepository,
       response("admitted", "job-first", "dev", "not_applicable"),
     );
     const changedJob = response(
@@ -513,7 +524,7 @@ describe("control pre-admission recovery repository", () => {
       "not_applicable",
     );
     await expect(
-      devRepository.observe(scope, changedJob),
+      observeCurrent(devRepository, changedJob),
     ).rejects.toMatchObject({
       code: "control_pre_admission_recovery_job_conflict",
     });
@@ -526,7 +537,7 @@ describe("control pre-admission recovery repository", () => {
     const malformed = response("failed");
     malformed.history[1].failure_code = "invalid failure code";
 
-    await expect(repository.observe(scope, malformed)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, malformed)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -541,7 +552,7 @@ describe("control pre-admission recovery repository", () => {
     const malformed = response("failed", null, "research", "complete");
     malformed.history[1].producer_event_ids = [];
 
-    await expect(repository.observe(scope, malformed)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, malformed)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -557,7 +568,7 @@ describe("control pre-admission recovery repository", () => {
     malformed.history.splice(1, 1);
     malformed.history[1].sequence = 2;
 
-    await expect(repository.observe(scope, malformed)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, malformed)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -571,7 +582,7 @@ describe("control pre-admission recovery repository", () => {
     const first = await repository.claim(scope, request);
     const altered = response("failed", null, "research", "complete");
     altered.history[1] = { ...altered.history[1], sequence: 3 };
-    await expect(repository.observe(scope, altered)).rejects.toMatchObject({
+    await expect(observeCurrent(repository, altered)).rejects.toMatchObject({
       code: "control_pre_admission_recovery_history_invalid",
     });
     expect((await repository.read(scope))?.idempotencyKey).toBe(
@@ -629,6 +640,7 @@ describe("control pre-admission recovery repository", () => {
     delete historical.intentSha256;
     delete historical.lastEventId;
     delete historical.noAttemptReleaseState;
+    delete historical.launchGenerationId;
     port.records.set(record!.scopeKey, historical);
 
     const remounted = createControlPreAdmissionRecoveryRepository(port);
@@ -758,10 +770,12 @@ describe("control pre-admission recovery repository", () => {
     const repository = createControlPreAdmissionRecoveryRepository(port);
     const first = await repository.claim(scope, request);
     const record = (await repository.read(scope))!;
-    port.records.set(record.scopeKey, {
+    const historical: Record<string, unknown> = {
       ...record,
       noAttemptReleaseState: "first_internal_claim",
-    });
+    };
+    delete historical.launchGenerationId;
+    port.records.set(record.scopeKey, historical);
 
     const retry = await repository.claim(scope, request);
     expect(retry.idempotencyKey).toBe(first.idempotencyKey);
@@ -788,7 +802,7 @@ describe("control pre-admission recovery repository", () => {
         first.claimId,
       ),
     ).toBe(false);
-    await repository.rememberAttemptId(scope, "a".repeat(32));
+    await repository.rememberAttemptId(scope, "a".repeat(32), first);
     expect(
       await repository.releaseKnownNoAttempt(
         scope,
@@ -802,17 +816,104 @@ describe("control pre-admission recovery repository", () => {
     );
   });
 
+  it.each([undefined, "same-manual-key"])(
+    "does not bind a delayed lookup or launch acknowledgement to a replacement generation (%s)",
+    async (manualKey) => {
+      const repository =
+        createControlPreAdmissionRecoveryRepository(memoryPort());
+      const first = await repository.claim(scope, request, manualKey);
+      const pending = (await repository.read(scope))!;
+      const terminal = response("admitted", "job-a", "dev", "not_applicable");
+      expect(await repository.observe(scope, terminal, pending)).toMatchObject({
+        attemptId: terminal.attempt_id,
+        idempotencyKey: null,
+      });
+
+      const nextBody = manualKey
+        ? request
+        : {
+            ...request,
+            nl_request: "A later launch",
+          };
+      const next = await repository.claim(scope, nextBody, manualKey);
+      expect(next.launchGenerationId).not.toBe(first.launchGenerationId);
+      expect(next.idempotencyKey === first.idempotencyKey).toBe(
+        manualKey !== undefined,
+      );
+
+      expect(await repository.observe(scope, terminal, pending)).toBeNull();
+      expect(
+        await repository.rememberAttemptId(scope, terminal.attempt_id, first),
+      ).toBeNull();
+      expect(await repository.read(scope)).toMatchObject({
+        idempotencyKey: next.idempotencyKey,
+        launchGenerationId: next.launchGenerationId,
+        attemptId: null,
+        status: null,
+      });
+    },
+  );
+
+  it("continues to read the same verified attempt on a row without a generation field", async () => {
+    const port = memoryPort();
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    await repository.claim(scope, request);
+    const current = (await repository.read(scope))!;
+    const historical: Record<string, unknown> = { ...current };
+    delete historical.launchGenerationId;
+    port.records.set(current.scopeKey, historical);
+
+    const observed = (await repository.read(scope))!;
+    expect(observed.launchGenerationId).toBeNull();
+    const terminal = response("admitted", "job-a", "dev", "not_applicable");
+    expect(await repository.observe(scope, terminal, observed)).toMatchObject({
+      attemptId: terminal.attempt_id,
+      idempotencyKey: null,
+    });
+    const accepted = (await repository.read(scope))!;
+    expect(await repository.observe(scope, terminal, accepted)).toMatchObject({
+      attemptId: terminal.attempt_id,
+      launchGenerationId: null,
+    });
+    expect(await repository.observe(scope, terminal, observed)).toMatchObject({
+      attemptId: terminal.attempt_id,
+      idempotencyKey: null,
+    });
+  });
+
+  it("does not attach an attempt to a cleared record with no observed key or attempt", async () => {
+    const repository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    const claimed = await repository.claim(scope, request);
+    expect(
+      await repository.releaseKnownNoAttempt(
+        scope,
+        request,
+        claimed.idempotencyKey!,
+        claimed.claimId,
+      ),
+    ).toBe(true);
+    const cleared = (await repository.read(scope))!;
+    const terminal = response("admitted", "job-a", "dev", "not_applicable");
+    expect(await repository.observe(scope, terminal, cleared)).toBeNull();
+    expect(
+      await repository.rememberAttemptId(scope, terminal.attempt_id, cleared),
+    ).toBeNull();
+    expect((await repository.read(scope))?.attemptId).toBeNull();
+  });
+
   it("does not mint a replacement key for a legacy terminal row without owner proof", async () => {
     const port = memoryPort();
     const repository = createControlPreAdmissionRecoveryRepository(port);
     const first = await repository.claim(scope, request);
-    await repository.rememberAttemptId(scope, "a".repeat(32));
+    await repository.rememberAttemptId(scope, "a".repeat(32), first);
     const record = await repository.read(scope);
     expect(record).not.toBeNull();
     const legacy = { ...record! } as Record<string, unknown>;
     delete legacy.intentSha256;
     delete legacy.lastEventId;
     delete legacy.noAttemptReleaseState;
+    delete legacy.launchGenerationId;
     legacy.idempotencyKey = null;
     port.records.set(record!.scopeKey, legacy);
 

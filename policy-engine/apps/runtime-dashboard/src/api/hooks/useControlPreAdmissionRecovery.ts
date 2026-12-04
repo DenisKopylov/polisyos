@@ -68,10 +68,17 @@ export function useControlPreAdmissionRecovery(
         );
         signal.throwIfAborted();
       }
-      const updatedRecord = attempt
-        ? await controlPreAdmissionRecoveryRepository.observe(scope, attempt)
-        : record;
-      return { record: updatedRecord, attempt };
+      if (!attempt) return { record, attempt: null };
+      const updatedRecord = await controlPreAdmissionRecoveryRepository.observe(
+        scope,
+        attempt,
+        record,
+      );
+      signal.throwIfAborted();
+      if (updatedRecord) return { record: updatedRecord, attempt };
+      const current = await controlPreAdmissionRecoveryRepository.read(scope);
+      signal.throwIfAborted();
+      return current ? { record: current, attempt: null } : null;
     },
     refetchInterval: (query) =>
       query.state.data?.record.idempotencyKey ? 2_000 : false,

@@ -48,6 +48,7 @@ const pendingRecord = {
   scopeKey: "c".repeat(64),
   scopeSha256: "c".repeat(64),
   bodySha256: "d".repeat(64),
+  launchGenerationId: "00000000-0000-4000-8000-000000000001",
   idempotencyKey: "opaque-recovery-key",
   attemptId: null,
   status: null,
@@ -111,7 +112,7 @@ describe("useControlPreAdmissionRecovery", () => {
     );
     expect(byKeyMock).toHaveBeenCalledWith("opaque-recovery-key");
     expect(byIdMock).not.toHaveBeenCalled();
-    expect(observeMock).toHaveBeenCalledWith(scope, attempt);
+    expect(observeMock).toHaveBeenCalledWith(scope, attempt, pendingRecord);
     expect(result.current.data?.record.producerEventIds).toEqual([
       "producer-event-a",
     ]);
@@ -135,6 +136,36 @@ describe("useControlPreAdmissionRecovery", () => {
     );
     expect(result.current.data?.attempt).toBeNull();
     expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("discards a stale attempt and keeps reading the replacement launch", async () => {
+    let finishLookup!: (value: typeof attempt) => void;
+    byKeyMock.mockReturnValueOnce(
+      new Promise<typeof attempt>((resolve) => {
+        finishLookup = resolve;
+      }),
+    );
+    const { result } = renderRecovery();
+    await waitFor(() =>
+      expect(byKeyMock).toHaveBeenCalledWith(pendingRecord.idempotencyKey),
+    );
+    const replacement = {
+      ...pendingRecord,
+      bodySha256: "e".repeat(64),
+      launchGenerationId: "00000000-0000-4000-8000-000000000002",
+      idempotencyKey: "new-recovery-key",
+    };
+    readMock.mockResolvedValue(replacement);
+    observeMock.mockResolvedValueOnce(null);
+    await act(async () => finishLookup(attempt));
+
+    await waitFor(() =>
+      expect(result.current.data).toEqual({
+        record: replacement,
+        attempt: null,
+      }),
+    );
+    expect(observeMock).toHaveBeenCalledWith(scope, attempt, pendingRecord);
   });
 
   it("re-reads the same durable key after the verified credential revision changes", async () => {

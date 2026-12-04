@@ -21,6 +21,7 @@ export type ControlPreAdmissionRecoveryRecord = Readonly<{
   scopeKey: string;
   scopeSha256: string;
   bodySha256: string;
+  launchGenerationId: string | null;
   idempotencyKey: string | null;
   attemptId: string | null;
   status: ControlPreAdmissionAttemptResponse["status"] | null;
@@ -33,6 +34,15 @@ export type ControlPreAdmissionRecoveryRecord = Readonly<{
   noAttemptReleaseState: NoAttemptReleaseState;
   updatedAt: string | null;
 }>;
+
+type LaunchBinding = Pick<
+  ControlPreAdmissionRecoveryRecord,
+  | "scopeSha256"
+  | "bodySha256"
+  | "launchGenerationId"
+  | "idempotencyKey"
+  | "attemptId"
+>;
 
 export type ControlPreAdmissionRecoveryPort = Readonly<{
   read: (scopeKey: string) => Promise<unknown>;
@@ -90,11 +100,15 @@ const LEGACY_RECORD_KEYS = [
   "status",
   "updatedAt",
 ].sort();
-const RECORD_KEYS = [
+const PRE_GENERATION_RECORD_KEYS = [
   ...LEGACY_RECORD_KEYS,
   "intentSha256",
   "lastEventId",
   "noAttemptReleaseState",
+].sort();
+const RECORD_KEYS = [
+  ...PRE_GENERATION_RECORD_KEYS,
+  "launchGenerationId",
 ].sort();
 const PREVIOUS_RECORD_KEYS = [
   ...LEGACY_RECORD_KEYS,
@@ -270,28 +284,33 @@ function validateRecord(
   const keySet = keys.join("\u0000");
   const legacy = keySet === LEGACY_RECORD_KEYS.join("\u0000");
   const previous = keySet === PREVIOUS_RECORD_KEYS.join("\u0000");
-  const record: Record<string, unknown> = legacy
-    ? {
-        ...raw,
-        intentSha256: null,
-        lastEventId: null,
-        noAttemptReleaseState: "retained",
-      }
-    : previous
-      ? { ...raw, noAttemptReleaseState: "retained" }
-      : raw;
+  const preGeneration = keySet === PRE_GENERATION_RECORD_KEYS.join("\u0000");
+  const record: Record<string, unknown> = {
+    launchGenerationId: null,
+    ...(legacy ? { intentSha256: null, lastEventId: null } : {}),
+    ...(legacy || previous ? { noAttemptReleaseState: "retained" } : {}),
+    ...raw,
+  };
   // Historical rows have no per-send proof and cannot authorize a release.
   const noAttemptReleaseState =
     record.noAttemptReleaseState === "first_internal_claim"
       ? "retained"
       : record.noAttemptReleaseState;
   if (
-    (!legacy && !previous && keySet !== RECORD_KEYS.join("\u0000")) ||
+    (!legacy &&
+      !previous &&
+      !preGeneration &&
+      keySet !== RECORD_KEYS.join("\u0000")) ||
     record.scopeKey !== expectedKey ||
     typeof record.scopeSha256 !== "string" ||
     !/^[a-f0-9]{64}$/.test(record.scopeSha256) ||
     typeof record.bodySha256 !== "string" ||
     !/^[a-f0-9]{64}$/.test(record.bodySha256) ||
+    !(
+      record.launchGenerationId === null ||
+      (typeof record.launchGenerationId === "string" &&
+        LOCAL_CLAIM_ID.test(record.launchGenerationId))
+    ) ||
     !(
       record.idempotencyKey === null ||
       typeof record.idempotencyKey === "string"
@@ -338,6 +357,32 @@ function validateRecord(
     ...record,
     noAttemptReleaseState,
   } as unknown as ControlPreAdmissionRecoveryRecord;
+}
+
+function matchesLaunchGeneration(
+  record: ControlPreAdmissionRecoveryRecord,
+  observed: LaunchBinding,
+  responseAttemptId: string,
+): boolean {
+  if (
+    record.scopeSha256 !== observed.scopeSha256 ||
+    record.bodySha256 !== observed.bodySha256 ||
+    record.launchGenerationId !== observed.launchGenerationId
+  ) {
+    return false;
+  }
+  if (record.idempotencyKey === observed.idempotencyKey) {
+    return (
+      record.idempotencyKey !== null ||
+      (record.attemptId !== null && record.attemptId === observed.attemptId)
+    );
+  }
+  // Another tab may already have verified this same attempt and cleared its key.
+  return (
+    record.idempotencyKey === null &&
+    observed.idempotencyKey !== null &&
+    record.attemptId === responseAttemptId
+  );
 }
 
 function validateAttemptEvidence(
@@ -771,6 +816,7 @@ export function createControlPreAdmissionRecoveryRepository(
           scopeKey,
           scopeSha256,
           bodySha256,
+          launchGenerationId: claimId,
           idempotencyKey: candidateKey,
           attemptId: null,
           status: null,
@@ -853,6 +899,7 @@ export function createControlPreAdmissionRecoveryRepository(
     async rememberAttemptId(
       scope: ControlPreAdmissionRecoveryScope | null | undefined,
       attemptId: string,
+      observed: LaunchBinding,
     ) {
       if (!/^[a-f0-9]{32}$/.test(attemptId)) {
         throw new ControlPreAdmissionRecoveryError(
@@ -861,6 +908,7 @@ export function createControlPreAdmissionRecoveryRepository(
         );
       }
       const { scopeKey, scopeSha256 } = await identity(scope);
+      let matches = false;
       const value = await port.update(scopeKey, (existing) => {
         if (existing === undefined) {
           throw new ControlPreAdmissionRecoveryError(
@@ -875,6 +923,9 @@ export function createControlPreAdmissionRecoveryRepository(
             "Stored recovery state does not match the authenticated caller scope.",
           );
         }
+        if (!matchesLaunchGeneration(record, observed, attemptId))
+          return record;
+        matches = true;
         if (record.attemptId !== null && record.attemptId !== attemptId) {
           throw new ControlPreAdmissionRecoveryError(
             "control_pre_admission_recovery_attempt_conflict",
@@ -887,12 +938,13 @@ export function createControlPreAdmissionRecoveryRepository(
           noAttemptReleaseState: "retained",
         };
       });
-      return validateRecord(value, scopeKey);
+      return matches ? validateRecord(value, scopeKey) : null;
     },
 
     async observe(
       scope: ControlPreAdmissionRecoveryScope | null | undefined,
       response: ControlPreAdmissionAttemptResponse,
+      observed: LaunchBinding,
     ) {
       const { scopeKey, scopeSha256 } = await identity(scope);
       if (!/^[a-f0-9]{32}$/.test(response.attempt_id)) {
@@ -903,15 +955,7 @@ export function createControlPreAdmissionRecoveryRepository(
       }
       const scoped = requireScope(scope);
       const actorSubjectSha256 = await sha256Hex(scoped.userId, cryptoProvider);
-      validateAttemptEvidence(response, scoped);
-      if (response.owner_binding.actor_subject_sha256 !== actorSubjectSha256) {
-        throw new ControlPreAdmissionRecoveryError(
-          "control_pre_admission_recovery_owner_binding_invalid",
-          "The recovered attempt belongs to a different authenticated principal.",
-        );
-      }
-      const lastSequence = response.history.at(-1)?.sequence ?? 0;
-      const lastEventId = response.history.at(-1)?.event_id ?? null;
+      let matches = false;
       const value = await port.update(scopeKey, (existing) => {
         if (existing === undefined) {
           throw new ControlPreAdmissionRecoveryError(
@@ -926,6 +970,21 @@ export function createControlPreAdmissionRecoveryRepository(
             "Stored recovery state does not match the authenticated caller scope.",
           );
         }
+        if (!matchesLaunchGeneration(record, observed, response.attempt_id)) {
+          return record;
+        }
+        matches = true;
+        validateAttemptEvidence(response, scoped);
+        if (
+          response.owner_binding.actor_subject_sha256 !== actorSubjectSha256
+        ) {
+          throw new ControlPreAdmissionRecoveryError(
+            "control_pre_admission_recovery_owner_binding_invalid",
+            "The recovered attempt belongs to a different authenticated principal.",
+          );
+        }
+        const lastSequence = response.history.at(-1)?.sequence ?? 0;
+        const lastEventId = response.history.at(-1)?.event_id ?? null;
         if (
           record.attemptId !== null &&
           record.attemptId !== response.attempt_id
@@ -993,7 +1052,7 @@ export function createControlPreAdmissionRecoveryRepository(
           updatedAt: response.updated_at,
         };
       });
-      return validateRecord(value, scopeKey);
+      return matches ? validateRecord(value, scopeKey) : null;
     },
   };
 }

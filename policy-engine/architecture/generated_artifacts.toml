@@ -2481,6 +2481,42 @@ source_integrity_sha256."architecture/policy_design_case/layer3_gy_acquisition_c
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_acquisition_cas/artifacts/sha256/e9/52/e95265f4ee0a8a79a7e38d286a1efbf4827ed02e7470643ef5139a3e256fa5e9.view.5e650f478fc89598fca8b889801e2a2f8d0679d8b60dcc199987bd4467d7c65a.manifest.json" = "sha256:75c45253cb3b9ccf68af1102d0cc838b701bfdde1f7236d439b5b6be7488b63d"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_acquisition_cas/artifacts/sha256/f2/d2/f2d2ad44695d034d816912c36da64e7ab0199ac974508c3b2a9dfdc0dafe5c0e.view.c8db87676626ce5406ec7344cbadda0bbbb3a747a610d9d6bde43dce5529ea5e.manifest.json" = "sha256:e7fb33f0725bbb5b276545e57e97fab6cffae4b22c6dac7e5eb4695532018e31"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_acquisition_cas/artifacts/sha256/f6/ad/f6ad8bd4331081fefa631e9086aa96dbe7ce695ae3055f716a877cd936af9d83.view.c8db87676626ce5406ec7344cbadda0bbbb3a747a610d9d6bde43dce5529ea5e.manifest.json" = "sha256:9abcabbd426bb2fdcb8472f3e6b702670d404fad6a41711884b38ffd394a3e99"
+
+[[family]]
+id = "policy-design-case-layer3-gy-n13b-acquisition-documentation"
+label = "policy design case layer3 gy n13b acquisition documentation"
+owner = "team-runtime-quality"
+approval_owner = "team-runtime-quality"
+lifecycle = "source_committed"
+generator = "Maintenance guidance authored by the Acquisition and Data Forge owners"
+gy_lifecycle_family = true
+verifier = "Layer 3 generated and public lifecycle source integrity checker"
+promotion_target = "Documentation custody"
+stale_output_behavior = "fail"
+source_of_truth = "Authored maintenance guidance for the N13b acquisition and content-addressed storage directories"
+source_committed_rationale = "These two READMEs describe maintenance ownership and storage practices. Acquisition evidence and admission are governed by their own registry and lifecycle checks."
+outputs = [
+  "architecture/policy_design_case/layer3_gy_acquisition_cas/README.md",
+  "architecture/policy_design_case/layer3_gy_acquisition_cas/artifacts/README.md",
+]
+source_integrity_sha256."architecture/policy_design_case/layer3_gy_acquisition_cas/README.md" = "sha256:99b662d1beaccf8477809d5ea9dc6cca1c248cbf7619c9dd9e8f9492e3fb188c"
+source_integrity_sha256."architecture/policy_design_case/layer3_gy_acquisition_cas/artifacts/README.md" = "sha256:90f97ec34537ecf86696dab3f152433e0b9a9a48ea8c942541beb6e8680150f8"
+regenerate_commands = [
+  ".venv/bin/python -m tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit --check --json",
+]
+commit_policy = "committed"
+freshness_rule = "Review changes with the maintenance owner and bind the revised documentation bytes."
+drift_gate = "automated"
+workflow = "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py"
+check_cwd = "."
+check_command = [
+  ".venv/bin/python",
+  "-m",
+  "tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit",
+  "--check",
+  "--json",
+]
+
 [[family]]
 id = "policy-design-case-layer3-gy-loop-artifacts"
 label = "policy design case layer3 gy loop artifacts"

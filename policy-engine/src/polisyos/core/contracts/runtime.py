@@ -159,6 +159,7 @@ EpochPerturbationClass = Literal[
     "retraction",
     "legal_change",
     "discovered_bias",
+    "semantic_basis_change",
 ]
 TemporalSurfaceSupport = Literal[
     "run_details",

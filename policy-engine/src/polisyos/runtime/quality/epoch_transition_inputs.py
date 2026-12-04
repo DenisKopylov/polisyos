@@ -7,7 +7,7 @@ Advisory bytes never establish a target owner's adjudicated action.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, Self
+from typing import TYPE_CHECKING, Literal, Protocol, Self
 
 from pydantic import model_validator
 
@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 ArtifactRef = artifacts.ArtifactRef
 Digest = cascade.Digest
+_NATIVE_BASIS_EVENT_KIND = "polisyos.epoch.native_semantic_basis_change_event"
+_NATIVE_BASIS_EVENT_DOMAIN = "polisyos.epoch.native-semantic-basis-change-event.v1"
 
 
 class ResolvedEpochTransitionSource(cascade._StrictModel):
@@ -202,6 +204,28 @@ class CanonicalEpochDependencyDenominatorProvider:
         return self._frozen
 
 
+def _native_semantic_basis_hashes(
+    previous: SemanticEpochManifest,
+    current: SemanticEpochManifest,
+) -> tuple[Digest, Digest]:
+    """Hash the exact native owner's fixed semantic values for both epochs."""
+
+    def semantic_values(manifest: SemanticEpochManifest) -> dict[str, object]:
+        return {
+            "boundary_semantic_hashes": manifest.boundary_semantic_hashes,
+            "facet_semantic_hashes": manifest.facet_semantic_hashes,
+        }
+
+    return (
+        cascade._semantic_hash(
+            "polisyos.epoch.native-semantic-values.v1", semantic_values(previous)
+        ),
+        cascade._semantic_hash(
+            "polisyos.epoch.native-semantic-values.v1", semantic_values(current)
+        ),
+    )
+
+
 class EpochOwnerDispositionEvidenceReader(Protocol):
     """Independent purpose-scoped target-owner admission, separate from inventory."""
 
@@ -286,21 +310,7 @@ class NativeEpochSemanticBasisDeltaProvider:
             for binding in dependencies.certificate_bindings
         ):
             raise ValueError("epoch_native_full_basis_dependency_not_established")
-
-        def semantic_values(manifest: SemanticEpochManifest) -> dict[str, object]:
-            # These are the canonical owner's semantic values, rather than raw
-            # native member hashes or the epoch identity's query/predecessor data.
-            return {
-                "boundary_semantic_hashes": manifest.boundary_semantic_hashes,
-                "facet_semantic_hashes": manifest.facet_semantic_hashes,
-            }
-
-        previous_basis = cascade._semantic_hash(
-            "polisyos.epoch.native-semantic-values.v1", semantic_values(previous)
-        )
-        current_basis = cascade._semantic_hash(
-            "polisyos.epoch.native-semantic-values.v1", semantic_values(current)
-        )
+        previous_basis, current_basis = _native_semantic_basis_hashes(previous, current)
         changed = previous_basis != current_basis
         if not changed:
             # Equal semantic values do not establish that a different coordinate,
@@ -361,6 +371,372 @@ class NativeEpochSemanticBasisDeltaProvider:
         if not isinstance(delta, NativeEpochSemanticBasisDelta):
             raise ValueError("epoch_native_basis_delta_readback_mismatch")
         return delta
+
+    def resolve_current_source(
+        self,
+        *,
+        authority_purpose: str,
+        requested_query_context_ref: Digest,
+    ) -> ResolvedEpochTransitionSource:
+        """Resolve the exact current owner source for one event-consumption query."""
+
+        return self._sources.resolve_transition_source(
+            authority_purpose=authority_purpose,
+            requested_query_context_ref=requested_query_context_ref,
+        )
+
+    def resolve_current_semantic_basis_hashes(
+        self, *, source: ResolvedEpochTransitionSource
+    ) -> tuple[Digest, Digest]:
+        """Recompute both basis hashes from the exact current semantic manifests."""
+
+        previous, current = self._sources.resolve_transition_manifests(source)
+        return _native_semantic_basis_hashes(previous, current)
+
+
+class NativeEpochSemanticBasisChangeEvent(cascade._StrictModel):
+    """Persisted, target-scoped cause linked to the native basis and owner denominator."""
+
+    schema_version: Literal["polisyos.epoch.native-semantic-basis-change-event.v1"] = (
+        "polisyos.epoch.native-semantic-basis-change-event.v1"
+    )
+    source: ResolvedEpochTransitionSource
+    delta_ref: ArtifactRef
+    delta_content_hash: Digest
+    dependency_receipt_ref: ArtifactRef
+    dependency_receipt_content_hash: Digest
+    target_ref: ArtifactRef
+    previous_semantic_basis_hash: Digest
+    current_semantic_basis_hash: Digest
+    authority_purpose: str
+    requested_query_context_ref: Digest
+    event_content_hash: Digest
+
+    @model_validator(mode="after")
+    def _content_bound(self) -> Self:
+        if (
+            self.authority_purpose != self.source.authority_purpose
+            or self.requested_query_context_ref != self.source.requested_query_context_ref
+        ):
+            raise ValueError("epoch_native_basis_event_source_context_mismatch")
+        if (
+            self.delta_ref.kind != "polisyos.epoch.native_semantic_basis_delta"
+            or self.delta_ref.manifest_profile_sha256 is None
+            or self.dependency_receipt_ref.kind != "polisyos.epoch.transition_dependency_receipt"
+            or self.dependency_receipt_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("epoch_native_basis_event_selected_input_missing")
+        if self.previous_semantic_basis_hash == self.current_semantic_basis_hash:
+            raise ValueError("epoch_native_basis_event_requires_changed_semantics")
+        expected = cascade._semantic_hash(
+            _NATIVE_BASIS_EVENT_DOMAIN,
+            self.model_dump(mode="json", exclude={"event_content_hash"}),
+        )
+        if self.event_content_hash != expected:
+            raise ValueError("epoch_native_basis_event_content_mismatch")
+        return self
+
+
+def _native_basis_event_content_hash(
+    *,
+    source: ResolvedEpochTransitionSource,
+    delta_ref: ArtifactRef,
+    delta_content_hash: Digest,
+    dependency_receipt_ref: ArtifactRef,
+    dependency_receipt_content_hash: Digest,
+    target_ref: ArtifactRef,
+    previous_semantic_basis_hash: Digest,
+    current_semantic_basis_hash: Digest,
+    authority_purpose: str,
+    requested_query_context_ref: Digest,
+) -> Digest:
+    """Hash the same JSON-mode field projection validated by the event model."""
+
+    payload = {
+        "schema_version": "polisyos.epoch.native-semantic-basis-change-event.v1",
+        "source": source.model_dump(mode="json"),
+        "delta_ref": delta_ref.model_dump(mode="json"),
+        "delta_content_hash": delta_content_hash,
+        "dependency_receipt_ref": dependency_receipt_ref.model_dump(mode="json"),
+        "dependency_receipt_content_hash": dependency_receipt_content_hash,
+        "target_ref": target_ref.model_dump(mode="json"),
+        "previous_semantic_basis_hash": previous_semantic_basis_hash,
+        "current_semantic_basis_hash": current_semantic_basis_hash,
+        "authority_purpose": authority_purpose,
+        "requested_query_context_ref": requested_query_context_ref,
+    }
+    return cascade._semantic_hash(_NATIVE_BASIS_EVENT_DOMAIN, payload)
+
+
+def _native_basis_event_inputs(
+    *, delta_ref: ArtifactRef, dependency_receipt_ref: ArtifactRef
+) -> tuple[artifacts.InputRef, ...]:
+    return (
+        artifacts.input_ref_from_artifact_ref(delta_ref, role="native_semantic_basis_delta"),
+        artifacts.input_ref_from_artifact_ref(
+            dependency_receipt_ref, role="epoch_dependency_receipt"
+        ),
+    )
+
+
+def _resolve_current_dependency_receipt(
+    *,
+    dependency_inventory: cascade.EpochDependencyDenominatorProvider,
+    authority_purpose: str,
+    requested_query_context_ref: Digest,
+) -> cascade.EpochDependencyDenominatorReceipt:
+    receipt = dependency_inventory.resolve_complete_epoch_dependencies(
+        authority_purpose=authority_purpose,
+        requested_query_context_ref=requested_query_context_ref,
+    )
+    return cascade.EpochDependencyDenominatorReceipt.model_validate(receipt.model_dump(mode="json"))
+
+
+def _read_native_basis_change_event_artifact(
+    *, store: artifacts.ArtifactStore, ref: ArtifactRef
+) -> NativeEpochSemanticBasisChangeEvent:
+    manifest = store.get_manifest(ref)
+    manifest_inputs = getattr(manifest, "inputs", None)
+    if not isinstance(manifest_inputs, list):
+        raise ValueError("epoch_native_basis_event_input_closure_missing")
+    event = cascade._read_model(
+        store=store,
+        ref=ref,
+        model=NativeEpochSemanticBasisChangeEvent,
+        kind=_NATIVE_BASIS_EVENT_KIND,
+        input_closure=cascade.core_contracts.epoch._ExactManifestInputClosure(
+            tuple(manifest_inputs)
+        ),
+    )
+    if not isinstance(event, NativeEpochSemanticBasisChangeEvent):
+        raise ValueError("epoch_native_basis_event_readback_mismatch")
+    expected_inputs = _native_basis_event_inputs(
+        delta_ref=event.delta_ref,
+        dependency_receipt_ref=event.dependency_receipt_ref,
+    )
+    if manifest.inputs != list(expected_inputs):
+        raise ValueError("epoch_native_basis_event_input_closure_mismatch")
+    return event
+
+
+def _verify_native_basis_change_event_context(
+    *,
+    store: artifacts.ArtifactStore,
+    event: NativeEpochSemanticBasisChangeEvent,
+    delta_ref: ArtifactRef,
+    delta: NativeEpochSemanticBasisDelta,
+    native_basis: NativeEpochSemanticBasisDeltaProvider,
+    dependency_receipt: cascade.EpochDependencyDenominatorReceipt,
+    current_source: ResolvedEpochTransitionSource,
+    authority_purpose: str,
+    requested_query_context_ref: Digest,
+) -> NativeEpochSemanticBasisChangeEvent:
+    """Bind one retained event back to the resolved source and full owner denominator."""
+
+    if (
+        event.delta_ref != delta_ref
+        or event.delta_content_hash != delta.delta_content_hash
+        or event.source != delta.source
+        or event.source != current_source
+        or event.dependency_receipt_ref != delta.dependency_receipt_ref
+        or event.dependency_receipt_content_hash != delta.dependency_receipt_content_hash
+        or delta.dependency_receipt_content_hash != str(delta.dependency_receipt_ref.artifact_id)
+        or event.previous_semantic_basis_hash != delta.previous_semantic_basis_hash
+        or event.current_semantic_basis_hash != delta.current_semantic_basis_hash
+        or event.authority_purpose != authority_purpose
+        or event.requested_query_context_ref != requested_query_context_ref
+    ):
+        raise ValueError("epoch_native_basis_event_delta_binding_mismatch")
+    if (
+        delta.previous_semantic_basis_hash,
+        delta.current_semantic_basis_hash,
+    ) != native_basis.resolve_current_semantic_basis_hashes(source=current_source):
+        raise ValueError("epoch_native_basis_event_semantic_values_mismatch")
+    persisted_dependencies = cascade._read_model(
+        store=store,
+        ref=event.dependency_receipt_ref,
+        model=cascade.EpochDependencyDenominatorReceipt,
+        kind="polisyos.epoch.transition_dependency_receipt",
+    )
+    if not isinstance(persisted_dependencies, cascade.EpochDependencyDenominatorReceipt):
+        raise ValueError("epoch_native_basis_event_dependency_receipt_unavailable")
+    if persisted_dependencies != dependency_receipt:
+        raise ValueError("epoch_native_basis_event_dependency_denominator_mismatch")
+    expected_target_refs = cascade._epoch_dependency_target_refs(
+        dependency_receipt.dependency_graph
+    )
+    if (
+        dependency_receipt.target_refs != expected_target_refs
+        or not dependency_receipt.certificate_bindings
+        or not dependency_receipt.dependency_graph.edges
+        or any(
+            binding.epoch_ref != current_source.previous_epoch_ref
+            or binding.authority_purpose != authority_purpose
+            for binding in dependency_receipt.certificate_bindings
+        )
+        or any(
+            edge.source_ref != current_source.previous_epoch_manifest_ref
+            or edge.relation != "invalidates_issuance_basis"
+            or edge.authority_purpose != authority_purpose
+            for edge in dependency_receipt.dependency_graph.edges
+        )
+        or delta.affected_target_refs != expected_target_refs
+        or event.target_ref not in expected_target_refs
+    ):
+        raise ValueError("epoch_native_basis_event_target_membership_mismatch")
+    if delta.previous_semantic_basis_hash == delta.current_semantic_basis_hash:
+        raise ValueError("epoch_native_basis_event_requires_changed_semantics")
+    return event
+
+
+def resolve_native_semantic_basis_change_event(
+    *,
+    store: artifacts.ArtifactStore,
+    ref: ArtifactRef,
+    native_basis: NativeEpochSemanticBasisDeltaProvider,
+    dependency_inventory: cascade.EpochDependencyDenominatorProvider,
+    authority_purpose: str,
+    requested_query_context_ref: Digest,
+) -> NativeEpochSemanticBasisChangeEvent:
+    """Resolve one exact event against current native and issuance owners."""
+
+    event = _read_native_basis_change_event_artifact(store=store, ref=ref)
+    if (
+        event.authority_purpose != authority_purpose
+        or event.requested_query_context_ref != requested_query_context_ref
+    ):
+        raise ValueError("epoch_native_basis_event_query_or_purpose_mismatch")
+    current_source = native_basis.resolve_current_source(
+        authority_purpose=authority_purpose,
+        requested_query_context_ref=requested_query_context_ref,
+    )
+    delta = native_basis.resolve_exact(delta_ref=event.delta_ref)
+    dependency_receipt = _resolve_current_dependency_receipt(
+        dependency_inventory=dependency_inventory,
+        authority_purpose=authority_purpose,
+        requested_query_context_ref=requested_query_context_ref,
+    )
+    return _verify_native_basis_change_event_context(
+        store=store,
+        event=event,
+        delta_ref=event.delta_ref,
+        delta=delta,
+        native_basis=native_basis,
+        dependency_receipt=dependency_receipt,
+        current_source=current_source,
+        authority_purpose=authority_purpose,
+        requested_query_context_ref=requested_query_context_ref,
+    )
+
+
+def persist_native_semantic_basis_change_events(
+    *,
+    store: artifacts.ArtifactStore,
+    delta_ref: ArtifactRef,
+    delta: NativeEpochSemanticBasisDelta,
+    native_basis: NativeEpochSemanticBasisDeltaProvider,
+    dependency_inventory: cascade.EpochDependencyDenominatorProvider,
+    authority_purpose: str,
+    requested_query_context_ref: Digest,
+) -> tuple[cascade.AdvisoryPerturbationEvent, ...]:
+    """Persist one distinct, reviewed advisory for each exact affected owner target."""
+
+    current_source = native_basis.resolve_current_source(
+        authority_purpose=authority_purpose,
+        requested_query_context_ref=requested_query_context_ref,
+    )
+    resolved_delta = native_basis.resolve_exact(delta_ref=delta_ref)
+    dependency_receipt = _resolve_current_dependency_receipt(
+        dependency_inventory=dependency_inventory,
+        authority_purpose=authority_purpose,
+        requested_query_context_ref=requested_query_context_ref,
+    )
+    if resolved_delta != delta or delta.source != current_source:
+        raise ValueError("epoch_native_basis_event_source_delta_mismatch")
+    if (
+        delta.previous_semantic_basis_hash,
+        delta.current_semantic_basis_hash,
+    ) != native_basis.resolve_current_semantic_basis_hashes(source=current_source):
+        raise ValueError("epoch_native_basis_event_semantic_values_mismatch")
+    persisted_dependencies = cascade._read_model(
+        store=store,
+        ref=delta.dependency_receipt_ref,
+        model=cascade.EpochDependencyDenominatorReceipt,
+        kind="polisyos.epoch.transition_dependency_receipt",
+    )
+    if persisted_dependencies != dependency_receipt:
+        raise ValueError("epoch_native_basis_event_dependency_denominator_mismatch")
+    expected_target_refs = cascade._epoch_dependency_target_refs(
+        dependency_receipt.dependency_graph
+    )
+    if delta.previous_semantic_basis_hash == delta.current_semantic_basis_hash:
+        if delta.affected_target_refs:
+            raise ValueError("epoch_native_basis_event_unchanged_basis_has_targets")
+        return ()
+    if (
+        delta.affected_target_refs != expected_target_refs
+        or dependency_receipt.target_refs != expected_target_refs
+    ):
+        raise ValueError("epoch_native_basis_event_target_denominator_mismatch")
+
+    advisories: list[cascade.AdvisoryPerturbationEvent] = []
+    for target_ref in expected_target_refs:
+        payload = {
+            "source": delta.source,
+            "delta_ref": delta_ref,
+            "delta_content_hash": delta.delta_content_hash,
+            "dependency_receipt_ref": delta.dependency_receipt_ref,
+            "dependency_receipt_content_hash": delta.dependency_receipt_content_hash,
+            "target_ref": target_ref,
+            "previous_semantic_basis_hash": delta.previous_semantic_basis_hash,
+            "current_semantic_basis_hash": delta.current_semantic_basis_hash,
+            "authority_purpose": authority_purpose,
+            "requested_query_context_ref": requested_query_context_ref,
+        }
+        event = NativeEpochSemanticBasisChangeEvent(
+            **payload,
+            event_content_hash=_native_basis_event_content_hash(**payload),
+        )
+        event_ref, _, _ = cascade._persist_model(
+            store=store,
+            value=event,
+            kind=_NATIVE_BASIS_EVENT_KIND,
+            inputs=_native_basis_event_inputs(
+                delta_ref=delta_ref,
+                dependency_receipt_ref=delta.dependency_receipt_ref,
+            ),
+            selected_profile=True,
+        )
+        readback = _read_native_basis_change_event_artifact(store=store, ref=event_ref)
+        _verify_native_basis_change_event_context(
+            store=store,
+            event=readback,
+            delta_ref=delta_ref,
+            delta=delta,
+            native_basis=native_basis,
+            dependency_receipt=dependency_receipt,
+            current_source=current_source,
+            authority_purpose=authority_purpose,
+            requested_query_context_ref=requested_query_context_ref,
+        )
+        advisories.append(
+            cascade.AdvisoryPerturbationEvent(
+                event_ref=event_ref,
+                target_ref=target_ref,
+                source_class="semantic_basis_change",
+                scope="instance",
+                event_kind="annotation_only",
+                authority_purpose=authority_purpose,
+                observed_epoch_ref=delta.source.previous_epoch_ref,
+            )
+        )
+
+    if tuple(row.target_ref for row in advisories) != expected_target_refs:
+        raise ValueError("epoch_native_basis_event_target_count_mismatch")
+    event_ids = tuple(cascade._artifact_ref_identity(row.event_ref) for row in advisories)
+    if len(event_ids) != len(set(event_ids)):
+        raise ValueError("epoch_native_basis_event_duplicate_target_event")
+    return tuple(advisories)
 
 
 class CanonicalEpochPerturbationAdjudicationProvider:
@@ -463,18 +839,46 @@ class CanonicalEpochPerturbationAdjudicationProvider:
             requested_query_context_ref=requested_query_context_ref,
         )
         delta = self._native_basis.resolve_exact(delta_ref=delta_ref)
-        if delta.affected_target_refs:
-            # EP-D04: the existing event union has no native semantic-basis-change
-            # member.  Never retag this evidence as correction/legal_change.
-            raise ValueError("epoch_native_semantic_change_event_carrier_not_established")
         dependencies = self._dependencies.resolve_complete_epoch_dependencies(
             authority_purpose=authority_purpose,
             requested_query_context_ref=requested_query_context_ref,
+        )
+        dependencies = cascade.EpochDependencyDenominatorReceipt.model_validate(
+            dependencies.model_dump(mode="json")
         )
         event_rows = self.resolve_monitor_advisories(
             authority_purpose=authority_purpose,
             requested_query_context_ref=requested_query_context_ref,
         )
+        native_events = persist_native_semantic_basis_change_events(
+            store=self._artifacts,
+            delta_ref=delta_ref,
+            delta=delta,
+            native_basis=self._native_basis,
+            dependency_inventory=self._dependencies,
+            authority_purpose=authority_purpose,
+            requested_query_context_ref=requested_query_context_ref,
+        )
+        event_rows = tuple(
+            sorted(
+                (*event_rows, *native_events),
+                key=lambda row: (
+                    cascade._artifact_ref_identity(row.event_ref),
+                    cascade._artifact_ref_identity(row.target_ref),
+                    row.authority_purpose,
+                ),
+            )
+        )
+        event_keys = tuple(
+            (
+                cascade._artifact_ref_identity(row.event_ref),
+                cascade._artifact_ref_identity(row.target_ref),
+                row.authority_purpose,
+            )
+            for row in event_rows
+        )
+        if len(event_keys) != len(set(event_keys)):
+            raise ValueError("epoch_advisory_event_union_duplicate")
         owners: tuple[cascade.OwnerAdjudicatedTargetDisposition, ...] = ()
         if self._owners is not None:
             admitted = cascade.EpochPerturbationAdjudicationReceipt.model_validate(

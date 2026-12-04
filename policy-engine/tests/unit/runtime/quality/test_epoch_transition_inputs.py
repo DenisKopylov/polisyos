@@ -20,6 +20,26 @@ def _module():
     return importlib.import_module(name)
 
 
+def test_semantic_basis_change_is_not_a_governance_monitor_perturbation() -> None:
+    from pydantic import ValidationError
+
+    from polisyos.scientist.governance.continuous.monitors import GovernanceMonitorEvent
+    from tests.unit.runtime.quality.test_epoch_validity_cascade import _digest, _ref
+
+    with pytest.raises(ValidationError, match="union_tag_invalid"):
+        GovernanceMonitorEvent.model_validate(
+            {
+                "event_id": "native-semantic-basis-change",
+                "decision_packet_ref": _ref("target"),
+                "event_type": "source_invalidation",
+                "severity": "warning",
+                "reason": "Native epoch semantics changed.",
+                "observed_epoch_ref": _digest("previous-epoch"),
+                "perturbation": {"source_class": "semantic_basis_change"},
+            }
+        )
+
+
 def test_source_resolution_uses_native_head_and_direct_predecessor(tmp_path: Path) -> None:
     module = _module()
     from tests.unit.runtime.quality.test_epoch_validity_cascade import _transition_history_fixture
@@ -268,33 +288,56 @@ def test_native_semantic_delta_binds_exact_full_basis_edges_before_event_admissi
             kind="test.issuance_basis", media_type="application/octet-stream"
         ),
     )
+    second_target = fixture.store.put_bytes(
+        b"second isolated full-basis dependency",
+        artifacts.ArtifactWriteOptions(
+            kind="test.issuance_basis", media_type="application/octet-stream"
+        ),
+    )
+    unrelated_target = fixture.store.put_bytes(
+        b"unrelated owner target",
+        artifacts.ArtifactWriteOptions(
+            kind="test.issuance_basis", media_type="application/octet-stream"
+        ),
+    )
+    target_refs = tuple(sorted((target, second_target), key=cascade._artifact_ref_identity))
     recipe = fixture.store.put_bytes(
         b"isolated recipe binding",
         artifacts.ArtifactWriteOptions(kind="test.recipe", media_type="application/octet-stream"),
     )
-    binding = cascade.bind_certificate_to_epoch(
-        certificate_ref=target,
-        certificate_content_hash=str(target.artifact_id),
-        epoch=fixture.previous,
-        input_certificate_refs=(fixture.previous_ref,),
-        recipe=cascade.DerivationRecipeBinding(
-            recipe_ref=recipe,
-            recipe_content_hash=str(recipe.artifact_id),
-            recipe_schema_profile_ref=_digest("isolated-profile"),
-            input_roles=("semantic_basis",),
-        ),
-        canonical_producer_ref="isolated-test-owner",
-        authority_purpose="decision_validity",
-        native_coordinate_refs=(fixture.previous.valid_effect_coordinate_ref,),
-        rule_schema_profile_refs=(_digest("isolated-schema"),),
+    recipe_binding = cascade.DerivationRecipeBinding(
+        recipe_ref=recipe,
+        recipe_content_hash=str(recipe.artifact_id),
+        recipe_schema_profile_ref=_digest("isolated-profile"),
+        input_roles=("semantic_basis",),
     )
-    edges = (
+    bindings = tuple(
+        sorted(
+            (
+                cascade.bind_certificate_to_epoch(
+                    certificate_ref=target_ref,
+                    certificate_content_hash=str(target_ref.artifact_id),
+                    epoch=fixture.previous,
+                    input_certificate_refs=(fixture.previous_ref,),
+                    recipe=recipe_binding,
+                    canonical_producer_ref="isolated-test-owner",
+                    authority_purpose="decision_validity",
+                    native_coordinate_refs=(fixture.previous.valid_effect_coordinate_ref,),
+                    rule_schema_profile_refs=(_digest("isolated-schema"),),
+                )
+                for target_ref in target_refs
+            ),
+            key=lambda row: cascade._artifact_ref_identity(row.certificate_ref),
+        )
+    )
+    edges = tuple(
         cascade.EpochDependencyEdge(
             source_ref=fixture.current_ref if wrong_source else fixture.previous_ref,
-            target_ref=target,
+            target_ref=target_ref,
             relation="invalidates_issuance_basis",
             authority_purpose="decision_validity",
-        ),
+        )
+        for target_ref in target_refs
     )
     graph = cascade.EpochDependencyGraph(
         edges=edges,
@@ -303,11 +346,11 @@ def test_native_semantic_delta_binds_exact_full_basis_edges_before_event_admissi
         ),
     )
     receipt = cascade.EpochDependencyDenominatorReceipt(
-        certificate_bindings=(binding,),
+        certificate_bindings=bindings,
         dependency_graph=graph,
-        target_refs=(target,),
+        target_refs=target_refs,
         denominator_ref=cascade.epoch_dependency_outer_denominator_ref(
-            certificate_bindings=(binding,), dependency_graph=graph
+            certificate_bindings=bindings, dependency_graph=graph
         ),
         predicate_class="independently_reconciled",
     )
@@ -353,7 +396,7 @@ def test_native_semantic_delta_binds_exact_full_basis_edges_before_event_admissi
         )
         == receipt
     )
-    assert delta.affected_target_refs == (target,)
+    assert delta.affected_target_refs == target_refs
     assert delta.previous_semantic_basis_hash != delta.current_semantic_basis_hash
     assert delta.source.previous_epoch_manifest_ref == fixture.previous_ref
     with pytest.raises(ValueError, match=r"^chronology_artifact_profile_mismatch$"):
@@ -365,5 +408,145 @@ def test_native_semantic_delta_binds_exact_full_basis_edges_before_event_admissi
         dependency_inventory=dependencies,
         native_basis=native,
     )
-    with pytest.raises(ValueError, match="semantic_change_event_carrier_not_established"):
-        provider.resolve_complete_owner_adjudications(**query)
+    adjudications = provider.resolve_complete_owner_adjudications(**query)
+    assert len(adjudications.advisory_events) == len(delta.affected_target_refs) == 2
+    assert {
+        cascade._artifact_ref_identity(row.target_ref) for row in adjudications.advisory_events
+    } == {cascade._artifact_ref_identity(row) for row in target_refs}
+    event = next(row for row in adjudications.advisory_events if row.target_ref == target)
+    assert event.source_class == "semantic_basis_change"
+    assert event.target_ref == target
+    assert event.scope == "instance"
+    assert event.event_kind == "annotation_only"
+    assert event.observed_epoch_ref == fixture.previous.epoch_ref
+    native_event = module.resolve_native_semantic_basis_change_event(
+        store=fixture.store,
+        ref=event.event_ref,
+        native_basis=native,
+        dependency_inventory=dependencies,
+        authority_purpose=query["authority_purpose"],
+        requested_query_context_ref=query["requested_query_context_ref"],
+    )
+    assert native_event.delta_ref == delta_ref
+    assert native_event.dependency_receipt_ref == delta.dependency_receipt_ref
+    assert native_event.target_ref == target
+    assert native_event.previous_semantic_basis_hash == delta.previous_semantic_basis_hash
+    assert native_event.current_semantic_basis_hash == delta.current_semantic_basis_hash
+    manifest = fixture.store.get_manifest(event.event_ref)
+    assert tuple(row.role for row in manifest.inputs) == (
+        "native_semantic_basis_delta",
+        "epoch_dependency_receipt",
+    )
+    vector = cascade.resolve_owner_target_dispositions(
+        advisory_events=adjudications.advisory_events,
+        owner_dispositions=(),
+        dependency_graph=receipt.dependency_graph,
+    )
+    assert tuple(row.target_ref for row in vector.rows) == target_refs
+    assert all(row.source_classes == ("semantic_basis_change",) for row in vector.rows)
+    assert all(row.disposition == "review_required" for row in vector.rows)
+    assert cascade._artifact_ref_identity(unrelated_target) not in {
+        cascade._artifact_ref_identity(row.target_ref) for row in vector.rows
+    }
+
+    with pytest.raises(ValueError, match="query_or_purpose_mismatch"):
+        module.resolve_native_semantic_basis_change_event(
+            store=fixture.store,
+            ref=next(
+                row.event_ref for row in adjudications.advisory_events if row.target_ref == target
+            ),
+            native_basis=native,
+            dependency_inventory=dependencies,
+            authority_purpose="another-purpose",
+            requested_query_context_ref=query["requested_query_context_ref"],
+        )
+
+    # Rehashing a forged delta and event does not make their declared semantic
+    # values agree with the exact current native manifests.
+    false_previous_hash = _digest("forged-previous-semantic-values")
+    false_current_hash = _digest("forged-current-semantic-values")
+    forged_delta_candidate = delta.model_copy(
+        update={
+            "previous_semantic_basis_hash": false_previous_hash,
+            "current_semantic_basis_hash": false_current_hash,
+            "delta_content_hash": _digest("temporary"),
+        }
+    )
+    forged_delta_hash = cascade._semantic_hash(
+        "polisyos.epoch.native-semantic-basis-delta.v1",
+        forged_delta_candidate.model_dump(mode="json", exclude={"delta_content_hash"}),
+    )
+    forged_delta = forged_delta_candidate.model_copy(
+        update={"delta_content_hash": forged_delta_hash}
+    )
+    forged_delta_ref, _, _ = cascade._persist_model(
+        store=fixture.store,
+        value=forged_delta,
+        kind="polisyos.epoch.native_semantic_basis_delta",
+        selected_profile=True,
+    )
+    forged_event_candidate = native_event.model_copy(
+        update={
+            "delta_ref": forged_delta_ref,
+            "delta_content_hash": forged_delta_hash,
+            "previous_semantic_basis_hash": false_previous_hash,
+            "current_semantic_basis_hash": false_current_hash,
+            "event_content_hash": _digest("temporary-event"),
+        }
+    )
+    forged_event_hash = cascade._semantic_hash(
+        module._NATIVE_BASIS_EVENT_DOMAIN,
+        forged_event_candidate.model_dump(mode="json", exclude={"event_content_hash"}),
+    )
+    forged_event = forged_event_candidate.model_copy(
+        update={"event_content_hash": forged_event_hash}
+    )
+    forged_event_ref, _, _ = cascade._persist_model(
+        store=fixture.store,
+        value=forged_event,
+        kind=module._NATIVE_BASIS_EVENT_KIND,
+        inputs=module._native_basis_event_inputs(
+            delta_ref=forged_delta_ref,
+            dependency_receipt_ref=delta.dependency_receipt_ref,
+        ),
+        selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="semantic_values_mismatch"):
+        module.resolve_native_semantic_basis_change_event(
+            store=fixture.store,
+            ref=forged_event_ref,
+            native_basis=native,
+            dependency_inventory=dependencies,
+            authority_purpose=query["authority_purpose"],
+            requested_query_context_ref=query["requested_query_context_ref"],
+        )
+
+    forged_target_candidate = native_event.model_copy(
+        update={"target_ref": unrelated_target, "event_content_hash": _digest("temporary")}
+    )
+    forged_target_hash = cascade._semantic_hash(
+        module._NATIVE_BASIS_EVENT_DOMAIN,
+        forged_target_candidate.model_dump(mode="json", exclude={"event_content_hash"}),
+    )
+    forged_target_event = forged_target_candidate.model_copy(
+        update={"event_content_hash": forged_target_hash}
+    )
+    forged_target_ref, _, _ = cascade._persist_model(
+        store=fixture.store,
+        value=forged_target_event,
+        kind=module._NATIVE_BASIS_EVENT_KIND,
+        inputs=module._native_basis_event_inputs(
+            delta_ref=delta_ref,
+            dependency_receipt_ref=delta.dependency_receipt_ref,
+        ),
+        selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="target_membership_mismatch"):
+        module.resolve_native_semantic_basis_change_event(
+            store=fixture.store,
+            ref=forged_target_ref,
+            native_basis=native,
+            dependency_inventory=dependencies,
+            authority_purpose=query["authority_purpose"],
+            requested_query_context_ref=query["requested_query_context_ref"],
+        )

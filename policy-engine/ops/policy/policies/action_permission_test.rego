@@ -149,6 +149,40 @@ test_policy_revision_offline_grant_has_only_the_exact_editor_route if {
 	not action_permission.allow with input as runtime_action_input_at(editor, "POST", sprintf("%s/extra", [path]), source)
 }
 
+test_composer_bootstrap_allows_only_the_two_bound_gets_for_a_launcher if {
+	source := "canonical_role_permissions"
+	paths := {
+		"runtime.control.capabilities": "/api/v1/control/capabilities",
+		"runtime.control.llm_profiles": "/api/v1/control/llm/profiles",
+	}
+	every resource, path in paths {
+		launch := runtime_action_input("runs.launch", resource, "tenant_collection", "tenant-a", ["runs.launch"])
+		foreign := runtime_action_input("runs.launch", resource, "tenant_collection", "tenant-b", ["runs.launch"])
+		viewer := runtime_action_input("runs.launch", resource, "tenant_collection", "tenant-a", ["runs.view"])
+		decision.allow with input as runtime_action_input_at(launch, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(foreign, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(viewer, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(launch, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(launch, "GET", concat("/", [path, "extra"]), source)
+	}
+}
+
+test_problem_framing_keeps_submission_and_exact_read_distinct if {
+	source := "canonical_role_permissions"
+	submit_path := "/api/v1/control/runs/nl/framing"
+	read_path := concat("/", [submit_path, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"])
+	submit := runtime_action_input("runs.launch", "runtime.run_collection.nl_framing", "tenant_collection", "tenant-a", ["runs.launch"])
+	read := runtime_action_input("runs.view", "runtime.run_collection.nl_framing.read", "tenant_collection", "tenant-a", ["runs.view"])
+	foreign := runtime_action_input("runs.view", "runtime.run_collection.nl_framing.read", "tenant_collection", "tenant-b", ["runs.view"])
+	viewer := runtime_action_input("runs.launch", "runtime.run_collection.nl_framing", "tenant_collection", "tenant-a", ["runs.view"])
+	decision.allow with input as runtime_action_input_at(submit, "POST", submit_path, source)
+	decision.allow with input as runtime_action_input_at(read, "GET", read_path, source)
+	not decision.allow with input as runtime_action_input_at(viewer, "POST", submit_path, source)
+	not decision.allow with input as runtime_action_input_at(foreign, "GET", read_path, source)
+	not decision.allow with input as runtime_action_input_at(submit, "POST", read_path, source)
+	not decision.allow with input as runtime_action_input_at(read, "GET", submit_path, source)
+}
+
 test_design_workspace_executor_does_not_admit_review if {
 	path := "/api/v1/runs/run-a/design-workspace-executor"
 	reader := runtime_action_input("runs.view", "runtime.run.design_workspace_executor", "ownership_verified", "tenant-a", ["runs.view"])

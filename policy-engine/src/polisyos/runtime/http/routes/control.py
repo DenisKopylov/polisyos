@@ -169,7 +169,23 @@ _READ_NL_FRAMING_AUTHZ = require_action_permission(
     RuntimePermission.RUNS_VIEW,
     ResourceBindingSpec(
         source=ResourceBindingSource.TENANT_COLLECTION,
-        resource_kind="runtime.run_collection.nl_framing",
+        resource_kind="runtime.run_collection.nl_framing.read",
+        allow_empty_body=True,
+    ),
+)
+_READ_CONTROL_CAPABILITIES_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_LAUNCH,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.control.capabilities",
+        allow_empty_body=True,
+    ),
+)
+_READ_LLM_PROFILES_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_LAUNCH,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.control.llm_profiles",
         allow_empty_body=True,
     ),
 )
@@ -1321,13 +1337,9 @@ if router is not None:
         response_model=CapabilityManifestResponse,
         operation_id="get_control_capabilities",
         summary="Get control-plane capability manifest",
+        dependencies=[Depends(_READ_CONTROL_CAPABILITIES_AUTHZ)],
     )
     def get_control_capabilities(request: Request) -> CapabilityManifestResponse:
-        set_authz_resource(
-            request,
-            tenant_id=getattr(request.state, "tenant_id", None),
-            kind="control.capabilities",
-        )
         control = _get_control_service(request)
         request_id = ensure_request_id(request)
         return control.get_capabilities(request_id=request_id)
@@ -1508,15 +1520,11 @@ if router is not None:
         response_model=ModelProfilesListResponse,
         operation_id="list_llm_profiles",
         summary="List available LLM model profiles",
+        dependencies=[Depends(_READ_LLM_PROFILES_AUTHZ)],
     )
     def list_llm_profiles(
         request: Request,
     ) -> ModelProfilesListResponse:
-        set_authz_resource(
-            request,
-            tenant_id=getattr(request.state, "tenant_id", None),
-            kind="control.list_llm_profiles",
-        )
         control = _get_control_service(request)
         request_id = ensure_request_id(request)
         return control.list_model_profiles(request_id=request_id)

@@ -985,6 +985,93 @@ def test_live_request_and_canonical_rego_agree_before_handler_side_effect(
     )
 
 
+def test_composer_bootstrap_and_framing_use_scoped_rego_permissions(tmp_path: Path) -> None:
+    from polisyos.runtime.http.openapi_contract import _nl_problem_framing_documentation_payload
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_catalog_serving_source,
+    )
+
+    tenant = "018f47a0-0000-7000-8000-000000000001"
+    other_tenant = "018f47a0-0000-7000-8000-000000000002"
+    catalog_selection, _ = build_candidate_cycle_catalog_serving_source(tmp_path)
+    opa = _CanonicalRegoBoundaryOPA(_DecisionInputMutation.NONE)
+    client, cell, provider = _build_secure_client(
+        {"cas_root": tmp_path / "cas", "tenant_a": tenant, "tenant_b": other_tenant},
+        opa_client=opa,
+        claims_by_token={},
+        raise_server_exceptions=False,
+        repo_root=tmp_path,
+        catalog_source_selection=catalog_selection,
+    )
+    analyst = _claims(tenant_id=tenant, cell_id=cell.cell_id, jti="composer-analyst")
+    viewer = analyst.model_copy(update={"roles": frozenset({PolicyOSRole.VIEWER}), "sub": "reader"})
+    wrong_cell = analyst.model_copy(update={"cell_id": "018f47a0-0000-7000-8000-000000000099"})
+    foreign = _claims(tenant_id=other_tenant, cell_id=cell.cell_id, jti="composer-foreign")
+    contexts = (
+        ("composer-analyst", analyst),
+        ("composer-viewer", viewer),
+        ("composer-wrong-cell", wrong_cell),
+        ("composer-foreign", foreign),
+    )
+    headers = {}
+    for token, claims in contexts:
+        provider.put_claim(token, claims)
+        headers[token] = {"Authorization": f"Bearer {token}", "X-Tenant-ID": claims.tenant_id}
+
+    author = headers["composer-analyst"]
+    reader = headers["composer-viewer"]
+    framing_path = "/api/v1/control/runs/nl/framing"
+    submission = _nl_problem_framing_documentation_payload()["revision"]["submission"]
+    with client:
+        for path in ("/api/v1/control/capabilities", "/api/v1/control/llm/profiles"):
+            allowed = client.get(path, headers=author)
+            assert allowed.status_code == 200, allowed.text
+            assert client.get(path).status_code == 401
+            assert client.get(path, headers=reader).status_code == 403
+        assert client.post(framing_path, json=submission).status_code == 401
+        assert client.post(framing_path, headers=reader, json=submission).status_code == 403
+
+        created = client.post(framing_path, headers=author, json=submission)
+        assert created.status_code == 200, created.text
+        original = created.json()
+        ref = original["revision_ref"]
+        revision_path = f"{framing_path}/{ref['artifact_id']}"
+        selected = {"manifest_profile_sha256": ref["manifest_profile_sha256"]}
+        assert client.get(revision_path, headers=reader, params=selected).json() == original
+        assert client.get(revision_path, params=selected).status_code == 401
+        assert (
+            client.get(
+                revision_path, headers=headers["composer-foreign"], params=selected
+            ).status_code
+            == 404
+        )
+        mismatched = client.get(
+            revision_path, headers=headers["composer-wrong-cell"], params=selected
+        )
+        assert mismatched.status_code in {401, 403}, mismatched.text
+        refused = client.get(
+            revision_path, headers=reader, params={"manifest_profile_sha256": "sha256:" + "0" * 64}
+        )
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["code"] == "nl_framing_unavailable"
+
+        revised = deepcopy(submission)
+        revised["previous_revision_ref"] = ref
+        revised["frames"][0]["target_population"][0]["eligibility"] += " Adults only."
+        followup = client.post(framing_path, headers=author, json=revised)
+        assert followup.status_code == 200, followup.text
+        assert followup.json()["revision"]["change"] == "changed_scope"
+        assert followup.json()["revision"]["revision_number"] == 2
+        assert client.get(revision_path, headers=reader, params=selected).json() == original
+
+    assert {item.action_resource_class for item in opa.inputs} == {
+        "runtime.control.capabilities",
+        "runtime.control.llm_profiles",
+        "runtime.run_collection.nl_framing",
+        "runtime.run_collection.nl_framing.read",
+    }
+
+
 @pytest.mark.parametrize("case", _DECISION_PARITY_CASES, ids=lambda case: case.name)
 def test_server_and_rego_decisions_match_for_principal_operation_resource_matrix(
     case: _DecisionParityCase,

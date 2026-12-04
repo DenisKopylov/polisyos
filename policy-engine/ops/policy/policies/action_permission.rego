@@ -169,6 +169,8 @@ action_contracts := {
 	},
 	"runs.human_decisions.create": {"runtime.run.human_decision": {"ownership_verified"}},
 	"runs.launch": {
+		"runtime.control.capabilities": {"tenant_collection"},
+		"runtime.control.llm_profiles": {"tenant_collection"},
 		"runtime.evidence.candidate_experiment.reuse": {"request_bound"},
 		"runtime.evidence.context_candidate.create": {"tenant_collection"},
 		"runtime.evidence.model_input.use": {"request_bound"},
@@ -176,6 +178,7 @@ action_contracts := {
 		"runtime.policy_revision.edit": {"tenant_collection"},
 		"runtime.run_collection": {"tenant_collection"},
 		"runtime.run_collection.nl": {"tenant_collection"},
+		"runtime.run_collection.nl_framing": {"tenant_collection"},
 	},
 	"runs.production_approval.create": {"runtime.run.production_approval": {"ownership_verified"}},
 	"runs.reissue": {"runtime.run.reissue": {"ownership_verified"}},
@@ -183,6 +186,7 @@ action_contracts := {
 		"runtime.artifact.policy_view": {"ownership_verified"},
 		"runtime.policy_revision.read": {"tenant_collection"},
 		"runtime.run.design_workspace_executor": {"ownership_verified"},
+		"runtime.run_collection.nl_framing.read": {"tenant_collection"},
 	},
 	"runs.review": {
 		"runtime.acquisition_route": {"tenant_collection"},
@@ -213,6 +217,22 @@ action_contracts := {
 # resource cannot authorize one of these paths, and the resource cannot travel
 # to another path or method. Dynamic segments are single route parameters.
 protected_resource_paths := {
+	"runtime.control.capabilities": {
+		"method": "GET",
+		"patterns": {"^/api/v1/control/capabilities$"},
+	},
+	"runtime.control.llm_profiles": {
+		"method": "GET",
+		"patterns": {"^/api/v1/control/llm/profiles$"},
+	},
+	"runtime.run_collection.nl_framing": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/runs/nl/framing$"},
+	},
+	"runtime.run_collection.nl_framing.read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/control/runs/nl/framing/[^/]+$"},
+	},
 	"runtime.public_counterexample.read": {
 		"method": "GET",
 		"patterns": {"^/api/v1/public-decisions/counterexamples$"},

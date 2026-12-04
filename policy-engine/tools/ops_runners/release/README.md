@@ -23,3 +23,28 @@ Operational rules:
   `tools.registry`.
 
 - Prefer structured outputs and timing records for release evidence.
+
+## Local installed Depth-N input
+
+Stage the native owner artifacts from the Git tree named by the independently
+pinned, signed local release manifest. Use a new output directory.
+
+```bash
+polisyos-tools release stage-n10-install-companion \
+  --checkout /path/to/checkout --output /path/to/new/companion \
+  --release-manifest "$RELEASE_MANIFEST" --release-signature "$RELEASE_SIGNATURE" \
+  --release-public-key "$RELEASE_PUBLIC_KEY" --release-manifest-sha256 "$RELEASE_SHA256" \
+  --release-public-key-sha256 "$RELEASE_KEY_SHA256" \
+  --data-public-key "$DATA_PUBLIC_KEY" --data-public-key-sha256 "$DATA_KEY_SHA256"
+```
+
+The result contains a `data/` tree and deterministic `data-manifest.json`.
+An additional verified Git input can be admitted with `--member` and its exact
+product-relative path. The selection records the native declarations and the
+chosen additions. The installed worker establishes the actual read scope.
+
+Sign the unchanged JSON with the distinct data publisher key using the detached
+Ed25519 release-signing procedure. Keep the signature and public key outside `data/`.
+Configure `InstalledDepthOwnerInput` with the actual released wheel, `data/`,
+and both independently pinned signed manifests. This is a local reproduction
+input with `authority_effect: none`.

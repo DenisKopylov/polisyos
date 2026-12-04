@@ -375,6 +375,7 @@ Generated from `tools.registry` command metadata.
 | `release` | `check-release-version` | `active` | `polisyos-tools release check-release-version` | Validate release version, immutable source, and fragment snapshot identity. | - | - | - |
 | `release` | `evaluate-vuln-report` | `active` | `polisyos-tools release evaluate-vuln-report` | Evaluate vulnerability reports against PolicyOS release policy exceptions. | - | - | - |
 | `release` | `run-release-canary` | `active` | `polisyos-tools release run-release-canary` | Launch a live runtime canary from the installed release artifact and probe it. | - | - | - |
+| `release` | `stage-n10-install-companion` | `active` | `polisyos-tools release stage-n10-install-companion` | Stage checked-in data for the installed Depth-N Cycle Board verifier. | - | - | `validation.check-layer3-gy-depth-n-universality-contract` |
 | `release` | `stage-release-snapshot` | `active` | `polisyos-tools release stage-release-snapshot` | Freeze unreleased fragments into an immutable versioned release snapshot. | - | - | `release.check-release-version`, `runtime.export-runtime-openapi` |
 | `runtime` | `archive-legacy-runs` | `active` | `polisyos-tools runtime archive-legacy-runs` | runtime/archive_legacy_runs | - | - | - |
 | `runtime` | `backfill-decision-validity` | `active` | `polisyos-tools runtime backfill-decision-validity` | runtime/backfill_decision_validity | - | - | - |
@@ -467,6 +468,7 @@ graph TD
   "release.check-release-version" --> "release.stage-release-snapshot"
   "runtime.export-runtime-openapi" --> "release.stage-release-snapshot"
   "runtime.export-runtime-openapi" --> "runtime.generate-runtime-client"
+  "validation.check-layer3-gy-depth-n-universality-contract" --> "release.stage-n10-install-companion"
   "workspace.doctor" --> "workspace.bootstrap"
   "workspace.doctor" --> "workspace.verify"
   "workspace.format-check" --> "workspace.lint-full"

@@ -241,6 +241,11 @@ _OVERRIDES: dict[tuple[str, str], dict[str, Any]] = {
     ("release", "stage-release-snapshot"): {
         "dependencies": ("release.check-release-version", "runtime.export-runtime-openapi"),
     },
+    ("release", "stage-n10-install-companion"): {
+        "dependencies": ("validation.check-layer3-gy-depth-n-universality-contract",),
+        "external_dependencies": ("git",),
+        "required_imports": ("cryptography",),
+    },
 }
 
 LEGACY_ENTRYPOINTS: dict[str, str] = {}

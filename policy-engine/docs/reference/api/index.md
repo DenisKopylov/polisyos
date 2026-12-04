@@ -300,6 +300,16 @@ or projection returns `false`. Missing or foreign workflow evidence yields
 `null`, as do conflicting report references. A tenant mismatch returns `403`
 before the route exposes report links.
 
+### Cycle Board Health
+
+`GET /api/v1/exports/governed-projections/cycle-board-health` requires
+`runs.review` on the verified tenant collection. It serves bounded observations
+from the stored operator report and explicit missing measurements. The replay
+address identifies the exact projection. If its `export_projection_hash` differs
+from the current projection, the route returns `409 cycle_board_health_replay_conflict`.
+The response uses `Cache-Control: no-store` and carries no closeout or publication
+authority.
+
 ## Related Pages
 
 - [Runs](runs.md)

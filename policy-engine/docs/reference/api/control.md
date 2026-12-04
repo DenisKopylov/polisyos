@@ -583,6 +583,11 @@ http POST :8000/api/v1/control/data/ingest \
 | `GET`  | `/api/v1/control/capabilities`          | None                              | `CapabilityManifestResponse`  |
 | `GET`  | `/api/v1/control/llm/profiles`          | None                              | `ModelProfilesListResponse`   |
 
+Composer bootstrap reads both capabilities and model profiles with `runs.launch`
+in the active tenant collection. Creating a framing revision also requires
+`runs.launch`. Reading a stored revision requires `runs.view` and the exact
+framing scope of the caller.
+
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8000/api/v1/control/data/catalog/search?metric=unemployment_rate&geo=UA&limit=10"

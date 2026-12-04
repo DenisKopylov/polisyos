@@ -137,6 +137,10 @@ handlers run.
 - Roles are mapped to runtime permissions in `routes/auth.py`.
 - `feature_overrides.enableReviewCollaboration` is derived from the
   `runs.review` permission.
+- Runtime can return `auth_session_revision` for a verified bearer. Clients
+  scope this opaque, nullable revision by tenant, cell, and user. An absent
+  value cannot establish an authority-scoped cache entry. Protected actions
+  still resolve their own authorization.
 
 - Without a usable access scope or claims, the endpoint fails closed rather
   than manufacturing an identity.

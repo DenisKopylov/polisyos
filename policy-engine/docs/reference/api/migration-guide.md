@@ -81,6 +81,10 @@ The reader does not checkpoint or delete a caller's native files.
 
 - Test/dev tooling that depends on fixture identities must enable the explicit
   development flag and must not assume production parity.
+- Regenerate clients for the optional nullable `auth_session_revision` field.
+  A client that caches authorized principal data can join the opaque value to
+  the verified tenant, cell, and actor. Omission or null leaves that cache scope
+  unestablished.
 
 ### 2. Add idempotency keys for write retries
 

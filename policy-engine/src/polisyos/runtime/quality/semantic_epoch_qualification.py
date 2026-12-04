@@ -8,7 +8,7 @@ empty deployment supplies no policy authority.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -25,6 +25,15 @@ from polisyos.runtime.quality.semantic_epoch import (
     _history_view_bytes,
 )
 from polisyos.runtime.quality.semantic_epoch_store import FileSemanticEpochHistoryRepository
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.epoch_certificate_issuance import (
+        EpochCertificateIssuanceInputResolver,
+    )
+    from polisyos.runtime.quality.epoch_transition_inputs import EpochOwnerDispositionEvidenceReader
+    from polisyos.runtime.quality.epoch_validity_cascade import (
+        EpochPerturbationAdjudicationProvider,
+    )
 
 contract = contracts.chronology
 
@@ -569,15 +578,26 @@ class SemanticEpochNativePolicyOwner:
             return failure
 
 
-def build_semantic_epoch_native_deployment(config: EpochDeploymentConfig | None) -> EpochDeployment:
-    """Assemble native derivation only when the deployment has policy selectors."""
-    transport = build_epoch_deployment(config)
-    if not transport._state().config.predicate_policy_admission_refs:
-        return transport
-    owner = SemanticEpochNativePolicyOwner(transport)
+def build_semantic_epoch_native_deployment(
+    config: EpochDeploymentConfig | None,
+    *,
+    epoch_certificate_issuance_input_resolver: EpochCertificateIssuanceInputResolver | None = None,
+    epoch_perturbation_adjudication_provider: EpochPerturbationAdjudicationProvider | None = None,
+    epoch_owner_disposition_evidence_reader: EpochOwnerDispositionEvidenceReader | None = None,
+) -> EpochDeployment:
+    """Compose the selected native policy with trusted host-supplied epoch ports."""
+    owner: SemanticEpochNativePolicyOwner | None = None
+    affiliates: tuple[EpochDeployment, ...] = ()
+    if config is not None and config.predicate_policy_admission_refs:
+        transport = build_epoch_deployment(config)
+        owner = SemanticEpochNativePolicyOwner(transport)
+        affiliates = (transport,)
     return build_epoch_deployment(
         config,
         native_policy_verifier=owner,
         epoch_chronology_policy_owner=owner,
-        _runtime_store_affiliates=(transport,),
+        epoch_certificate_issuance_input_resolver=epoch_certificate_issuance_input_resolver,
+        epoch_perturbation_adjudication_provider=epoch_perturbation_adjudication_provider,
+        epoch_owner_disposition_evidence_reader=epoch_owner_disposition_evidence_reader,
+        _runtime_store_affiliates=affiliates,
     )

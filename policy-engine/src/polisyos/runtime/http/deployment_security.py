@@ -1204,16 +1204,13 @@ def build_deployment_security(
     )
 
     epoch_owner = (
-        build_semantic_epoch_native_deployment(config.epoch_deployment)
-        if all(
-            value is None
-            for value in (
-                native_epoch_policy_verifier,
-                epoch_certificate_issuance_input_resolver,
-                epoch_perturbation_adjudication_provider,
-                epoch_owner_disposition_evidence_reader,
-            )
+        build_semantic_epoch_native_deployment(
+            config.epoch_deployment,
+            epoch_certificate_issuance_input_resolver=epoch_certificate_issuance_input_resolver,
+            epoch_perturbation_adjudication_provider=epoch_perturbation_adjudication_provider,
+            epoch_owner_disposition_evidence_reader=epoch_owner_disposition_evidence_reader,
         )
+        if native_epoch_policy_verifier is None
         else build_epoch_deployment(
             config.epoch_deployment,
             native_policy_verifier=native_epoch_policy_verifier,

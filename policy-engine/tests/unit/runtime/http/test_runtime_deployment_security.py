@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Never, cast
 
 import pytest
 
@@ -22,6 +22,14 @@ class _AlwaysTrueReplayStore:
     def consume_step_up_assertion(self, *, assertion_id: str, expires_at: int) -> bool:
         del assertion_id, expires_at
         return True
+
+
+class _UnallocatedEpochTransitionSources:
+    def resolve_complete_owner_adjudications(self, **_selectors: object) -> Never:
+        raise ValueError("epoch_native_perturbation_basis_not_established")
+
+    def resolve_admitted_owner_disposition(self, **_selectors: object) -> Never:
+        raise ValueError("epoch_owner_disposition_not_established")
 
 
 def test_epoch_evidence_owner_is_deployment_attested_and_not_shared(tmp_path: Path) -> None:
@@ -55,6 +63,8 @@ def test_epoch_privileged_source_ports_are_captured_and_attested(tmp_path: Path)
         native_epoch_policy_verifier=case.owner_verifier,
         epoch_certificate_issuance_input_resolver=issuance,
     )
+    assert runtime.epoch_deployment._state().native_policy_verifier is case.owner_verifier
+    assert runtime.epoch_deployment._state().chronology_policy_owner is None
     assert runtime.epoch_deployment.epoch_certificate_issuance_input_resolver is issuance
     assert runtime.epoch_deployment.epoch_perturbation_adjudication_provider is None
     assert runtime.epoch_deployment.epoch_owner_disposition_evidence_reader is None
@@ -65,6 +75,89 @@ def test_epoch_privileged_source_ports_are_captured_and_attested(tmp_path: Path)
     issuance.resolve_verified_inputs = lambda **kwargs: None
     with pytest.raises(TypeError, match="factory attestation is invalid"):
         security.require_factory_produced_deployment_security(runtime)
+
+
+@pytest.fixture(scope="module")
+def signed_native_catalog_case(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
+    from tests._helpers.semantic_epoch_native import make_native_epoch_case
+
+    return make_native_epoch_case(tmp_path_factory.mktemp("signed-native-catalog"))
+
+
+@pytest.mark.parametrize(
+    ("configure_issuance", "configure_transition"),
+    [(False, False), (True, False), (True, True)],
+    ids=["default", "issuance-only", "all-ports"],
+)
+def test_native_epoch_qualifies_with_deployed_issuance_port(
+    tmp_path: Path,
+    signed_native_catalog_case: SimpleNamespace,
+    configure_issuance: bool,
+    configure_transition: bool,
+) -> None:
+    """Qualify the live Catalog basis through the deployment's two native owners."""
+    from polisyos.core import artifacts
+    from polisyos.core.contracts import chronology
+    from polisyos.runtime.http.resilience import guard_runtime_cas
+    from polisyos.runtime.quality.chronology_qualification import QualificationConsumer
+    from polisyos.runtime.quality.epoch_certificate_issuance import (
+        NoEpochCertificateIssuanceInputResolver,
+    )
+    from polisyos.runtime.quality.epoch_transition_verification import (
+        build_deployed_epoch_issuance_owner,
+    )
+    from polisyos.runtime.quality.semantic_epoch import SemanticEpochQualificationAdapter
+
+    case = signed_native_catalog_case
+    raw = _config_mapping(tmp_path)
+    raw["epoch_deployment"] = case.config.model_dump(mode="json")
+    security = _deployment_security_module()
+    resolver = NoEpochCertificateIssuanceInputResolver() if configure_issuance else None
+    transition_sources = _UnallocatedEpochTransitionSources() if configure_transition else None
+    deployment = security.build_deployment_security(
+        security.DeploymentSecurityConfig.from_mapping(raw),
+        epoch_certificate_issuance_input_resolver=resolver,
+        epoch_perturbation_adjudication_provider=transition_sources,
+        epoch_owner_disposition_evidence_reader=transition_sources,
+    ).epoch_deployment
+    assert deployment.epoch_certificate_issuance_input_resolver is resolver
+    assert deployment.epoch_perturbation_adjudication_provider is transition_sources
+    assert deployment.epoch_owner_disposition_evidence_reader is transition_sources
+    issuance = build_deployed_epoch_issuance_owner(store=case.store, deployment=deployment)
+    if configure_issuance:
+        assert issuance._input_resolver is resolver
+    refusal = issuance.prepare(run_id="unadmitted-run", invocation_input_refs=())
+    assert refusal.code == "epoch_certificate_issuance_input_not_established"
+
+    foreign = artifacts.FileSystemCAS(tmp_path / "foreign-backing")
+    with (
+        pytest.raises(ValueError, match="backing differs from deployment"),
+        deployment.composition_scope(runtime_artifact_store=foreign),
+    ):
+        pytest.fail("foreign backing must not enter composition")
+
+    scoped_store = guard_runtime_cas(case.store)
+    try:
+        with deployment.composition_scope(runtime_artifact_store=scoped_store):
+            owner = deployment._state().chronology_policy_owner
+            if owner is None:
+                adapter = SemanticEpochQualificationAdapter.from_unallocated_policy_authority(
+                    history=case.scenario.history, artifacts=scoped_store
+                )
+            else:
+                adapter = SemanticEpochQualificationAdapter(
+                    history=case.scenario.history, artifacts=scoped_store, policy_owner=owner
+                )
+            result = QualificationConsumer.from_deployment(deployment).qualify(
+                request=case.query, adapter=adapter.for_history(case.staged)
+            )
+            assert isinstance(result, chronology.NativeChronologyQualified), result
+            assert result.proof_result.verified_member_count == 1
+            assert scoped_store.verify(result.projection_receipt.artifact_ref.artifact_id).ok
+            (transport,) = deployment._state().runtime_store_affiliates
+            assert transport._runtime_artifact_store() is scoped_store
+    finally:
+        scoped_store.close()
 
 
 def _config_mapping_with_human_decision_custody(

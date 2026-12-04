@@ -19,6 +19,7 @@ from polisyos.runtime.http.deployment_security import (
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.services.acquisition_action_service import (
     AcquisitionActionService,
+    AcquisitionActionServiceError,
     AcquisitionRouteMutationRequest,
     CandidateExperimentRouteMutationRequest,
 )
@@ -149,6 +150,12 @@ class ProductionAcquisitionAuthorityProvider:
         """Expose configured slots; the request decision alone establishes authority."""
         deployment = require_factory_produced_deployment_security(self._deployment)
         return deployment.acquisition_authority.authority_available
+
+    @property
+    def history_reader_only(self) -> bool:
+        """Report the attested acquisition appointment for historical verification only."""
+        deployment = require_factory_produced_deployment_security(self._deployment)
+        return deployment.acquisition_authority.config.history_decision_verifier is not None
 
     @property
     def external_nonclosures(self) -> tuple[str, ...]:
@@ -460,11 +467,13 @@ class ProductionAcquisitionAuthorityProvider:
         binding: AgentActionEffectBinding,
     ) -> AgentActionAuthorityGateway:
         """Resolve one typed acquisition action through shared PA2/DS9 owners."""
+        authority = self._deployment.acquisition_authority
+        if authority.config.history_decision_verifier is not None:
+            raise AcquisitionActionServiceError("acquisition_history_reader_read_only")
         agent_action_permission_hash(bound_permission)
         resource_digest = bound_permission.bound_resource.resource_digest
         slot = self._slot(closure, resource_digest)
         options = self._options(closure, job_id, binding, slot)
-        authority = self._deployment.acquisition_authority
         options.update(
             bound_permission=bound_permission,
             admission_refs_by_invocation_hash={},
@@ -1115,6 +1124,8 @@ class ProductionAcquisitionAuthorityProvider:
         authority = require_factory_produced_deployment_security(
             self._deployment
         ).acquisition_authority
+        if authority.config.history_decision_verifier is not None:
+            raise AgentActionAuthorityRecordingError("acquisition_history_reader_read_only")
         if authority.decision_signer_identity is None:
             raise AgentActionAuthorityRecordingError(
                 "acquisition_worker_decision_verification_unallocated"

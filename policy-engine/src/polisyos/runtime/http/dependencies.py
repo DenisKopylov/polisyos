@@ -241,6 +241,18 @@ def get_acquisition_action_service(request: Request) -> AcquisitionActionService
 
     from .container import resolve_acquisition_action_service
 
+    if request.method not in {"GET", "HEAD"}:
+        from .deployment_security import require_factory_produced_deployment_security
+
+        installed = getattr(request.app.state, "runtime_deployment_security", None)
+        if installed is not None:
+            deployment = require_factory_produced_deployment_security(installed)
+            if deployment.acquisition_authority.config.history_decision_verifier is not None:
+                raise forbidden(
+                    "Acquisition history readers cannot submit actions",
+                    code="acquisition_history_reader_read_only",
+                )
+
     service = resolve_acquisition_action_service(request)
     if service is None:
         raise service_unavailable(

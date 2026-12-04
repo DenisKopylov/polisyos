@@ -774,6 +774,48 @@ def test_pending_candidate_experiment_retry_scopes_dispatch_and_sink_to_app_cata
     assert current_catalog_serving_source() is None
 
 
+def test_history_acquisition_reader_refuses_pending_worker_reentry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.core.artifacts.signing import KeyPair
+    from polisyos.runtime.http import deployment_security as security
+    from polisyos.runtime.http.services.acquisition_authority_provider import (
+        ProductionAcquisitionAuthorityProvider,
+    )
+    from tests._helpers.runtime_http import deployment_security_config_mapping
+    from tests.integration.core_runtime.test_acquisition_admission_bundle import _harness
+
+    case = _candidate_experiment_pending_resume_case(tmp_path, monkeypatch)
+    issuer = KeyPair.generate()
+    public_key = tmp_path / "decision-issuer.pub"
+    public_key.write_bytes(issuer.public_pem())
+    raw = deployment_security_config_mapping(tmp_path)
+    raw["acquisition_authority"] = {
+        "history_decision_verifier": {
+            "signer_identity": "test://acquisition-decision-issuer",
+            "public_key_path": str(public_key),
+            "verification_key_id": issuer.key_id,
+            "verifier_provenance_ref": "synthetic-test-only",
+        }
+    }
+    deployment = security.build_deployment_security(
+        security.DeploymentSecurityConfig.from_mapping(raw)
+    )
+    store, event_log, idempotency = _harness(tmp_path)
+    service = case["service"]
+    service._authority_provider = ProductionAcquisitionAuthorityProvider(
+        deployment_security=deployment,
+        artifact_store=store,
+        event_log=event_log,
+        idempotency_store=idempotency,
+        execution_profile="governed",
+    )
+    with pytest.raises(AcquisitionActionServiceError) as refused:
+        service.handle_job(case["job"], case["payload"], case["execution_scope"])
+    assert refused.value.code == "acquisition_history_reader_read_only"
+    assert case["owner_resolution_calls"] == case["calls"] == case["no_n5_calls"] == []
+
+
 def test_pending_candidate_experiment_retry_restores_catalog_scope_after_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

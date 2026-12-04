@@ -10,11 +10,14 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from polisyos.core.artifacts import ArtifactID, SignatureVerificationStatus
 from polisyos.core.artifacts.signing import Ed25519Signer, KeyPair
 from polisyos.runtime.http import deployment_security as security
 from polisyos.runtime.http.services.acquisition_action_service import (
     AcquisitionActionService,
+    AcquisitionActionServiceError,
 )
 from polisyos.runtime.http.services.acquisition_authority_configuration import (
     AcquisitionAdmissionSignerConfig,
@@ -210,3 +213,56 @@ def test_provider_persists_refusal_for_signed_noncurrent_mandate_without_admissi
         for artifact_id in {str(value) for value in store.iter_artifact_ids()} - before_provider_ids
     }
     assert AGENT_ACTION_ADMISSION_ARTIFACT_KIND not in new_kinds
+
+    reader_configuration = AcquisitionAuthorityConfig.model_validate(
+        {
+            "history_decision_verifier": {
+                "signer_identity": _DECISION_IDENTITY,
+                "public_key_path": decision[2],
+                "verification_key_id": decision[0].key_id,
+                "verifier_provenance_ref": "synthetic-history-reader-test-only",
+            }
+        }
+    )
+    history_deployment = security.build_deployment_security(
+        base.model_copy(update={"acquisition_authority": reader_configuration})
+    )
+    reader = ProductionAcquisitionAuthorityProvider(
+        deployment_security=history_deployment,
+        artifact_store=store,
+        event_log=event_log,
+        idempotency_store=idempotency,
+        execution_profile="governed",
+    )
+    decision_ref = str(persisted.write_result.cas_ref.artifact_id)
+    before_reader_ids = {str(artifact_id) for artifact_id in store.iter_artifact_ids()}
+    before_reader_events = event_log.list_events(run_id=closure.run_id)
+    history = reader._load_signed_decision_history(
+        closure=closure, job_id=fixtures.JOB_ID, decision_ref=decision_ref
+    )
+    assert history.decision == loaded.decision
+    assert history.signer_identity == _DECISION_IDENTITY
+    assert history.current_authority == "not_revalidated"
+    assert reader.authority_available is False
+
+    with pytest.raises(AcquisitionActionServiceError, match="acquisition_history_reader_read_only"):
+        reader.for_request(
+            closure=closure,
+            request=request,
+            job_id=fixtures.JOB_ID,
+            bound_permission=proof,
+            effect_handler=effects.append,
+        )
+    with pytest.raises(
+        authority.AgentActionAuthorityRecordingError, match="acquisition_history_reader_read_only"
+    ):
+        reader.for_job(
+            closure=closure,
+            request=request,
+            job_id=fixtures.JOB_ID,
+            decision_ref=decision_ref,
+            effect_handler=effects.append,
+        )
+    assert effects == []
+    assert {str(artifact_id) for artifact_id in store.iter_artifact_ids()} == before_reader_ids
+    assert event_log.list_events(run_id=closure.run_id) == before_reader_events

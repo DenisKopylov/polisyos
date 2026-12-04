@@ -79,6 +79,18 @@ class AcquisitionDecisionSignerConfig(BaseModel):
     verifier_provenance_ref: str = Field(min_length=1)
 
 
+class AcquisitionHistoryDecisionVerifierConfig(BaseModel):
+    """Trust one original decision issuer for historical verification only."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    purpose: Literal["acquisition_decision_history"] = "acquisition_decision_history"
+    signer_identity: str = Field(min_length=1)
+    public_key_path: Path
+    verification_key_id: str = Field(pattern=_SHA)
+    verifier_provenance_ref: str = Field(min_length=1)
+
+
 class AcquisitionAuthorityConfig(BaseModel):
     """Exact institutional selectors and distinct runtime signing appointments."""
 
@@ -88,9 +100,21 @@ class AcquisitionAuthorityConfig(BaseModel):
     admission_signer: AcquisitionAdmissionSignerConfig | None = None
     decision_signer: AcquisitionDecisionSignerConfig | None = None
     revoked_key_ids: frozenset[str] = frozenset()
+    history_decision_verifier: AcquisitionHistoryDecisionVerifierConfig | None = Field(
+        default=None, exclude_if=lambda verifier: verifier is None
+    )
+
+    def _require_exclusive_history_verifier(self) -> None:
+        if self.history_decision_verifier is not None and (
+            self.mandates or self.admission_signer is not None or self.decision_signer is not None
+        ):
+            raise ValueError(
+                "history decision verification requires a read-only acquisition deployment"
+            )
 
     @model_validator(mode="after")
     def _unique_request_selectors(self) -> Self:
+        self._require_exclusive_history_verifier()
         selectors = [
             (row.tenant_id, row.cell_id, row.run_id, row.route_id, row.resource_digest)
             for row in self.mandates
@@ -169,6 +193,7 @@ def build_acquisition_authority(
 ) -> DeploymentAcquisitionAuthority:
     """Load only declared purpose-scoped keys; retain every absent slot as empty."""
     config = config if config is not None else AcquisitionAuthorityConfig()
+    config._require_exclusive_history_verifier()
     verifier = artifacts.Ed25519Verifier(strict_identity=True)
     identities: dict[str, str] = {}
 
@@ -206,6 +231,15 @@ def build_acquisition_authority(
     decision_signer = (
         signing(config.decision_signer) if config.decision_signer is not None else None
     )
+    decision_signer_identity = (
+        config.decision_signer.signer_identity if config.decision_signer is not None else None
+    )
+    history_verifier = config.history_decision_verifier
+    if history_verifier is not None:
+        key = trust(history_verifier.public_key_path, history_verifier.signer_identity)
+        if key != history_verifier.verification_key_id or key in config.revoked_key_ids:
+            raise ValueError("acquisition history decision verification key mismatch or revoked")
+        decision_signer_identity = history_verifier.signer_identity
     for key_id in config.revoked_key_ids:
         verifier.add_revoked_key_id(key_id)
     return DeploymentAcquisitionAuthority(
@@ -213,7 +247,5 @@ def build_acquisition_authority(
         verifier=verifier,
         signing_slot=slot,
         decision_signer=decision_signer,
-        decision_signer_identity=(
-            config.decision_signer.signer_identity if config.decision_signer is not None else None
-        ),
+        decision_signer_identity=decision_signer_identity,
     )

@@ -282,6 +282,23 @@ def create_runtime_api_app(
             raise RuntimeBootstrapError(
                 "Deployment security cannot be mixed with direct security collaborators."
             )
+        if deployment_security.acquisition_authority.config.history_decision_verifier is not None:
+            if policy_resolver.worker_backend != "external":
+                raise RuntimeBootstrapError(
+                    "Acquisition history readers require POLISYOS_CONTROL_WORKER_BACKEND=external."
+                )
+            if container_overrides is not None and any(
+                owner is not None
+                for owner in (
+                    container_overrides.control_service,
+                    container_overrides.acquisition_authority_provider,
+                    container_overrides.acquisition_execution_port,
+                )
+            ):
+                raise RuntimeBootstrapError(
+                    "Acquisition history readers require the canonical control and "
+                    "acquisition owners."
+                )
         identity_provider = deployment_security.identity_provider
         cell_registry = deployment_security.cell_registry
         opa_client = deployment_security.opa_client

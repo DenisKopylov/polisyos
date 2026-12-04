@@ -6,11 +6,13 @@ is not proof of an external appointment, evidence currentness, or custody.
 
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
-from polisyos.core.artifacts.signing import KeyPair
+from polisyos.core.artifacts import ArtifactID, SignatureVerificationStatus
+from polisyos.core.artifacts.signing import Ed25519Signer, KeyPair
 from polisyos.runtime.http.services.acquisition_authority_configuration import (
     AcquisitionAdmissionSignerConfig,
     AcquisitionAuthorityConfig,
@@ -115,6 +117,7 @@ def test_builder_binds_each_configured_role_to_its_own_generated_key(
     # This is configured-slot presence only; it does not validate the selected
     # evidence or establish external appointment/currentness/custody.
     assert authority.authority_available is True
+    assert "history_decision_verifier" not in authority.config.model_dump(mode="json")
 
 
 def test_builder_rejects_owner_and_currentness_roles_reusing_one_key(
@@ -136,3 +139,90 @@ def test_builder_rejects_revoked_admission_signer_key(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="mismatch or revoked"):
         build_acquisition_authority(config)
+
+
+def _history_decision_verifier(tmp_path: Path, pair: KeyPair) -> dict[str, str | Path]:
+    public_path = tmp_path / "history-decision.public.pem"
+    public_path.write_bytes(pair.public_pem())
+    return {
+        "signer_identity": _DECISION,
+        "public_key_path": public_path,
+        "verification_key_id": pair.key_id,
+        "verifier_provenance_ref": "synthetic-history-reader-test-only",
+    }
+
+
+def test_history_decision_verifier_checks_existing_signature_without_private_key(
+    tmp_path: Path,
+) -> None:
+    producer_pair = KeyPair.generate()
+    payload = b'{"purpose":"synthetic historical receipt"}'
+    manifest = b'{"profile":"synthetic history test"}'
+    identifier = ArtifactID.model_validate(f"sha256:{sha256(payload).hexdigest()}")
+    producer_signature = Ed25519Signer(producer_pair.private_key).sign(
+        identifier, payload, manifest, signer_identity=_DECISION
+    )
+    foreign = Ed25519Signer(KeyPair.generate().private_key).sign(
+        identifier, payload, manifest, signer_identity=_DECISION
+    )
+    config = AcquisitionAuthorityConfig.model_validate(
+        {"history_decision_verifier": _history_decision_verifier(tmp_path, producer_pair)}
+    )
+    reader = build_acquisition_authority(config)
+
+    assert reader.decision_signer_identity == _DECISION
+    assert reader.decision_signer is None
+    assert reader.signing_slot.signer is None
+    assert reader.authority_available is False
+    assert {path.name for path in tmp_path.iterdir()} == {"history-decision.public.pem"}
+    assert reader.verifier.verify(identifier, payload, manifest, producer_signature).ok
+    wrong_identity = producer_signature.model_copy(update={"signer_identity": _CURRENTNESS})
+    assert not reader.verifier.verify(identifier, payload, manifest, wrong_identity).ok
+    assert (
+        reader.verifier.verify(identifier, payload, manifest, foreign).status
+        is SignatureVerificationStatus.UNTRUSTED
+    )
+    assert (
+        reader.verifier.verify(identifier, payload, b"wrong profile", producer_signature).status
+        is SignatureVerificationStatus.INVALID
+    )
+
+
+@pytest.mark.parametrize("condition", ["changed_key", "revoked_key"])
+def test_history_decision_verifier_rejects_bad_appointment(tmp_path: Path, condition: str) -> None:
+    producer_pair = KeyPair.generate()
+    selection = _history_decision_verifier(tmp_path, producer_pair)
+    config = AcquisitionAuthorityConfig.model_validate(
+        {
+            "history_decision_verifier": selection,
+            "revoked_key_ids": [producer_pair.key_id] if condition == "revoked_key" else [],
+        }
+    )
+    if condition == "changed_key":
+        public_path = tmp_path / "history-decision.public.pem"
+        public_path.write_bytes(KeyPair.generate().public_pem())
+
+    with pytest.raises(
+        ValueError, match="acquisition history decision verification key mismatch or revoked"
+    ):
+        build_acquisition_authority(config)
+
+
+@pytest.mark.parametrize("effect_field", ["mandates", "admission_signer", "decision_signer"])
+def test_history_decision_verifier_rejects_effectful_deployment_configuration(
+    tmp_path: Path, effect_field: str
+) -> None:
+    issuer_config = _config(tmp_path).model_dump(mode="python")
+    public_only = {
+        "history_decision_verifier": _history_decision_verifier(tmp_path, KeyPair.generate())
+    }
+    effect = {effect_field: issuer_config[effect_field]}
+    match = "history decision verification requires a read-only acquisition deployment"
+
+    with pytest.raises(ValueError, match=match):
+        AcquisitionAuthorityConfig.model_validate({**public_only, **effect})
+
+    validated_reader = AcquisitionAuthorityConfig.model_validate(public_only)
+    bypassed_validation = validated_reader.model_copy(update=effect)
+    with pytest.raises(ValueError, match=match):
+        build_acquisition_authority(bypassed_validation)

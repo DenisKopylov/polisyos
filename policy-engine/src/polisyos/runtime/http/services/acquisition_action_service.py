@@ -1352,6 +1352,8 @@ class VerifiedModelInputUseWorker:
 class AcquisitionActionService:
     """Compose current route, PA2/DS9 authority, worker, owner port, and recovery."""
 
+    _authority_provider: AcquisitionAuthorityGatewayProvider | None = None
+
     def __init__(
         self,
         *,
@@ -2016,6 +2018,14 @@ class AcquisitionActionService:
         execution_scope: ControlJobExecutionScope,
     ) -> dict[str, Any]:
         """Run only with the tenant/cell admission attached to the live job lease."""
+        from .acquisition_authority_provider import ProductionAcquisitionAuthorityProvider
+
+        provider = self._authority_provider
+        if (
+            type(provider) is ProductionAcquisitionAuthorityProvider
+            and provider.history_reader_only
+        ):
+            raise AcquisitionActionServiceError("acquisition_history_reader_read_only")
 
         if payload.get("action_kind") == MODEL_INPUT_USE_ACTION_KIND:
             raw_request = payload.get("request")

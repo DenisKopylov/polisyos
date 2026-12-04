@@ -1070,6 +1070,64 @@ def test_non_development_bootstrap_requires_exact_deployment_security_bundle(
 
 
 @pytest.mark.parametrize(
+    ("worker_backend", "alternate_owner", "expected"),
+    [
+        ("embedded", None, "POLISYOS_CONTROL_WORKER_BACKEND=external"),
+        ("external", "control_service", "canonical control and acquisition owners"),
+        ("external", "acquisition_authority_provider", "canonical control and acquisition owners"),
+        ("external", "acquisition_execution_port", "canonical control and acquisition owners"),
+    ],
+)
+def test_acquisition_history_reader_rejects_effectful_bootstrap_before_container_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    worker_backend: str,
+    alternate_owner: str | None,
+    expected: str,
+) -> None:
+    from polisyos.core.artifacts.signing import KeyPair
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.container import RuntimeContainerOverrides, RuntimeServiceContainer
+    from polisyos.runtime.http.execution_policy import RuntimeBootstrapError
+
+    issuer = KeyPair.generate()
+    public_key = tmp_path / "decision-issuer.pub"
+    public_key.write_bytes(issuer.public_pem())
+    raw = _config_mapping(tmp_path)
+    raw["acquisition_authority"] = {
+        "history_decision_verifier": {
+            "signer_identity": "test://decision-issuer",
+            "public_key_path": str(public_key),
+            "verification_key_id": issuer.key_id,
+            "verifier_provenance_ref": "synthetic-test-only",
+        }
+    }
+    security = _deployment_security_module()
+    deployment = security.build_deployment_security(
+        security.DeploymentSecurityConfig.from_mapping(raw)
+    )
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", worker_backend)
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+
+    def unexpected_container(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("history-reader mode must refuse before creating the runtime container")
+
+    monkeypatch.setattr(RuntimeServiceContainer, "build", unexpected_container)
+    overrides = (
+        RuntimeContainerOverrides(**{alternate_owner: object()})
+        if alternate_owner is not None
+        else None
+    )
+    with pytest.raises(RuntimeBootstrapError, match=expected):
+        create_runtime_api_app(
+            cas_root=tmp_path / "cas",
+            deployment_security=deployment,
+            container_overrides=overrides,
+        )
+
+
+@pytest.mark.parametrize(
     ("injection_name", "injection"),
     [
         (

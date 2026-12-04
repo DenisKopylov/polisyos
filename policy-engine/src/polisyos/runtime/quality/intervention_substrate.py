@@ -2909,7 +2909,7 @@ def _intervention_substrate_strangle_receipts(
 
 
 def _read_json_object(path: Path) -> dict[str, Any]:
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload = json.loads(path.read_bytes().decode().replace("\r\n", "\n").replace("\r", "\n"))
     if not isinstance(payload, dict):
         raise InterventionSubstrateError("json_object_expected", path.as_posix())
     return dict(payload)

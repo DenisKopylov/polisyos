@@ -68,3 +68,30 @@ def test_validator_refuses_equal_unmarked_live_and_saved_report(
     assert {issue["code"] for issue in result["issues"]} == {
         "intervention_substrate_report_synthetic_marker_missing"
     }
+
+
+def test_owner_reads_exact_json_bytes_and_requires_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lifecycle observer needs a complete binary read of owner input."""
+    from polisyos.runtime.quality import intervention_substrate
+
+    source = tmp_path / "source.json"
+    original = '{\r\n  "subject": "café"\r\n}\r\n'
+    source.write_bytes(original.encode("utf-8"))
+    read_bytes = Path.read_bytes
+    observed: list[bytes] = []
+
+    def observe(path: Path) -> bytes:
+        raw = read_bytes(path)
+        if path == source:
+            observed.append(raw)
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", observe)
+    assert intervention_substrate._read_json_object(source) == {"subject": "café"}
+    assert observed == [original.encode("utf-8")]
+
+    source.write_bytes(original.encode("utf-16"))
+    with pytest.raises(UnicodeDecodeError):
+        intervention_substrate._read_json_object(source)

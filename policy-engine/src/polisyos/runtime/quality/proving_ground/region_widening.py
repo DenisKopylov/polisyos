@@ -115,6 +115,12 @@ G7_SCHEMA_VERSION: str = "policyos.policy_design_case.layer3_g7_region_widening.
 G7_RULE_VERSION: str = "policyos.layer3.g7.region_widening.v1"
 G7_SURFACE_ID: str = "layer3_g7_region_widening_surface"
 G7_GENERATED_ARTIFACT_FAMILY_ID: str = "policy-design-case-layer3-g7-region-widening-artifacts"
+G7_CONVERSION_CASE_BINDING_MISMATCH: Literal[
+    "layer3_g7_conversion_case_binding_mismatch"
+] = "layer3_g7_conversion_case_binding_mismatch"
+G7_CONVERSION_REGION_BINDING_MISMATCH: Literal[
+    "layer3_g7_conversion_region_binding_mismatch"
+] = "layer3_g7_conversion_region_binding_mismatch"
 
 G7_AUTHORITATIVE_FOR: tuple[str, ...] = (
     "layer3_g7_region_widening_audit",
@@ -194,6 +200,8 @@ ALL_ISSUE_CODES: tuple[str, ...] = (
     "layer3_g7_region_candidate_set_missing",
     "layer3_g7_candidate_set_hardcoded_as_coverage",
     "layer3_g7_region_case_without_grounding_matrix",
+    G7_CONVERSION_CASE_BINDING_MISMATCH,
+    G7_CONVERSION_REGION_BINDING_MISMATCH,
     "layer3_g7_status_composition_missing",
     "layer3_g7_g5_unchanged_blocker_counted_as_grounded",
     "layer3_g7_g6_candidate_counted_as_grounded",
@@ -1315,7 +1323,23 @@ def build_g7_region_conversion_status_matrix(
 ) -> Layer3G7RegionConversionStatusMatrix:
     """Aggregate region conversion records without minting wider authority."""
 
-    rows = tuple(records)
+    rows = tuple(
+        row
+        if row.region_ref == region_ref
+        else row.model_copy(
+            update={
+                "region_grounding_status": "blocked_ungrounded",
+                "blocker_refs": _dedupe(
+                    (*row.blocker_refs, "blocker://g7/conversion-region-binding-mismatch")
+                ),
+                "is_grounded": False,
+                "issue_codes": _dedupe(
+                    (*row.issue_codes, G7_CONVERSION_REGION_BINDING_MISMATCH)
+                ),
+            }
+        )
+        for row in records
+    )
     grounded_count = sum(1 for row in rows if row.is_grounded)
     blocked_count = len(rows) - grounded_count
     issue_codes = _dedupe(code for row in rows for code in row.issue_codes)
@@ -4226,6 +4250,11 @@ def _build_g7_region_conversion_record(
     )
     promotion_join = _build_g7_governed_promotion_join(conversion_input)
     issue_codes = [*g5_issue_codes, *promotion_join.issue_codes]
+    g5_case_id = g5_record.get("case_id")
+    if isinstance(g5_case_id, str) and g5_case_id != conversion_input.case_id:
+        issue_codes.append(G7_CONVERSION_CASE_BINDING_MISMATCH)
+    if conversion_input.region_ref and conversion_input.region_ref != region_ref:
+        issue_codes.append(G7_CONVERSION_REGION_BINDING_MISMATCH)
     if conversion_input.effective_independence_status != "pass":
         issue_codes.append("layer3_g7_effective_independence_inflated")
     blocker_refs = [
@@ -4306,6 +4335,14 @@ def _build_g7_governed_promotion_join(
     )
 
     raw_record = _as_mapping(conversion_input.g4_promotion_record)
+    raw_case_id = raw_record.get("case_id")
+    if isinstance(raw_case_id, str) and raw_case_id != conversion_input.case_id:
+        return _blocked_promotion_join(
+            status="blocked",
+            g4_record_source=conversion_input.g4_record_source,
+            raw_record=raw_record,
+            issue_code=G7_CONVERSION_CASE_BINDING_MISMATCH,
+        )
     if conversion_input.governed_promotion_status != "pass":
         return _blocked_promotion_join(
             status=conversion_input.governed_promotion_status,
@@ -4403,6 +4440,12 @@ def _region_conversion_grounding_status(
 ) -> tuple[Layer3G7RegionConversionStatus, bool]:
     conversion_outcome = _optional_str(g5_record.get("conversion_outcome"))
     grounding_disposition = _optional_str(g5_record.get("grounding_disposition"))
+    if G7_CONVERSION_CASE_BINDING_MISMATCH in issue_codes:
+        blocker_refs.append("blocker://g7/conversion-case-binding-mismatch")
+        return "blocked_ungrounded", False
+    if G7_CONVERSION_REGION_BINDING_MISMATCH in issue_codes:
+        blocker_refs.append("blocker://g7/conversion-region-binding-mismatch")
+        return "blocked_ungrounded", False
     if conversion_input.source_class == "g6_candidate":
         issue_codes.append("layer3_g7_g6_candidate_counted_as_grounded")
         blocker_refs.append("blocker://g7/g6-candidate-not-region-grounded")

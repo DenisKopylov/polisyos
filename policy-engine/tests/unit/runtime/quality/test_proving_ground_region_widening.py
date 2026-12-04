@@ -338,6 +338,98 @@ def test_g7_future_grounded_region_cases_count_only_after_g5_grounding() -> None
     assert all(row.source_class != "fixture_only" for row in records)
 
 
+@pytest.mark.parametrize(
+    "nested_field",
+    [
+        pytest.param("g4_promotion_record", id="g4"),
+        pytest.param("g5_conversion_record", id="g5"),
+    ],
+)
+def test_g7_region_conversion_rejects_nested_case_id_mismatch(nested_field: str) -> None:
+    from polisyos.runtime.quality.proving_ground import region_widening as g7
+
+    rows = g7._current_g7_conversion_inputs(repo_root=g7.DEFAULT_REPO_ROOT)
+    assert len(rows) == 1
+    source_row = rows[0]
+    assert source_row.g4_promotion_record is not None
+    nested_value = getattr(source_row, nested_field)
+    assert nested_value is not None
+    nested_record = dict(nested_value)
+    nested_record["case_id"] = f"{source_row.case_id}-foreign"
+    expected_g4_ref = source_row.g4_promotion_record["promotion_record_id"]
+    expected_g5_ref = source_row.g5_conversion_record["conversion_record_id"]
+    baseline_record = g7.build_g7_region_conversion_records(
+        region_ref="region://ua/msme-adjacent",
+        conversion_inputs=(source_row,),
+    )[0]
+    assert baseline_record.case_id == source_row.case_id
+    assert baseline_record.g4_promotion_record_ref == expected_g4_ref
+    assert baseline_record.g5_conversion_record_ref == expected_g5_ref
+    assert baseline_record.g5_conversion_outcome == "unchanged_blocker"
+    assert not baseline_record.is_grounded
+
+    mismatched_input = source_row.model_copy(update={nested_field: nested_record})
+    record = g7.build_g7_region_conversion_records(
+        region_ref="region://ua/msme-adjacent",
+        conversion_inputs=(mismatched_input,),
+    )[0]
+
+    assert record.case_id == source_row.case_id
+    assert record.g4_promotion_record_ref == expected_g4_ref
+    assert record.g5_conversion_record_ref == expected_g5_ref
+    assert "layer3_g7_conversion_case_binding_mismatch" in record.issue_codes
+    assert not record.is_grounded
+
+
+def test_g7_region_conversion_and_matrix_reject_region_mismatch() -> None:
+    from polisyos.runtime.quality.proving_ground import region_widening as g7
+
+    region_ref = "region://ua/msme-adjacent"
+    other_region_ref = "region://ua/other"
+    source_rows = g7._current_g7_conversion_inputs(repo_root=g7.DEFAULT_REPO_ROOT)
+    assert len(source_rows) == 1
+    source_row = source_rows[0]
+    assert source_row.g4_promotion_record is not None
+    expected_g4_ref = source_row.g4_promotion_record["promotion_record_id"]
+    expected_g5_ref = source_row.g5_conversion_record["conversion_record_id"]
+    matching_record = g7.build_g7_region_conversion_records(
+        region_ref=region_ref,
+        conversion_inputs=(source_row,),
+    )[0]
+    assert matching_record.case_id == source_row.case_id
+    assert matching_record.region_ref == region_ref
+    assert matching_record.g4_promotion_record_ref == expected_g4_ref
+    assert matching_record.g5_conversion_record_ref == expected_g5_ref
+    assert matching_record.g5_conversion_outcome == "unchanged_blocker"
+    assert not matching_record.is_grounded
+
+    mismatched_input = source_row.model_copy(update={"region_ref": other_region_ref})
+    mismatched_record = g7.build_g7_region_conversion_records(
+        region_ref=region_ref,
+        conversion_inputs=(mismatched_input,),
+    )[0]
+
+    assert mismatched_record.region_ref == other_region_ref
+    assert mismatched_record.g4_promotion_record_ref == expected_g4_ref
+    assert mismatched_record.g5_conversion_record_ref == expected_g5_ref
+    assert "layer3_g7_conversion_region_binding_mismatch" in mismatched_record.issue_codes
+    assert not mismatched_record.is_grounded
+
+    # A typed row can also reach the aggregate boundary directly. Change only
+    # its region selector so the matrix must independently reject the mismatch.
+    foreign_region_record = matching_record.model_copy(update={"region_ref": other_region_ref})
+
+    matrix = g7.build_g7_region_conversion_status_matrix(
+        region_ref=region_ref,
+        records=(foreign_region_record,),
+    )
+
+    assert matrix.records[0].region_ref == other_region_ref
+    assert "layer3_g7_conversion_region_binding_mismatch" in matrix.issue_codes
+    assert matrix.grounded_region_case_count == 0
+    assert matrix.status == "blocked"
+
+
 def test_g7_grounded_record_without_governed_promotion_is_blocked() -> None:
     from polisyos.runtime.quality.proving_ground import region_widening as g7
 

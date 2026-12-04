@@ -7597,6 +7597,11 @@ const capabilityExecutionPolicySchema = z
 
 const authMeSchemaInternal = z.object({
   meta: apiMetaSchema,
+  auth_session_revision: z
+    .string()
+    .regex(/^sha256:[0-9a-f]{64}$/)
+    .nullable()
+    .optional(),
   user_id: z.string(),
   display_name: z.string(),
   tenant_id: z.string(),

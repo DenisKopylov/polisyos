@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   queryOptions,
+  type QueryFunctionContext,
   useQuery,
   useQueryClient,
   useSuspenseQuery,
@@ -15,7 +16,7 @@ import {
 } from "@/app/auth/authSession";
 import { buildRuntimeApiUrl } from "@/api/url";
 import { createRuntimeApiError } from "@/api/http";
-import { queryKeys } from "@/api/queryKeys";
+import { authMeAuthorityKey, queryKeys } from "@/api/queryKeys";
 import { authMeSchema, type AuthMePayload } from "@/api/validators";
 
 export const FALLBACK_AUTH_ME: AuthMePayload = {
@@ -64,7 +65,20 @@ function readUsableSessionGeneration() {
     : readAuthSessionGeneration();
 }
 
-async function fetchAuthMe(): Promise<AuthMePayload> {
+function authorityScope(identity: AuthMePayload) {
+  const revision = identity.auth_session_revision;
+  if (!revision) return null;
+  return {
+    tenantId: identity.tenant_id,
+    cellId: identity.cell_id ?? null,
+    userId: identity.user_id,
+    revision,
+  };
+}
+
+async function fetchAuthMe({
+  client,
+}: QueryFunctionContext): Promise<AuthMePayload> {
   const generation = readAuthSessionGeneration();
   const requireCurrentSession = captureAuthSessionGuard();
   try {
@@ -97,6 +111,11 @@ async function fetchAuthMe(): Promise<AuthMePayload> {
 
     const identity = authMeSchema.parse(payload);
     if (readUsableSessionGeneration() === generation) {
+      const previous = client.getQueryData<AuthMePayload>(queryKeys.authMe());
+      if (previous) observedSessionGenerations.delete(previous);
+      const scope = authorityScope(identity);
+      client.removeQueries({ queryKey: authMeAuthorityKey() });
+      if (scope) client.setQueryData(authMeAuthorityKey(scope), identity);
       observedSessionGenerations.set(identity, generation);
     }
     return identity;
@@ -118,22 +137,36 @@ export function authMeQueryOptions() {
   });
 }
 
-export function useAuthMe(watchSession = false) {
+function useVerifiedAuthMeSelection() {
   const generation = useSyncExternalStore(
     subscribeAuthSession,
     readUsableSessionGeneration,
     readUsableSessionGeneration,
   );
-  const previousGeneration = useRef(generation);
   const queryClient = useQueryClient();
   const select = useCallback(
-    (identity: AuthMePayload) =>
-      generation !== null &&
-      readAuthMeSessionGeneration(identity) === generation
+    (identity: AuthMePayload) => {
+      if (
+        generation === null ||
+        readAuthMeSessionGeneration(identity) !== generation
+      ) {
+        return undefined;
+      }
+      const scope = authorityScope(identity);
+      return !scope ||
+        queryClient.getQueryData(authMeAuthorityKey(scope)) === identity
         ? identity
-        : undefined,
-    [generation],
+        : undefined;
+    },
+    [generation, queryClient],
   );
+
+  return { generation, queryClient, select };
+}
+
+export function useAuthMe(watchSession = false) {
+  const { generation, queryClient, select } = useVerifiedAuthMeSelection();
+  const previousGeneration = useRef(generation);
 
   useEffect(() => {
     const previous = previousGeneration.current;
@@ -144,13 +177,17 @@ export function useAuthMe(watchSession = false) {
     // observation boundary so all readers wait on the same Runtime response.
     const selection = { exact: true, queryKey: queryKeys.authMe() };
     const cancelled = queryClient.cancelQueries(selection);
-    if (generation === null) {
-      const priorIdentity = queryClient.getQueryData<AuthMePayload>(
-        selection.queryKey,
-      );
-      if (priorIdentity) observedSessionGenerations.delete(priorIdentity);
-      return;
+    const priorIdentity = queryClient.getQueryData<AuthMePayload>(
+      selection.queryKey,
+    );
+    if (
+      priorIdentity &&
+      readAuthMeSessionGeneration(priorIdentity) !== generation
+    ) {
+      queryClient.removeQueries({ queryKey: authMeAuthorityKey() });
+      observedSessionGenerations.delete(priorIdentity);
     }
+    if (generation === null) return;
     void cancelled.then(async () => {
       if (readUsableSessionGeneration() === generation) {
         await queryClient.invalidateQueries(selection, {
@@ -168,5 +205,6 @@ export function useAuthMe(watchSession = false) {
 }
 
 export function useSuspenseAuthMe() {
-  return useSuspenseQuery(authMeQueryOptions());
+  const { select } = useVerifiedAuthMeSelection();
+  return useSuspenseQuery({ ...authMeQueryOptions(), select });
 }

@@ -15,6 +15,7 @@ PUBLIC_DECISION_INDEX_PATH = "/api/v1/public-decisions/index"
 
 AUTHORIZATION_STATE_FIELDS = (
     "user_claims",
+    "auth_me_verified_credential",
     "authenticated_tenant_id",
     "access_scope",
     "tenant_id",

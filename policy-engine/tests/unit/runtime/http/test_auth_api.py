@@ -1,5 +1,25 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from polisyos.core.security import PolicyOSRole, SPIFFEIdentityProvider
+from polisyos.runtime.http.jwt_auth_middleware import JWTAuthMiddleware
+from polisyos.runtime.http.routes.auth import router
+from polisyos.runtime.http.services.organization_authority import (
+    MembershipGroupBinding,
+    OrganizationAuthorityLedger,
+    OrganizationMembershipEvent,
+    OrganizationMembershipSource,
+    OrganizationPrincipal,
+    SignedOrganizationMembership,
+)
+
 
 class TestAuthMe:
     def test_get_auth_me_returns_frontend_principal(self, runtime_api_env):
@@ -16,3 +36,135 @@ class TestAuthMe:
         assert "runs.launch" in body["permissions"]
         assert "evidence.promotions.approve" in body["permissions"]
         assert body["feature_overrides"]["enableReviewCollaboration"] is True
+
+
+def test_auth_me_publishes_auth_session_revision(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind actual bearer verification and current organizational authority to the reply."""
+    signing_key = Ed25519PrivateKey.generate()
+    membership_key = Ed25519PrivateKey.generate()
+    public_jwk = jwt.algorithms.OKPAlgorithm.to_jwk(signing_key.public_key(), as_dict=True)
+    public_jwk["kid"] = "auth-revision-test"
+
+    def read_key_set(_client: jwt.PyJWKClient) -> dict:
+        return {"keys": [public_jwk]}
+
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", read_key_set)
+    monkeypatch.delenv("POLISYOS_CELL_ID", raising=False)
+    now = datetime.now(UTC)
+    issuer = "https://identity.auth-revision.test"
+    audience = "polisyos-web"
+    tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    cell_id = "cell-a"
+    subject = "scope-reader"
+    signer = SPIFFEIdentityProvider(
+        keycloak_issuer_url=issuer,
+        keycloak_jwks_uri=f"{issuer}/jwks",
+        expected_audience=audience,
+    )
+    principal = OrganizationPrincipal(
+        issuer=issuer, audience=audience, subject=subject, tenant_id=tenant_id, cell_id=cell_id
+    )
+    ledger = OrganizationAuthorityLedger(
+        tmp_path / "organizations.sqlite3",
+        membership_sources=(
+            OrganizationMembershipSource(
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                issuer=issuer,
+                audience=audience,
+                verification_key=membership_key.public_key().public_bytes_raw().hex(),
+                group_bindings=(
+                    MembershipGroupBinding(group_id="reviewers", role=PolicyOSRole.ANALYST),
+                    MembershipGroupBinding(group_id="readers", role=PolicyOSRole.VIEWER),
+                ),
+            ),
+        ),
+    )
+
+    def change_membership(revision: int, group_id: str) -> None:
+        event = OrganizationMembershipEvent(
+            principal=principal,
+            revision=revision,
+            state="active",
+            group_ids=frozenset({group_id}),
+            event_at=now + timedelta(seconds=revision - 2),
+        )
+        ledger.apply_membership(
+            SignedOrganizationMembership(
+                event=event, signature=membership_key.sign(event.signature_payload()).hex()
+            )
+        )
+
+    def issue_bearer(**overrides: object) -> str:
+        payload = {
+            "iss": issuer,
+            "aud": audience,
+            "sub": subject,
+            "tenant_id": tenant_id,
+            "cell_id": cell_id,
+            "iat": now - timedelta(seconds=2),
+            "exp": now + timedelta(minutes=30),
+            "amr": ["mfa"],
+            **overrides,
+        }
+        return jwt.encode(
+            payload, signing_key, algorithm="EdDSA", headers={"kid": "auth-revision-test"}
+        )
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.runtime_organization_authority = ledger
+    app.add_middleware(JWTAuthMiddleware, identity_provider=signer, organization_authority=ledger)
+    change_membership(1, "reviewers")
+    with TestClient(app) as client:
+
+        def read_identity(bearer: str, request_id: str = "first-request") -> dict:
+            response = client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {bearer}", "X-Request-ID": request_id},
+            )
+            assert response.status_code == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            assert bearer not in response.text
+            return response.json()
+
+        first_bearer = issue_bearer(jti="test-generation-one")
+        before = read_identity(first_bearer)
+        revision = before["auth_session_revision"]
+        assert revision.startswith("sha256:") and len(revision) == 71
+        assert "runs.review" in before["permissions"]
+        assert read_identity(first_bearer, "different-request")["auth_session_revision"] == revision
+        rotated = read_identity(issue_bearer(jti="test-generation-two"))
+        assert rotated["user_id"] == before["user_id"]
+        assert rotated["auth_session_revision"] != revision
+
+        change_membership(2, "readers")
+        reduced = read_identity(first_bearer)
+        assert reduced["user_id"] == before["user_id"]
+        assert reduced["tenant_id"] == before["tenant_id"]
+        assert reduced["organization_authority"]["membership_revision"] == 2
+        assert "runs.review" not in reduced["permissions"]
+        assert reduced["auth_session_revision"] != revision
+
+        no_jti = read_identity(issue_bearer())
+        different_no_jti = read_identity(issue_bearer(email="changed@example.invalid"))
+        assert no_jti["auth_session_revision"] != different_no_jti["auth_session_revision"]
+
+        for other in (
+            {"tenant_id": "another-tenant"},
+            {"cell_id": "another-cell"},
+            {"tenant_id": "another-tenant", "sub": "another-actor"},
+        ):
+            result = read_identity(issue_bearer(jti="test-generation-one", **other))
+            assert result["auth_session_revision"] != reduced["auth_session_revision"]
+
+        missing = client.get("/api/v1/auth/me")
+        assert missing.status_code == 401
+        assert "auth_session_revision" not in missing.json()
+
+        expired = issue_bearer(jti="test-generation-one", exp=now - timedelta(seconds=1))
+        expired_reply = client.get(
+            "/api/v1/auth/me", headers={"Authorization": f"Bearer {expired}"}
+        )
+        assert expired_reply.status_code == 401
+        assert "auth_session_revision" not in expired_reply.json()

@@ -10,6 +10,7 @@ from anyio import to_thread
 from pydantic import ValidationError
 
 from polisyos.common.logger import get_logger
+from polisyos.core.canon import content_hash, fingerprint
 from polisyos.core.observability import get_metrics
 from polisyos.core.security import (
     AccessScope,
@@ -313,6 +314,23 @@ class JWTAuthMiddleware(_BaseHTTPMiddleware):
                     instance=path,
                 )
         request.state.user_claims = claims
+        if path == "/api/v1/auth/me" and request.method == "GET":
+            credential_id = (
+                ("jwt_id", claims.jti)
+                if claims.jti
+                else ("verified_token_digest", content_hash(token))
+            )
+            request.state.auth_me_verified_credential = fingerprint(
+                [
+                    "polisyos.runtime.auth-me.credential.v1",
+                    claims.iss,
+                    claims.aud,
+                    claims.iat,
+                    claims.exp,
+                    credential_id,
+                ],
+                prefix=True,
+            )
         request.state.authenticated_tenant_id = claims.tenant_id
         request.state.access_scope = AccessScope.from_user_claims(claims)
 

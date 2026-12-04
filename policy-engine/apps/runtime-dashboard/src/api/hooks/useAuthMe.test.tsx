@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 
-import { queryKeys } from "@/api/queryKeys";
+import { authMeAuthorityKey, queryKeys } from "@/api/queryKeys";
 import { subscribeRuntimeApiEvents } from "@/api/runtimeApiEvents";
 import { setAuthAccessToken } from "@/app/auth/authSession";
 import { TEST_AUTH_ME } from "@/test/fixtures/authMe";
@@ -120,7 +120,9 @@ describe("useAuthMe", () => {
     const options = authMeQueryOptions();
     const queryFn = options.queryFn;
     expect(queryFn).toBeDefined();
-    const payload = await queryFn!({} as never);
+    const payload = await queryFn!({
+      client: createTestQueryClient(),
+    } as never);
     expect(payload.display_name).toBe("Trace Analyst");
     expect(authAwareRuntimeFetchMock).toHaveBeenCalledWith(expect.any(Request));
 
@@ -133,15 +135,139 @@ describe("useAuthMe", () => {
     expect(view.result.current.data?.display_name).toBe("Trace Analyst");
   });
 
-  it("supports the suspense hook with prefetched auth data", () => {
+  it("partitions verified replies by tenant, actor, and server revision", async () => {
+    const firstRevision = "sha256:" + "a".repeat(64);
+    const secondRevision = "sha256:" + "b".repeat(64);
+    const firstPayload = {
+      ...TEST_AUTH_ME,
+      auth_session_revision: firstRevision,
+    };
     const client = createTestQueryClient();
-    client.setQueryData(queryKeys.authMe(), TEST_AUTH_ME);
+    const scope = {
+      tenantId: firstPayload.tenant_id,
+      cellId: firstPayload.cell_id ?? null,
+      userId: firstPayload.user_id,
+      revision: firstRevision,
+    };
+    const originalKey = authMeAuthorityKey(scope);
+    expect(originalKey).not.toEqual(queryKeys.authMe());
+    expect(originalKey).not.toEqual(
+      authMeAuthorityKey({ ...scope, tenantId: "other-tenant" }),
+    );
+    expect(originalKey).not.toEqual(
+      authMeAuthorityKey({ ...scope, userId: "other-actor" }),
+    );
+    expect(originalKey).not.toEqual(
+      authMeAuthorityKey({ ...scope, cellId: "other-cell" }),
+    );
+    expect(originalKey).not.toEqual(
+      authMeAuthorityKey({ ...scope, revision: secondRevision }),
+    );
 
-    const view = renderHook(() => useSuspenseAuthMe(), {
-      wrapper: createWrapper({ client, suspense: true }),
-    });
+    setAuthAccessToken("cache-session-with-revision");
+    try {
+      authAwareRuntimeFetchMock.mockImplementation(async () =>
+        jsonResponse(firstPayload),
+      );
+      const view = renderHook(() => useAuthMe(true), {
+        wrapper: createWrapper({ client }),
+      });
+      await waitFor(() =>
+        expect(view.result.current.data?.auth_session_revision).toBe(
+          firstRevision,
+        ),
+      );
+      const observedBefore = view.result.current.data;
+      expect(client.getQueryData(originalKey)).toBe(observedBefore);
 
-    expect(view.result.current.data.user_id).toBe(TEST_AUTH_ME.user_id);
+      authAwareRuntimeFetchMock.mockImplementation(async () =>
+        jsonResponse({
+          ...firstPayload,
+          auth_session_revision: secondRevision,
+          permissions: ["runs.view"],
+        }),
+      );
+      await act(async () => {
+        await client.refetchQueries({
+          exact: true,
+          queryKey: queryKeys.authMe(),
+        });
+      });
+      await waitFor(() =>
+        expect(view.result.current.data?.permissions).toEqual(["runs.view"]),
+      );
+      const currentKey = authMeAuthorityKey({
+        ...scope,
+        revision: secondRevision,
+      });
+      expect(client.getQueryData(currentKey)).toBe(view.result.current.data);
+      expect(client.getQueryData(originalKey)).toBeUndefined();
+
+      const observedCurrent = view.result.current.data;
+      act(() => client.setQueryData(queryKeys.authMe(), observedBefore));
+      await waitFor(() => expect(view.result.current.data).toBeUndefined());
+
+      const anotherScope = {
+        tenantId: "other-tenant",
+        cellId: "other-cell",
+        userId: "other-actor",
+      };
+      authAwareRuntimeFetchMock.mockImplementation(async () =>
+        jsonResponse({
+          ...firstPayload,
+          tenant_id: anotherScope.tenantId,
+          cell_id: anotherScope.cellId,
+          user_id: anotherScope.userId,
+          auth_session_revision: secondRevision,
+          permissions: ["runs.view"],
+        }),
+      );
+      act(() => setAuthAccessToken("cache-tenant-switch"));
+      await waitFor(() =>
+        expect(view.result.current.data?.user_id).toBe(anotherScope.userId),
+      );
+      expect(
+        client.getQueryData(
+          authMeAuthorityKey({ ...anotherScope, revision: secondRevision }),
+        ),
+      ).toBe(view.result.current.data);
+      expect(client.getQueryData(currentKey)).toBeUndefined();
+
+      act(() => client.setQueryData(queryKeys.authMe(), observedCurrent));
+      await waitFor(() => expect(view.result.current.data).toBeUndefined());
+      view.unmount();
+    } finally {
+      setAuthAccessToken(null);
+    }
+  });
+
+  it("withholds unobserved or superseded identity from suspense", async () => {
+    const client = createTestQueryClient();
+    let reply!: (response: Response) => void;
+    authAwareRuntimeFetchMock.mockReturnValue(
+      new Promise<Response>((resolveResponse) => {
+        reply = resolveResponse;
+      }),
+    );
+    setAuthAccessToken("suspense-session");
+    try {
+      client.setQueryData(queryKeys.authMe(), TEST_AUTH_ME);
+      const view = renderHook(() => useSuspenseAuthMe(), {
+        wrapper: createWrapper({ client, suspense: true }),
+      });
+      expect(view.result.current.data).toBeUndefined();
+
+      await act(async () => reply(jsonResponse(TEST_AUTH_ME)));
+      await waitFor(() =>
+        expect(view.result.current.data?.user_id).toBe(TEST_AUTH_ME.user_id),
+      );
+
+      act(() => setAuthAccessToken("suspense-next-session"));
+      expect(view.result.current.data).toBeUndefined();
+      view.unmount();
+    } finally {
+      setAuthAccessToken(null);
+    }
   });
 
   it("surfaces api errors from the auth query function", async () => {
@@ -151,9 +277,9 @@ describe("useAuthMe", () => {
 
     const queryFn = authMeQueryOptions().queryFn;
     expect(queryFn).toBeDefined();
-    await expect(queryFn!({} as never)).rejects.toThrow(
-      "Failed to load auth principal",
-    );
+    await expect(
+      queryFn!({ client: createTestQueryClient() } as never),
+    ).rejects.toThrow("Failed to load auth principal");
   });
 
   it("rejects a 401 identity response", async () => {
@@ -163,7 +289,9 @@ describe("useAuthMe", () => {
 
     const queryFn = authMeQueryOptions().queryFn;
     expect(queryFn).toBeDefined();
-    await expect(queryFn!({} as never)).rejects.toThrow("status=401");
+    await expect(
+      queryFn!({ client: createTestQueryClient() } as never),
+    ).rejects.toThrow("status=401");
   });
 
   it("rejects malformed identity JSON before it can become authority", async () => {
@@ -177,7 +305,9 @@ describe("useAuthMe", () => {
 
     const queryFn = authMeQueryOptions().queryFn;
     expect(queryFn).toBeDefined();
-    await expect(queryFn!({} as never)).rejects.toThrow();
+    await expect(
+      queryFn!({ client: createTestQueryClient() } as never),
+    ).rejects.toThrow();
   });
 
   it.each(["principal", "401", "body error"] as const)(
@@ -201,7 +331,7 @@ describe("useAuthMe", () => {
         );
 
         const queryFn = authMeQueryOptions().queryFn!;
-        const pending = queryFn({} as never);
+        const pending = queryFn({ client: createTestQueryClient() } as never);
         await vi.waitFor(() => expect(body.locked).toBe(true));
         setAuthAccessToken("session-b");
         if (outcome === "body error") {

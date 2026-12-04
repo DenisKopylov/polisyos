@@ -1,0 +1,29 @@
+id = "2026-12-04-runtime-auth-session-revision"
+title = "Bind Dashboard identity to the verified authorization revision"
+type = "fixed"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "Runtime supplies an opaque cache revision for a verified bearer and its current projected authority. Dashboard scopes the resulting identity to its tenant, cell, actor, and revision."
+evidence = [
+  "src/polisyos/runtime/http/routes/auth.py",
+  "src/polisyos/runtime/http/jwt_auth_middleware.py",
+  "apps/runtime-dashboard/src/api/hooks/useAuthMe.ts",
+  "apps/runtime-dashboard/src/api/hooks/useAuthMe.test.tsx",
+  "tests/unit/runtime/http/test_auth_api.py",
+]
+surface_classification = "public_stable: GET /api/v1/auth/me"
+compatibility = "AuthMeResponse adds an optional nullable string. Existing callers can ignore it. Historic and explicit fixture identities can omit the revision or expose null."
+migration = "Regenerate clients to consume the server revision. Keep the usual verified principal and local-session checks."
+limitations = "The revision identifies the verified bearer and its current projected authorization for cache freshness. Runtime continues to verify protected actions independently, and the identity provider owns login-session identifiers."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "auth-me-verified-authority-cache-revision"
+change_class = "schema-openapi-abi"
+impact = "added"
+surface = "public_stable: GET /api/v1/auth/me"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "AuthMeResponse adds an optional opaque cache revision. The Runtime API client and Dashboard types project that same field."
+generated_client_compatibility = "requires_regeneration"

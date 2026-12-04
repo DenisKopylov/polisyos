@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from polisyos.core.canon import fingerprint
 from polisyos.core.contracts.runtime import ApiMeta  # Pydantic resolves at runtime
 from polisyos.core.security import PolicyOSRole, UserIdentityClaims
 from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
@@ -25,13 +26,14 @@ from polisyos.runtime.http.services.organization_authority import (
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from fastapi import APIRouter, Request
+    from fastapi import APIRouter, Request, Response
 else:
     try:  # pragma: no cover - optional runtime dependency
-        from fastapi import APIRouter, Request
+        from fastapi import APIRouter, Request, Response
     except ModuleNotFoundError:  # pragma: no cover
         APIRouter = cast("Any", None)
         Request = cast("Any", object)
+        Response = cast("Any", object)
 
 
 def _build_router() -> APIRouter:
@@ -85,6 +87,12 @@ class AuthMeResponse(BaseModel):
     display_name: str
     tenant_id: str
     principal_type: Literal["anonymous", "service", "user"] = "user"
+    auth_session_revision: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        description="Opaque cache revision of the verified credential and projected authority.",
+    )
     cell_id: str | None = None
     roles: list[str] = Field(default_factory=list)
     permissions: list[RuntimePermission] = Field(default_factory=list)
@@ -176,7 +184,7 @@ def _organization_authority_projection(
 if router is not None:
 
     @router.get("/me", response_model=AuthMeResponse, operation_id="get_auth_me")
-    def get_auth_me(request: Request) -> AuthMeResponse:
+    def get_auth_me(request: Request, response: Response) -> AuthMeResponse:
         claims = getattr(request.state, "user_claims", None)
         if not isinstance(claims, UserIdentityClaims):
             raise unauthorized(
@@ -190,7 +198,7 @@ if router is not None:
         temporary_permissions = _temporary_read_permissions(request, claims)
         if temporary_permissions is not None:
             permissions = sorted(temporary_permissions, key=lambda item: item.value)
-        return AuthMeResponse(
+        identity = AuthMeResponse(
             meta=build_meta(request),
             user_id=claims.sub,
             display_name=claims.email or claims.sub,
@@ -205,3 +213,17 @@ if router is not None:
                 "enableReviewCollaboration": RuntimePermission.RUNS_REVIEW in permissions
             },
         )
+        credential = getattr(request.state, "auth_me_verified_credential", None)
+        if credential is not None:
+            identity.auth_session_revision = fingerprint(
+                [
+                    "polisyos.runtime.auth-me.authority.v1",
+                    credential,
+                    identity.model_dump(
+                        mode="json", exclude={"meta", "display_name", "auth_session_revision"}
+                    ),
+                ],
+                prefix=True,
+            )
+        response.headers["Cache-Control"] = "no-store"
+        return identity

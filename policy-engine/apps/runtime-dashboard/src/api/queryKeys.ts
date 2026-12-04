@@ -351,3 +351,17 @@ export const confidenceLedgerRiskSpendQueryKey = () =>
     "confidence-ledger-risk-spend",
     { representation: "specialized-v1" },
   ] as const;
+
+/** Exact authority scope of an identity returned by the Runtime. */
+export type AuthMeAuthorityScope = Readonly<{
+  tenantId: string;
+  cellId: string | null;
+  userId: string;
+  revision: string;
+}>;
+
+/** Partition settled identity while the bootstrap query discovers its scope. */
+export function authMeAuthorityKey(scope?: AuthMeAuthorityScope) {
+  const prefix = [...queryKeys.authMe(), "verified"] as const;
+  return scope ? ([...prefix, scope] as const) : prefix;
+}

@@ -2,19 +2,31 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, artifact_manifest_profile_sha256
-from polisyos.core.contracts.cursor import PartitionCursorState
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    FileSystemCAS,
+    PutOptions,
+    artifact_manifest_profile_sha256,
+)
+from polisyos.core.contracts.cursor import PartitionCursorState, PartitionSourceProgress
 from polisyos.core.security import AccessScope, reset_current_access_scope, set_current_access_scope
 from polisyos.fabric.connectors.base import ConnectionConfig
-from polisyos.fabric.data_plane.cursor_store import CursorStore, CursorStoreConflict
+from polisyos.fabric.data_plane.cursor_store import (
+    CursorStore,
+    CursorStoreConflict,
+    CursorStoreError,
+)
 from polisyos.fabric.data_plane.orchestrator import (
+    IngestionResult,
     advance_bounded_source_partition,
     build_partitioned_ingestion_plan,
+    run_partitioned_ingestion,
 )
 from polisyos.fabric.ingestion.partition_capture import (
     capture_verified_partition_source,
@@ -26,6 +38,7 @@ from tests._helpers.source_progress import finite_source_reader, write_source_hi
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from polisyos.fabric.data_plane.orchestrator import IngestionPartition
     from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
 
 _HISTORY = [
@@ -54,6 +67,25 @@ def _state(cursor: str, cardinality: int) -> PartitionCursorState:
     )
 
 
+def _progress(state: PartitionCursorState) -> PartitionSourceProgress:
+    assert state.source_cursor is not None and state.expected_cardinality is not None
+    return PartitionSourceProgress(
+        plan_id=state.plan_id,
+        partition_id=state.partition_id,
+        connector_id=state.connector_id,
+        dataset_id=state.dataset_id,
+        partition_key=state.partition_key,
+        source_cursor=state.source_cursor,
+        cardinality=state.expected_cardinality,
+        recorded_at=state.updated_at,
+    )
+
+
+class _SourceBinding(TypedDict):
+    source_reader: FiniteSourceProgressReader
+    connection: ConnectionConfig
+
+
 @pytest.fixture
 def source_reader(tmp_path: Path) -> FiniteSourceProgressReader:
     return finite_source_reader(
@@ -72,22 +104,31 @@ def test_actual_source_successor_cannot_be_replaced_by_stale_attempt(
     cursors = CursorStore(cas)
     source = source_reader
     connection = ConnectionConfig(url=source.transport_path.as_uri())
+    binding: _SourceBinding = {"source_reader": source, "connection": connection}
     scope = resolve_partition_capture_scope(reader=source, connection=connection)
     old = _state("3", 1)
-    start = cursors.begin_partition_attempt(old, expected_prior_ref=None, capture_scope=scope)
+    start = cursors.begin_partition_attempt(old, expected_prior_ref=None, **binding)
     old_capture = capture_verified_partition_source(
         cas, reader=source, connection=connection, attempt_id=start.attempt_id
     )
     old_head = cursors.compare_and_commit_partition_state(
-        old, expected_prior_ref=None, attempt_fence=start, verified_receipt=old_capture
+        _progress(old),
+        expected_prior_ref=None,
+        attempt_fence=start,
+        verified_receipt=old_capture,
+        **binding,
     )
 
     restarted = CursorStore(cas)
     assert restarted.find_partition_frontier(old.plan_id, old.partition_id) == old_head
-    assert restarted.find_partition_state(old.plan_id, old.partition_id) == old
+    assert restarted.find_partition_frontier_state(old.plan_id, old.partition_id) == _progress(old)
     assert (
         restarted.compare_and_commit_partition_state(
-            old, expected_prior_ref=None, attempt_fence=start, verified_receipt=old_capture
+            _progress(old),
+            expected_prior_ref=None,
+            attempt_fence=start,
+            verified_receipt=old_capture,
+            **binding,
         )
         == old_head
     )
@@ -96,68 +137,85 @@ def test_actual_source_successor_cannot_be_replaced_by_stale_attempt(
         restarted.begin_partition_attempt(
             old.model_copy(update={"plan_id": "parallel-plan-label"}),
             expected_prior_ref=None,
-            capture_scope=scope,
+            **binding,
         )
 
     write_source_history(source, _HISTORY)
     assert scope == resolve_partition_capture_scope(reader=source, connection=connection)
     new = _state("9", 2)
-    paused = restarted.begin_partition_attempt(
-        new, expected_prior_ref=old_head, capture_scope=scope
-    )
+    paused = restarted.begin_partition_attempt(new, expected_prior_ref=old_head, **binding)
     paused_capture = capture_verified_partition_source(
         cas, reader=source, connection=connection, attempt_id=paused.attempt_id
     )
-    active = cursors.begin_partition_attempt(new, expected_prior_ref=old_head, capture_scope=scope)
+    active = cursors.begin_partition_attempt(new, expected_prior_ref=old_head, **binding)
     new_capture = capture_verified_partition_source(
         cas, reader=source, connection=connection, attempt_id=active.attempt_id
     )
 
     with pytest.raises(CursorStoreConflict, match="attempt or prior commit was superseded"):
         restarted.compare_and_commit_partition_state(
-            new, expected_prior_ref=old_head, attempt_fence=paused, verified_receipt=paused_capture
+            _progress(new),
+            expected_prior_ref=old_head,
+            attempt_fence=paused,
+            verified_receipt=paused_capture,
+            **binding,
         )
     with pytest.raises(CursorStoreConflict, match="CAP partition receipt is unavailable"):
         restarted.compare_and_commit_partition_state(
-            new,
+            _progress(new),
             expected_prior_ref=old_head,
             attempt_fence=active,
             verified_receipt=new_capture.model_copy(update={"manifest_profile_sha256": None}),
+            **binding,
         )
     with pytest.raises(CursorStoreConflict, match="expected prior"):
         restarted.compare_and_commit_partition_state(
-            new,
+            _progress(new),
             expected_prior_ref=old_head.model_copy(update={"manifest_profile_sha256": None}),
             attempt_fence=active,
             verified_receipt=new_capture,
+            **binding,
         )
     with pytest.raises(CursorStoreConflict):
         restarted.compare_and_commit_partition_state(
-            new, expected_prior_ref=None, attempt_fence=active, verified_receipt=new_capture
+            _progress(new),
+            expected_prior_ref=None,
+            attempt_fence=active,
+            verified_receipt=new_capture,
+            **binding,
         )
     with pytest.raises(CursorStoreConflict):
         restarted.compare_and_commit_partition_state(
-            new.model_copy(update={"expected_cardinality": 3}),
+            _progress(new).model_copy(update={"cardinality": 3}),
             expected_prior_ref=old_head,
             attempt_fence=active,
             verified_receipt=new_capture,
+            **binding,
         )
     assert restarted.find_partition_frontier(old.plan_id, old.partition_id) == old_head
 
     new_head = cursors.compare_and_commit_partition_state(
-        new, expected_prior_ref=old_head, attempt_fence=active, verified_receipt=new_capture
+        _progress(new),
+        expected_prior_ref=old_head,
+        attempt_fence=active,
+        verified_receipt=new_capture,
+        **binding,
     )
     with pytest.raises(CursorStoreConflict):
         restarted.compare_and_commit_partition_state(
-            new, expected_prior_ref=old_head, attempt_fence=paused, verified_receipt=paused_capture
+            _progress(new),
+            expected_prior_ref=old_head,
+            attempt_fence=paused,
+            verified_receipt=paused_capture,
+            **binding,
         )
-    with pytest.raises(CursorStoreConflict):
-        restarted.save_partition_state(old)
+    restarted.save_partition_state(old)
 
     fresh = CursorStore(cas)
     assert fresh.find_partition_frontier(new.plan_id, new.partition_id) == new_head
-    assert fresh.find_partition_state(new.plan_id, new.partition_id) == new
-    assert fresh.list_partition_states(plan_id=new.plan_id) == [new]
+    assert fresh.find_partition_frontier_state(new.plan_id, new.partition_id) == _progress(new)
+    assert fresh.find_partition_state(new.plan_id, new.partition_id) == old
+    assert fresh.list_partition_states(plan_id=new.plan_id) == [old]
     assert fresh.load_partition_commit(new_head).capture_ref == new_capture
     assert fresh.load_partition_commit(new_head).attempt.expected_prior_ref == old_head
     assert fresh.load_partition_commit(old_head).capture_ref == old_capture
@@ -171,12 +229,9 @@ def test_staged_receipt_is_not_published_before_atomic_update(
     cas = FileSystemCAS(tmp_path / "cas")
     cursors = CursorStore(cas)
     connection = ConnectionConfig(url=source_reader.transport_path.as_uri())
+    binding: _SourceBinding = {"source_reader": source_reader, "connection": connection}
     state = _state("3", 1)
-    start = cursors.begin_partition_attempt(
-        state,
-        expected_prior_ref=None,
-        capture_scope=resolve_partition_capture_scope(reader=source_reader, connection=connection),
-    )
+    start = cursors.begin_partition_attempt(state, expected_prior_ref=None, **binding)
     capture_ref = capture_verified_partition_source(
         cas, reader=source_reader, connection=connection, attempt_id=start.attempt_id
     )
@@ -185,10 +240,14 @@ def test_staged_receipt_is_not_published_before_atomic_update(
         raise OSError("interrupted before index replace")
 
     with monkeypatch.context() as patch:
-        patch.setattr(cursors, "_save_partition_index_unlocked", fail_index_update)
+        patch.setattr(cursors, "_save_partition_frontier_unlocked", fail_index_update)
         with pytest.raises(OSError, match="before index replace"):
             cursors.compare_and_commit_partition_state(
-                state, expected_prior_ref=None, attempt_fence=start, verified_receipt=capture_ref
+                _progress(state),
+                expected_prior_ref=None,
+                attempt_fence=start,
+                verified_receipt=capture_ref,
+                **binding,
             )
 
     staged_manifest = next(
@@ -208,7 +267,11 @@ def test_staged_receipt_is_not_published_before_atomic_update(
         restarted.load_partition_commit(staged_ref)
     assert (
         restarted.compare_and_commit_partition_state(
-            state, expected_prior_ref=None, attempt_fence=start, verified_receipt=capture_ref
+            _progress(state),
+            expected_prior_ref=None,
+            attempt_fence=start,
+            verified_receipt=capture_ref,
+            **binding,
         )
         == staged_ref
     )
@@ -251,20 +314,138 @@ def test_orchestrator_commits_whole_selected_source_cut(
     )
 
     cursors = CursorStore(FileSystemCAS(cas_root))
-    current = cursors.find_partition_state(plan.plan_id, "whole")
+    current = cursors.find_partition_frontier_state(plan.plan_id, "whole")
     assert current is not None
-    assert (current.source_cursor, current.expected_cardinality) == ("9", 2)
+    assert (current.source_cursor, current.cardinality) == ("9", 2)
     assert cursors.find_partition_frontier(plan.plan_id, "whole") == second
     assert cursors.load_partition_commit(second).attempt.expected_prior_ref == first
+    digest = first.artifact_id.hex
+    predecessor_blob = (
+        cas_root / "artifacts" / "sha256" / digest[:2] / digest[2:4] / f"{digest}.blob"
+    )
+    offline = predecessor_blob.with_suffix(".offline")
+    predecessor_blob.rename(offline)
+    try:
+        with pytest.raises(CursorStoreError, match="selected partition predecessor is unavailable"):
+            cursors.find_partition_frontier(plan.plan_id, "whole")
+    finally:
+        offline.rename(predecessor_blob)
+    assert cursors.find_partition_frontier(plan.plan_id, "whole") == second
 
 
-def test_legacy_resume_records_remain_usable_without_promoting_their_cursor(tmp_path: Path) -> None:
+def test_same_plan_runs_ordinary_ingestion_after_source_progress(
+    tmp_path: Path, source_reader: FiniteSourceProgressReader
+) -> None:
+    cas_root = tmp_path / "cas"
+    cas = FileSystemCAS(cas_root)
+    plan = build_partitioned_ingestion_plan(
+        plan_id="shared-registered-plan",
+        connector_id="owner.finite",
+        dataset_id="records",
+        partition_key="default",
+        partitions=[{"partition_id": "whole"}],
+    )
+    receipt = advance_bounded_source_partition(
+        plan=plan,
+        source_reader=source_reader,
+        connection_config=ConnectionConfig(url=source_reader.transport_path.as_uri()),
+        cas_root=cas_root,
+        expected_prior_ref=None,
+    )
+    cursors = CursorStore(cas)
+
+    def ingest_owned_rows(partition: IngestionPartition) -> IngestionResult:
+        source_history = json.loads(source_reader.fixture_path.read_bytes())
+        rows = source_history["snapshots"][-1]["rows"]
+        result_ref = cas.put_json(
+            {"partition": partition.partition_id, "rows": rows},
+            PutOptions(kind="test.partition_ingestion_result", media_type="application/json"),
+        )
+        return IngestionResult(datasets_fetched=1, cursor_ref=str(result_ref.artifact_id))
+
+    [result] = run_partitioned_ingestion(
+        plan=plan,
+        connector_manifest={},
+        source="owned-finite-fixture",
+        license_name="test-fixture",
+        cas_root=cas_root,
+        partition_handler=ingest_owned_rows,
+    )
+    assert result.status == "succeeded" and result.cursor_ref is not None
+    assert json.loads(cas.get_bytes(result.cursor_ref)) == {
+        "partition": "whole",
+        "rows": _HISTORY[0][1],
+    }
+    execution = cursors.find_partition_state(plan.plan_id, "whole")
+    assert execution is not None and execution.source_cursor == result.cursor_ref
+    assert cursors.find_partition_frontier(plan.plan_id, "whole") == receipt
+
+
+def test_changed_actual_transport_cannot_publish_an_authentic_retained_capture(
+    tmp_path: Path,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    cursors = CursorStore(cas)
+    rows = [{"event_id": "A", "source_version": "old", "numerator": 18}]
+    transport = tmp_path / "events.jsonl"
+    actual = (json.dumps(rows[0]) + "\n").encode()
+    transport.write_bytes(actual)
+    source = finite_source_reader(
+        tmp_path / "source",
+        connector_id="owner.finite",
+        dataset_id="records",
+        schema_id="owner.finite.records",
+        snapshots=[("3", rows)],
+        transport_path=transport,
+    )
+    connection = ConnectionConfig(url=transport.as_uri())
+    binding: _SourceBinding = {"source_reader": source, "connection": connection}
+    state = _state("3", 1)
+    attempt = cursors.begin_partition_attempt(state, expected_prior_ref=None, **binding)
+    capture_ref = capture_verified_partition_source(
+        cas, reader=source, connection=connection, attempt_id=attempt.attempt_id
+    )
+    transport.write_bytes(actual.replace(b"18", b"25"))
+    assert resolve_partition_capture_scope(reader=source, connection=connection) == (
+        attempt.capture_scope_sha256
+    )
+
+    with pytest.raises(CursorStoreConflict, match="differs from the live source owner"):
+        cursors.compare_and_commit_partition_state(
+            _progress(state),
+            expected_prior_ref=None,
+            attempt_fence=attempt,
+            verified_receipt=capture_ref,
+            **binding,
+        )
+    assert cursors.find_partition_frontier(state.plan_id, state.partition_id) is None
+
+    transport.write_bytes(actual)
+    restored = cursors.compare_and_commit_partition_state(
+        _progress(state),
+        expected_prior_ref=None,
+        attempt_fence=attempt,
+        verified_receipt=capture_ref,
+        **binding,
+    )
+    transport.write_bytes(actual.replace(b"18", b"25"))
+    assert cursors.load_partition_commit(restored).capture_ref == capture_ref
+
+
+def test_legacy_resume_records_remain_usable_without_promoting_their_cursor(
+    tmp_path: Path, source_reader: FiniteSourceProgressReader
+) -> None:
     cursors = CursorStore(FileSystemCAS(tmp_path / "cas"))
     old = _state("3", 1)
     legacy_ref = cursors.save_partition_state(old)
 
-    with pytest.raises(CursorStoreConflict, match="legacy partition state"):
-        cursors.begin_partition_attempt(old, expected_prior_ref=legacy_ref, capture_scope="b" * 64)
+    with pytest.raises(CursorStoreConflict, match="expected prior partition commit"):
+        cursors.begin_partition_attempt(
+            old,
+            expected_prior_ref=legacy_ref,
+            source_reader=source_reader,
+            connection=ConnectionConfig(url=source_reader.transport_path.as_uri()),
+        )
     assert cursors.find_partition_frontier(old.plan_id, old.partition_id) is None
     assert cursors.find_partition_state(old.plan_id, old.partition_id) == old
     new = _state("9", 2)
@@ -289,18 +470,52 @@ def test_access_scope_alone_controls_capture_fence_and_restart_read(
     owner_scope = AccessScope.for_service(
         tenant_id=tenant_id, cell_id=cell_id, spiffe_id="spiffe://policyos.test/owner"
     )
+    connection = ConnectionConfig(url=source_reader.transport_path.as_uri())
+    binding: _SourceBinding = {"source_reader": source_reader, "connection": connection}
+    proposed = _state("9", 2).model_copy(update={"plan_id": plan.plan_id, "partition_id": "whole"})
     token = set_current_access_scope(owner_scope)
     try:
         ref = advance_bounded_source_partition(
             plan=plan,
             source_reader=source_reader,
-            connection_config=ConnectionConfig(url=source_reader.transport_path.as_uri()),
+            connection_config=connection,
             cas_root=cas_root,
             expected_prior_ref=None,
         )
-        cursors = CursorStore(FileSystemCAS(tenant_scoped_cas_root(cas_root, tenant_id)))
+        cas = FileSystemCAS(tenant_scoped_cas_root(cas_root, tenant_id))
+        cursors = CursorStore(cas)
         receipt = cursors.load_partition_commit(ref)
         assert (receipt.attempt.tenant_id, receipt.attempt.cell_id) == (tenant_id, cell_id)
+        write_source_history(source_reader, _HISTORY)
+        attempt = cursors.begin_partition_attempt(proposed, expected_prior_ref=ref, **binding)
+        capture_ref = capture_verified_partition_source(
+            cas, reader=source_reader, connection=connection, attempt_id=attempt.attempt_id
+        )
+    finally:
+        reset_current_access_scope(token)
+
+    peer_actor = AccessScope.for_service(
+        tenant_id=tenant_id, cell_id=cell_id, spiffe_id="spiffe://policyos.test/peer"
+    )
+    token = set_current_access_scope(peer_actor)
+    try:
+        assert cursors.load_partition_commit(ref) == receipt
+        with pytest.raises(CursorStoreConflict, match="different capture actor"):
+            cursors.compare_and_commit_partition_state(
+                _progress(proposed),
+                expected_prior_ref=ref,
+                attempt_fence=attempt,
+                verified_receipt=capture_ref,
+                **binding,
+            )
+        second = advance_bounded_source_partition(
+            plan=plan,
+            source_reader=source_reader,
+            connection_config=connection,
+            cas_root=cas_root,
+            expected_prior_ref=ref,
+        )
+        assert cursors.load_partition_commit(second).attempt.actor_sha256 != attempt.actor_sha256
     finally:
         reset_current_access_scope(token)
 

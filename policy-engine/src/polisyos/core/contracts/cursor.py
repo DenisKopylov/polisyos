@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from polisyos.core.artifacts.manifest import ArtifactRef
 
@@ -132,12 +132,28 @@ class PartitionAttemptFence(BaseModel):
     partition_key: str
     tenant_id: str | None = None
     cell_id: str | None = None
+    actor_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     capture_scope_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     expected_prior_ref: ArtifactRef | None = None
 
 
+class PartitionSourceProgress(BaseModel):
+    """Verified local source cut with its independently counted rows."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    plan_id: str
+    partition_id: str
+    connector_id: str
+    dataset_id: str
+    partition_key: str
+    source_cursor: str = Field(min_length=1)
+    cardinality: int = Field(ge=0)
+    recorded_at: AwareDatetime
+
+
 class PartitionCommitReceipt(BaseModel):
-    """Committed local partition cut with exact CAP, state and predecessor lineage."""
+    """Committed local partition cut with exact CAP, progress and predecessor lineage."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -145,7 +161,7 @@ class PartitionCommitReceipt(BaseModel):
         "fabric.partition_commit_receipt.v1"
     )
     attempt: PartitionAttemptFence
-    state_ref: ArtifactRef
+    progress_ref: ArtifactRef
     capture_ref: ArtifactRef
 
 
@@ -155,6 +171,7 @@ __all__ = [
     "PartitionAttemptFence",
     "PartitionCommitReceipt",
     "PartitionCursorState",
+    "PartitionSourceProgress",
     "StreamCheckpoint",
     "StreamLifecycleState",
     "WatermarkType",

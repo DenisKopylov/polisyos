@@ -18,7 +18,9 @@ from polisyos.fabric.connectors.base import ConnectionConfig
 from polisyos.fabric.ingestion.partition_capture import (
     capture_verified_partition_source,
     read_verified_partition_capture,
+    require_current_partition_capture,
     resolve_partition_capture_access_scope,
+    resolve_partition_capture_actor,
     resolve_partition_capture_scope,
     verify_partition_capture_successor,
 )
@@ -103,6 +105,65 @@ def test_access_scope_is_resolved_without_legacy_contextvars() -> None:
             )
         finally:
             reset_current_access_scope(token)
+
+
+def test_current_capture_rejects_same_marker_jsonl_byte_change(tmp_path: Path) -> None:
+    row = _row("one", "1", 10)
+    store, reader, connection, transport = _case(tmp_path, snapshots=[("1", [row])])
+    ref = _capture(store, reader, connection, "attempt-one")
+    capture = read_verified_partition_capture(store, ref)
+
+    # The source reader's finite JSONL predicate keys the whole event/version
+    # universe; the currentness gate must additionally bind the exact bytes.
+    changed = _row("one", "1", 11)
+    transport.write_text(_jsonl(changed, 1) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="current_source_mismatch"):
+        require_current_partition_capture(capture, reader=reader, connection=connection)
+
+
+def test_actor_hash_is_private_and_currentness_binds_actor_not_source_scope(
+    tmp_path: Path,
+) -> None:
+    row = _row("one", "1", 10)
+    store, reader, connection, _transport = _case(tmp_path, snapshots=[("1", [row])])
+    actor_a = AccessScope.for_service(
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        spiffe_id="spiffe://policyos/source-owner-a",
+    )
+    actor_b = AccessScope.for_service(
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        spiffe_id="spiffe://policyos/source-owner-b",
+    )
+
+    with clear_tenant_context():
+        token_a = set_current_access_scope(actor_a)
+        try:
+            reserved_scope = resolve_partition_capture_scope(reader=reader, connection=connection)
+            actor_a_hash = resolve_partition_capture_actor()
+            ref = _capture(store, reader, connection, "attempt-actor-a")
+            capture = read_verified_partition_capture(store, ref)
+            assert capture.actor_sha256 == actor_a_hash
+            assert actor_a_hash is not None
+            assert b"spiffe://policyos/source-owner-a" not in store.get_bytes(ref)
+
+            token_b = set_current_access_scope(actor_b)
+            try:
+                assert (
+                    resolve_partition_capture_scope(reader=reader, connection=connection)
+                    == reserved_scope
+                )
+                assert resolve_partition_capture_actor() != actor_a_hash
+                # Archival reads remain available in the same tenant/cell.
+                assert read_verified_partition_capture(store, ref) == capture
+                with pytest.raises(ValueError, match="current_source_mismatch"):
+                    require_current_partition_capture(capture, reader=reader, connection=connection)
+            finally:
+                reset_current_access_scope(token_b)
+        finally:
+            reset_current_access_scope(token_a)
 
 
 def test_capture_binds_actual_transport_and_full_persisted_owner_cut(tmp_path: Path) -> None:

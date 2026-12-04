@@ -11827,6 +11827,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/fabric/ingestion/partition_capture.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/fabric/ingestion/private_source.py",
                 "operation": "is_file",
                 "status": "present",

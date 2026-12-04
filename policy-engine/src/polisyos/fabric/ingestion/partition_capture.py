@@ -13,15 +13,16 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactWriteOptions,
     CoreJSONArtifactStore,
+    SchemaInfo,
     artifact_manifest_profile_sha256,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
-from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
-from polisyos.core.security.tenant_context import (
+from polisyos.core.security import (
     get_current_access_scope_or_none,
     get_current_cell_id,
     get_current_tenant_id_or_none,
@@ -66,6 +67,7 @@ class VerifiedPartitionCapture(_CaptureModel):
     predicate_class: Literal["recomputed"] = "recomputed"
     production_currentness: Literal["not_established"] = "not_established"
     attempt_id: str = Field(min_length=1)
+    actor_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     scope_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     tenant_id: str | None = None
     cell_id: str | None = None
@@ -129,6 +131,30 @@ def resolve_partition_capture_access_scope() -> tuple[str | None, str | None]:
             raise ValueError("partition_capture_cell_scope_conflict")
         return tenant_id, cell_id
     return get_current_tenant_id_or_none(), get_current_cell_id()
+
+
+def resolve_partition_capture_actor() -> str | None:
+    """Hash the authenticated actor identity without persisting raw identity data.
+
+    Host-only legacy contexts have no authenticated actor and return ``None``.
+    An installed ``AccessScope`` must carry a subject, SPIFFE identity, or token
+    identifier so a present-but-empty scope cannot masquerade as an actor.
+    """
+
+    access_scope = get_current_access_scope_or_none()
+    if access_scope is None:
+        return None
+    identity = {
+        "schema_version": "fabric.verified_partition_capture.actor.v1",
+        "principal_type": access_scope.principal_type,
+        "user_sub": access_scope.user_sub,
+        "spiffe_id": access_scope.spiffe_id,
+        "delegation_jti": access_scope.delegation_jti,
+        "jwt_jti": access_scope.jwt_jti,
+    }
+    if not any(identity[name] for name in ("user_sub", "spiffe_id", "delegation_jti", "jwt_jti")):
+        raise ValueError("partition_capture_actor_identity_not_established")
+    return hashlib.sha256(to_canonical_bytes(identity, _CAPTURE_CANON)).hexdigest()
 
 
 def _bind_current_frame(
@@ -208,6 +234,65 @@ def resolve_partition_capture_scope(
     return _scope_sha256(frame=frame, cell_id=cell_id)
 
 
+def require_current_partition_capture(
+    capture: VerifiedPartitionCapture,
+    *,
+    reader: FiniteSourceProgressReader,
+    connection: ConnectionConfig,
+) -> None:
+    """Require a selected capture to still match the current native source cut.
+
+    Callers first load ``capture`` through ``read_verified_partition_capture``.
+    This check then rebinds the real local owner and physical transport in the
+    active tenant/cell scope. It proves current local fixture identity at the
+    call boundary; it does not establish live-provider currentness.
+    """
+
+    if type(capture) is not VerifiedPartitionCapture:
+        raise TypeError("partition currentness requires the verified capture DTO")
+    frame, cell_id = _bind_current_frame(reader=reader, connection=connection)
+    current = (
+        _scope_sha256(frame=frame, cell_id=cell_id),
+        frame.tenant_id,
+        cell_id,
+        resolve_partition_capture_actor(),
+        frame.extension.connector_id,
+        frame.extension.dataset_id,
+        frame.extension.partition_key,
+        frame.current.version.strategy.value,
+        tuple(snapshot.version.value for snapshot in frame.snapshots),
+        _source_cut_hashes(frame),
+        frame.current.version.value,
+        len(frame.current.rows),
+        frame.fixture_hash,
+        _transport_identity(frame),
+        frame.transport_bytes_hash,
+    )
+    selected = (
+        capture.scope_sha256,
+        capture.tenant_id,
+        capture.cell_id,
+        capture.actor_sha256,
+        capture.connector_id,
+        capture.dataset_id,
+        capture.partition_key,
+        capture.version_strategy,
+        capture.source_versions,
+        capture.source_cut_hashes,
+        capture.source_cursor,
+        capture.cardinality,
+        capture.source_history_sha256,
+        capture.transport_identity,
+        capture.transport_sha256,
+    )
+    if selected != current:
+        raise ValueError("partition_capture_current_source_mismatch")
+    frame.assert_current()
+    frame.assert_transport_current()
+    if capture.actor_sha256 != resolve_partition_capture_actor():
+        raise ValueError("partition_capture_current_source_mismatch")
+
+
 def capture_verified_partition_source(
     store: CoreJSONArtifactStore,
     *,
@@ -226,13 +311,17 @@ def capture_verified_partition_source(
         raise ValueError("partition_capture_attempt_id_required")
     if attempt_id != attempt_id.strip():
         raise ValueError("partition_capture_attempt_id_not_canonical")
+    actor_sha256 = resolve_partition_capture_actor()
     frame, cell_id = _bind_current_frame(reader=reader, connection=connection)
+    if actor_sha256 != resolve_partition_capture_actor():
+        raise ValueError("partition_capture_actor_changed_during_capture")
     scope_sha256 = _scope_sha256(frame=frame, cell_id=cell_id)
     witness_ref = frame.witness(store)
     frame.assert_current()
     frame.assert_transport_current()
     capture = VerifiedPartitionCapture(
         attempt_id=attempt_id,
+        actor_sha256=actor_sha256,
         scope_sha256=scope_sha256,
         tenant_id=frame.tenant_id,
         cell_id=cell_id,
@@ -267,6 +356,8 @@ def capture_verified_partition_source(
         raise ValueError("partition_capture_persisted_readback_mismatch")
     frame.assert_current()
     frame.assert_transport_current()
+    if actor_sha256 != resolve_partition_capture_actor():
+        raise ValueError("partition_capture_actor_changed_during_capture")
     return ref
 
 
@@ -394,7 +485,9 @@ __all__ = [
     "VerifiedPartitionCapture",
     "capture_verified_partition_source",
     "read_verified_partition_capture",
+    "require_current_partition_capture",
     "resolve_partition_capture_access_scope",
+    "resolve_partition_capture_actor",
     "resolve_partition_capture_scope",
     "verify_partition_capture_successor",
 ]

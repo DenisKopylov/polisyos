@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.common.async_tools import run_blocking_async
 from polisyos.common.logger import get_logger
-from polisyos.core.artifacts import input_ref_from_artifact_ref, load_core_json_artifact
+from polisyos.core.artifacts import (
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+    read_core_json_artifact_bytes,
+)
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
@@ -22,6 +26,7 @@ from polisyos.core.contracts.cursor import (
     PartitionAttemptFence,
     PartitionCommitReceipt,
     PartitionCursorState,
+    PartitionSourceProgress,
     StreamCheckpoint,
     StreamLifecycleState,
 )
@@ -34,12 +39,16 @@ from polisyos.fabric.io.atomic import (
 if TYPE_CHECKING:
     from polisyos.core.artifacts.manifest import InputRef
     from polisyos.core.artifacts.protocol import CoreJSONArtifactStore
+    from polisyos.fabric.connectors.base import ConnectionConfig
     from polisyos.fabric.ingestion.partition_capture import VerifiedPartitionCapture
+    from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
 
 logger = get_logger(__name__)
 
 _PARTITION_STATE_KIND = "fabric.partition_cursor_state"
 _PARTITION_STATE_SCHEMA = SchemaInfo(name="partition_cursor_state", version="1.0")
+_PARTITION_PROGRESS_KIND = "fabric.partition_source_progress"
+_PARTITION_PROGRESS_SCHEMA = SchemaInfo(name=_PARTITION_PROGRESS_KIND, version="1.0")
 _PARTITION_COMMIT_KIND = "fabric.partition_commit_receipt"
 _PARTITION_COMMIT_SCHEMA = SchemaInfo(name=_PARTITION_COMMIT_KIND, version="1.0")
 
@@ -77,9 +86,6 @@ class _FencedPartitionHead(BaseModel):
         return self
 
 
-_PartitionIndex = dict[str, str | _FencedPartitionHead]
-
-
 def _cursor_id(connector_id: str, dataset_id: str, *, partition_key: str = "default") -> str:
     """Build the stable cursor identity for a connector dataset partition."""
     base_id = f"{connector_id}:{dataset_id}"
@@ -94,6 +100,7 @@ class CursorStore:
     _STREAM_INDEX_FILE = "stream_checkpoint_index.json"
     _STREAM_LOCK_FILE = "stream_checkpoint_index.lock"
     _PARTITION_INDEX_FILE = "partition_state_index.json"
+    _PARTITION_FRONTIER_FILE = "partition_frontier_index.json"
     _PARTITION_LOCK_FILE = "partition_state_index.lock"
 
     def __init__(
@@ -109,6 +116,7 @@ class CursorStore:
         self._stream_index_path = self._index_root / self._STREAM_INDEX_FILE
         self._stream_lock_path = self._index_root / self._STREAM_LOCK_FILE
         self._partition_index_path = self._index_root / self._PARTITION_INDEX_FILE
+        self._partition_frontier_path = self._index_root / self._PARTITION_FRONTIER_FILE
         self._partition_lock_path = self._index_root / self._PARTITION_LOCK_FILE
         self._lock = threading.RLock()
         with (
@@ -120,7 +128,7 @@ class CursorStore:
             cleanup_orphan_tmp_files(self._index_path.parent)
             self._index: dict[str, str] = self._load_index_unlocked()
             self._stream_index: dict[str, str] = self._load_stream_index_unlocked()
-            self._partition_index: _PartitionIndex = self._load_partition_index_unlocked()
+            self._partition_index = self._load_partition_index_unlocked()
 
     # ------------------------------------------------------------------
     # Public API
@@ -342,12 +350,17 @@ class CursorStore:
 
     def save_partition_state(self, state: PartitionCursorState) -> ArtifactRef:
         """Persist one partition resume record and update the latest index."""
+        ref = self._store.put_json(
+            state.model_dump(mode="json"),
+            ArtifactWriteOptions(
+                kind=_PARTITION_STATE_KIND,
+                media_type="application/json",
+                schema=_PARTITION_STATE_SCHEMA,
+            ),
+        )
         with self._lock, file_lock(self._partition_lock_path):
             latest = self._load_partition_index_unlocked()
             key = self._partition_index_key(state.plan_id, state.partition_id)
-            if isinstance(latest.get(key), _FencedPartitionHead):
-                raise CursorStoreConflict("partition requires a verified conditional commit")
-            ref = self._persist_partition_state(state, selected=False)
             latest[key] = str(ref.artifact_id)
             self._save_partition_index_unlocked(latest)
             self._partition_index = latest
@@ -358,15 +371,26 @@ class CursorStore:
         state: PartitionCursorState,
         *,
         expected_prior_ref: ArtifactRef | None,
-        capture_scope: str,
+        source_reader: FiniteSourceProgressReader,
+        connection: ConnectionConfig,
     ) -> PartitionAttemptFence:
         """Reserve the next attempt for a whole bounded partition and exact prior receipt."""
         from polisyos.fabric.ingestion.partition_capture import (
             resolve_partition_capture_access_scope,
+            resolve_partition_capture_actor,
+            resolve_partition_capture_scope,
         )
 
         self._require_bounded_partition(state)
         tenant_id, cell_id = resolve_partition_capture_access_scope()
+        extension = source_reader.extension
+        if (state.connector_id, state.dataset_id, state.partition_key) != (
+            extension.connector_id,
+            extension.dataset_id,
+            extension.partition_key,
+        ):
+            raise CursorStoreConflict("partition attempt differs from the configured source owner")
+        capture_scope = resolve_partition_capture_scope(reader=source_reader, connection=connection)
         attempt = PartitionAttemptFence(
             attempt_id=uuid4().hex,
             plan_id=state.plan_id,
@@ -376,21 +400,18 @@ class CursorStore:
             partition_key=state.partition_key,
             tenant_id=tenant_id,
             cell_id=cell_id,
+            actor_sha256=resolve_partition_capture_actor(),
             capture_scope_sha256=capture_scope,
             expected_prior_ref=expected_prior_ref,
         )
         key = self._partition_index_key(state.plan_id, state.partition_id)
         with self._lock, file_lock(self._partition_lock_path):
-            latest = self._load_partition_index_unlocked()
+            latest = self._load_partition_frontier_unlocked()
             head = latest.get(key)
-            if isinstance(head, str):
-                raise CursorStoreConflict("legacy partition state has no verified capture lineage")
             if (head.committed_ref if head is not None else None) != expected_prior_ref:
                 raise CursorStoreConflict("expected prior partition commit differs from the head")
             if any(
-                indexed_key != key
-                and isinstance(indexed_head, _FencedPartitionHead)
-                and indexed_head.capture_scope_sha256 == capture_scope
+                indexed_key != key and indexed_head.capture_scope_sha256 == capture_scope
                 for indexed_key, indexed_head in latest.items()
             ):
                 raise CursorStoreConflict("source incarnation already has a partition owner")
@@ -405,21 +426,24 @@ class CursorStore:
                 committed_ref=expected_prior_ref,
                 active_attempt=attempt,
             )
-            self._save_partition_index_unlocked(latest)
-            self._partition_index = latest
+            self._save_partition_frontier_unlocked(latest)
         return attempt
 
     def compare_and_commit_partition_state(
         self,
-        state: PartitionCursorState,
+        state: PartitionSourceProgress,
         *,
         expected_prior_ref: ArtifactRef | None,
         attempt_fence: PartitionAttemptFence,
         verified_receipt: ArtifactRef,
+        source_reader: FiniteSourceProgressReader,
+        connection: ConnectionConfig,
     ) -> ArtifactRef:
         """Read CAP evidence and conditionally advance one durable partition cut."""
         from polisyos.fabric.ingestion.partition_capture import (
             read_verified_partition_capture,
+            require_current_partition_capture,
+            resolve_partition_capture_actor,
             verify_partition_capture_successor,
         )
 
@@ -428,9 +452,9 @@ class CursorStore:
         self._require_partition_attempt_scope(attempt_fence, state)
         key = self._partition_index_key(state.plan_id, state.partition_id)
         with self._lock, file_lock(self._partition_lock_path):
-            latest = self._load_partition_index_unlocked()
+            latest = self._load_partition_frontier_unlocked()
             head = latest.get(key)
-            if not isinstance(head, _FencedPartitionHead):
+            if head is None:
                 raise CursorStoreConflict("partition has no active verified attempt")
             if head.committed_ref is not None:
                 prior, prior_state = self._read_partition_commit(head.committed_ref)
@@ -440,6 +464,8 @@ class CursorStore:
                     raise CursorStoreConflict("partition attempt committed with different inputs")
             if head.active_attempt != attempt_fence or head.committed_ref != expected_prior_ref:
                 raise CursorStoreConflict("partition attempt or prior commit was superseded")
+            if attempt_fence.actor_sha256 != resolve_partition_capture_actor():
+                raise CursorStoreConflict("partition attempt belongs to a different capture actor")
             try:
                 capture = read_verified_partition_capture(self._store, verified_receipt)
                 if head.committed_ref is not None and not verify_partition_capture_successor(
@@ -454,7 +480,15 @@ class CursorStore:
 
             receipt = PartitionCommitReceipt(
                 attempt=attempt_fence,
-                state_ref=self._persist_partition_state(state, selected=True),
+                progress_ref=self._store.put_json(
+                    state.model_dump(mode="json"),
+                    ArtifactWriteOptions(
+                        kind=_PARTITION_PROGRESS_KIND,
+                        media_type="application/json",
+                        schema=_PARTITION_PROGRESS_SCHEMA,
+                    ),
+                    return_selected_profile=True,
+                ),
                 capture_ref=verified_receipt,
             )
             ref = self._store.put_json(
@@ -475,22 +509,16 @@ class CursorStore:
                 capture_scope_sha256=attempt_fence.capture_scope_sha256,
                 committed_ref=ref,
             )
-            self._save_partition_index_unlocked(latest)
-            self._partition_index = latest
+            try:
+                require_current_partition_capture(
+                    capture, reader=source_reader, connection=connection
+                )
+            except (LookupError, OSError, TypeError, ValueError) as exc:
+                raise CursorStoreConflict(
+                    "verified CAP cut differs from the live source owner"
+                ) from exc
+            self._save_partition_frontier_unlocked(latest)
             return ref
-
-    def _persist_partition_state(
-        self, state: PartitionCursorState, *, selected: bool
-    ) -> ArtifactRef:
-        return self._store.put_json(
-            state.model_dump(mode="json"),
-            ArtifactWriteOptions(
-                kind=_PARTITION_STATE_KIND,
-                media_type="application/json",
-                schema=_PARTITION_STATE_SCHEMA,
-            ),
-            return_selected_profile=selected,
-        )
 
     def commit_stream_progress(
         self,
@@ -583,8 +611,8 @@ class CursorStore:
         """Verify a receipt in the published history, including its scoped CAS evidence."""
         receipt, _ = self._read_partition_commit(ref)
         key = self._partition_index_key(receipt.attempt.plan_id, receipt.attempt.partition_id)
-        head = self._load_partition_index().get(key)
-        published = head.committed_ref if isinstance(head, _FencedPartitionHead) else None
+        head = self._load_partition_frontier().get(key)
+        published = head.committed_ref if head is not None else None
         while published is not None:
             if published == ref:
                 return receipt
@@ -595,7 +623,7 @@ class CursorStore:
 
     def _read_partition_commit(
         self, ref: ArtifactRef
-    ) -> tuple[PartitionCommitReceipt, PartitionCursorState]:
+    ) -> tuple[PartitionCommitReceipt, PartitionSourceProgress]:
         from polisyos.fabric.ingestion.partition_capture import read_verified_partition_capture
 
         if not self._matches_selected_partition_artifact(
@@ -606,12 +634,25 @@ class CursorStore:
         manifest = self._store.get_manifest(ref)
         if manifest.inputs != self._partition_commit_inputs(receipt):
             raise CursorStoreError("partition commit manifest differs from its bound lineage")
+        predecessor = receipt.attempt.expected_prior_ref
+        if predecessor is not None:
+            try:
+                present = (
+                    self._matches_selected_partition_artifact(
+                        predecessor, kind=_PARTITION_COMMIT_KIND, schema=_PARTITION_COMMIT_SCHEMA
+                    )
+                    and self._store.verify(predecessor).ok
+                )
+            except (LookupError, OSError, TypeError, ValueError) as exc:
+                raise CursorStoreError("selected partition predecessor is unavailable") from exc
+            if not present:
+                raise CursorStoreError("selected partition predecessor is unavailable")
         if not self._matches_selected_partition_artifact(
-            receipt.state_ref, kind=_PARTITION_STATE_KIND, schema=_PARTITION_STATE_SCHEMA
+            receipt.progress_ref, kind=_PARTITION_PROGRESS_KIND, schema=_PARTITION_PROGRESS_SCHEMA
         ):
-            raise CursorStoreError("partition state requires its exact selected manifest")
-        state = PartitionCursorState.model_validate(
-            load_core_json_artifact(self._store, receipt.state_ref)
+            raise CursorStoreError("partition progress requires its exact selected manifest")
+        state = PartitionSourceProgress.model_validate_json(
+            read_core_json_artifact_bytes(self._store, receipt.progress_ref)
         )
         self._require_partition_attempt_scope(receipt.attempt, state)
         capture = read_verified_partition_capture(self._store, receipt.capture_ref)
@@ -631,7 +672,7 @@ class CursorStore:
     @staticmethod
     def _partition_commit_inputs(receipt: PartitionCommitReceipt) -> list[InputRef]:
         inputs = [
-            input_ref_from_artifact_ref(receipt.state_ref, role="partition_state"),
+            input_ref_from_artifact_ref(receipt.progress_ref, role="source_progress"),
             input_ref_from_artifact_ref(receipt.capture_ref, role="verified_capture"),
         ]
         if receipt.attempt.expected_prior_ref is not None:
@@ -659,7 +700,7 @@ class CursorStore:
 
     @staticmethod
     def _partition_identity(
-        state: PartitionCursorState | PartitionAttemptFence,
+        state: PartitionSourceProgress | PartitionAttemptFence,
     ) -> tuple[str, str, str, str, str]:
         return (
             state.plan_id,
@@ -671,7 +712,7 @@ class CursorStore:
 
     @classmethod
     def _require_partition_attempt_scope(
-        cls, attempt: PartitionAttemptFence, state: PartitionCursorState
+        cls, attempt: PartitionAttemptFence, state: PartitionSourceProgress
     ) -> None:
         from polisyos.fabric.ingestion.partition_capture import (
             resolve_partition_capture_access_scope,
@@ -682,24 +723,22 @@ class CursorStore:
             or (attempt.tenant_id, attempt.cell_id) != resolve_partition_capture_access_scope()
         ):
             raise CursorStoreConflict("partition attempt differs from the state or access scope")
-        cls._require_bounded_partition(state)
 
     @staticmethod
     def _require_partition_capture(
-        state: PartitionCursorState,
+        state: PartitionSourceProgress,
         attempt: PartitionAttemptFence,
         capture: VerifiedPartitionCapture,
     ) -> None:
         if (
             capture.attempt_id != attempt.attempt_id
+            or capture.actor_sha256 != attempt.actor_sha256
             or capture.scope_sha256 != attempt.capture_scope_sha256
             or (capture.tenant_id, capture.cell_id) != (attempt.tenant_id, attempt.cell_id)
             or (capture.connector_id, capture.dataset_id, capture.partition_key)
             != (state.connector_id, state.dataset_id, state.partition_key)
             or capture.source_cursor != state.source_cursor
-            or capture.cardinality != state.expected_cardinality
-            or state.status != "succeeded"
-            or state.last_error is not None
+            or capture.cardinality != state.cardinality
         ):
             raise CursorStoreConflict("partition state does not match the verified CAP cut")
 
@@ -895,13 +934,6 @@ class CursorStore:
         with self._lock:
             self._partition_index = self._load_partition_index()
             entry = self._partition_index.get(key)
-        if isinstance(entry, _FencedPartitionHead):
-            if entry.committed_ref is None:
-                return None
-            _, state = self._read_partition_commit(entry.committed_ref)
-            if (state.plan_id, state.partition_id) != (plan_id, partition_id):
-                raise CursorStoreError("indexed commit differs from the requested partition")
-            return state
         if entry is None:
             return None
         try:
@@ -918,14 +950,27 @@ class CursorStore:
 
     def find_partition_frontier(self, plan_id: str, partition_id: str) -> ArtifactRef | None:
         """Resolve the latest conditionally committed receipt for an exact partition."""
+        result = self._find_partition_frontier(plan_id, partition_id)
+        return result[0] if result is not None else None
+
+    def find_partition_frontier_state(
+        self, plan_id: str, partition_id: str
+    ) -> PartitionSourceProgress | None:
+        """Read the last published source cut for a partition."""
+        result = self._find_partition_frontier(plan_id, partition_id)
+        return result[1] if result is not None else None
+
+    def _find_partition_frontier(
+        self, plan_id: str, partition_id: str
+    ) -> tuple[ArtifactRef, PartitionSourceProgress] | None:
         key = self._partition_index_key(plan_id, partition_id)
-        entry = self._load_partition_index().get(key)
-        if not isinstance(entry, _FencedPartitionHead) or entry.committed_ref is None:
+        entry = self._load_partition_frontier().get(key)
+        if entry is None or entry.committed_ref is None:
             return None
         _, state = self._read_partition_commit(entry.committed_ref)
         if (state.plan_id, state.partition_id) != (plan_id, partition_id):
             raise CursorStoreError("indexed partition commit differs from the requested partition")
-        return entry.committed_ref
+        return entry.committed_ref, state
 
     def list_partition_states(self, *, plan_id: str | None = None) -> list[PartitionCursorState]:
         """List all latest partition states, optionally filtered by plan_id."""
@@ -937,17 +982,8 @@ class CursorStore:
             if plan_id is not None and not key.startswith(f"{plan_id}:"):
                 continue
             try:
-                if isinstance(entry, _FencedPartitionHead):
-                    if entry.committed_ref is None:
-                        continue
-                    _, state = self._read_partition_commit(entry.committed_ref)
-                    if key != self._partition_index_key(state.plan_id, state.partition_id):
-                        raise CursorStoreError("partition index points to a different partition")
-                    if plan_id is None or plan_id == state.plan_id:
-                        result.append(state)
-                else:
-                    aid = ArtifactID.model_validate(entry)
-                    result.append(self.load_partition_state(aid))
+                aid = ArtifactID.model_validate(entry)
+                result.append(self.load_partition_state(aid))
             except (FileNotFoundError, OSError, TypeError, ValueError):
                 logger.debug(
                     "Failed to load partition state %s (artifact=%s)",
@@ -970,9 +1006,13 @@ class CursorStore:
         with self._lock, file_lock(self._stream_lock_path):
             return self._load_stream_index_unlocked()
 
-    def _load_partition_index(self) -> _PartitionIndex:
+    def _load_partition_index(self) -> dict[str, str]:
         with self._lock, file_lock(self._partition_lock_path):
             return self._load_partition_index_unlocked()
+
+    def _load_partition_frontier(self) -> dict[str, _FencedPartitionHead]:
+        with self._lock, file_lock(self._partition_lock_path):
+            return self._load_partition_frontier_unlocked()
 
     def _load_index_unlocked(self) -> dict[str, str]:
         if self._index_path.exists():
@@ -996,7 +1036,7 @@ class CursorStore:
             return self._validate_index_payload(raw)
         return {}
 
-    def _load_partition_index_unlocked(self) -> _PartitionIndex:
+    def _load_partition_index_unlocked(self) -> dict[str, str]:
         if self._partition_index_path.exists():
             try:
                 raw = json.loads(self._partition_index_path.read_text(encoding="utf-8"))
@@ -1004,7 +1044,16 @@ class CursorStore:
                 raise CursorStoreError(
                     f"failed to load partition cursor index {self._partition_index_path}: {exc}"
                 ) from exc
-            return self._validate_partition_index_payload(raw)
+            return self._validate_index_payload(raw)
+        return {}
+
+    def _load_partition_frontier_unlocked(self) -> dict[str, _FencedPartitionHead]:
+        if self._partition_frontier_path.exists():
+            try:
+                raw = json.loads(self._partition_frontier_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                raise CursorStoreError("failed to load partition source frontier") from exc
+            return self._validate_partition_frontier_payload(raw)
         return {}
 
     def _save_index_unlocked(self, index: dict[str, str]) -> None:
@@ -1027,20 +1076,21 @@ class CursorStore:
             validate_tmp=_validate_tmp,
         )
 
-    def _save_partition_index_unlocked(self, index: _PartitionIndex) -> None:
+    def _save_partition_index_unlocked(self, index: dict[str, str]) -> None:
         def _validate_tmp(tmp_path: Path) -> None:
-            self._validate_partition_index_payload(json.loads(tmp_path.read_text(encoding="utf-8")))
+            self._validate_index_payload(json.loads(tmp_path.read_text(encoding="utf-8")))
+
+        atomic_write_json(self._partition_index_path, index, validate_tmp=_validate_tmp)
+
+    def _save_partition_frontier_unlocked(self, index: dict[str, _FencedPartitionHead]) -> None:
+        def _validate_tmp(tmp_path: Path) -> None:
+            self._validate_partition_frontier_payload(
+                json.loads(tmp_path.read_text(encoding="utf-8"))
+            )
 
         atomic_write_json(
-            self._partition_index_path,
-            {
-                key: (
-                    entry.model_dump(mode="json")
-                    if isinstance(entry, _FencedPartitionHead)
-                    else entry
-                )
-                for key, entry in index.items()
-            },
+            self._partition_frontier_path,
+            {key: entry.model_dump(mode="json") for key, entry in index.items()},
             validate_tmp=_validate_tmp,
         )
 
@@ -1113,21 +1163,21 @@ class CursorStore:
         return validated
 
     @classmethod
-    def _validate_partition_index_payload(cls, payload: object) -> _PartitionIndex:
+    def _validate_partition_frontier_payload(
+        cls, payload: object
+    ) -> dict[str, _FencedPartitionHead]:
         if not isinstance(payload, dict):
-            raise CursorStoreError("partition index must be a JSON object")
-        legacy = {key: value for key, value in payload.items() if not isinstance(value, dict)}
-        validated: _PartitionIndex = dict(cls._validate_index_payload(legacy))
+            raise CursorStoreError("partition source frontier must be a JSON object")
+        validated: dict[str, _FencedPartitionHead] = {}
         for key, value in payload.items():
-            if isinstance(value, dict):
-                if not isinstance(key, str) or not key:
-                    raise CursorStoreError("partition index contains an invalid partition id")
-                head = _FencedPartitionHead.model_validate(value)
-                if head.active_attempt is not None and key != cls._partition_index_key(
-                    head.active_attempt.plan_id, head.active_attempt.partition_id
-                ):
-                    raise CursorStoreError("partition index contains a mismatched attempt")
-                validated[key] = head
+            if not isinstance(key, str) or not key:
+                raise CursorStoreError("source frontier contains an invalid partition id")
+            head = _FencedPartitionHead.model_validate(value)
+            if head.active_attempt is not None and key != cls._partition_index_key(
+                head.active_attempt.plan_id, head.active_attempt.partition_id
+            ):
+                raise CursorStoreError("source frontier contains a mismatched attempt")
+            validated[key] = head
         return validated
 
 

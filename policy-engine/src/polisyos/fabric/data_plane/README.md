@@ -63,15 +63,18 @@ finite source through the CAP producer in
 the same ingestion plan identity for each successor of that source incarnation.
 The producer retains the complete owner witness with its selected manifest and
 binds the capture to the reserved attempt. `CursorStore` publishes the cut only
-while the expected prior receipt and the active attempt still match. A fresh
-reader can retrieve the current receipt with `find_partition_frontier()` and
-reopen current or historical published receipts with `load_partition_commit()`.
+while the expected prior receipt, the active actor and attempt, and the freshly
+rebound actual source still match. A fresh reader can retrieve the current cut
+with `find_partition_frontier_state()` and reopen historical published receipts
+with `load_partition_commit()`. The source frontier has its own index and
+progress record. Ordinary ingestion reads its separate execution state and
+performs ingestion even if the same plan has already captured a source cut.
 
 The profile covers one complete local physical partition and its owner-defined
-ordered history. Existing ingestion plans can still read their legacy cursor
-states. Start a separate bounded plan to capture verified history from the
-source owner. Supporting a live provider, HTTP revalidation, or access to a
-document body requires the corresponding source and rights owners.
+ordered history. Its source continuity is based on the configured transport
+identity and retained ordered history. Re-enroll a changed physical source as a
+new plan. Supporting a live provider, HTTP revalidation, or access to a document
+body requires the corresponding source and rights owners.
 
 ## Depends On / Depended On By
 

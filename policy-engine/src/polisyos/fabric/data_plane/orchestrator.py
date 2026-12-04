@@ -29,7 +29,7 @@ from polisyos.core.artifacts.manifest import (
     input_ref_from_artifact_ref,
 )
 from polisyos.core.canon import CanonSpec
-from polisyos.core.contracts.cursor import PartitionCursorState
+from polisyos.core.contracts.cursor import PartitionCursorState, PartitionSourceProgress
 from polisyos.core.contracts.fabric import (
     DataSnapshot,
     DataSnapshotRef,
@@ -443,7 +443,6 @@ def advance_bounded_source_partition(
         capture_verified_partition_source,
         read_verified_partition_capture,
         resolve_partition_capture_access_scope,
-        resolve_partition_capture_scope,
     )
 
     extension = source_reader.extension
@@ -467,7 +466,7 @@ def advance_bounded_source_partition(
     store = _build_filesystem_artifact_store(root)
     cursor_store = CursorStore(store, index_root=root)
     if partition.source_cursor is not None:
-        prior = cursor_store.find_partition_state(plan.plan_id, partition.partition_id)
+        prior = cursor_store.find_partition_frontier_state(plan.plan_id, partition.partition_id)
         if prior is None or prior.source_cursor != partition.source_cursor:
             raise CursorStoreConflict("starting cursor differs from the published partition")
 
@@ -481,33 +480,38 @@ def advance_bounded_source_partition(
         merge_policy=partition.merge_policy,
         updated_at=_utc_now(),
     )
-    capture_scope = resolve_partition_capture_scope(
-        reader=source_reader, connection=connection_config
-    )
     attempt = cursor_store.begin_partition_attempt(
-        state, expected_prior_ref=expected_prior_ref, capture_scope=capture_scope
+        state,
+        expected_prior_ref=expected_prior_ref,
+        source_reader=source_reader,
+        connection=connection_config,
     )
     capture_ref = capture_verified_partition_source(
         store, reader=source_reader, connection=connection_config, attempt_id=attempt.attempt_id
     )
     capture = read_verified_partition_capture(store, capture_ref)
-    state = state.model_copy(
-        update={
-            "status": "succeeded",
-            "source_cursor": capture.source_cursor,
-            "expected_cardinality": (
-                capture.cardinality
-                if partition.expected_cardinality is None
-                else partition.expected_cardinality
-            ),
-            "updated_at": _utc_now(),
-        }
+    if (
+        partition.expected_cardinality is not None
+        and capture.cardinality != partition.expected_cardinality
+    ):
+        raise CursorStoreConflict("planned row count differs from the verified source cut")
+    progress = PartitionSourceProgress(
+        plan_id=attempt.plan_id,
+        partition_id=attempt.partition_id,
+        connector_id=attempt.connector_id,
+        dataset_id=attempt.dataset_id,
+        partition_key=attempt.partition_key,
+        source_cursor=capture.source_cursor,
+        cardinality=capture.cardinality,
+        recorded_at=_utc_now(),
     )
     return cursor_store.compare_and_commit_partition_state(
-        state,
+        progress,
         expected_prior_ref=expected_prior_ref,
         attempt_fence=attempt,
         verified_receipt=capture_ref,
+        source_reader=source_reader,
+        connection=connection_config,
     )
 
 

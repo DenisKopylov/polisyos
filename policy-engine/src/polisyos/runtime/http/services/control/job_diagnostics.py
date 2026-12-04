@@ -1339,6 +1339,7 @@ class ControlJobDiagnosticsMixin:
         input_refs: list[str] | tuple[str, ...] | None = None,
         blocking_status: str | None = None,
         authority_bearing_payload: bool = False,
+        requires_established_scope: bool = False,
         producer_component: str = "polisyos.runtime.control",
         parent_span_id: str | None = None,
         execution_scope: ControlJobExecutionScope | AccessScope,
@@ -1361,7 +1362,9 @@ class ControlJobDiagnosticsMixin:
         caller_event_payload = dict(event_payload or {})
         scope_payload = scope_record.model_dump(mode="json")
         scope_established = scope_record.status == "established"
-        authority_withheld = authority_bearing_payload and not scope_established
+        authority_withheld = (authority_bearing_payload or requires_established_scope) and (
+            not scope_established
+        )
         persisted_event_type = (
             "polisyos.runtime.diagnostic.scope_limited.v1" if authority_withheld else event_type
         )
@@ -2177,9 +2180,7 @@ class ControlJobDiagnosticsMixin:
                         "projection_authority": "runtime_event_only",
                     },
                     artifact_refs=[payload_ref],
-                    authority_bearing_payload=(
-                        policy.effective_profile in _SERIOUS_EXECUTION_PROFILES
-                    ),
+                    requires_established_scope=True,
                 ),
                 self._build_runtime_diagnostic_event(
                     job_id=job_id,
@@ -2197,9 +2198,7 @@ class ControlJobDiagnosticsMixin:
                     },
                     artifact_refs=[capability_manifest_ref],
                     input_refs=[payload_ref],
-                    authority_bearing_payload=(
-                        policy.effective_profile in _SERIOUS_EXECUTION_PROFILES
-                    ),
+                    requires_established_scope=True,
                 ),
                 self._build_runtime_diagnostic_event(
                     job_id=job_id,

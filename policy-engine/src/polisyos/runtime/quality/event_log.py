@@ -19,6 +19,7 @@ from polisyos.runtime.quality.diagnostic_events import (
     SERIOUS_EXECUTION_PROFILES,
     DiagnosticEvent,
     DiagnosticEventTypeRegistry,
+    load_diagnostic_event_type_registry,
     validate_diagnostic_event,
 )
 
@@ -193,6 +194,8 @@ class RuntimeDiagnosticEventLog:
         if callable(active) and active():
             raise RuntimeError("diagnostic_preparation_inside_store_transaction")
         diagnostic_event = DiagnosticEvent.model_validate(event)
+        registry_json = (registry or load_diagnostic_event_type_registry()).model_dump_json()
+        selected_registry = DiagnosticEventTypeRegistry.model_validate_json(registry_json)
         policy = payload_policy or DiagnosticEventPayloadPolicy(
             inline_max_bytes=self._inline_payload_max_bytes
         )
@@ -208,7 +211,11 @@ class RuntimeDiagnosticEventLog:
             payload_bytes = _payload_bytes(snapshot)
             payload_sha256 = _sha256_from_canonical_bytes(payload_bytes)
             if payload_ref or _payload_requires_cas(
-                snapshot, payload_bytes=payload_bytes, event=diagnostic_event, policy=policy
+                snapshot,
+                payload_bytes=payload_bytes,
+                event=diagnostic_event,
+                policy=policy,
+                registry=selected_registry,
             ):
                 ref = self._artifact_store.put_json(
                     snapshot,
@@ -227,12 +234,6 @@ class RuntimeDiagnosticEventLog:
                 diagnostic_event = diagnostic_event.model_copy(update={"payload_ref": payload_ref})
             else:
                 inline_payload = True
-        registry_json = None if registry is None else registry.model_dump_json()
-        selected_registry = (
-            None
-            if registry_json is None
-            else DiagnosticEventTypeRegistry.model_validate_json(registry_json)
-        )
         validated = validate_diagnostic_event(diagnostic_event, registry=selected_registry)
         return _PreparedDiagnosticEvent(
             event_json=json.dumps(validated.model_dump(mode="json"), sort_keys=True),
@@ -278,6 +279,7 @@ class RuntimeDiagnosticEventLog:
         """Persist one validated diagnostic event and its payload authority record."""
 
         diagnostic_event = DiagnosticEvent.model_validate(event)
+        registry = load_diagnostic_event_type_registry()
         policy = payload_policy or DiagnosticEventPayloadPolicy(
             inline_max_bytes=self._inline_payload_max_bytes
         )
@@ -294,6 +296,7 @@ class RuntimeDiagnosticEventLog:
                 payload_bytes=payload_bytes,
                 event=diagnostic_event,
                 policy=policy,
+                registry=registry,
             ):
                 ref = self._artifact_store.put_json(
                     payload_payload,
@@ -312,7 +315,7 @@ class RuntimeDiagnosticEventLog:
             else:
                 payload_inline = payload_payload
 
-        validated = validate_diagnostic_event(diagnostic_event)
+        validated = validate_diagnostic_event(diagnostic_event, registry=registry)
         return self._store.append_diagnostic_event(
             event=validated,
             payload_ref=payload_ref,
@@ -407,7 +410,11 @@ def _payload_requires_cas(
     payload_bytes: bytes,
     event: DiagnosticEvent,
     policy: DiagnosticEventPayloadPolicy,
+    registry: DiagnosticEventTypeRegistry,
 ) -> bool:
+    event_type = registry.event_types.get(event.event_type)
+    if event_type is not None and event_type.payload_ref_policy == "cas_required":
+        return True
     if (
         policy.authority_bearing
         or policy.redacted

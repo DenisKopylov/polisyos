@@ -553,13 +553,31 @@ def test_lex_worker_keeps_completion_diagnostic_under_admitted_scope(
         assert false_admission_attempt.status == "not_persisted"
         from pydantic import ValidationError
 
+        from polisyos.core.security.tenant_context import tenant_scope
         from polisyos.runtime.http.services.control.job_diagnostics import (
             _ControlJobExecutionBinding,
         )
 
+        assert [event.event.event_type for event in admission_events] == [
+            "polisyos.runtime.diagnostic.cas_write.v1",
+            "polisyos.runtime.diagnostic.cas_write.v1",
+            "polisyos.runtime.diagnostic.phase_transition.v1",
+        ]
+        assert admission_scope.status == "established"
         for event in admission_events:
-            assert event.payload_inline is not None
-            binding = event.payload_inline["control_job_execution_binding"]
+            if event.event.event_type == "polisyos.runtime.diagnostic.cas_write.v1":
+                assert event.payload_ref is not None and event.payload_inline is None
+                assert event.payload_ref == event.payload_sha256
+            else:
+                assert event.payload_inline is not None and event.payload_ref is None
+            with tenant_scope(
+                None,
+                tenant_id=admission_scope.tenant_id,
+                cell_id=admission_scope.cell_id,
+            ):
+                payload = service._diagnostic_event_log.load_payload(event)  # noqa: SLF001
+            assert payload is not None
+            binding = payload["control_job_execution_binding"]
             assert binding["schema_version"] == (
                 "polisyos.runtime.control_job_admission_binding.v2"
             )
@@ -574,7 +592,7 @@ def test_lex_worker_keeps_completion_diagnostic_under_admitted_scope(
             assert "source_event_created_at" not in binding
             assert binding["source_event_payload_sha256"] == created_source.payload_sha256
             actual_source = service._control_store.get_job_admission_diagnostic_source_event_record(  # noqa: SLF001
-                event_id=event.event.event_id, payload=event.payload_inline
+                event_id=event.event.event_id, payload=payload
             )
             assert actual_source == created_source
             assert actual_source.event_id > 0 and actual_source.created_at.tzinfo is not None
@@ -1412,9 +1430,7 @@ def test_memory_use_intent_is_optional_and_bound_through_the_selected_request_sn
         "nl_request_snapshot": null_snapshot,
         "memory_use_intent": None,
     }
-    null_intent_receipt = {
-        "request_content_hash": _nl_request_snapshot_content_hash(null_snapshot)
-    }
+    null_intent_receipt = {"request_content_hash": _nl_request_snapshot_content_hash(null_snapshot)}
     for receipt in (None, null_intent_receipt):
         with pytest.raises(
             ValueError,

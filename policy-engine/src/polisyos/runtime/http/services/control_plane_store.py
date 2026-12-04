@@ -5277,6 +5277,43 @@ class ControlPlaneStore:
             raise ControlJobExecutionAdmissionError(
                 "control_job_admission_diagnostic_basis_mismatch"
             )
+        if event.event_type == "polisyos.runtime.diagnostic.cas_write.v1":
+            if scope.status != "established":
+                raise ControlJobExecutionAdmissionError(
+                    "control_job_admission_diagnostic_cas_scope_not_established"
+                )
+            if event.state_after == "payload_persisted":
+                expected_ref = source.payload.get("payload_ref")
+                expected_kind = f"runtime.control_job_payload.{record.kind}"
+                expected_inputs: tuple[object, ...] = ()
+            elif event.state_after == "capability_manifest_persisted":
+                expected_ref = source.payload.get("capability_manifest_ref")
+                expected_kind = "runtime.capability_manifest"
+                expected_inputs = (source.payload.get("payload_ref"),)
+            else:
+                raise ControlJobExecutionAdmissionError(
+                    "control_job_admission_diagnostic_cas_binding_mismatch"
+                )
+            if (
+                not _is_prefixed_sha256(expected_ref)
+                or event.artifact_refs != (expected_ref,)
+                or event.input_refs != expected_inputs
+                or payload.get("artifact_ref") != expected_ref
+                or payload.get("artifact_kind") != expected_kind
+                or payload.get("projection_authority") != "runtime_event_only"
+            ):
+                raise ControlJobExecutionAdmissionError(
+                    "control_job_admission_diagnostic_cas_binding_mismatch"
+                )
+        elif event.event_type == "polisyos.runtime.diagnostic.scope_limited.v1" and (
+            scope.status != "not_established"
+            or event.artifact_refs
+            or event.input_refs
+            or payload.get("authority_status") != "withheld"
+        ):
+            raise ControlJobExecutionAdmissionError(
+                "control_job_admission_diagnostic_scope_limitation_mismatch"
+            )
 
     def get_job_admission_diagnostic_source_event_record(
         self, *, event_id: str, payload: dict[str, Any]

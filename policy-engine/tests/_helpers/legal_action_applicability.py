@@ -43,6 +43,8 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import ArtifactRef
 
+    from .legal_corpus_review import LegalCorpusFixture
+
 LEGAL_SCOPE = LegalActionScope(
     jurisdiction="TEST",
     territory="north",
@@ -161,6 +163,7 @@ def build_legal_action_fixture(
     known_at: datetime | None = None,
     blocked_steps: tuple[str, ...] = (),
     tmp_path: Path | None = None,
+    corpus: LegalCorpusFixture | None = None,
 ) -> LegalActionFixture:
     """Produce one reusable signed exact applicability result for selected actions."""
     as_of = LEGAL_AS_OF if as_of is None else as_of
@@ -171,13 +174,14 @@ def build_legal_action_fixture(
     known_day = known_at.date()
     source_start = min(as_of, known_day) - timedelta(days=2)
     population = targets[0].scope.population if targets else LEGAL_SCOPE.population
-    corpus = make_legal_corpus_fixture(
-        tmp_path,
-        store=store,
-        start=source_start,
-        population=population,
-        purpose=targets[0].scope.purpose if targets else LEGAL_SCOPE.purpose,
-    )
+    if corpus is None:
+        corpus = make_legal_corpus_fixture(
+            tmp_path,
+            store=store,
+            start=source_start,
+            population=population,
+            purpose=targets[0].scope.purpose if targets else LEGAL_SCOPE.purpose,
+        )
     corpus_request = corpus.request.model_copy(update={"knowledge_cutoff": known_at})
     corpus_ref = execute_legal_corpus_review(store, corpus_request, trust=corpus.trust)
     corpus_read = read_legal_corpus_review(store, corpus_ref, trust=corpus.trust)

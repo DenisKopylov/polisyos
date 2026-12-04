@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ from _helpers.legal_action_applicability import (
     fixture_instrument,
     sign_fixture_act,
 )
+from _helpers.legal_corpus_review import instant, make_legal_corpus_fixture
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -28,12 +30,25 @@ from polisyos.core.artifacts import (
     PutOptions,
     SchemaInfo,
     artifact_ref_for_manifest,
+    load_core_json_artifact,
+    read_core_json_artifact_bytes,
 )
 from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
 from polisyos.core.components import ComponentId
 from polisyos.core.contracts import ExecPlanRef, Metrics, MetricsRef, SimulationResult
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run import RunContext
+from polisyos.data_forge.read_api.legal import read_legal_source_relation
+from polisyos.fabric.claims.backends import resolve_extractor
+from polisyos.fabric.claims.persist import persist_claim_set
+from polisyos.fabric.claims.types import ChunkContext, ClaimExtractOptions
+from polisyos.fabric.docs import DocumentRepresentation
+from polisyos.fabric.ingestion.source_rights import (
+    SignedSourceUseRevocation,
+    SourceRightsJournal,
+    SourceUseRevocation,
+)
+from polisyos.fabric.world import persist_claim, validate_claim_id
 from polisyos.foundry import (
     LegalCorrespondenceRequest,
     LegalSubjectIdentity,
@@ -47,7 +62,12 @@ from polisyos.foundry import (
 )
 from polisyos.ir import NormPack, NormRef, NormRule, RuleType
 from polisyos.ir.loading import CitationRef, DocumentRef
-from polisyos.lex import read_legal_corpus_review
+from polisyos.ir.world.claim import Claim, ClaimSourceKind
+from polisyos.ir.world.doc import DocMeta
+from polisyos.ir.world.ids import claim_id_from_payload, doc_fragment_id
+from polisyos.lex import execute_legal_corpus_review, read_legal_corpus_review
+from polisyos.lex.normpack.assemble_pack import claims_to_norm_rules, persist_norm_pack
+from polisyos.lex.normpack.policies import DEFAULT_EXTRACTOR_ID, NORM_CLAIM_SET_KIND
 from polisyos.runtime.quality.legal_action_applicability import (
     LegalActionApplicabilityRead,
     LegalActionApplicabilityRequest,
@@ -88,6 +108,9 @@ from polisyos.scientist.orchestration.engine.workflow_spec import (
 )
 
 if TYPE_CHECKING:
+    from _helpers.legal_corpus_review import LegalCorpusFixture
+
+    from polisyos.data_forge.read_api.legal import LegalSourceRelationReceipt
     from polisyos.scientist.orchestration.engine import NodeOutcome
 
 pytestmark = pytest.mark.integration
@@ -581,6 +604,8 @@ def _native_run(
     node: LegalCheckNode,
     *,
     provide_jurisdiction: bool = True,
+    rule_id: str = "controlled.notice_days",
+    metric_value: str = "15",
 ) -> LegalCheckReviewSelection:
     store = case.store
     target = case.request.targets[0]
@@ -589,7 +614,7 @@ def _native_run(
     run = RunContext.start(store=store, registry_bundle=bundle, run_id=run_id)
     metrics = _json_artifact(
         store,
-        Metrics(values={"notice_days": "15"}).model_dump(mode="json"),
+        Metrics(values={"notice_days": metric_value}).model_dump(mode="json"),
         "foundry.metrics",
         "polisyos.core.Metrics",
     )
@@ -631,7 +656,7 @@ def _native_run(
     return LegalCheckReviewSelection(
         target=target,
         run_id=run_id,
-        rule_id="controlled.notice_days",
+        rule_id=rule_id,
         as_of=_A,
         run_ref=executed.run_ref,
         finalization_ref=run.read_runtime_workflow_finalization_ref(),
@@ -809,6 +834,318 @@ def test_native_legal_execution_requires_independent_exact_report_mandate(tmp_pa
         )
         + "\n"
     )
+
+
+def _numeric_source_corpus(store: FileSystemCAS, root: Path) -> LegalCorpusFixture:
+    corpus = make_legal_corpus_fixture(root, store=store, start=_A - timedelta(days=2))
+    prose = corpus.versions["notice_v1"]
+    version = corpus.source.version(
+        "numeric-notice",
+        target=prose.target.model_copy(update={"version_id": "n1-review-count"}),
+        level="statute",
+        quote="norm: notice_days >= 14",
+        starts=prose.effective_from,
+        known=prose.known_at.date(),
+        dependencies=prose.dependencies,
+    )
+    profile = corpus.profile.model_copy(
+        update={
+            "requirements": tuple(
+                requirement.model_copy(
+                    update={
+                        "versions": tuple(
+                            version if v == prose else v for v in requirement.versions
+                        )
+                    }
+                )
+                if requirement.requirement_id == "notice_rule"
+                else requirement
+                for requirement in corpus.profile.requirements
+            ),
+        },
+    )
+    versions = {**corpus.versions, "notice_v1": version}
+    request = corpus.request.model_copy(
+        update={
+            "profile_ref": corpus.source.sign_profile(profile),
+            "relation_refs": tuple(v.relation_ref for v in versions.values()),
+        }
+    )
+    ref = execute_legal_corpus_review(store, request, trust=corpus.trust)
+    return replace(corpus, profile=profile, request=request, versions=versions, review_ref=ref)
+
+
+def _numeric_source_claim(
+    store: FileSystemCAS,
+    relation: LegalSourceRelationReceipt,
+    reviewer: LocalSigner,
+) -> tuple[Claim, ArtifactRef, str]:
+    source = DocumentRepresentation.model_validate_json(
+        read_core_json_artifact_bytes(store, relation.source_ref)
+    )
+    meta = DocMeta.model_validate(load_core_json_artifact(store, source.doc_meta_ref))
+    assert source.normalized_ref is not None
+    text = load_core_json_artifact(store, source.normalized_ref)["text"]
+    locator = relation.span.locator
+    assert locator.offset_start is not None and locator.offset_end is not None
+    quoted = text[locator.offset_start : locator.offset_end]
+    assert quoted == relation.span.quote
+    quote_ref = store.put_bytes(
+        quoted.encode("utf-8"),
+        PutOptions(
+            kind="test.reviewed_legal_quote",
+            media_type="text/plain",
+            inputs=[input_ref_from_artifact_ref(relation.relation_ref, role="reviewed_source")],
+        ),
+    )
+    quote_hash = str(quote_ref.artifact_id)
+    fragment_id = doc_fragment_id(
+        doc_version_id=relation.doc_version_id, locator=locator, text_artifact_id=quote_hash
+    )
+    extractor_id, extract = resolve_extractor(DEFAULT_EXTRACTOR_ID)
+    (candidate,) = extract(
+        ctx=ChunkContext(
+            fragment_id, relation.doc_version_id, locator.offset_start, locator.offset_end, quoted
+        ),
+        meta=meta,
+        normalized_text=text,
+        options=ClaimExtractOptions(require_chunks=False, build_evidence=False),
+    )
+    assert relation.effective_from is not None
+    payload = {
+        "predicate_id": candidate.predicate_id,
+        "subject_id": "lex.norm",
+        "value_text": candidate.value_text,
+        "value_decimal": candidate.value_decimal,
+        "unit_id": candidate.unit_id,
+        "confidence": candidate.confidence,
+        "source_kind": ClaimSourceKind.DOC,
+        "citations": [
+            CitationRef(
+                doc=DocumentRef(
+                    doc_id=source.doc_source_id,
+                    doc_version_id=source.doc_version_id,
+                    doc_version_ref=str(relation.source_ref.artifact_id),
+                ),
+                fragment_id=fragment_id,
+                locator=locator,
+                quote_hash=quote_hash,
+                evidence_ref=str(relation.relation_ref.artifact_id),
+            ).model_dump(),
+        ],
+        "jurisdiction": relation.scope.jurisdiction,
+        "domain": relation.scope.domain,
+        "valid_from": instant(relation.effective_from),
+        "qualifiers": candidate.qualifiers,
+        "props": candidate.props,
+    }
+    claim = Claim.model_validate(
+        {"claim_id": claim_id_from_payload(claim_payload=payload), **payload}
+    )
+    validate_claim_id(claim)
+    ref = artifact_ref_for_manifest(store.get_manifest(persist_claim(store, claim)))
+    return claim, reviewer.sign(store, ref), extractor_id
+
+
+def test_native_numeric_review_replays_exact_source_claim_and_current_rights(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path, "numeric-source-legal-check")
+    store = FileSystemCAS(root / "cas")
+    corpus = _numeric_source_corpus(store, root / "sources")
+    case = build_legal_action_fixture(store, tmp_path=root / "sources", corpus=corpus)
+    relation = read_legal_source_relation(
+        store, corpus.versions["notice_v1"].relation_ref, trust=corpus.trust.source_trust
+    )
+    reviewer = LocalSigner.make("test-external-numeric-source-reviewer")
+    claim, claim_ref, extractor = _numeric_source_claim(store, relation, reviewer)
+    assert (claim.predicate_id, claim.qualifiers["op"], claim.value_text, claim.unit_id) == (
+        "notice_days",
+        ">=",
+        "14",
+        None,
+    )
+    claim_set = persist_claim_set(
+        cas=store,
+        payload={
+            "claims": [
+                {"claim_id": claim.claim_id, "claim_artifact_id": str(claim_ref.artifact_id)}
+            ]
+        },
+        kind=NORM_CLAIM_SET_KIND,
+        schema_name=NORM_CLAIM_SET_KIND,
+        schema_version="1.0",
+        inputs=[("claim", str(claim_ref.artifact_id))],
+    )
+    norms = claims_to_norm_rules(
+        claims_by_id={claim.claim_id: claim},
+        canonical_claim_ids=[claim.claim_id],
+        jurisdiction_norm="test",
+        conflict_set_by_winner={},
+        trust_by_target={},
+        extractor_id_by_claim={claim.claim_id: extractor},
+    )
+    (norm,) = norms
+    pack = NormPack(
+        pack_id="controlled.source", jurisdiction="test", effective_date=_A.isoformat(), norms=norms
+    )
+    changed = norm.model_copy(
+        update={
+            "backend_metadata": {**norm.backend_metadata, "value_decimal": "21", "value_text": "21"}
+        }
+    )
+    selections = []
+    for label, edition, metric_value in (
+        ("source_confirmed", pack, "15"),
+        ("source_threshold_changed", pack.model_copy(update={"norms": [changed]}), "15"),
+        ("strict_nonnumeric_observation", pack, "unavailable"),
+    ):
+        pack_id = persist_norm_pack(
+            cas=store,
+            norm_pack=edition,
+            provision_index_artifact_ids=[],
+            claim_set_artifact_ids=[claim_set],
+            conflict_resolution_artifact_ids=[],
+            trust_assessment_artifact_ids=[],
+        )
+        selected_pack = artifact_ref_for_manifest(store.get_manifest(pack_id))
+        node = _native_run(
+            case,
+            root,
+            selected_pack,
+            label,
+            LegalCheckNode(),
+            rule_id=claim.claim_id,
+            metric_value=metric_value,
+        )
+        payload = node.model_dump()
+        assert {"lex_relation_ref", "threshold_claim_ref"}.isdisjoint(payload)
+        selections.append(
+            LegalCheckReviewSelection.model_validate(
+                {
+                    **payload,
+                    "lex_relation_ref": relation.relation_ref,
+                    "threshold_claim_ref": claim_ref,
+                }
+            )
+        )
+    exact, wrong_number, invalid_observation = selections
+    assert invalid_observation.report_ref is not None
+    report = load_core_json_artifact(store, invalid_observation.report_ref)
+    (finding,) = report["findings"]
+    assert finding["status"] == "FAIL"
+    assert finding["rationale"]["comparison"] == {"reason": "type_mismatch", "result": None}
+    selected_ref = relation.relation_ref
+    source_manifest = store.get_manifest(selected_ref)
+    alternate_ref = store.put_json(
+        load_core_json_artifact(store, selected_ref),
+        PutOptions(
+            kind=selected_ref.kind,
+            media_type=selected_ref.media_type,
+            schema=source_manifest.artifact_schema,
+            inputs=source_manifest.inputs,
+        ),
+        return_selected_profile=True,
+    )
+    assert alternate_ref.artifact_id == selected_ref.artifact_id
+    assert alternate_ref.manifest_profile_sha256 != selected_ref.manifest_profile_sha256
+    wrong_source = exact.model_copy(update={"lex_relation_ref": alternate_ref})
+    with pytest.raises(ValueError, match="legal_check_source_basis_incomplete"):
+        LegalCheckReviewSelection.model_validate(
+            {**exact.model_dump(), "threshold_claim_ref": None}
+        )
+
+    reviewed_at = datetime.now(UTC) + timedelta(seconds=2)
+    start, end = reviewed_at.date(), reviewed_at.date() + timedelta(days=1)
+    appointment = _appoint(
+        case,
+        exact.target,
+        reviewer,
+        "legal_check_reviewer",
+        "test-independent-numeric-review",
+        start,
+        end,
+    )
+    checks = []
+    for selection in (exact, wrong_number, wrong_source, invalid_observation):
+        mandate = LegalCheckReviewMandate(
+            selection=selection,
+            review_appointment_ref=appointment,
+            valid_from=start,
+            valid_until=end,
+        )
+        mandate_ref = case.registrar.sign(store, persist_legal_check_review_mandate(store, mandate))
+        decision = LegalCheckReviewDecision(
+            mandate_ref=mandate_ref, reviewed_at=reviewed_at, disposition="confirm"
+        )
+        decision_ref = reviewer.sign(store, persist_legal_check_review_decision(store, decision))
+        checks.append(
+            LegalCheckReviewInput(
+                selection=selection, mandate_ref=mandate_ref, decision_ref=decision_ref
+            )
+        )
+    docket_ref, trust = case.publish(
+        case.docket.model_copy(
+            update={
+                "previous_ref": case.request.docket_ref,
+                "published_at": reviewed_at,
+                "appointment_refs": (*case.docket.appointment_refs, appointment),
+                "mandate_refs": tuple(check.mandate_ref for check in checks),
+                "decision_refs": tuple(check.decision_ref for check in checks),
+            }
+        )
+    )
+    request = _timed_request(case, docket_ref, _A, reviewed_at).model_copy(
+        update={"legal_checks": tuple(checks)}
+    )
+    observed = _replay(store, request, trust)
+    assert [
+        (row.execution_status, row.rule_finding_status, row.authority_status, row.reason)
+        for row in observed.legal_checks
+    ] == [
+        (
+            "executed_with_report",
+            "PASS",
+            "confirmed",
+            "legal_check_exact_source_claim_review_verified",
+        ),
+        ("executed_with_report", "FAIL", "blocked", "legal_check_source_claim_unqualified"),
+        ("executed_with_report", "PASS", "blocked", "legal_check_source_claim_unqualified"),
+        ("executed_with_report", "FAIL", "blocked", "legal_check_source_claim_unqualified"),
+    ]
+    manifest = store.get_manifest(observed.result_ref)
+    assert (
+        input_ref_from_artifact_ref(claim_ref, role="legal_check_threshold_claim")
+        in manifest.inputs
+    )
+    assert (
+        input_ref_from_artifact_ref(selected_ref, role="legal_check_lex_relation")
+        in manifest.inputs
+    )
+
+    fresh = FileSystemCAS(store.root)
+    assert read_legal_action_applicability(fresh, observed.result_ref, trust=trust) == observed
+    source = corpus.source
+    rights = SourceRightsJournal(
+        trust.corpus_trust.source_trust.rights_journal_path,
+        holder_keys={source.holder: source.holder_key.public_key.public_bytes_raw()},
+    )
+    revocation = SourceUseRevocation(
+        grant_id=relation.source_use.grant_id,
+        grant_event_sha256=relation.source_grant_sha256,
+        holder=source.holder,
+        rights_revision=2,
+        reason="controlled_source_revoked",
+        issued_at=datetime.now(UTC),
+    )
+    rights.revoke(
+        SignedSourceUseRevocation(
+            revocation=revocation,
+            signature=source.holder_key.private_key.sign(revocation.signature_payload()).hex(),
+        )
+    )
+    with pytest.raises(ValueError, match="legal_corpus_replay_mismatch"):
+        read_legal_action_applicability(fresh, observed.result_ref, trust=trust)
 
 
 def test_foundry_subject_membership_requires_exact_independent_ruling(tmp_path: Path) -> None:

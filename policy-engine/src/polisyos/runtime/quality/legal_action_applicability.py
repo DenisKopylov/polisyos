@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, time
+from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -21,7 +22,9 @@ from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts import ExecPlan, ProgramGraph
 from polisyos.core.run import RunManifest
 from polisyos.foundry import read_legal_correspondence_result
-from polisyos.ir import PolicySpec, TrinityBundle
+from polisyos.ir import NormPack, PolicySpec, TrinityBundle
+from polisyos.ir.world.claim import Claim, ClaimSourceKind
+from polisyos.ir.world.ids import claim_id_from_payload, doc_fragment_id
 from polisyos.lex import LegalCorpusTrust, read_legal_corpus_review
 from polisyos.scientist.orchestration.engine import (
     REPORT_LEGAL_REPORT_REF,
@@ -32,7 +35,6 @@ from polisyos.scientist.orchestration.engine import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from datetime import datetime
     from typing import Protocol
 
     from polisyos.core.artifacts import FileSystemCAS, InputRef
@@ -56,6 +58,9 @@ if TYPE_CHECKING:
     class _CorpusSegment(Protocol):
         @property
         def rows(self) -> tuple[_CorpusRow, ...]: ...
+
+        @property
+        def required_by_action(self) -> dict[str, tuple[str, ...]]: ...
 
 
 _COMPONENT = "polisyos.runtime.quality.legal_action_applicability"
@@ -243,6 +248,18 @@ class LegalCheckReviewSelection(_Model):
     finalization_ref: ArtifactRef | None = None
     report_ref: ArtifactRef | None = None
     norm_pack_ref: ArtifactRef | None = None
+    lex_relation_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    threshold_claim_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _check_source_basis(self) -> Self:
+        if (self.lex_relation_ref is None) != (self.threshold_claim_ref is None):
+            raise ValueError("legal_check_source_basis_incomplete")
+        return self
 
 
 class LegalCheckReviewMandate(_Model):
@@ -521,6 +538,8 @@ def _review_selection_edges(selection: LegalCheckReviewSelection) -> list[InputR
             (selection.finalization_ref, "legal_check_finalization"),
             (selection.report_ref, "legal_check_report"),
             (selection.norm_pack_ref, "legal_check_norm_pack"),
+            (selection.lex_relation_ref, "legal_check_lex_relation"),
+            (selection.threshold_claim_ref, "legal_check_threshold_claim"),
         )
         if ref is not None
     ]
@@ -1256,9 +1275,9 @@ def _legal_node_output(
     return ("executed_with_report", selection.report_ref, run.finished_at)
 
 
-def _native_rule_status(
+def _native_rule_status_and_comparison(
     store: FileSystemCAS, report_ref: ArtifactRef, selection: LegalCheckReviewSelection
-) -> str:
+) -> tuple[str, bool | None]:
     pack_ref = selection.norm_pack_ref
     if pack_ref is None or pack_ref.kind != "lex.norm_pack":
         raise ValueError("legal_check_exact_norm_pack_not_established")
@@ -1299,7 +1318,155 @@ def _native_rule_status(
         "NOT_APPLICABLE",
     }:
         raise ValueError("legal_check_unique_native_finding_not_established")
-    return findings[0]["status"]
+    finding = findings[0]
+    rationale = finding.get("rationale")
+    comparison = rationale.get("comparison") if isinstance(rationale, dict) else None
+    outcome = comparison.get("result") if isinstance(comparison, dict) else None
+    return finding["status"], outcome if isinstance(outcome, bool) else None
+
+
+def _verify_check_source_basis(
+    store: FileSystemCAS,
+    selection: LegalCheckReviewSelection,
+    segment: _CorpusSegment | None,
+    updated: set[str],
+    appointment: LegalCompetenceAppointment,
+    corpus_trust: LegalCorpusTrust,
+) -> None:
+    """Bind the exact numeric interpretation to current source use and its reviewer."""
+    from polisyos.lex.normpack.assemble_pack import claims_to_norm_rules
+
+    source_ref = selection.lex_relation_ref
+    claim_ref = selection.threshold_claim_ref
+    norm_pack_ref = selection.norm_pack_ref
+    if source_ref is None or claim_ref is None or norm_pack_ref is None or segment is None:
+        raise ValueError("legal_check_source_basis_incomplete")
+    target = selection.target
+    row = next(
+        (item for item in segment.rows if item.requirement_id == target.requirement_id), None
+    )
+    if row is None or row.status != "verified" or row.relation is None:
+        raise ValueError("legal_check_selected_source_unavailable")
+    relation = row.relation
+    scope = relation.scope.model_dump()
+    if (
+        _identity(relation.relation_ref) != _identity(source_ref)
+        or target.requirement_id not in segment.required_by_action.get(target.step_id, ())
+        or _depends_on_updated_source(target.requirement_id, segment, updated)
+        or relation.published_at is None
+        or relation.published_at.date() > selection.as_of
+        or any(
+            scope.get(key) != value
+            for key, value in target.scope.model_dump(exclude={"recipient"}).items()
+        )
+    ):
+        raise ValueError("legal_check_selected_source_mismatch")
+
+    claim = Claim.model_validate(
+        _native_payload(store, claim_ref, "fabric.world.claim", "polisyos.ir.world.Claim", "1.0")
+    )
+    signer = _verified_signature(
+        store, claim_ref, appointment.holder, appointment.holder_public_key_pem
+    )
+    source_trust = corpus_trust.source_trust
+    verifier = Ed25519Verifier(strict_identity=True)
+    source_reviewers = (
+        (corpus_trust.reviewer_id, corpus_trust.reviewer_public_key_pem),
+        (source_trust.reviewer_id, source_trust.reviewer_public_key_pem),
+    )
+    if any(
+        appointment.holder == identity
+        or signer == verifier.load_trusted_key_pem(pem.encode(), identity=identity)
+        for identity, pem in source_reviewers
+    ) or any(
+        appointment.holder == holder.holder.issuer_id
+        or signer == "sha256:" + sha256(bytes.fromhex(holder.public_key_hex)).hexdigest()
+        for holder in source_trust.holders
+    ):
+        raise ValueError("legal_check_threshold_reviewer_not_independent")
+    effective_from, effective_until = relation.effective_from, relation.effective_until
+    if (
+        claim.claim_id != claim_id_from_payload(claim_payload=claim.model_dump())
+        or claim.source_kind != ClaimSourceKind.DOC
+        or len(claim.citations) != 1
+        or (claim.jurisdiction, claim.domain)
+        != (relation.scope.jurisdiction, relation.scope.domain)
+        or effective_from is None
+        or claim.valid_from != datetime.combine(effective_from, time.min, UTC)
+        or claim.valid_to
+        != (datetime.combine(effective_until, time.min, UTC) if effective_until else None)
+    ):
+        raise ValueError("legal_check_threshold_claim_scope_mismatch")
+    citation = claim.citations[0]
+    quote = relation.span.quote.encode("utf-8")
+    quote_hash = "sha256:" + sha256(quote).hexdigest()
+    if (
+        citation.doc.doc_id != relation.source_use.source_id
+        or citation.doc.doc_version_id != relation.doc_version_id
+        or citation.doc.doc_version_ref != str(relation.source_ref.artifact_id)
+        or citation.evidence_ref != str(source_ref.artifact_id)
+        or citation.locator != relation.span.locator
+        or citation.quote_hash != quote_hash
+        or citation.text_hash not in (None, quote_hash)
+        or citation.fragment_id
+        != doc_fragment_id(
+            doc_version_id=relation.doc_version_id,
+            locator=relation.span.locator,
+            text_artifact_id=quote_hash,
+        )
+    ):
+        raise ValueError("legal_check_threshold_claim_citation_mismatch")
+    role = "citation_quote" if citation.text_hash is None else "citation_text"
+    claim_inputs = store.get_manifest(claim_ref).inputs
+    if (
+        len(claim_inputs) != 1
+        or (str(claim_inputs[0].artifact_id), claim_inputs[0].role) != (quote_hash, role)
+        or store.get_bytes(quote_hash) != quote
+    ):
+        raise ValueError("legal_check_threshold_claim_lineage_mismatch")
+
+    pack = NormPack.model_validate(_verified_json(store, norm_pack_ref))
+    jurisdiction = relation.scope.jurisdiction.lower()
+    if (
+        pack.jurisdiction != jurisdiction
+        or date.fromisoformat(pack.effective_date) > selection.as_of
+    ):
+        raise ValueError("legal_check_threshold_pack_scope_mismatch")
+    rule = next((item for item in pack.norms if item.norm_id == selection.rule_id), None)
+    (expected,) = claims_to_norm_rules(
+        claims_by_id={claim.claim_id: claim},
+        canonical_claim_ids=[claim.claim_id],
+        jurisdiction_norm=jurisdiction,
+        conflict_set_by_winner={},
+        trust_by_target={},
+        extractor_id_by_claim={},
+    )
+    if (
+        rule is None
+        or claim.value_decimal is None
+        or not claim.value_decimal.is_finite()
+        or expected.backend_metadata["operator"] not in {"<=", ">=", "=", "<", ">"}
+    ):
+        raise ValueError("legal_check_threshold_numeric_shape_invalid")
+    value_fields = (
+        "source_claim_id",
+        "predicate_id",
+        "operator",
+        "value_decimal",
+        "value_text",
+        "unit_id",
+    )
+    if (
+        rule.norm_id != expected.norm_id
+        or rule.provision_refs != expected.provision_refs
+        or rule.rule_type != expected.rule_type
+        or rule.applicability != expected.applicability
+        or any(
+            rule.backend_metadata.get(field) != expected.backend_metadata[field]
+            for field in value_fields
+        )
+    ):
+        raise ValueError("legal_check_threshold_rule_content_mismatch")
 
 
 def _review_check(
@@ -1308,6 +1475,8 @@ def _review_check(
     docket: LegalActionDocket,
     trust: LegalActionTrust,
     check: LegalCheckReviewInput,
+    segment: _CorpusSegment | None,
+    updated: set[str],
 ) -> LegalCheckReviewResult:
     selection = check.selection
     try:
@@ -1329,7 +1498,7 @@ def _review_check(
     if finished_at is None or finished_at.tzinfo is None or finished_at > request.known_at:
         return result.model_copy(update={"reason": "legal_check_report_after_knowledge_cutoff"})
     try:
-        rule_status = _native_rule_status(store, report_ref, selection)
+        rule_status, comparison = _native_rule_status_and_comparison(store, report_ref, selection)
     except _UNVERIFIED:
         return result.model_copy(update={"reason": "legal_check_report_rule_or_scope_unqualified"})
     result = result.model_copy(
@@ -1372,11 +1541,22 @@ def _review_check(
         _appointment_signer(store, decision_ref, appointment)
     except _UNVERIFIED:
         return result
+    reason = "legal_check_exact_independent_review_verified"
+    if selection.lex_relation_ref is not None:
+        try:
+            if comparison is None or rule_status != ("PASS" if comparison else "FAIL"):
+                raise ValueError("legal_check_numeric_outcome_unavailable")
+            _verify_check_source_basis(
+                store, selection, segment, updated, appointment, trust.corpus_trust
+            )
+        except _UNVERIFIED:
+            return result.model_copy(update={"reason": "legal_check_source_claim_unqualified"})
+        reason = "legal_check_exact_source_claim_review_verified"
     disposition = {"confirm": "confirmed", "limit": "limited", "reject": "rejected"}
     return result.model_copy(
         update={
             "authority_status": disposition[decision.disposition],
-            "reason": "legal_check_exact_independent_review_verified",
+            "reason": reason,
             "external_owner": appointment.institution,
             "verified_mandate_ref": mandate_ref,
             "verified_decision_ref": decision_ref,
@@ -1403,7 +1583,8 @@ def _assess(
             for target in request.targets
         ),
         legal_checks=tuple(
-            _review_check(store, request, docket, trust, check) for check in request.legal_checks
+            _review_check(store, request, docket, trust, check, segment, updated)
+            for check in request.legal_checks
         ),
     )
 

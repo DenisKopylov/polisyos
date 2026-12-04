@@ -52,8 +52,7 @@ def _run_cli(
 def _write_candidate(path: Path, artifact: dict[str, Any]) -> None:
     body = {name: value for name, value in artifact.items() if name != "digest"}
     artifact["digest"] = (
-        "sha256:"
-        + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        "sha256:" + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     )
     path.write_text(json.dumps(artifact), encoding="utf-8")
 
@@ -138,9 +137,7 @@ def test_allows_an_equivalent_copy_and_refuses_another_schema(tmp_path: Path) ->
 @pytest.mark.parametrize(
     "custody", ["missing_registry", "bad_pin", "registry_escape", "source_escape"]
 )
-def test_refuses_unavailable_or_foreign_baseline_custody(
-    tmp_path: Path, custody: str
-) -> None:
+def test_refuses_unavailable_or_foreign_baseline_custody(tmp_path: Path, custody: str) -> None:
     isolated = tmp_path / "isolated"
     for relative in (CHECKER, MATRIX):
         destination = isolated / relative
@@ -171,9 +168,7 @@ def test_refuses_unavailable_or_foreign_baseline_custody(
     assert report["registered_source"]["status"] == "not_established"
     assert report["registered_source"]["capability_count"] is None
     assert report["measurement"]["complete_verdict"] is False
-    assert [item["code"] for item in report["violations"]] == [
-        "registered_source_unavailable"
-    ]
+    assert [item["code"] for item in report["violations"]] == ["registered_source_unavailable"]
     if custody == "missing_registry":
         assert any(
             obs["path"] == REGISTRY.as_posix() and obs.get("status") == "unreadable"

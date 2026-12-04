@@ -91,9 +91,7 @@ def _read_owner_bytes(path: Path, measurement: FileReadMeasurement) -> bytes:
     try:
         return admitted_read_bytes(path, ROOT)
     except AdmittedPathError:
-        measurement.record(
-            path, "read_bytes", status="unreadable", error="outside_admitted_root"
-        )
+        measurement.record(path, "read_bytes", status="unreadable", error="outside_admitted_root")
         raise
 
 
@@ -119,9 +117,7 @@ def _read_registered_source(
 ) -> tuple[dict[str, Any], set[str], str]:
     registry = tomllib.loads(_read_owner_bytes(REGISTRY, measurement).decode("utf-8"))
     families = registry.get("family")
-    if not isinstance(families, list) or not all(
-        isinstance(family, dict) for family in families
-    ):
+    if not isinstance(families, list) or not all(isinstance(family, dict) for family in families):
         raise ValueError("invalid generated-artifact family registry")
     named = [family for family in families if family.get("id") == FAMILY]
     claiming = [
@@ -129,14 +125,8 @@ def _read_registered_source(
         for family in families
         if isinstance(family.get("outputs"), list) and SOURCE in family["outputs"]
     ]
-    if (
-        len(named) != 1
-        or named != claiming
-        or named[0].get("lifecycle") != "source_committed"
-    ):
-        raise ValueError(
-            "Task 0 source must have one source_committed family registration"
-        )
+    if len(named) != 1 or named != claiming or named[0].get("lifecycle") != "source_committed":
+        raise ValueError("Task 0 source must have one source_committed family registration")
     integrity = named[0].get("source_integrity_sha256")
     expected = integrity.get(SOURCE) if isinstance(integrity, dict) else None
     if not isinstance(expected, str) or not expected.startswith("sha256:"):
@@ -145,9 +135,7 @@ def _read_registered_source(
     raw = _read_owner_bytes(ART, measurement)
     observed = "sha256:" + hashlib.sha256(raw).hexdigest()
     if observed != expected:
-        raise ValueError(
-            f"Task 0 source digest differs: expected={expected} actual={observed}"
-        )
+        raise ValueError(f"Task 0 source digest differs: expected={expected} actual={observed}")
     baseline = _load_matrix(raw)
     rows = baseline.get("rows")
     if not isinstance(baseline.get("schema_version"), str):
@@ -156,9 +144,7 @@ def _read_registered_source(
         raise ValueError("registered Task 0 source has no row set")
     ids = _capability_ids(rows)
     if len(ids) != len(rows):
-        raise ValueError(
-            "registered Task 0 source has missing or duplicate capability IDs"
-        )
+        raise ValueError("registered Task 0 source has missing or duplicate capability IDs")
     return baseline, ids, observed
 
 
@@ -185,10 +171,7 @@ def validate(
 
     # digest
     body = {k: art[k] for k in art if k != "digest"}
-    exp = (
-        "sha256:"
-        + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-    )
+    exp = "sha256:" + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     if art.get("digest") != exp:
         v.append(
             {
@@ -283,9 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             baseline, expected, digest = _read_registered_source(measurement)
         except (OSError, ValueError) as error:
-            violations.append(
-                {"code": "registered_source_unavailable", "detail": str(error)}
-            )
+            violations.append({"code": "registered_source_unavailable", "detail": str(error)})
         try:
             if selected == ART:
                 art = (
@@ -301,10 +282,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rows = art.get("rows")
             row_count = len(rows) if isinstance(rows, list) else 0
-            if (
-                baseline is not None
-                and art.get("schema_version") != baseline["schema_version"]
-            ):
+            if baseline is not None and art.get("schema_version") != baseline["schema_version"]:
                 violations.append(
                     {
                         "code": "artifact_scope_mismatch",
@@ -312,9 +290,7 @@ def main(argv: list[str] | None = None) -> int:
                     }
                 )
             violations.extend(validate(art, expected_capabilities=expected))
-    reads = measurement.snapshot(
-        complete_verdict=expected is not None and not artifact_error
-    )
+    reads = measurement.snapshot(complete_verdict=expected is not None and not artifact_error)
     reads["unresolved_by_construction"].append(
         "This check reconciles the capability IDs of the registered historical Task 0 source. "
         "Current runtime chains and the GYD-16 moved-row mapping are outside this check."

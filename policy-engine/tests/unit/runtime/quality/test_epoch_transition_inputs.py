@@ -342,9 +342,24 @@ def test_native_semantic_delta_binds_exact_full_basis_edges_before_event_admissi
         return
     delta_ref = native.produce_and_persist(**query)
     delta = native.resolve_exact(delta_ref=delta_ref)
+    assert delta_ref.manifest_profile_sha256 is not None
+    assert delta.dependency_receipt_ref.manifest_profile_sha256 is not None
+    assert (
+        cascade._read_model(
+            store=fixture.store,
+            ref=delta.dependency_receipt_ref,
+            model=cascade.EpochDependencyDenominatorReceipt,
+            kind="polisyos.epoch.transition_dependency_receipt",
+        )
+        == receipt
+    )
     assert delta.affected_target_refs == (target,)
     assert delta.previous_semantic_basis_hash != delta.current_semantic_basis_hash
     assert delta.source.previous_epoch_manifest_ref == fixture.previous_ref
+    with pytest.raises(ValueError, match=r"^chronology_artifact_profile_mismatch$"):
+        native.resolve_exact(
+            delta_ref=delta_ref.model_copy(update={"manifest_profile_sha256": None})
+        )
     provider = module.CanonicalEpochPerturbationAdjudicationProvider(
         artifacts=fixture.store,
         dependency_inventory=dependencies,

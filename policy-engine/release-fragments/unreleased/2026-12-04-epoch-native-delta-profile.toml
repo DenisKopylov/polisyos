@@ -1,0 +1,16 @@
+id = "2026-12-04-epoch-native-delta-profile"
+title = "Write exact profiles for native epoch basis deltas"
+type = "fixed"
+component = "runtime-quality"
+owner = "team-runtime-quality"
+summary = "The native semantic basis delta producer persists the recomputed delta and its dependency receipt as exact canonical manifest views so their existing strict readers can reopen them."
+evidence = ["tests/unit/runtime/quality/test_epoch_transition_inputs.py"]
+change_class = "internal-runtime-contract"
+surface_classification = "internal: Runtime semantic epoch basis delta"
+compatibility = "The payload schema is unchanged. Existing strict readers still require the selected canonical manifest view."
+migration = "Rerun the native semantic basis producer for a delta whose original write omitted the canonical profile."
+limitations = "The delta is calculation evidence. The native semantic-change event carrier, owner adjudication and signed transition remain separate admission conditions."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []

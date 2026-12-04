@@ -10194,8 +10194,8 @@
         "polisyos.fabric.product_integration"
       ],
       "major_subsystem": true,
-      "export_count": 68,
-      "known_export_count": 68,
+      "export_count": 69,
+      "known_export_count": 69,
       "exports": [
         "AccessRef",
         "AuthoredText",
@@ -10214,6 +10214,7 @@
         "FederationSnapshotProjectionError",
         "FieldSpec",
         "HolderComputeLease",
+        "HolderComputeMeasure",
         "HolderComputeQuery",
         "HolderComputeReceiver",
         "HolderComputeService",
@@ -10275,8 +10276,8 @@
         {
           "module": "polisyos.fabric",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 68,
-          "known_export_count": 68,
+          "export_count": 69,
+          "known_export_count": 69,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10295,6 +10296,7 @@
             "FederationSnapshotProjectionError",
             "FieldSpec",
             "HolderComputeLease",
+            "HolderComputeMeasure",
             "HolderComputeQuery",
             "HolderComputeReceiver",
             "HolderComputeService",
@@ -10371,8 +10373,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15664,
-                "sha256": "2e359ec9c861050c3159c3ee70db6d1eefa764124052dadfaf0ee503c91ed142"
+                "bytes": 15827,
+                "sha256": "107d1000cb6d9eb3e2f8d292ea207603168172d9f9f9afb567d5922328cdc041"
               },
               {
                 "path": "src/polisyos/fabric",
@@ -10554,8 +10556,8 @@
         {
           "module": "polisyos.fabric.api",
           "facade_mode_observed": "eager_exports",
-          "export_count": 68,
-          "known_export_count": 68,
+          "export_count": 69,
+          "known_export_count": 69,
           "exports": [
             "AccessRef",
             "AuthoredText",
@@ -10574,6 +10576,7 @@
             "FederationSnapshotProjectionError",
             "FieldSpec",
             "HolderComputeLease",
+            "HolderComputeMeasure",
             "HolderComputeQuery",
             "HolderComputeReceiver",
             "HolderComputeService",
@@ -10669,8 +10672,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15664,
-                "sha256": "2e359ec9c861050c3159c3ee70db6d1eefa764124052dadfaf0ee503c91ed142"
+                "bytes": 15827,
+                "sha256": "107d1000cb6d9eb3e2f8d292ea207603168172d9f9f9afb567d5922328cdc041"
               },
               {
                 "path": "src/polisyos/fabric.py",
@@ -10700,8 +10703,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15664,
-                "sha256": "2e359ec9c861050c3159c3ee70db6d1eefa764124052dadfaf0ee503c91ed142"
+                "bytes": 15827,
+                "sha256": "107d1000cb6d9eb3e2f8d292ea207603168172d9f9f9afb567d5922328cdc041"
               },
               {
                 "path": "src/polisyos/fabric/api",
@@ -15629,8 +15632,8 @@
         {
           "module": "polisyos.scientist.evidence.claims",
           "facade_mode_observed": "eager_exports",
-          "export_count": 91,
-          "known_export_count": 91,
+          "export_count": 92,
+          "known_export_count": 92,
           "exports": [
             "CLAIMS_REF_KEY",
             "CLAIM_LEDGER_KIND",
@@ -15696,6 +15699,7 @@
             "baseline_comparison_authority_boundary",
             "build_default_claim_ledger_owner",
             "build_initial_append_only_ledger",
+            "persist_initial_candidate_claim_ledger",
             "claim_by_id",
             "deterministic_claim_id",
             "diff_claim_ledgers",
@@ -15748,8 +15752,8 @@
                 "path": "src/polisyos/scientist/evidence/claims/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 6128,
-                "sha256": "68080a0b70913800a649f245dc54ff5746d305e6ab4a5c27c11dd28879e72b8e"
+                "bytes": 6218,
+                "sha256": "baf98db2f5c68293ddf2d5c02bbcf586e120595fa4f9f24f08b21ffc4eb74d5d"
               },
               {
                 "path": "src/polisyos/scientist/evidence/claims",
@@ -21433,6 +21437,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/policy_package.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/policy_package_exchange.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

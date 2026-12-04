@@ -33,6 +33,7 @@ from polisyos.runtime.http.services.control.policy_revision import (
     PolicyRevisionDocument,
     PolicyRevisionForbiddenError,
     PolicyRevisionLocator,
+    PolicyRevisionOfflineGrant,
     PolicyRevisionOutcome,
     PolicyRevisionPreview,
     PolicyRevisionRead,
@@ -120,6 +121,14 @@ _EXAMPLE_BRANCH = PolicyRevisionBranch(
     before=_EXAMPLE_DOCUMENT,
     after=_EXAMPLE_DOCUMENT.model_copy(update={"maximum_wait_days": 2}),
     current_edition=1,
+)
+_EXAMPLE_OFFLINE_GRANT = PolicyRevisionOfflineGrant(
+    grant=PolicyRevisionLocator(
+        artifact_id="sha256:" + "c" * 64, manifest_profile_sha256="sha256:" + "d" * 64
+    ),
+    base=_EXAMPLE_LOCATOR,
+    issued_at="2026-01-01T00:00:00Z",
+    expires_at="2026-01-01T01:00:00Z",
 )
 
 
@@ -217,6 +226,36 @@ def read_policy_revision(
             result = _owner(request, context, run_id).read(scope, run_id, revision)
             check()
             return result
+    except (
+        PolicyRevisionConflictError,
+        PolicyRevisionForbiddenError,
+        PolicyRevisionUnavailableError,
+    ) as exc:
+        raise _response_error(exc) from exc
+
+
+@router.post(
+    "/{run_id}/offline-grants",
+    operation_id="prepare_policy_revision_offline",
+    response_model=PolicyRevisionOfflineGrant,
+    responses=_response(_EXAMPLE_OFFLINE_GRANT),
+    dependencies=[Depends(_EDIT)],
+)
+def prepare_policy_revision_offline(
+    run_id: _Run,
+    body: PolicyRevisionLocator,
+    request: Request,
+    response: Response,
+    scope: _Scope,
+    context: _Context,
+) -> PolicyRevisionOfflineGrant:
+    """Prepare a signed candidate-branch grant for the exact authorized current edition."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        with _current_authority(request, scope, RuntimePermission.RUNS_LAUNCH) as check:
+            return _owner(request, context, run_id).prepare_offline(
+                scope, run_id, body, revalidate=check
+            )
     except (
         PolicyRevisionConflictError,
         PolicyRevisionForbiddenError,

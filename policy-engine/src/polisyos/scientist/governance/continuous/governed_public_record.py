@@ -1695,6 +1695,47 @@ class GovernedPublicRecordOwner:
         self.last_boundary_reads = tuple(reads)
         return tuple(sorted(record_ids))
 
+    def resolve_public_claim_handle(
+        self, record_id: str, *, claim_id: str, public_document_digest: str
+    ) -> str:
+        """Resolve the opaque handle of a claim in one exact, readable edition."""
+        record, draft, _, key, _ = self._resolve_public_index(record_id)
+        if (
+            key.revoked
+            or record.public_document_digest != public_document_digest
+            or not any(claim.claim_id == claim_id for claim in draft.snapshot.ledger.current_claims)
+        ):
+            raise GovernedPublicRecordError("public_claim_handle_unavailable")
+        return draft.relocation[claim_id]
+
+    def resolve_public_alias(
+        self, alias: str, *, observed_at: datetime
+    ) -> GovernedPublicRecord | None:
+        """Discover only a unique, freshly readable alias approved by its exact mandate."""
+        self._require_public_read_root_custody()
+        if observed_at.utcoffset() is None or re.fullmatch(r"[a-z][a-z0-9-]{2,63}", alias) is None:
+            return None
+        match = None
+        for record_id in self.issued_record_ids():
+            try:
+                record, _, mandate, key, admission = self._resolve_public_index(record_id)
+            except GovernedPublicRecordError as exc:
+                if exc.code == "public_read_closure_not_established":
+                    continue
+                raise
+            if (
+                mandate.discoverable_alias != alias
+                or not record.issued_at <= observed_at < mandate.valid_until
+                or admission.verifier_epoch != self.slot.verifier_epoch
+                or key.revoked
+                or self._mandate_keys[mandate.authority_key_id].revoked
+            ):
+                continue
+            if match is not None:
+                return None
+            match = record
+        return match
+
     def resolve_custody_binding(self, record_id: str) -> GovernedPublicCustodyBinding:
         """Return observed refs; callers must re-enter the owner for every protected open."""
         try:

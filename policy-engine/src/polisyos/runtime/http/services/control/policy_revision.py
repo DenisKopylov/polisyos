@@ -6,16 +6,19 @@ import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactOwnershipError,
     ArtifactRef,
     ArtifactTenantContextInfo,
+    Ed25519Signer,
+    Ed25519Verifier,
     ProducerInfo,
     PutOptions,
     SchemaInfo,
@@ -38,6 +41,7 @@ if TYPE_CHECKING:
     from polisyos.core.security import AccessScope
 
 _SHA = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+_PublicKeyHex = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 _Text = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
 _EditionNumber = Annotated[int, Field(strict=True, ge=1)]
 _Days = Annotated[int, Field(strict=True, ge=0, le=3650)]
@@ -45,12 +49,16 @@ _Effect = Literal["unchanged", "editorial", "recalculation"]
 _PREVIEW = "runtime.policy_revision.preview"
 _EDITION = "runtime.policy_revision.edition"
 _BRANCH = "runtime.policy_revision.branch"
+_OFFLINE_GRANT = "runtime.policy_revision.offline_grant"
+_KEEP_DECISION = "runtime.policy_revision.keep_decision"
+_OFFLINE_SIGNER = "runtime.policy_revision.offline_operator"
 _VERSION = "policy_revision.wait_threshold.v1"
 _PRODUCER = ProducerInfo(component="runtime.policy_revision", version=_VERSION)
 _MAX_DOCUMENT_BYTES = 16_384
 _MAX_PROFILE_BYTES = 65_536
 _PROFILE_ENV = "POLISYOS_POLICY_REVISION_PROFILE_FILE"
 _INDEX_ENV = "POLISYOS_POLICY_REVISION_SQLITE_PATH"
+_OFFLINE_KEY_ENV = "POLISYOS_POLICY_REVISION_OFFLINE_KEY_FILE"
 
 
 class PolicyRevisionUnavailableError(ValueError):
@@ -96,6 +104,14 @@ class PolicyRevisionLocator(_Record):
         )
 
 
+class PolicyRevisionOfflineAuthority(_Record):
+    """Select the operator key, eligible editors, and maximum disconnected window."""
+
+    public_key_hex: _PublicKeyHex
+    subjects: frozenset[_Text] = Field(min_length=1)
+    window_seconds: int = Field(default=3600, strict=True, ge=1, le=24 * 60 * 60)
+
+
 class PolicyRevisionEnrollment(_Record):
     """Select the run, exact signed baseline, editable variant, and recipient roles."""
 
@@ -108,11 +124,16 @@ class PolicyRevisionEnrollment(_Record):
     trust: CurrentPolicyTrust
     reader_subjects: frozenset[_Text] = Field(min_length=1)
     editor_subjects: frozenset[_Text] = Field(min_length=1)
+    offline_authority: PolicyRevisionOfflineAuthority | None = None
 
     @model_validator(mode="after")
     def _reader_coverage(self) -> Self:
         if not self.editor_subjects <= self.reader_subjects:
             raise ValueError("policy_revision_editor_read_missing")
+        if self.offline_authority is not None and not (
+            self.offline_authority.subjects <= self.editor_subjects
+        ):
+            raise ValueError("policy_revision_offline_editor_missing")
         return self
 
 
@@ -135,10 +156,31 @@ class PolicyRevisionDocument(_Record):
 class PolicyRevisionSubmission(_Record):
     """Carry a bounded JSON document from the form or a local editable file."""
 
-    origin: Literal["form", "editable_document"]
+    origin: Literal["form", "editable_document", "offline_reconnect"]
     media_type: Literal["application/json"] = "application/json"
     document: Annotated[str, Field(min_length=2, max_length=_MAX_DOCUMENT_BYTES)]
     source_branch: PolicyRevisionLocator | None = None
+    offline_grant: PolicyRevisionLocator | None = None
+
+
+class PolicyRevisionOfflineGrant(_Record):
+    """Carry the selected signed artifact and its precise admission interval."""
+
+    grant: PolicyRevisionLocator
+    base: PolicyRevisionLocator
+    issued_at: AwareDatetime
+    expires_at: AwareDatetime
+    operation: Literal["retain_candidate_branch"] = "retain_candidate_branch"
+
+
+class PolicyRevisionKeepDecision(_Record):
+    """Report an explicit decision to keep an exact current candidate edition."""
+
+    decision: PolicyRevisionLocator
+    base: PolicyRevisionLocator
+    edition: _EditionNumber
+    selected_by: _Text
+    selected_at: AwareDatetime
 
 
 class PolicyRevisionBranch(_Record):
@@ -151,6 +193,8 @@ class PolicyRevisionBranch(_Record):
     after: PolicyRevisionDocument
     current_edition: _EditionNumber
     resolved_editions: tuple[_EditionNumber, ...] = ()
+    offline_grant: PolicyRevisionLocator | None = None
+    keep_decisions: tuple[PolicyRevisionKeepDecision, ...] = ()
     authority_purpose: Literal["local_candidate_design"] = "local_candidate_design"
 
 
@@ -187,6 +231,7 @@ class PolicyRevisionRead(_Record):
     selected_by: str | None
     selected_at: AwareDatetime | None
     can_edit: bool
+    can_prepare_offline: bool = False
     authority_purpose: Literal["local_candidate_design"] = "local_candidate_design"
 
 
@@ -202,10 +247,37 @@ class _PreviewRecord(_Record):
 class _BranchRecord(_Record):
     rule_version: Literal["policy_revision.wait_threshold.v1"] = _VERSION
     enrollment: str
-    origin: Literal["form", "editable_document"]
+    origin: Literal["form", "editable_document", "offline_reconnect"]
     subject: _Text
     recorded_at: AwareDatetime
     after: PolicyRevisionDocument
+    offline_grant: PolicyRevisionLocator | None = None
+    offline_issuer_public_key_hex: _PublicKeyHex | None = None
+
+
+class _OfflineGrantRecord(_Record):
+    schema_version: Literal["policy_revision.offline_grant.v1"] = "policy_revision.offline_grant.v1"
+    enrollment: str
+    tenant_id: _Text
+    cell_id: _Text
+    subject: _Text
+    run_id: _Text
+    base_edition: _EditionNumber
+    base: PolicyRevisionLocator
+    issued_at: AwareDatetime
+    expires_at: AwareDatetime
+    operation: Literal["retain_candidate_branch"] = "retain_candidate_branch"
+
+
+class _KeepDecisionRecord(_Record):
+    schema_version: Literal["policy_revision.keep_decision.v1"] = "policy_revision.keep_decision.v1"
+    enrollment: str
+    branch: PolicyRevisionLocator
+    preview: PolicyRevisionLocator
+    base: PolicyRevisionLocator
+    edition: _EditionNumber
+    selected_by: _Text
+    selected_at: AwareDatetime
 
 
 class _EditionRecord(_Record):
@@ -219,6 +291,11 @@ class _EditionRecord(_Record):
     preview: PolicyRevisionLocator | None = None
     selected_by: str | None = None
     selected_at: AwareDatetime | None = None
+
+
+type _RevisionArtifact = (
+    _EditionRecord | _PreviewRecord | _BranchRecord | _OfflineGrantRecord | _KeepDecisionRecord
+)
 
 
 @contextmanager
@@ -270,6 +347,15 @@ def _branch_key(subject: str, origin: str, document: PolicyRevisionDocument) -> 
     )
 
 
+def _offline_verifier(public_key_hex: str) -> Ed25519Verifier:
+    verifier = Ed25519Verifier(strict_identity=True)
+    verifier.add_trusted_key(
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex)),
+        identity=_OFFLINE_SIGNER,
+    )
+    return verifier
+
+
 def _require_branch_resolution(
     current: PolicyRevisionDocument,
     after: PolicyRevisionDocument,
@@ -291,7 +377,12 @@ class PolicyRevisionService:
     """Use the Scientist comparison owner behind a scoped append-only edition index."""
 
     def __init__(
-        self, *, path: Path, store: FileSystemCAS, profile: PolicyRevisionEnrollment
+        self,
+        *,
+        path: Path,
+        store: FileSystemCAS,
+        profile: PolicyRevisionEnrollment,
+        offline_signer: Ed25519Signer | None = None,
     ) -> None:
         """Install the known case, initial payload, and durable version index."""
         self._path = path
@@ -301,8 +392,23 @@ class PolicyRevisionService:
             tenant_id=profile.tenant_id, cell_id=profile.cell_id
         )
         self._identity = fingerprint(
-            profile.model_dump(mode="json", exclude={"reader_subjects", "editor_subjects"})
+            profile.model_dump(
+                mode="json", exclude={"reader_subjects", "editor_subjects", "offline_authority"}
+            )
         )
+        self._offline_signer = offline_signer
+        self._offline_verifier: Ed25519Verifier | None = None
+        if profile.offline_authority is not None:
+            verifier = _offline_verifier(profile.offline_authority.public_key_hex)
+            if offline_signer is not None and offline_signer.key_id not in verifier.trusted_key_ids:
+                raise PolicyRevisionConfigurationError(
+                    "Policy revision offline key does not match its trust profile."
+                )
+            self._offline_verifier = verifier
+        elif offline_signer is not None:
+            raise PolicyRevisionConfigurationError(
+                "Policy revision offline authority is unavailable."
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         with (
             tenant_scope(None, tenant_id=profile.tenant_id, cell_id=profile.cell_id),
@@ -324,6 +430,16 @@ class PolicyRevisionService:
                     content_key TEXT NOT NULL,
                     locator TEXT NOT NULL,
                     PRIMARY KEY (enrollment, content_key),
+                    UNIQUE (enrollment, locator)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS policy_revision_keep_decisions (
+                    enrollment TEXT NOT NULL,
+                    preview TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    locator TEXT NOT NULL,
+                    PRIMARY KEY (enrollment, preview),
                     UNIQUE (enrollment, locator)
                 )
             """)
@@ -361,8 +477,10 @@ class PolicyRevisionService:
             profile = PolicyRevisionEnrollment.model_validate(
                 json.loads(raw, object_pairs_hook=_object_without_duplicates)
             )
-            return cls(path=Path(index_file), store=store, profile=profile)
-        except (OSError, RecursionError, sqlite3.Error, ValueError) as exc:
+            offline_key_file = os.environ.get(_OFFLINE_KEY_ENV)
+            signer = Ed25519Signer.from_path(Path(offline_key_file)) if offline_key_file else None
+            return cls(path=Path(index_file), store=store, profile=profile, offline_signer=signer)
+        except (OSError, RecursionError, sqlite3.Error, TypeError, ValueError) as exc:
             raise PolicyRevisionConfigurationError(
                 "Policy revision enrollment or persistent index could not be opened."
             ) from exc
@@ -414,13 +532,27 @@ class PolicyRevisionService:
         )
         return comparison, variant, scenario, variant.stage_change
 
-    def _inputs(self, record: _EditionRecord | _PreviewRecord | _BranchRecord) -> list[InputRef]:
+    def _inputs(self, record: _RevisionArtifact) -> list[InputRef]:
+        if isinstance(record, _OfflineGrantRecord):
+            return [input_ref_from_artifact_ref(record.base.ref(_EDITION), role="base")]
+        if isinstance(record, _KeepDecisionRecord):
+            return [
+                input_ref_from_artifact_ref(record.base.ref(_EDITION), role="kept_edition"),
+                input_ref_from_artifact_ref(record.branch.ref(_BRANCH), role="source_branch"),
+                input_ref_from_artifact_ref(record.preview.ref(_PREVIEW), role="human_preview"),
+            ]
         if isinstance(record, _PreviewRecord | _BranchRecord):
             inputs = [input_ref_from_artifact_ref(record.after.base.ref(_EDITION), role="base")]
             if isinstance(record, _PreviewRecord) and record.source_branch is not None:
                 inputs.append(
                     input_ref_from_artifact_ref(
                         record.source_branch.ref(_BRANCH), role="source_branch"
+                    )
+                )
+            if isinstance(record, _BranchRecord) and record.offline_grant is not None:
+                inputs.append(
+                    input_ref_from_artifact_ref(
+                        record.offline_grant.ref(_OFFLINE_GRANT), role="offline_grant"
                     )
                 )
             return inputs
@@ -440,14 +572,12 @@ class PolicyRevisionService:
             )
         return refs
 
-    def _put(
-        self, record: _EditionRecord | _PreviewRecord | _BranchRecord, kind: str
-    ) -> PolicyRevisionLocator:
-        excluded = (
-            {"source_branch"}
-            if isinstance(record, _PreviewRecord) and record.source_branch is None
-            else set()
-        )
+    def _put(self, record: _RevisionArtifact, kind: str) -> PolicyRevisionLocator:
+        excluded: set[str] = set()
+        if isinstance(record, _PreviewRecord) and record.source_branch is None:
+            excluded.add("source_branch")
+        if isinstance(record, _BranchRecord) and record.offline_grant is None:
+            excluded.update({"offline_grant", "offline_issuer_public_key_hex"})
         return PolicyRevisionLocator.selected(
             self._store.put_json(
                 record.model_dump(mode="json", exclude=excluded),
@@ -463,7 +593,7 @@ class PolicyRevisionService:
             )
         )
 
-    def _open[T: (_EditionRecord, _PreviewRecord, _BranchRecord)](
+    def _open[T: _RevisionArtifact](
         self, locator: PolicyRevisionLocator, kind: str, model: type[T]
     ) -> T:
         try:
@@ -577,6 +707,12 @@ class PolicyRevisionService:
             selected_by=record.selected_by,
             selected_at=record.selected_at,
             can_edit=record.number == head and scope.user_sub in self._profile.editor_subjects,
+            can_prepare_offline=(
+                record.number == head
+                and self._offline_signer is not None
+                and self._profile.offline_authority is not None
+                and scope.user_sub in self._profile.offline_authority.subjects
+            ),
         )
 
     def read(
@@ -587,6 +723,116 @@ class PolicyRevisionService:
             current, locator = self._find(conn)
             observed = (current, locator) if number is None else self._find(conn, number)
             return self._read(scope, *observed, current.number)
+
+    def prepare_offline(
+        self,
+        scope: AccessScope,
+        run_id: str,
+        base: PolicyRevisionLocator,
+        *,
+        revalidate: Callable[[], None],
+    ) -> PolicyRevisionOfflineGrant:
+        """Issue a short-lived, signed candidate-retention grant before disconnection."""
+        authority = self._profile.offline_authority
+        if (
+            authority is None
+            or scope.user_sub not in authority.subjects
+            or self._offline_signer is None
+        ):
+            raise PolicyRevisionForbiddenError("policy_revision_offline_not_permitted")
+        with self._access(scope, run_id, write=True), _connection(self._path, write=True) as conn:
+            current, locator = self._find(conn)
+            if base != locator:
+                raise PolicyRevisionConflictError("policy_revision_stale_base")
+            revalidate()
+            now = datetime.now(UTC)
+            record = _OfflineGrantRecord(
+                enrollment=self._identity,
+                tenant_id=self._profile.tenant_id,
+                cell_id=self._profile.cell_id,
+                subject=scope.user_sub,
+                run_id=run_id,
+                base_edition=current.number,
+                base=locator,
+                issued_at=now,
+                expires_at=now + timedelta(seconds=authority.window_seconds),
+            )
+            selected = self._put(record, _OFFLINE_GRANT)
+            self._store.sign_artifact(
+                selected.ref(_OFFLINE_GRANT), self._offline_signer, signer_identity=_OFFLINE_SIGNER
+            )
+            revalidate()
+            return PolicyRevisionOfflineGrant(
+                grant=selected, base=locator, issued_at=now, expires_at=record.expires_at
+            )
+
+    def _check_offline_binding(
+        self, grant: _OfflineGrantRecord, after: PolicyRevisionDocument, subject: str
+    ) -> None:
+        if (
+            grant.tenant_id != self._profile.tenant_id
+            or grant.cell_id != self._profile.cell_id
+            or grant.subject != subject
+            or grant.run_id != after.run_id
+            or grant.base != after.base
+            or grant.base_edition != after.base_edition
+        ):
+            raise PolicyRevisionForbiddenError("policy_revision_offline_scope_mismatch")
+
+    def _read_offline_grant(
+        self, selected: PolicyRevisionLocator, verifier: Ed25519Verifier
+    ) -> _OfflineGrantRecord:
+        try:
+            signature = self._store.verify_signature(selected.ref(_OFFLINE_GRANT), verifier)
+            if not signature.ok:
+                raise PolicyRevisionForbiddenError("policy_revision_offline_grant_unverified")
+            return self._open(selected, _OFFLINE_GRANT, _OfflineGrantRecord)
+        except (OSError, PolicyRevisionConflictError) as exc:
+            raise PolicyRevisionForbiddenError("policy_revision_offline_grant_unverified") from exc
+
+    def _admit_offline(
+        self, selected: PolicyRevisionLocator, after: PolicyRevisionDocument, subject: str
+    ) -> tuple[_OfflineGrantRecord, str]:
+        authority = self._profile.offline_authority
+        if authority is None or subject not in authority.subjects or self._offline_verifier is None:
+            raise PolicyRevisionForbiddenError("policy_revision_offline_not_permitted")
+        grant = self._read_offline_grant(selected, self._offline_verifier)
+        self._check_offline_binding(grant, after, subject)
+        if grant.expires_at - grant.issued_at > timedelta(seconds=authority.window_seconds):
+            raise PolicyRevisionForbiddenError("policy_revision_offline_window_closed")
+        return grant, authority.public_key_hex
+
+    def _keep_decision(
+        self,
+        scope: AccessScope,
+        conn: sqlite3.Connection,
+        selected: PolicyRevisionLocator,
+        branch: PolicyRevisionBranch,
+        expected_preview: PolicyRevisionLocator,
+        head: int,
+    ) -> PolicyRevisionKeepDecision:
+        record = self._open(selected, _KEEP_DECISION, _KeepDecisionRecord)
+        base, locator = self._find(conn, record.edition)
+        proposal = self._open(record.preview, _PREVIEW, _PreviewRecord)
+        if (
+            record.preview != expected_preview
+            or record.branch != branch.branch
+            or record.branch != proposal.source_branch
+            or record.selected_by != proposal.subject
+            or record.base != locator
+        ):
+            raise PolicyRevisionConflictError("policy_revision_keep_decision_unverified")
+        before = self._read(scope, base, locator, head).document
+        if _effect(before, proposal.after) != "unchanged":
+            raise PolicyRevisionConflictError("policy_revision_keep_decision_unverified")
+        _require_branch_resolution(before, proposal.after, branch)
+        return PolicyRevisionKeepDecision(
+            decision=selected,
+            base=locator,
+            edition=base.number,
+            selected_by=record.selected_by,
+            selected_at=record.selected_at,
+        )
 
     def _read_branch(
         self,
@@ -609,6 +855,15 @@ class PolicyRevisionService:
             raise PolicyRevisionConflictError("policy_revision_branch_base_mismatch")
         before = self._read(scope, base, locator, head).document
         _effect(before, record.after)
+        if record.origin == "offline_reconnect":
+            if record.offline_grant is None or record.offline_issuer_public_key_hex is None:
+                raise PolicyRevisionConflictError("policy_revision_offline_grant_missing")
+            grant = self._read_offline_grant(
+                record.offline_grant, _offline_verifier(record.offline_issuer_public_key_hex)
+            )
+            self._check_offline_binding(grant, record.after, record.subject)
+            if not grant.issued_at <= record.recorded_at < grant.expires_at:
+                raise PolicyRevisionConflictError("policy_revision_offline_branch_time_mismatch")
         branch = PolicyRevisionBranch(
             branch=selected,
             author=record.subject,
@@ -616,6 +871,7 @@ class PolicyRevisionService:
             before=before,
             after=record.after,
             current_edition=head,
+            offline_grant=record.offline_grant,
         )
         editions = conn.execute(
             "SELECT number, preview FROM policy_revision_editions "
@@ -648,7 +904,19 @@ class PolicyRevisionService:
             _effect(prior_document, proposal.after)
             _require_branch_resolution(prior_document, proposal.after, branch)
             resolved.append(number)
-        return branch.model_copy(update={"resolved_editions": tuple(resolved)})
+        rows = conn.execute(
+            "SELECT preview, locator FROM policy_revision_keep_decisions "
+            "WHERE enrollment = ? AND branch = ? ORDER BY rowid",
+            (self._identity, selected.model_dump_json()),
+        ).fetchall()
+        kept = []
+        for preview_json, locator_json in rows:
+            decision_locator = PolicyRevisionLocator.model_validate_json(locator_json)
+            preview = PolicyRevisionLocator.model_validate_json(preview_json)
+            kept.append(self._keep_decision(scope, conn, decision_locator, branch, preview, head))
+        return branch.model_copy(
+            update={"resolved_editions": tuple(resolved), "keep_decisions": tuple(kept)}
+        )
 
     def create_branch(
         self,
@@ -661,8 +929,15 @@ class PolicyRevisionService:
         """Retain one scoped candidate against a verified historical edition."""
         if submission.source_branch is not None:
             raise PolicyRevisionConflictError("policy_revision_branch_source_not_applicable")
+        if (submission.origin == "offline_reconnect") != (submission.offline_grant is not None):
+            raise PolicyRevisionForbiddenError("policy_revision_offline_grant_required")
         with self._access(scope, run_id, write=True), _connection(self._path, write=True) as conn:
             after = _document(submission)
+            grant, issuer = (
+                self._admit_offline(submission.offline_grant, after, scope.user_sub)
+                if submission.offline_grant is not None
+                else (None, None)
+            )
             current, _ = self._find(conn)
             base, locator = self._find(conn, after.base_edition)
             if locator != after.base:
@@ -678,13 +953,18 @@ class PolicyRevisionService:
             if row is None:
                 if revalidate is not None:
                     revalidate()
+                now = datetime.now(UTC)
+                if grant is not None and not grant.issued_at <= now < grant.expires_at:
+                    raise PolicyRevisionForbiddenError("policy_revision_offline_window_closed")
                 selected = self._put(
                     _BranchRecord(
                         enrollment=self._identity,
                         origin=submission.origin,
                         subject=scope.user_sub,
-                        recorded_at=datetime.now(UTC),
+                        recorded_at=now,
                         after=after,
+                        offline_grant=submission.offline_grant,
+                        offline_issuer_public_key_hex=issuer,
                     ),
                     _BRANCH,
                 )
@@ -697,6 +977,12 @@ class PolicyRevisionService:
             branch = self._read_branch(scope, conn, selected, current.number)
             if revalidate is not None:
                 revalidate()
+            if (
+                grant is not None
+                and (row is None or branch.offline_grant != submission.offline_grant)
+                and not grant.issued_at <= datetime.now(UTC) < grant.expires_at
+            ):
+                raise PolicyRevisionForbiddenError("policy_revision_offline_window_closed")
             return branch
 
     def read_branch(
@@ -716,6 +1002,8 @@ class PolicyRevisionService:
         revalidate: Callable[[], None] | None = None,
     ) -> PolicyRevisionPreview:
         """Retain the exact proposed diff without advancing the accepted candidate."""
+        if submission.origin == "offline_reconnect" or submission.offline_grant is not None:
+            raise PolicyRevisionConflictError("policy_revision_offline_reconnect_required")
         with self._access(scope, run_id, write=True), _connection(self._path) as conn:
             after = _document(submission)
             current, locator = self._find(conn)
@@ -766,6 +1054,25 @@ class PolicyRevisionService:
             if proposal.subject != scope.user_sub:
                 raise PolicyRevisionForbiddenError("policy_revision_preview_actor_mismatch")
             current, locator = self._find(conn)
+            replayed_keep = conn.execute(
+                "SELECT locator FROM policy_revision_keep_decisions "
+                "WHERE enrollment = ? AND preview = ?",
+                (self._identity, selected.model_dump_json()),
+            ).fetchone()
+            if replayed_keep is not None and proposal.source_branch is not None:
+                branch = self._read_branch(scope, conn, proposal.source_branch, current.number)
+                decision = self._keep_decision(
+                    scope,
+                    conn,
+                    PolicyRevisionLocator.model_validate_json(replayed_keep[0]),
+                    branch,
+                    selected,
+                    current.number,
+                )
+                result = self._read(scope, *self._find(conn, decision.edition), current.number)
+                if revalidate is not None:
+                    revalidate()
+                return result
             existing = conn.execute(
                 "SELECT number FROM policy_revision_editions WHERE enrollment = ? AND preview = ?",
                 (self._identity, selected.model_dump_json()),
@@ -792,6 +1099,30 @@ class PolicyRevisionService:
                 branch = self._read_branch(scope, conn, proposal.source_branch, current.number)
                 _require_branch_resolution(before.document, after, branch)
             if change == "unchanged":
+                if revalidate is not None:
+                    revalidate()
+                if proposal.source_branch is not None:
+                    evidence = self._put(
+                        _KeepDecisionRecord(
+                            enrollment=self._identity,
+                            branch=proposal.source_branch,
+                            preview=selected,
+                            base=locator,
+                            edition=current.number,
+                            selected_by=scope.user_sub,
+                            selected_at=datetime.now(UTC),
+                        ),
+                        _KEEP_DECISION,
+                    )
+                    conn.execute(
+                        "INSERT INTO policy_revision_keep_decisions VALUES (?, ?, ?, ?)",
+                        (
+                            self._identity,
+                            selected.model_dump_json(),
+                            proposal.source_branch.model_dump_json(),
+                            evidence.model_dump_json(),
+                        ),
+                    )
                 if revalidate is not None:
                     revalidate()
                 return before

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -15,6 +15,7 @@ from polisyos.core.artifacts import (
     FileSystemCAS,
     ReadOnlyFileSystemCAS,
     artifact_manifest_profile_sha256,
+    validate_core_model_json_artifact,
 )
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
@@ -27,9 +28,12 @@ from polisyos.pdc import (
     persist_s2_design_search_run,
     run_s2_shadow_design_loop,
 )
+from polisyos.runtime.http.container import RuntimeContainerOverrides
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
 from polisyos.runtime.http.services.run_design_workspace import (
     RUN_DESIGN_WORKSPACE_PROFILE_ENV,
+    DesignWorkspaceLaunchSelection,
     RunDesignWorkspaceProfile,
     load_run_design_workspace_profile,
 )
@@ -41,7 +45,13 @@ from polisyos.runtime.quality.rollout_evaluation import (
     read_rollout_evaluation,
     read_rollout_revision_pair,
 )
+from polisyos.runtime.quality.temporal_policy_baseline import read_temporal_policy_baseline
+from polisyos.runtime.quality.world_model_record import (
+    load_world_model_record,
+    world_model_artifact_views,
+)
 from polisyos.scientist.evidence.claims import (
+    AppendOnlyClaimLedger,
     ClaimLedger,
     ClaimPublishability,
     ClaimRecord,
@@ -52,6 +62,8 @@ from polisyos.scientist.evidence.claims import (
 from polisyos.scientist.evidence.claims.audit import _persist_append_only_claim_ledger
 from polisyos.scientist.evidence.decision_readiness import DecisionReadiness
 from tests._helpers import runtime_http
+from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
+from tests._helpers.scientist_runtime import put_rows_data_snapshot
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _build_secure_client,
@@ -216,6 +228,8 @@ def write_workspace_profile(
         "comparison_claim_id": profile.comparison_claim_id,
         "counterexample_claim_id": profile.counterexample_claim_id,
     }
+    if profile.launch_source_ref:
+        payload["launch_source_ref"] = profile.launch_source_ref.model_dump(mode="json")
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
@@ -234,6 +248,236 @@ class _SelectiveReviewPolicy(_AllowOPA):
                 reasons=("SELECTED_WORKSPACE_REVIEW_WITHHELD",),
             )
         return await super().check(authz_input)
+
+
+def test_selected_composer_question_reaches_a_native_candidate_ledger(
+    runtime_api_env: dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    tenant = runtime_api_env["tenant_a"]
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50)
+    store = FileSystemCAS(runtime_api_env["cas_root"]).for_tenant(tenant, cell.cell_id)
+    rollout_path = tmp_path / "rollout"
+    rollout_path.mkdir()
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+        _, trajectory, trust = _basis(rollout_path, store=store)
+        opening = RolloutEvaluationRequest(
+            trajectory_ref=trajectory, as_of=_AS_OF, profile=_profile()
+        )
+        opening_ref = execute_rollout_evaluation(store, opening, trust=trust)
+        counterexample_ref = execute_rollout_evaluation(
+            store,
+            opening.model_copy(
+                update={
+                    "as_of": _AS_OF + timedelta(hours=1),
+                    "previous_ref": opening_ref,
+                    "profile": opening.profile.model_copy(
+                        update={"intergroup_spillover_fraction": Decimal("0.25")}
+                    ),
+                }
+            ),
+            trust=trust,
+        )
+        opening_view = read_rollout_evaluation(store, opening_ref, trust=trust)
+        assert opening_view.incumbent_ref is not None
+        baseline = read_temporal_policy_baseline(
+            store, opening_view.incumbent_ref, trust=trust.trajectory.incumbent
+        )
+        world = load_world_model_record(store, baseline.request.world_ref)
+        base = world_model_artifact_views(world).data_snapshot_ref
+        assert base is not None
+        changed = put_rows_data_snapshot(store, [{"case": "district-access", "district": "other"}])
+        source_ref, different_ref = (
+            ArtifactRef.model_validate(
+                {
+                    **ref.model_dump(),
+                    "manifest_profile_sha256": artifact_manifest_profile_sha256(
+                        store.get_manifest(ref)
+                    ),
+                }
+            )
+            for ref in (base, changed)
+        )
+        counterexample = read_rollout_evaluation(store, counterexample_ref, trust=trust)
+    primary = persist_district_access_run(
+        store=store,
+        rollout_store=store,
+        rollout=opening_view,
+        counterexample=counterexample,
+        trust=trust,
+        tenant_id=tenant,
+        cell_id=cell.cell_id,
+    )
+    profile = replace(primary.profile, launch_source_ref=source_ref)
+    editor_profile = tmp_path / "editor-workspace-profile.json"
+    write_workspace_profile(editor_profile, profile, store.root)
+    overrides = RuntimeContainerOverrides(run_design_workspace_profiles=(profile,))
+    root_service = runtime_api_env["app"].state._control_service
+    stop_embedded_control_worker(root_service)
+
+    def make_client():
+        client, _, identity = _build_secure_client(
+            runtime_api_env,
+            opa_client=_AllowOPA(),
+            claims_by_token={},
+            cell_spec=cell,
+            container_overrides=overrides,
+        )
+        headers = {}
+        for role in (PolicyOSRole.ANALYST, PolicyOSRole.ADMIN, PolicyOSRole.VIEWER):
+            bearer = _fixture_bearer(f"selected-composer-{role.value}")
+            identity.put_claim(
+                bearer,
+                _claims(
+                    tenant_id=tenant,
+                    cell_id=cell.cell_id,
+                    jti=f"selected-composer-{role.value}",
+                    roles=frozenset({role}),
+                ).model_copy(update={"sub": f"selected-composer-{role.value}"}),
+            )
+            headers[role] = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant}
+        return client, headers
+
+    question = "Does spillover through the north intake justify holding the staged rollout?"
+    search = {
+        "case_id": profile.case_id,
+        "intent_ref": "will-be-derived-from-the-exact-workspace-selection",
+        "grammar_ref": "repo://src/polisyos/policy_grammar",
+        "instrument_families": ["service_delivery", "capacity", "monitoring"],
+        "parameter_space": {"rollout": ["staged", "adapted", "observe_no_change"]},
+        "actor_ref": "urn:polisyos:local:district-service-owner",
+        "domain": "local_public_service_delivery",
+        "objective_refs": ["objective://timely-access"],
+        "construct_refs": ["construct://delivery-capacity", "construct://timely-access"],
+        "authority_profile_ref": "authority_profile.shadow",
+        "generated_at": _AS_OF.isoformat(),
+    }
+    client, headers = make_client()
+    with client:
+        service = client.app.state._control_service
+        stop_embedded_control_worker(service)
+
+        def launch(
+            workflow_source: ArtifactRef, *, case: str, scenario: str, anchor: str = _RUN_ID
+        ):
+            analyst = headers[PolicyOSRole.ANALYST]
+            launched = client.post(
+                "/api/v1/control/runs",
+                json={
+                    "data_source": {"data_snapshot_ref": workflow_source.model_dump(mode="json")},
+                    "params": {
+                        "control_plane_transition": "workspace_loop",
+                        "workspace_operation_id": "phase2.refine.layer2_s2_design_search",
+                        "design_workspace_base_run": anchor,
+                        "design_workspace_scenario": scenario,
+                        "design_workspace_spillover_fraction": "0.31",
+                        "operator_intent": question,
+                        "layer2_s2_design_search_input": {**search, "case_id": case},
+                    },
+                },
+                headers=analyst,
+            )
+            assert launched.status_code == 200, launched.text
+            ids = launched.json()
+            assert (
+                dispatch_one_control_job(
+                    store=service._control_store,
+                    handler=service._process_control_job,
+                    expected_job_id=ids["job_id"],
+                )
+                == ids["job_id"]
+            )
+            result = client.get(f"/api/v1/control/jobs/{ids['job_id']}", headers=analyst)
+            assert result.status_code == 200, result.text
+            return ids["run_id"], result.json()
+
+        run_id, accepted = launch(source_ref, case=profile.case_id, scenario="counterexample")
+        assert accepted["state"] == "completed", json.dumps(accepted["failure"], ensure_ascii=False)
+        accepted_progress = accepted["progress"]
+        assert accepted_progress["approval_projection"]["eligible"] is False
+        (tmp_path / "workspace-launch-resume.json").write_text(
+            json.dumps(
+                {
+                    "run_id": run_id,
+                    "cas_root": str(store.root),
+                    "core_runs_root": str(store.root / "runs"),
+                    "workspace_profile": str(editor_profile),
+                },
+                indent=2,
+            )
+        )
+        for bad_ref, case, anchor, reason in (
+            (different_ref, profile.case_id, _RUN_ID, "launch_source_changed"),
+            (source_ref, "district-access-other", _RUN_ID, "launch_profile_not_established"),
+            (source_ref, profile.case_id, "R_unused_workspace", "launch_profile_not_established"),
+        ):
+            refused_run, refused = launch(
+                bad_ref, case=case, scenario="counterexample", anchor=anchor
+            )
+            assert refused["state"] == "failed", refused
+            assert reason in refused["failure"]["message"]
+            denied = client.get(
+                f"/api/v1/runs/{refused_run}/design-workspace",
+                headers=headers[PolicyOSRole.ANALYST],
+            )
+            assert denied.status_code == 404, denied.text
+
+    cold, cold_headers = make_client()
+    with cold:
+        endpoint = f"/api/v1/runs/{run_id}/design-workspace"
+        results = {
+            role: cold.get(endpoint, headers=role_headers)
+            for role, role_headers in cold_headers.items()
+        }
+        assert results[PolicyOSRole.ANALYST].status_code == 200, results[PolicyOSRole.ANALYST].text
+        assert results[PolicyOSRole.ADMIN].json() == results[PolicyOSRole.ANALYST].json()
+        assert results[PolicyOSRole.VIEWER].status_code == 403
+        view = results[PolicyOSRole.ANALYST].json()
+        assert view["case_id"] == profile.case_id
+        assert view["status"] == "complete"
+        assert view["run_id"] == run_id
+        assert view["run_manifest_ref"] == accepted_progress["manifest_ref"]
+        assert view["claim_ledger_ref"] == accepted_progress["claim_ledger_ref"]
+        assert view["release_status"] == "held_for_authorized_review"
+        assert (
+            view["candidate_strategy_id"]
+            == counterexample.selected_strategy_id
+            == "observe_no_change"
+        )
+        assert (
+            view["counterexample_candidate_strategy_id"]
+            == opening_view.selected_strategy_id
+            == "staged"
+        )
+
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+        selection_ref = ArtifactRef.model_validate(accepted_progress["workspace_selection_ref"])
+        selection = validate_core_model_json_artifact(
+            DesignWorkspaceLaunchSelection, store, selection_ref
+        )
+        ledger = validate_core_model_json_artifact(
+            AppendOnlyClaimLedger, store, ArtifactRef.model_validate(view["claim_ledger_ref"])
+        )
+        assert selection.question == question and selection.source_ref == source_ref
+        assert (
+            selection.rollout_ref == opening_ref
+            and selection.counterexample_ref == counterexample_ref
+        )
+        assert selection.evaluated_ref is not None and selection.evaluated_ref != counterexample_ref
+        evaluated = read_rollout_evaluation(store, selection.evaluated_ref, trust=trust)
+        assert evaluated.request.profile.intergroup_spillover_fraction == Decimal("0.31")
+        assert evaluated.request.trajectory_ref == opening.trajectory_ref
+        assert ledger.run_id == run_id
+        assert all(claim.provenance_ref == selection_ref for claim in ledger.current_claims)
+        terminal = load_terminal_core_run_source(
+            store=store, core_runs_root=store.root / "runs", run_id=run_id
+        )
+        assert terminal.manifest_ref.model_dump(mode="json") == view["run_manifest_ref"]
+        assert any(
+            ref.kind == "scientist.current_policy_comparison" and ref.manifest_profile_sha256
+            for ref in terminal.manifest.outputs
+        )
+    (tmp_path / "native-workspace-readback.json").write_text(json.dumps(view, indent=2))
 
 
 def test_selected_route_reads_missing_mixed_and_complete_from_one_profile(

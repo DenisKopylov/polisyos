@@ -518,6 +518,9 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
         """Dispatch the one governed S2 operation or preserve a typed refusal."""
 
         from polisyos.pdc import Layer2S2DesignSearchInput
+        from polisyos.runtime.http.services.run_design_workspace import (
+            prepare_design_workspace_launch,
+        )
         from polisyos.runtime.quality.workspace.loop import WorkspaceLoop
         from polisyos.runtime.quality.workspace.s2_design_search_operation import (
             S2_DESIGN_SEARCH_OPERATION_ID,
@@ -528,6 +531,32 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
             search_input = Layer2S2DesignSearchInput.model_validate(
                 params.get("layer2_s2_design_search_input")
             )
+            workspace_launch = None
+            if {
+                "design_workspace_base_run",
+                "design_workspace_scenario",
+                "design_workspace_spillover_fraction",
+            } & params.keys():
+                workflow_sources = [
+                    ref
+                    for slot, ref, _ in self._typed_workflow_input_refs(state_payload)
+                    if slot == "data_snapshot_ref"
+                ]
+                if len(workflow_sources) != 1:
+                    raise ValueError("design_workspace_launch_requires_one_workflow_source")
+                workspace_launch = prepare_design_workspace_launch(
+                    profiles=self._run_design_workspace_profiles,
+                    store=self._artifact_store,
+                    base_run_id=params.get("design_workspace_base_run"),
+                    search_input=search_input,
+                    workflow_source=workflow_sources[0],
+                    scenario=params.get("design_workspace_scenario", "opening"),
+                    question=params.get("operator_intent"),
+                    spillover_fraction=params.get("design_workspace_spillover_fraction"),
+                )
+                search_input = search_input.model_copy(
+                    update={"intent_ref": workspace_launch.selection.intent_ref}
+                )
             result = WorkspaceLoop(
                 catalog_graph=getattr(self._registry_providers, "gy_catalog_graph", None),
                 artifact_store=self._artifact_store,
@@ -536,6 +565,7 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
                 search_input=search_input,
                 core_runs_root=self._core_runs_root,
                 run_id=run_id,
+                workspace_launch=workspace_launch,
             )
         except TenantContextNotSetError as exc:
             nonreceipt = RunBoundDesignRecordTenantNonReceipt()
@@ -607,7 +637,7 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
                 failure_message=str(exc),
             )
             raise _WorkflowExecutionNonAuthorityError(str(exc), progress=progress) from exc
-        result_payload = result.model_dump(mode="json")
+        result_payload = result.model_dump(mode="json", exclude_none=True)
         return {
             "state": "completed",
             "phase": "s2_design_search_persist",

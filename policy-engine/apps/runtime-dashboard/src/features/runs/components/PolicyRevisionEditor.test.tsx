@@ -296,9 +296,7 @@ describe("PolicyRevisionEditor", () => {
       "20 / 9",
     );
     expect(
-      screen.getByText(
-        /Keeping all current values does not record a conflict resolution/,
-      ),
+      screen.getByText(/record a decision to keep the current values/),
     ).toBeVisible();
     expect(
       screen.getByRole("spinbutton", { name: "Maximum wait in days" }),
@@ -340,6 +338,102 @@ describe("PolicyRevisionEditor", () => {
       source_branch: branchLocator,
     });
     expect(confirmation).not.toHaveBeenCalled();
+  });
+
+  it("reconnects the signed file and confirms a keep decision for the exact candidate", async () => {
+    const current = issuedPolicyRevision;
+    const keepPreview = {
+      ...policyRevisionPreview,
+      before: current.document,
+      after: current.document,
+      effect: "unchanged",
+    };
+    const grant = {
+      artifact_id: `sha256:${"a".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+    };
+    const candidate = {
+      ...initialPolicyRevision.document,
+      maximum_wait_days: 9,
+    };
+    const retain = vi.fn();
+    const review = vi.fn();
+    const confirm = vi.fn();
+    server.use(
+      http.get(route, ({ request }) =>
+        HttpResponse.json(
+          new URL(request.url).searchParams.get("revision") === "1"
+            ? { ...initialPolicyRevision, current_edition: 2 }
+            : current,
+        ),
+      ),
+      http.post(`${route}/branches`, async ({ request }) => {
+        retain(await request.json());
+        return HttpResponse.json({
+          ...savedBranch(candidate),
+          offline_grant: grant,
+        });
+      }),
+      http.post(`${route}/preview`, async ({ request }) => {
+        review(await request.json());
+        return HttpResponse.json(keepPreview);
+      }),
+      http.post(`${route}/confirm`, async ({ request }) => {
+        confirm(await request.json());
+        return HttpResponse.json(current);
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter>
+          <LocaleProvider>
+            <PolicyRevisionEditor runId={runId} />
+          </LocaleProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Current edition 2");
+    const contents = JSON.stringify({
+      schema_version: "policy_revision.offline_document.v1",
+      grant,
+      document: candidate,
+    });
+    const file = new File([contents], "signed-offline.json", {
+      type: "application/json",
+    });
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => new TextEncoder().encode(contents).buffer,
+    });
+    await user.upload(
+      screen.getByLabelText("Review an edited JSON file"),
+      file,
+    );
+    await screen.findByText(
+      "The offline candidate is saved. Review it against the current edition.",
+    );
+    expect(retain).toHaveBeenCalledExactlyOnceWith({
+      origin: "offline_reconnect",
+      document: JSON.stringify(candidate),
+      offline_grant: grant,
+    });
+    expect(review).not.toHaveBeenCalled();
+    await user.click(
+      screen.getByRole("button", { name: "Keep current values" }),
+    );
+    await screen.findByText(/Confirm to keep the current edition/);
+    expect(review).toHaveBeenCalledExactlyOnceWith({
+      origin: "form",
+      source_branch: branchLocator,
+      document: JSON.stringify(current.document),
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Confirm revision" }));
+    await screen.findByText(
+      "Your decision to keep the current edition was recorded.",
+    );
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(keepPreview.preview);
+    expect(screen.getByText("Current edition 2")).toBeVisible();
   });
 
   it("preserves an independent server title and refuses malformed or foreign local files", async () => {

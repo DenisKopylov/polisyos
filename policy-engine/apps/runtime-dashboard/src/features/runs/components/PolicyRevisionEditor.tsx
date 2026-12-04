@@ -22,14 +22,18 @@ import { Button, Card } from "@polisyos/atlas-ui";
 
 import {
   confirmPolicyRevision,
+  preparePolicyRevisionOffline,
   previewPolicyRevision,
   readPolicyRevision,
   readPolicyRevisionBranch,
   retainPolicyRevisionBranch,
   type PolicyRevision,
   type PolicyRevisionDocument,
+  type PolicyRevisionKeepDecision,
   type PolicyRevisionLocator,
+  type PolicyRevisionOfflineGrant,
   type PolicyRevisionPreview,
+  type PolicyRevisionSubmission,
 } from "../api/policyRevision";
 
 const EDITION_PARAM = "policyRevision";
@@ -37,6 +41,7 @@ const BRANCH_PARAM = "policyBranch";
 const BRANCH_PROFILE_PARAM = "policyBranchProfile";
 const MAX_DOCUMENT_BYTES = 16_384;
 const INPUT_CLASS = "w-full rounded-lg border border-line bg-surface p-2";
+const OFFLINE_DOCUMENT_SCHEMA = "policy_revision.offline_document.v1";
 
 type LocalEdit = {
   source: PolicyRevisionDocument;
@@ -74,12 +79,12 @@ function LocalConflictResolution({
   edit,
   current,
   apply,
-  discard,
+  keep,
 }: {
   edit: LocalEdit;
   current: PolicyRevisionDocument;
   apply: (title: string, maximumWaitDays: string) => void;
-  discard: () => void;
+  keep: () => void;
 }) {
   const { t } = useI18n();
   const titleGroup = useId();
@@ -171,7 +176,13 @@ function LocalConflictResolution({
           </label>
         </fieldset>
       ) : null}
-      <p>{t("policyRevision.localRebaseHelp")}</p>
+      <p>
+        {t(
+          edit.sourceBranch
+            ? "policyRevision.localRebaseHelp"
+            : "policyRevision.localRebaseDraftHelp",
+        )}
+      </p>
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
@@ -190,7 +201,7 @@ function LocalConflictResolution({
         >
           {t("policyRevision.localApply")}
         </Button>
-        <Button type="button" variant="ghost" onClick={discard}>
+        <Button type="button" variant="ghost" onClick={keep}>
           {t("policyRevision.localKeep")}
         </Button>
       </div>
@@ -236,20 +247,75 @@ async function readStaleLocalEdit(runId: string, contents: string) {
   } satisfies LocalEdit;
 }
 
-function downloadDocument(document: PolicyRevisionDocument, local = false) {
-  const blob = new Blob([JSON.stringify(document, null, 2)], {
+function downloadDocument(
+  document: PolicyRevisionDocument,
+  local = false,
+  offline?: PolicyRevisionOfflineGrant,
+) {
+  const contents = offline
+    ? {
+        schema_version: OFFLINE_DOCUMENT_SCHEMA,
+        grant: offline.grant,
+        expires_at: offline.expires_at,
+        document,
+      }
+    : document;
+  const blob = new Blob([JSON.stringify(contents, null, 2)], {
     type: "application/json",
   });
   const url = URL.createObjectURL(blob);
   const link = window.document.createElement("a");
   link.href = url;
-  link.download = `${document.run_id}-edition-${document.base_edition}${local ? "-local" : ""}.json`;
+  const suffix = offline ? "-offline" : local ? "-local" : "";
+  link.download = `${document.run_id}-edition-${document.base_edition}${suffix}.json`;
   link.click();
   URL.revokeObjectURL(url);
 }
 
+function fileSubmission(contents: string): PolicyRevisionSubmission {
+  const parsed: unknown = JSON.parse(contents);
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    "schema_version" in parsed &&
+    parsed.schema_version === OFFLINE_DOCUMENT_SCHEMA
+  ) {
+    const grant = "grant" in parsed ? parsed.grant : null;
+    if (
+      !grant ||
+      typeof grant !== "object" ||
+      !("artifact_id" in grant) ||
+      typeof grant.artifact_id !== "string" ||
+      !("manifest_profile_sha256" in grant) ||
+      typeof grant.manifest_profile_sha256 !== "string" ||
+      !("document" in parsed) ||
+      !parsed.document ||
+      typeof parsed.document !== "object"
+    ) {
+      throw new RuntimeApiRequestError(null, 422, "Invalid offline file");
+    }
+    return {
+      origin: "offline_reconnect",
+      document: JSON.stringify(parsed.document),
+      offline_grant: {
+        artifact_id: grant.artifact_id,
+        manifest_profile_sha256: grant.manifest_profile_sha256,
+      },
+    };
+  }
+  return { origin: "editable_document", document: contents };
+}
+
 function errorKey(error: unknown) {
   if (isRuntimeApiRequestError(error)) {
+    if (error.code === "policy_revision_offline_window_closed")
+      return "policyRevision.offlineWindowClosed";
+    if (
+      error.code === "policy_revision_offline_grant_required" ||
+      error.code === "policy_revision_offline_grant_unverified" ||
+      error.code === "policy_revision_offline_scope_mismatch"
+    )
+      return "policyRevision.offlineGrantInvalid";
     if (error.status === 403) return "policyRevision.denied";
     if (error.code === "policy_revision_stale_base")
       return "policyRevision.stale";
@@ -278,6 +344,7 @@ function PolicyRevisionForm({
   branchLink,
   clearBranch,
   resolvedEditions,
+  keepDecisions,
 }: {
   edition: PolicyRevision;
   historyLink: (revision?: number) => string;
@@ -290,6 +357,7 @@ function PolicyRevisionForm({
   branchLink: (branch: PolicyRevisionLocator) => string;
   clearBranch: () => void;
   resolvedEditions: readonly number[] | undefined;
+  keepDecisions: readonly PolicyRevisionKeepDecision[] | undefined;
 }) {
   const { t } = useI18n();
   const network = useMaybeNetworkStatus();
@@ -312,9 +380,12 @@ function PolicyRevisionForm({
     matchingEdit?.maximumWaitDays ?? String(document.maximum_wait_days),
   );
   const [proposal, setProposal] = useState<PolicyRevisionPreview | null>(null);
-  const [operation, setOperation] = useState<"preview" | "confirm" | null>(
-    null,
-  );
+  const [proposalRecordsKeep, setProposalRecordsKeep] = useState(false);
+  const [offlineGrant, setOfflineGrant] =
+    useState<PolicyRevisionOfflineGrant | null>(null);
+  const [operation, setOperation] = useState<
+    "preview" | "confirm" | "offline" | null
+  >(null);
   const [message, setMessage] = useState<string | null>(null);
   const value = Number(days);
   const usableInput =
@@ -351,13 +422,42 @@ function PolicyRevisionForm({
     if (proposal) proposalHeadingRef.current?.focus();
   }, [proposal]);
 
-  async function review(
-    command: () => Promise<{
-      origin: "form" | "editable_document";
-      document: string;
-      source_branch?: PolicyRevisionLocator;
-    }>,
+  async function retainLocalEdit(
+    submission: PolicyRevisionSubmission,
+    requireSession: () => void,
   ) {
+    const retained = await readStaleLocalEdit(
+      document.run_id,
+      submission.document,
+    );
+    requireSession();
+    if (!retained) {
+      setMessage("policyRevision.invalidDocument");
+      return false;
+    }
+    if (submission.origin !== "offline_reconnect") setLocalEdit(retained);
+    const branch = await retainPolicyRevisionBranch(
+      document.run_id,
+      submission,
+    );
+    requireSession();
+    if (
+      !sameBase(branch.before, retained.source) ||
+      !sameBase(branch.after, retained.source) ||
+      branch.after.title !== retained.title ||
+      branch.after.maximum_wait_days !== Number(retained.maximumWaitDays)
+    ) {
+      throw new TypeError("Retained candidate differs from the local file");
+    }
+    setLocalEdit({
+      ...retained,
+      sourceBranch: branch.branch,
+      sourceBranchBaseEdition: branch.before.base_edition,
+    });
+    return true;
+  }
+
+  async function review(command: () => Promise<PolicyRevisionSubmission>) {
     if (!mayEdit || operation || !online || revalidationRequired) return;
     const requireSession = captureAuthSessionGuard();
     setProposal(null);
@@ -367,8 +467,17 @@ function PolicyRevisionForm({
     try {
       submission = await command();
       requireSession();
+      if (submission.origin === "offline_reconnect") {
+        if (await retainLocalEdit(submission, requireSession)) {
+          setMessage("policyRevision.offlineRestored");
+        }
+        return;
+      }
       const next = await previewPolicyRevision(document.run_id, submission);
       requireSession();
+      setProposalRecordsKeep(
+        next.effect === "unchanged" && Boolean(submission.source_branch),
+      );
       setProposal(next);
     } catch (error) {
       if (
@@ -377,35 +486,7 @@ function PolicyRevisionForm({
         submission?.origin === "editable_document"
       ) {
         try {
-          const retained = await readStaleLocalEdit(
-            document.run_id,
-            submission.document,
-          );
-          requireSession();
-          if (!retained) {
-            setMessage("policyRevision.invalidDocument");
-            return;
-          }
-          setLocalEdit(retained);
-          const branch = await retainPolicyRevisionBranch(
-            document.run_id,
-            submission,
-          );
-          requireSession();
-          if (
-            !sameBase(branch.before, retained.source) ||
-            !sameBase(branch.after, retained.source) ||
-            branch.after.title !== retained.title ||
-            branch.after.maximum_wait_days !== Number(retained.maximumWaitDays)
-          )
-            throw new TypeError(
-              "Retained candidate differs from the local file",
-            );
-          setLocalEdit({
-            ...retained,
-            sourceBranch: branch.branch,
-            sourceBranchBaseEdition: branch.before.base_edition,
-          });
+          if (!(await retainLocalEdit(submission, requireSession))) return;
         } catch {
           setMessage("policyRevision.branchSaveFailed");
           return;
@@ -432,16 +513,47 @@ function PolicyRevisionForm({
     }
     void review(async () => {
       try {
-        return {
-          origin: "editable_document",
-          document: new TextDecoder("utf-8", { fatal: true }).decode(
-            await file.arrayBuffer(),
-          ),
-        };
+        const contents = new TextDecoder("utf-8", { fatal: true }).decode(
+          await file.arrayBuffer(),
+        );
+        return fileSubmission(contents);
       } catch {
         throw new RuntimeApiRequestError(null, 422, "Invalid UTF-8 JSON");
       }
     });
+  }
+
+  async function prepareOffline() {
+    if (
+      !online ||
+      !mayEdit ||
+      !edition.can_prepare_offline ||
+      !usableInput ||
+      operation ||
+      revalidationRequired
+    )
+      return;
+    const requireSession = captureAuthSessionGuard();
+    setOperation("offline");
+    setMessage(null);
+    try {
+      const grant = await preparePolicyRevisionOffline(
+        document.run_id,
+        document.base,
+      );
+      requireSession();
+      setOfflineGrant(grant);
+      downloadDocument(
+        { ...document, title, maximum_wait_days: value },
+        true,
+        grant,
+      );
+      setMessage("policyRevision.offlinePrepared");
+    } catch (error) {
+      setMessage(errorKey(error));
+    } finally {
+      setOperation(null);
+    }
   }
 
   async function confirm() {
@@ -457,11 +569,15 @@ function PolicyRevisionForm({
       );
       requireSession();
       setProposal(null);
-      setLocalEdit(null);
+      if (!proposalRecordsKeep) setLocalEdit(null);
       await refresh();
       requireSession();
       if (result.document.base_edition === document.base_edition) {
-        setMessage("policyRevision.unchanged");
+        setMessage(
+          proposalRecordsKeep
+            ? "policyRevision.keepRecorded"
+            : "policyRevision.unchanged",
+        );
         headingRef.current?.focus();
       }
     } catch (error) {
@@ -622,7 +738,19 @@ function PolicyRevisionForm({
             });
             setMessage("policyRevision.localApplied");
           }}
-          discard={() => setLocalEdit(null)}
+          keep={() => {
+            if (!localEdit.sourceBranch) {
+              setLocalEdit(null);
+              return;
+            }
+            void review(() =>
+              Promise.resolve({
+                origin: "form",
+                document: JSON.stringify(document),
+                source_branch: localEdit.sourceBranch,
+              }),
+            );
+          }}
         />
       ) : null}
       {localEdit?.sourceBranch ? (
@@ -641,9 +769,22 @@ function PolicyRevisionForm({
             <p>
               {resolvedEditions.length
                 ? `${t("policyRevision.branchResolved")} ${resolvedEditions.join(", ")}`
-                : t("policyRevision.branchUnresolved")}
+                : !keepDecisions?.length &&
+                  t("policyRevision.branchUnresolved")}
             </p>
           ) : null}
+          {keepDecisions?.map((decision) => (
+            <p key={decision.decision.artifact_id}>
+              {t("policyRevision.keepDecision", {
+                edition: decision.edition,
+                actor: decision.selected_by,
+              })}{" "}
+              ·{" "}
+              <time dateTime={decision.selected_at}>
+                {decision.selected_at}
+              </time>
+            </p>
+          ))}
           {matchingEdit && mayEdit ? (
             <Button
               type="button"
@@ -767,11 +908,24 @@ function PolicyRevisionForm({
               downloadDocument(
                 { ...document, title, maximum_wait_days: value },
                 true,
+                offlineGrant ?? undefined,
               );
               setMessage("policyRevision.localPrepared");
             }}
           >
             {t("policyRevision.downloadLocal")}
+          </Button>
+        ) : null}
+        {mayEdit && edition.can_prepare_offline && online ? (
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={
+              !usableInput || operation !== null || revalidationRequired
+            }
+            onClick={() => void prepareOffline()}
+          >
+            {t("policyRevision.downloadOffline")}
           </Button>
         ) : null}
         {mayEdit ? (
@@ -793,7 +947,13 @@ function PolicyRevisionForm({
             {t("policyRevision.proposedChange")}
           </h3>
           <div id={confirmationId} role="status" className="space-y-1 text-sm">
-            <p>{t(`policyRevision.effects.${proposal.effect}`)}</p>
+            <p>
+              {t(
+                proposalRecordsKeep
+                  ? "policyRevision.confirmKeep"
+                  : `policyRevision.effects.${proposal.effect}`,
+              )}
+            </p>
             {proposal.before.title === proposal.after.title ? null : (
               <p>
                 <del>{proposal.before.title}</del>{" "}
@@ -1091,6 +1251,7 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
       branchLink={branchLink}
       clearBranch={clearBranch}
       resolvedEditions={branchQuery.data?.resolved_editions}
+      keepDecisions={branchQuery.data?.keep_decisions}
       revalidationRequired={
         online && (requiresRevalidation || query.isFetching)
       }

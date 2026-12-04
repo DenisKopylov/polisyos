@@ -41,6 +41,7 @@ export const initialPolicyRevision: PolicyRevision = {
   selected_by: null,
   selected_at: null,
   can_edit: true,
+  can_prepare_offline: false,
   authority_purpose: "local_candidate_design",
 };
 

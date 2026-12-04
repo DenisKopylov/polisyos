@@ -54,6 +54,7 @@ import {
   buildNaturalLanguageLaunchRequest,
   buildWorkflowLaunchRequest,
   hasInvalidLimitedRunBudget,
+  hasDesignWorkspaceSelection,
   hasInvalidS2DesignSearchInput,
   naturalLanguageLaunchSchema,
   S2_DESIGN_SEARCH_INPUT_ERROR,
@@ -1780,7 +1781,9 @@ export function WorkflowComposerSection({
     name: "dataSourceType",
   });
   const dataSourceSupportsProfile =
-    dataSourceType === "view" || dataSourceType === "bindings";
+    dataSourceType === "view" ||
+    dataSourceType === "bindings" ||
+    hasDesignWorkspaceSelection(workflowParamValues);
   const { errors } = form.formState;
   const dataSourceProfileError = errors.dataSourceProfileSha256?.message;
   const workflowFieldError = (message: string | undefined) =>

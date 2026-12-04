@@ -839,6 +839,14 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async resolvePublicDecisionAlias(params) {
+    const path = `/api/v1/public-decisions/index`;
+    const query = this.buildQuery({
+      ["alias"]: this.readWireParam(params, "alias", true),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async verifyPublicDecisionRecord(params) {
     const path = `/api/v1/public-decisions/verification`;
     const query = this.buildQuery({

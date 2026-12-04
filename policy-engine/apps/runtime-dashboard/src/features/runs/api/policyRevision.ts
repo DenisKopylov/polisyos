@@ -12,7 +12,12 @@ export type PolicyRevisionBranch =
   components["schemas"]["PolicyRevisionBranch"];
 export type PolicyRevisionLocator =
   components["schemas"]["PolicyRevisionLocator"];
-type RevisionSubmission = components["schemas"]["PolicyRevisionSubmission"];
+export type PolicyRevisionOfflineGrant =
+  components["schemas"]["PolicyRevisionOfflineGrant"];
+export type PolicyRevisionKeepDecision =
+  components["schemas"]["PolicyRevisionKeepDecision"];
+export type PolicyRevisionSubmission =
+  components["schemas"]["PolicyRevisionSubmission"];
 
 const REVISION = "/api/v1/control/policy-revisions/{run_id}";
 
@@ -45,7 +50,7 @@ export async function readPolicyRevision(runId: string, revision?: number) {
 
 export async function previewPolicyRevision(
   runId: string,
-  body: RevisionSubmission,
+  body: PolicyRevisionSubmission,
 ) {
   const { data, error, response } = await runtimeApiClient.POST(
     `${REVISION}/preview`,
@@ -67,9 +72,34 @@ function matchesLocator(
   );
 }
 
+export async function preparePolicyRevisionOffline(
+  runId: string,
+  base: PolicyRevisionLocator,
+) {
+  const { data, error, response } = await runtimeApiClient.POST(
+    `${REVISION}/offline-grants`,
+    {
+      baseUrl: runtimeApiBaseUrl(),
+      params: { path: { run_id: runId } },
+      body: base,
+    },
+  );
+  if (!data || !response.ok) {
+    throw createRuntimeApiError(
+      response,
+      error,
+      "Unable to prepare the offline grant",
+    );
+  }
+  if (!matchesLocator(data.base, base)) {
+    throw new TypeError("Offline grant differs from the requested edition");
+  }
+  return data;
+}
+
 export async function retainPolicyRevisionBranch(
   runId: string,
-  body: RevisionSubmission,
+  body: PolicyRevisionSubmission,
 ) {
   const { data, error, response } = await runtimeApiClient.POST(
     `${REVISION}/branches`,

@@ -37,6 +37,7 @@ __all__ = [
     "FederationSnapshotProjectionError",
     "FieldSpec",
     "HolderComputeLease",
+    "HolderComputeMeasure",
     "HolderComputeQuery",
     "HolderComputeReceiver",
     "HolderComputeService",
@@ -152,6 +153,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "HolderComputeLease": (
         "polisyos.fabric.connectors.federation.holder_execution",
         "HolderComputeLease",
+    ),
+    "HolderComputeMeasure": (
+        "polisyos.fabric.connectors.federation.holder_execution",
+        "HolderComputeMeasure",
     ),
     "HolderComputeQuery": (
         "polisyos.fabric.connectors.federation.holder_execution",

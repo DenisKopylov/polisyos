@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from datetime import UTC, datetime
 from sqlite3 import Error as SQLiteError
 from typing import Annotated, Literal
@@ -36,6 +37,7 @@ from polisyos.runtime.http.errors import (
 )
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.resource_binding import BoundAuthorizationResource
+from polisyos.runtime.http.security import PUBLIC_DECISION_INDEX_PATH
 from polisyos.runtime.http.services.public_decision_verification import (
     PublicDecisionVerificationError,
     PublicDecisionVerificationService,
@@ -313,6 +315,41 @@ def verify_public_decision_record(
             "Content-Encoding": "identity",
             "X-Content-Type-Options": "nosniff",
         },
+    )
+
+
+@router.get(
+    PUBLIC_DECISION_INDEX_PATH,
+    response_model=GovernedPublicRecordIssued,
+    operation_id="resolve_public_decision_alias",
+    responses={404: {"description": "No uniquely authorized public record matches the alias."}},
+)
+def resolve_public_decision_alias(
+    request: Request,
+    response: Response,
+    alias: Annotated[str, Query(min_length=3, max_length=64)],
+) -> GovernedPublicRecordIssued | Response:
+    """Discover a record through an exact alias approved by its current disclosure mandate."""
+    response.headers.update(_PUBLIC_READ_HEADERS)
+    owner = _service(request).governed_owner
+    record = None
+    if owner is not None:
+        with suppress(GovernedPublicRecordError, KeyError, OSError, TypeError, ValueError):
+            record = owner.resolve_public_alias(alias, observed_at=datetime.now(UTC))
+    if record is None:
+        refusal = problem_response(
+            status_code=404,
+            code="public_decision_unavailable",
+            detail="The selected public decision is unavailable.",
+            request_id=getattr(request.state, "request_id", None),
+            instance=request.url.path,
+        )
+        refusal.headers.update(_PUBLIC_READ_HEADERS)
+        return refusal
+    return GovernedPublicRecordIssued(
+        record_id=record.record_id,
+        public_path=f"/public/decisions/{record.record_id}",
+        promoted_record=record,
     )
 
 

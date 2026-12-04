@@ -65,6 +65,7 @@ from polisyos.runtime.http.resource_binding import (
 )
 from polisyos.runtime.http.security import (
     AUTHORIZATION_STATE_FIELDS,
+    PUBLIC_DECISION_INDEX_PATH,
     clear_request_auth_context,
 )
 
@@ -397,7 +398,14 @@ else:
 
 
 _PUBLIC_PATHS = frozenset(
-    {"/health", "/ready", "/metrics", "/auth/callback", "/api/v1/public-decisions/verification"}
+    {
+        "/health",
+        "/ready",
+        "/metrics",
+        "/auth/callback",
+        "/api/v1/public-decisions/verification",
+        PUBLIC_DECISION_INDEX_PATH,
+    }
 )
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _SENSITIVE_POLICY_HEADERS = frozenset(

@@ -154,6 +154,11 @@ class PublicationMandateStatement(_StrictModel):
     issuer_id: str = Field(min_length=1)
     signing_key_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     public_document_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    discoverable_alias: str | None = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9-]{2,63}$",
+        exclude_if=lambda value: value is None,
+    )
     decision_packet_ref: artifacts.ArtifactRef
     owner_scope_ref: str = Field(min_length=1)
     ledger_artifact_ref: artifacts.ArtifactRef

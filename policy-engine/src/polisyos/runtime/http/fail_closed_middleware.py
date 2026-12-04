@@ -9,6 +9,7 @@ from polisyos.runtime.http.access_audit import (
     emit_runtime_authorization_audit_async,
 )
 from polisyos.runtime.http.errors import problem_response
+from polisyos.runtime.http.security import PUBLIC_DECISION_INDEX_PATH
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -28,7 +29,14 @@ else:  # pragma: no cover - optional runtime dependency
 
 
 _PUBLIC_PATHS = frozenset(
-    {"/health", "/ready", "/metrics", "/auth/callback", "/api/v1/public-decisions/verification"}
+    {
+        "/health",
+        "/ready",
+        "/metrics",
+        "/auth/callback",
+        "/api/v1/public-decisions/verification",
+        PUBLIC_DECISION_INDEX_PATH,
+    }
 )
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 

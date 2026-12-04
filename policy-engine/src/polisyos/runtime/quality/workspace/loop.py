@@ -161,6 +161,7 @@ from polisyos.scientist.orchestration.workflows.builder import (
 
 if TYPE_CHECKING:
     from polisyos.pdc import Layer2S2DesignSearchInput
+    from polisyos.runtime.http.services.run_design_workspace import PreparedDesignWorkspaceLaunch
     from polisyos.runtime.quality.workspace.s2_design_search_operation import (
         S2DesignSearchOperationResult,
     )
@@ -1653,6 +1654,7 @@ class WorkspaceLoop:
         search_input: Layer2S2DesignSearchInput,
         core_runs_root: Path,
         run_id: str,
+        workspace_launch: PreparedDesignWorkspaceLaunch | None = None,
     ) -> S2DesignSearchOperationResult:
         """Resolve and execute the exact registered S2 REFINE operation."""
 
@@ -1688,6 +1690,7 @@ class WorkspaceLoop:
             store=self._artifact_store,
             core_runs_root=core_runs_root,
             run_id=run_id,
+            workspace_launch=workspace_launch,
         )
 
     def decompose_fixture(

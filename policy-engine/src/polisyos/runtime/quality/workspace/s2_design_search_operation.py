@@ -18,6 +18,8 @@ from polisyos.runtime.http.services.adapters.core_run import derive_core_run_dir
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from polisyos.runtime.http.services.run_design_workspace import PreparedDesignWorkspaceLaunch
+
 S2_DESIGN_SEARCH_OPERATION_ID = "phase2.refine.layer2_s2_design_search"
 
 
@@ -31,6 +33,8 @@ class S2DesignSearchOperationResult(BaseModel):
     search_ledger_ref: artifacts.ArtifactRef
     binding_ref: artifacts.ArtifactRef
     manifest_ref: artifacts.ArtifactRef
+    workspace_selection_ref: artifacts.ArtifactRef | None = None
+    claim_ledger_ref: artifacts.ArtifactRef | None = None
 
 
 def execute_s2_design_search_operation(
@@ -40,6 +44,7 @@ def execute_s2_design_search_operation(
     store: artifacts.FileSystemCAS,
     core_runs_root: Path,
     run_id: str,
+    workspace_launch: PreparedDesignWorkspaceLaunch | None = None,
 ) -> S2DesignSearchOperationResult:
     """Execute the exact governed S2 operation under verified ambient ownership."""
 
@@ -98,12 +103,32 @@ def execute_s2_design_search_operation(
         persisted.binding_ref,
     ):
         run_context.add_output(artifact_ref)
+    workspace_selection_ref = claim_ledger_ref = None
+    if workspace_launch is not None:
+        from polisyos.runtime.http.services.run_design_workspace import (
+            persist_design_workspace_launch_claims,
+            read_design_workspace_edit_base,
+        )
+
+        workspace_selection_ref, claim_ledger_ref = persist_design_workspace_launch_claims(
+            store, workspace_launch, run_id=run_id, s2_binding_ref=persisted.binding_ref
+        )
+        run_context.add_input(workspace_launch.selection.source_ref)
+        run_context.add_output(workspace_selection_ref)
+        run_context.add_output(claim_ledger_ref)
+        if workspace_launch.selection.evaluated_ref is not None:
+            run_context.add_output(workspace_launch.selection.evaluated_ref)
+        comparison_ref = read_design_workspace_edit_base(store, workspace_launch)
+        if comparison_ref is not None:
+            run_context.add_output(comparison_ref)
     manifest_ref = run_context.finalize()
     return S2DesignSearchOperationResult(
         design_record_ref=persisted.design_record_ref,
         search_ledger_ref=persisted.search_ledger_ref,
         binding_ref=persisted.binding_ref,
         manifest_ref=manifest_ref,
+        workspace_selection_ref=workspace_selection_ref,
+        claim_ledger_ref=claim_ledger_ref,
     )
 
 

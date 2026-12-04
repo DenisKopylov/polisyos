@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,7 @@ from polisyos.core.artifacts import FileSystemCAS
 from polisyos.core.artifacts.canonical_profile import read_core_json_artifact
 from polisyos.core.contracts.control import ExploratoryQuestionSelection
 from polisyos.runtime.http.container import RuntimeContainerOverrides
+from polisyos.runtime.quality import exploratory_monitoring
 from polisyos.runtime.quality.exploratory_question_case_selection import (
     ExploratoryQuestionCaseSelectionOwner,
 )
@@ -43,7 +44,12 @@ def _candidate(
     assert plan.commission_ref is not None
     commission = o2_fixture.ExploratoryResearchCommission.model_validate_json(
         store.get_bytes(plan.commission_ref)
-    ).model_copy(update={"recipient_identity": recipient})
+    ).model_copy(
+        update={
+            "recipient_identity": recipient,
+            "deadline": plan.windows[-1].end + timedelta(days=3),
+        }
+    )
     commission_ref = o2_fixture._sign(
         store,
         o2_fixture.persist_exploratory_commission(store, commission),
@@ -241,6 +247,46 @@ def test_o2_selection_opens_candidate_through_served_nl_run(
         opening = compiler_context["candidate_context"]["exploratory_question_case_opening"]
         assert opening["candidate_id"] == candidate_id
         assert opening["admission_state"] == "candidate_unverified"
+
+        quote = opening["natively_recomputed_measurement_value"]["objective"]["request"]
+        quote_deadline = datetime.fromisoformat(quote["deadline"])
+        assert quote_deadline < datetime.fromisoformat(opening["commission_deadline"])
+        expiring, _ = _post_launch(client, body, key=uuid.uuid4().hex)
+        assert expiring.status_code == 200, expiring.text
+        expiring_job_id = str(expiring.json()["job_id"])
+        compiler_calls = len(compiler_contexts)
+
+        class QuoteExpiryClock(datetime):
+            @classmethod
+            def now(cls, tz: tzinfo | None = None) -> datetime:
+                if tz is None:
+                    return quote_deadline.replace(tzinfo=None)
+                return quote_deadline.astimezone(tz)
+
+        with monkeypatch.context() as expired_clock:
+            expired_clock.setattr(exploratory_monitoring, "datetime", QuoteExpiryClock)
+            refused, _ = _post_launch(client, body, key=uuid.uuid4().hex)
+            assert refused.status_code == 422, refused.text
+            assert refused.json()["code"] == "research_question_case_measurement_deadline_elapsed"
+            historical = exploratory_monitoring.read_exploratory_monitoring(
+                o2_store, result_ref, trust=trust
+            )
+            assert historical.result_ref == result_ref
+            assert (
+                dispatch_one_control_job(
+                    store=service._control_store,
+                    handler=service._process_control_job,
+                    expected_job_id=expiring_job_id,
+                )
+                == expiring_job_id
+            )
+        expired = service._control_store.get_job(expiring_job_id)
+        assert expired is not None
+        assert expired.state == "failed"
+        assert "research_question_case_measurement_deadline_elapsed" in (
+            str(expired.error_message) + json.dumps(dict(expired.progress), sort_keys=True)
+        )
+        assert len(compiler_contexts) == compiler_calls
 
         queued_stop, _ = _post_launch(client, body, key=uuid.uuid4().hex)
         assert queued_stop.status_code == 200, queued_stop.text

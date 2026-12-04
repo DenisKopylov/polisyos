@@ -11,6 +11,8 @@ from polisyos.core.security import PolicyOSRole, UserIdentityClaims
 _FIXTURE_IDENTITY_ENV = "POLISYOS_ENABLE_DEV_FIXTURE_IDENTITY"
 _FIXTURE_IDENTITY_ISSUER = "polisyos://fixture-identity"
 
+PUBLIC_DECISION_INDEX_PATH = "/api/v1/public-decisions/index"
+
 AUTHORIZATION_STATE_FIELDS = (
     "user_claims",
     "authenticated_tenant_id",

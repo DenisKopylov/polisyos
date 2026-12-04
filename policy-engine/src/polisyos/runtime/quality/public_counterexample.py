@@ -31,6 +31,7 @@ from polisyos.scientist.governance.continuous import (
     load_lifecycle_bridge_result,
     monitor_event_id,
     persist_governance_monitor_event,
+    resolve_governance_monitor_event,
 )
 from polisyos.scientist.policy_design import check_measured_hard_bound
 
@@ -98,6 +99,7 @@ class PublicCounterexampleScope(_Record):
     baseline_minimum_percent: _Percent
     permitted_minimum_percents: tuple[_Percent, ...] = Field(min_length=2, max_length=16)
     submission_limit: Annotated[int, Field(strict=True, ge=1, le=128)] = 32
+    disclose_signature_review: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     valid_from: AwareDatetime
     valid_until: AwareDatetime
 
@@ -165,6 +167,14 @@ class PublicCounterexampleCommand(_Record):
     candidate: PublicCounterexampleInput
 
 
+class PublicCounterexampleSignatureReviewStatus(_Record):
+    """Receipt-bound projection of the exact publisher's advisory action."""
+
+    claim_handle: Annotated[str, Field(pattern=r"^gph_[A-Za-z0-9_-]{32}$")]
+    disposition: Literal["review_required"] = "review_required"
+    directed_at: AwareDatetime
+
+
 class PublicCounterexampleStatus(_Record):
     """A public scientific assessment without the receipt secret."""
 
@@ -178,6 +188,9 @@ class PublicCounterexampleStatus(_Record):
     status: Literal["submitted", "accepted", "rejected", "insufficient"]
     reason: str | None = None
     reviewed_at: AwareDatetime | None = None
+    signature_review: PublicCounterexampleSignatureReviewStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PublicCounterexampleReceipt(PublicCounterexampleStatus):
@@ -227,6 +240,11 @@ class CounterexampleSignatureReview(_Record):
     order_ref: ArtifactRef
     monitor_event_ref: ArtifactRef
     lifecycle_bridge_result_ref: ArtifactRef
+
+
+class _RetainedSignatureReview(_Record):
+    result: CounterexampleSignatureReview
+    publisher_public_key_pem: str = Field(min_length=1, max_length=4096)
 
 
 class PublicCounterexampleUnavailableError(ValueError):
@@ -412,6 +430,14 @@ class PublicCounterexampleOwner:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS counterexample_signature_reviews (
+                    receipt_digest TEXT NOT NULL PRIMARY KEY,
+                    exact_result TEXT NOT NULL
+                )
+                """
+            )
         except BaseException:
             connection.close()
             raise
@@ -478,6 +504,7 @@ class PublicCounterexampleOwner:
         submission: _Submission,
         receipt: str,
         review: _Review | None,
+        signature_review: PublicCounterexampleSignatureReviewStatus | None = None,
     ) -> PublicCounterexampleReceipt:
         return PublicCounterexampleReceipt(
             record_id=submission.record_id,
@@ -489,6 +516,7 @@ class PublicCounterexampleOwner:
             status=review.verdict if review is not None else "submitted",
             reason=review.reason if review is not None else None,
             reviewed_at=review.reviewed_at if review is not None else None,
+            signature_review=signature_review,
         )
 
     def view(self, record_id: str) -> PublicCounterexampleView:
@@ -632,7 +660,13 @@ class PublicCounterexampleOwner:
             if review_ref is not None
             else None
         )
-        return self._receipt(scope, submission, receipt, review)
+        signature_review = None
+        if scope.disclose_signature_review and review is not None and review.verdict == "accepted":
+            with closing(self._connection()) as connection:
+                retained = self._retained_signature_review(connection, submission.receipt_digest)
+            if retained is not None:
+                signature_review = self._read_signature_review(record_id, receipt, retained)
+        return self._receipt(scope, submission, receipt, review, signature_review)
 
     def _signature_review_order(
         self, record_id: str, receipt: str, *, directed_at: datetime
@@ -676,16 +710,14 @@ class PublicCounterexampleOwner:
             _signature_review_inputs(order),
         )
 
-    def publish_signature_review(
+    def _verify_signature_review_order(
         self,
         record_id: str,
         receipt: str,
         signed_order_ref: ArtifactRef,
         *,
         publisher_public_key_pem: str,
-        lifecycle_publisher: Callable[[ArtifactRef], _SignatureCustodyPublication],
-    ) -> CounterexampleSignatureReview:
-        """Verify the original publisher's order and deliver an exact advisory monitor."""
+    ) -> _SignatureReviewOrder:
         order = _load(self.store, signed_order_ref, _SIGNATURE_REVIEW_ORDER, _SignatureReviewOrder)
         expected = self._signature_review_order(record_id, receipt, directed_at=order.directed_at)
         if order != expected or list(
@@ -711,9 +743,86 @@ class PublicCounterexampleOwner:
             raise PublicCounterexampleUnavailableError(
                 "public_counterexample_publication_signer_unavailable"
             )
-        return _publish_signature_review(
-            self.publication.store, lifecycle_publisher, signed_order_ref, order
+        return order
+
+    @staticmethod
+    def _retained_signature_review(
+        connection: sqlite3.Connection, receipt_digest: str
+    ) -> _RetainedSignatureReview | None:
+        row = connection.execute(
+            "SELECT exact_result FROM counterexample_signature_reviews WHERE receipt_digest=?",
+            (receipt_digest,),
+        ).fetchone()
+        return None if row is None else _RetainedSignatureReview.model_validate_json(row[0])
+
+    def _read_signature_review(
+        self, record_id: str, receipt: str, retained: _RetainedSignatureReview
+    ) -> PublicCounterexampleSignatureReviewStatus:
+        result = retained.result
+        order = self._verify_signature_review_order(
+            record_id,
+            receipt,
+            result.order_ref,
+            publisher_public_key_pem=retained.publisher_public_key_pem,
         )
+        _verify_signature_review_bridge(self.publication.store, result, order)
+        try:
+            handle = self.publication.resolve_public_claim_handle(
+                record_id,
+                claim_id=order.claim_id,
+                public_document_digest=order.public_document_digest,
+            )
+        except (GovernedPublicRecordError, KeyError, OSError, ValueError) as exc:
+            raise PublicCounterexampleUnavailableError(
+                "public_counterexample_signature_review_unavailable"
+            ) from exc
+        return PublicCounterexampleSignatureReviewStatus(
+            claim_handle=handle, directed_at=order.directed_at
+        )
+
+    def publish_signature_review(
+        self,
+        record_id: str,
+        receipt: str,
+        signed_order_ref: ArtifactRef,
+        *,
+        publisher_public_key_pem: str,
+        lifecycle_publisher: Callable[[ArtifactRef], _SignatureCustodyPublication],
+    ) -> CounterexampleSignatureReview:
+        """Bridge the publisher's verified order and retain an appointed receipt link."""
+        order = self._verify_signature_review_order(
+            record_id,
+            receipt,
+            signed_order_ref,
+            publisher_public_key_pem=publisher_public_key_pem,
+        )
+        scope, _, _ = self._scope(record_id)
+        if not scope.disclose_signature_review:
+            return _publish_signature_review(
+                self.publication.store, lifecycle_publisher, signed_order_ref, order
+            )
+        receipt_digest = _key(receipt)
+        with closing(self._connection()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            retained = self._retained_signature_review(connection, receipt_digest)
+            if retained is not None:
+                if retained.result.order_ref != signed_order_ref:
+                    raise PublicCounterexampleUnavailableError(
+                        "public_counterexample_conflicting_signature_review"
+                    )
+                _verify_signature_review_bridge(self.publication.store, retained.result, order)
+                return retained.result
+            result = _publish_signature_review(
+                self.publication.store, lifecycle_publisher, signed_order_ref, order
+            )
+            retained = _RetainedSignatureReview(
+                result=result, publisher_public_key_pem=publisher_public_key_pem
+            )
+            connection.execute(
+                "INSERT INTO counterexample_signature_reviews VALUES (?, ?)",
+                (receipt_digest, retained.model_dump_json()),
+            )
+        return result
 
     def read_appointed(
         self,
@@ -736,54 +845,71 @@ def _signature_review_inputs(order: _SignatureReviewOrder) -> list[InputRef]:
     ]
 
 
-def _publish_signature_review(
-    store: ArtifactStore,
-    publisher: Callable[[ArtifactRef], _SignatureCustodyPublication],
+def _signature_review_monitor(
     order_ref: ArtifactRef,
     order: _SignatureReviewOrder,
-) -> CounterexampleSignatureReview:
+) -> GovernanceMonitorEvent:
     packet = order.binding.decision_packet_ref
-    event = persist_governance_monitor_event(
-        store,
-        GovernanceMonitorEvent(
-            event_id=monitor_event_id(
-                decision_packet_ref=packet,
-                event_type="policy_context_drift",
-                reason=f"published_signature_counterexample_review:{order_ref.artifact_id}",
-            ),
+    return GovernanceMonitorEvent(
+        event_id=monitor_event_id(
             decision_packet_ref=packet,
             event_type="policy_context_drift",
-            severity="warning",
-            scope={"custody_subject": "published_signature"},
-            affected_claim_ids=[order.claim_id],
-            reason="The publisher requested review of this claim after an accepted counterexample.",
-            occurred_at=order.directed_at,
-            advisory_posture="review_required",
-            metadata={
-                "published_signature_custody": "advisory",
-                "published_signature_ref": str(order.binding.signature_ref.artifact_id),
-                "signature_review_order_ref": order_ref.model_dump(mode="json"),
-                "accepted_scientific_review_ref": order.review_ref.model_dump(mode="json"),
-                "scientific_reviewed_at": order.reviewed_at.isoformat(),
-            },
+            reason=f"published_signature_counterexample_review:{order_ref.artifact_id}",
         ),
+        decision_packet_ref=packet,
+        event_type="policy_context_drift",
+        severity="warning",
+        scope={"custody_subject": "published_signature"},
+        affected_claim_ids=[order.claim_id],
+        reason="The publisher requested review of this claim after an accepted counterexample.",
+        occurred_at=order.directed_at,
+        advisory_posture="review_required",
+        metadata={
+            "published_signature_custody": "advisory",
+            "published_signature_ref": str(order.binding.signature_ref.artifact_id),
+            "signature_review_order_ref": order_ref.model_dump(mode="json"),
+            "accepted_scientific_review_ref": order.review_ref.model_dump(mode="json"),
+            "scientific_reviewed_at": order.reviewed_at.isoformat(),
+        },
     )
-    result_ref = publisher(event.event_ref).lifecycle_bridge_result_ref
-    bridge = load_lifecycle_bridge_result(store, result_ref)
+
+
+def _verify_signature_review_bridge(
+    store: ArtifactStore,
+    result: CounterexampleSignatureReview,
+    order: _SignatureReviewOrder,
+) -> None:
+    event = resolve_governance_monitor_event(store, result.monitor_event_ref)
+    ref = result.lifecycle_bridge_result_ref
+    bridge = load_lifecycle_bridge_result(store, ref)
     if (
-        bridge.status != "pass"
+        event.event != _signature_review_monitor(result.order_ref, order)
+        or not store.verify(ref).ok
+        or bridge.status != "pass"
         or bridge.owner_event_outcome is not None
         or bridge.reissue_packet is not None
-        or bridge.decision_packet_ref != packet
+        or bridge.decision_packet_ref != order.binding.decision_packet_ref
         or bridge.monitor_event_refs != [event.event_ref]
+        or bridge.public_revision_state.affected_claim_ids != [order.claim_id]
         or [(row.claim_id, row.transition) for row in bridge.transition_records]
         != [(order.claim_id, "review_required")]
     ):
         raise PublicCounterexampleUnavailableError(
             "public_counterexample_signature_custody_readback_mismatch"
         )
-    return CounterexampleSignatureReview(
+
+
+def _publish_signature_review(
+    store: ArtifactStore,
+    publisher: Callable[[ArtifactRef], _SignatureCustodyPublication],
+    order_ref: ArtifactRef,
+    order: _SignatureReviewOrder,
+) -> CounterexampleSignatureReview:
+    event = persist_governance_monitor_event(store, _signature_review_monitor(order_ref, order))
+    result = CounterexampleSignatureReview(
         order_ref=order_ref,
         monitor_event_ref=event.event_ref,
-        lifecycle_bridge_result_ref=result_ref,
+        lifecycle_bridge_result_ref=publisher(event.event_ref).lifecycle_bridge_result_ref,
     )
+    _verify_signature_review_bridge(store, result, order)
+    return result

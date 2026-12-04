@@ -9,6 +9,7 @@ const artifactIdPattern = /^sha256:[0-9a-fA-F]{64}$/u;
 const s2DesignSearchOperationId = "phase2.refine.layer2_s2_design_search";
 const s2DesignSearchInputSchema = z.record(z.string(), z.unknown());
 export const S2_DESIGN_SEARCH_INPUT_PARAM = "layer2_s2_design_search_input";
+const DESIGN_WORKSPACE_BASE_RUN_PARAM = "design_workspace_base_run";
 export const S2_DESIGN_SEARCH_INPUT_ERROR =
   "pages.artifacts.simulation.viewer.invalidPayload";
 
@@ -49,6 +50,15 @@ function isS2DesignSearchWorkflow(
   return (
     params.control_plane_transition === "workspace_loop" &&
     params.workspace_operation_id === s2DesignSearchOperationId
+  );
+}
+
+/** Whether the workflow selects an owner-installed design workspace base. */
+export function hasDesignWorkspaceSelection(rows: ParamFormValue[]): boolean {
+  const params = workflowCustomParams(rows);
+  return (
+    isS2DesignSearchWorkflow(params) &&
+    Boolean(params[DESIGN_WORKSPACE_BASE_RUN_PARAM]?.trim())
   );
 }
 
@@ -107,10 +117,15 @@ function validateWorkflowProfileSelection(
   values: {
     dataSourceType: "snapshot" | "bindings" | "view";
     dataSourceProfileSha256: string;
+    customParams: ParamFormValue[];
   },
   context: z.RefinementCtx,
 ) {
-  if (values.dataSourceProfileSha256 && values.dataSourceType === "snapshot") {
+  if (
+    values.dataSourceProfileSha256 &&
+    values.dataSourceType === "snapshot" &&
+    !hasDesignWorkspaceSelection(values.customParams)
+  ) {
     context.addIssue({
       code: "custom",
       message: "pages.composer.dataSource.profileSelectorRequiresView",
@@ -317,6 +332,9 @@ export function buildWorkflowLaunchRequest(
   };
 
   if (isS2DesignSearchWorkflow(params)) {
+    if (hasDesignWorkspaceSelection(validatedValues.customParams)) {
+      params.operator_intent = validatedValues.executionIntent.trim() || null;
+    }
     params[S2_DESIGN_SEARCH_INPUT_PARAM] = s2DesignSearchInputSchema.parse(
       parseS2DesignSearchInput(
         customParams[S2_DESIGN_SEARCH_INPUT_PARAM] ?? "",
@@ -335,7 +353,11 @@ export function buildWorkflowLaunchRequest(
   let dataSource: WorkflowRunRequest["data_source"];
   switch (validatedValues.dataSourceType) {
     case "snapshot":
-      dataSource = { data_snapshot_ref: sourceArtifactId };
+      dataSource = {
+        data_snapshot_ref: selectedProfile
+          ? { ...profileRef, kind: "fabric.data_snapshot" }
+          : sourceArtifactId,
+      };
       break;
     case "bindings":
       dataSource = {

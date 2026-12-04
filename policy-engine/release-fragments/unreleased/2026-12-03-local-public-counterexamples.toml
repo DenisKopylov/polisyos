@@ -1,19 +1,21 @@
 id = "2026-12-03-local-public-counterexamples"
-title = "Review counterexamples against an exact public release"
+title = "Find exact public releases and read scoped counterexample outcomes"
 type = "added"
 component = "runtime-api"
 owner = "team-runtime"
-summary = "An explicitly installed local profile lets an appointed participant submit a bounded scientific counterexample and reopen its independently signed assessment. The original publisher can separately sign an exact order for protected review of the affected claim."
+summary = "Anonymous readers can resolve a unique alias explicitly allowed by a current signed publication mandate. An installed local profile lets an appointed participant submit a bounded scientific counterexample and reopen its independently signed assessment. The original publisher can sign an exact protected review order. When the signed scope permits disclosure, the same receipt identifies the affected public claim handle and advisory review status."
 evidence = [
   "src/polisyos/runtime/quality/public_counterexample.py",
   "src/polisyos/runtime/http/routes/public_decisions.py",
+  "src/polisyos/scientist/governance/continuous/governed_public_record.py",
   "tests/integration/runtime_quality/test_public_counterexample.py",
+  "tests/unit/runtime/http/test_public_export.py",
   "schemas/runtime_api_v1.openapi.json",
 ]
-surface_classification = "public_stable: Runtime API v1 RuntimePermission schema"
-compatibility = "The default Runtime path inventory is unchanged. The schema and generated types include the additional deployment-only public_counterexamples.participate permission."
-migration = "Regenerate clients that use the closed RuntimePermission type and configure an exact deployment grant and signed scope for each local participant profile."
-limitations = "The participant receipt carries scientific review authority. The signed publisher order triggers protected review without reissue. Public claim-level status and external recourse decisions require separate admitted publication and competence evidence."
+surface_classification = "public_stable: Runtime API v1 public-decision index and RuntimePermission schema"
+compatibility = "Runtime API v1 adds a read-only alias endpoint. The deployment-only counterexample route has an optional receipt projection. Existing exact public-record reads retain their meaning."
+migration = "Regenerate clients using the alias endpoint or the closed RuntimePermission type. Alias disclosure requires discoverable_alias in the exact signed mandate. Local receipt disclosure requires the exact deployment grant and disclose_signature_review in the signed scope."
+limitations = "Alias lookup requires a unique live governed record and an active exact read closure. Unknown, ambiguous, expired and withdrawn aliases are unavailable. Receipt disclosure exposes the existing opaque claim handle and the status and time of the publisher's advisory review order. The scope covers bounded governed publication and scientific review. Data-only promotion, complete history and external recourse require their own evidence."
 generated_client_compatibility = "requires_regeneration"
 
 [[compatibility_change]]
@@ -24,5 +26,16 @@ surface = "public_stable: Runtime API v1 RuntimePermission schema"
 owner = "team-runtime"
 version_owner = "team-runtime"
 deprecation_window = "not_applicable"
-release_note = "The Runtime permission enum includes the deployment-only counterexample participation value. The default path inventory remains unchanged."
+release_note = "The Runtime permission enum includes the deployment-only counterexample participation value. Its scoped route is installed only when configured."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "governed-public-decision-alias-lookup"
+change_class = "schema-openapi-abi"
+impact = "added"
+surface = "public_stable: GET /api/v1/public-decisions/index"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "Resolve a unique alias explicitly allowed by a signed mandate, and follow the returned exact record locator. The owner rechecks trust, validity and the active read closure."
 generated_client_compatibility = "requires_regeneration"

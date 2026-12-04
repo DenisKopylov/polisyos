@@ -299,7 +299,9 @@ def publication_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Public
     return _build_publication_case(tmp_path, monkeypatch)
 
 
-def _prepare_and_authorize(case: _PublicationCase) -> dict[str, object]:
+def _prepare_and_authorize(
+    case: _PublicationCase, *, discoverable_alias: str | None = None
+) -> dict[str, object]:
     """Review the real HTTP draft, then sign it outside the publication owner."""
     with case.client() as client:
         container = client.app.state.runtime_container
@@ -331,6 +333,7 @@ def _prepare_and_authorize(case: _PublicationCase) -> dict[str, object]:
             issuer_id="synthetic-publication-issuer",
             signing_key_id=case.publisher.key_id,
             public_document_digest=draft["public_document_digest"],
+            discoverable_alias=discoverable_alias,
             decision_packet_ref=case.packet_ref,
             owner_scope_ref=snapshot.head.statement.owner_key.scope_ref,
             ledger_artifact_ref=snapshot.head.statement.ledger_artifact_ref,
@@ -383,6 +386,68 @@ def _issue_and_read(case: _PublicationCase, client: TestClient):
     assert result["cryptographic_signature"] == "valid"
     assert result["promoted_record"] == locator["promoted_record"]
     return locator["record_id"], result
+
+
+def test_public_alias_requires_unique_fresh_independently_signed_disclosure(
+    publication_case: _PublicationCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reach one exact record anonymously, then distinguish expiry and withdrawal."""
+    from polisyos.runtime.http.routes import public_decisions
+
+    case = publication_case
+    alias = "coverage-trial-v1"
+    route = "/api/v1/public-decisions/index"
+    query = {"alias": alias}
+    draft = _prepare_and_authorize(case, discoverable_alias=alias)
+    with case.client() as author:
+        assert author.get(route, params=query).status_code == 404
+        record_id, issued = _issue_and_read(case, author)
+
+    with case.client() as fresh:
+        lookup = fresh.get(route, params=query)
+        assert lookup.status_code == 200, lookup.text
+        assert lookup.headers["cache-control"] == "no-store"
+        expected = {
+            "record_id": record_id,
+            "public_path": f"/public/decisions/{record_id}",
+            "publication_class": "governed_public_record",
+            "promoted_record": issued["promoted_record"],
+        }
+        assert lookup.json() == expected
+        assert (
+            lookup.json()["promoted_record"]["public_document_digest"]
+            == draft["public_document_digest"]
+        )
+        mismatch = fresh.get(route, params={"alias": "coverage-trial-v2"})
+        assert mismatch.status_code == 404
+        assert record_id not in mismatch.text
+        assert fresh.get(route, params={"alias": "coverage/../trial"}).status_code == 404
+
+        class ExpiredViewClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(days=2)
+
+        with monkeypatch.context() as temporary:
+            temporary.setattr(public_decisions, "datetime", ExpiredViewClock)
+            expired = fresh.get(route, params=query)
+        assert expired.status_code == 404
+        assert expired.json()["code"] == mismatch.json()["code"]
+
+        owner = (
+            fresh.app.state.runtime_container.public_decision_verification_service.governed_owner
+        )
+        duplicate, _ = _issue_and_read(case, fresh)
+        assert duplicate != record_id
+        ambiguity = fresh.get(route, params=query)
+        assert ambiguity.status_code == 404
+        assert ambiguity.json()["code"] == mismatch.json()["code"]
+        assert owner._revoke_public_read_closure_for_test(duplicate) is True
+        assert fresh.get(route, params=query).json() == expected
+        assert owner._revoke_public_read_closure_for_test(record_id) is True
+        withdrawn = fresh.get(route, params=query)
+        assert withdrawn.status_code == 404
+        assert withdrawn.json()["code"] == mismatch.json()["code"]
 
 
 def test_public_decision_projection_is_custody_bound(publication_case: _PublicationCase) -> None:

@@ -581,6 +581,8 @@ def _selected_question_value(
     store: FileSystemCAS,
     question: ExploratoryResearchQuestion,
     scope: MonitoringScope,
+    *,
+    valid_at: datetime | None = None,
 ) -> dict[str, object]:
     """Reopen a bound native VOI report and retain its exact question, value and cost."""
     from polisyos.core.artifacts import validate_core_model_json_artifact
@@ -677,6 +679,8 @@ def _selected_question_value(
         or objective.request.cost_ceiling != projection.cost_basis.cost_ceiling
     ):
         raise ExploratoryMonitoringError("research_question_voi_value_or_budget_unavailable")
+    if valid_at is not None and valid_at >= objective.request.deadline:
+        raise ExploratoryMonitoringError("research_question_case_measurement_deadline_elapsed")
     return {
         "report_ref": report_ref.model_dump(mode="json"),
         "objective": objective.model_dump(mode="json"),
@@ -1395,9 +1399,9 @@ def resolve_exploratory_question_case_opening(
         raise ExploratoryMonitoringError("research_question_case_source_look_invalid")
     if selected_at < plan.windows[source_look - 1].end:
         raise ExploratoryMonitoringError("research_question_case_candidate_not_yet_observed")
-    measurement_value = entry.content.get("natively_recomputed_measurement_value")
-    if not isinstance(measurement_value, dict):
-        raise ExploratoryMonitoringError("research_question_case_measurement_value_missing")
+    measurement_value = _selected_question_value(store, question, plan.scope, valid_at=selected_at)
+    if measurement_value != entry.content.get("natively_recomputed_measurement_value"):
+        raise ExploratoryMonitoringError("research_question_case_measurement_value_mismatch")
     return ExploratoryQuestionCaseOpening(
         action="open_candidate_case",
         result_ref=result_ref,

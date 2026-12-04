@@ -157,8 +157,18 @@ function ProtectedBranchRead({
       <p>
         {branch.resolved_editions.length
           ? `${t("policyRevision.branchResolved")} ${branch.resolved_editions.join(", ")}`
-          : t("policyRevision.branchUnresolved")}
+          : !branch.keep_decisions?.length &&
+            t("policyRevision.branchUnresolved")}
       </p>
+      {branch.keep_decisions?.map((decision) => (
+        <p key={decision.decision.artifact_id}>
+          {t("policyRevision.keepDecision", {
+            edition: decision.edition,
+            actor: decision.selected_by,
+          })}{" "}
+          · <time dateTime={decision.selected_at}>{decision.selected_at}</time>
+        </p>
+      ))}
       {[
         { label: copy.before, document: branch.before },
         { label: copy.after, document: branch.after },

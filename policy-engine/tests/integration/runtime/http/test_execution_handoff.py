@@ -395,10 +395,14 @@ def _deliver_handoff(
         return app
 
     def release(
-        label: str, at: datetime, revision: int, previous: SelectedArtifactRef | None
+        label: str,
+        at: datetime,
+        revision: int,
+        previous: SelectedArtifactRef | None,
+        instructions: tuple[ExecutionInstruction, ...] | None = None,
     ) -> ExecutionHandoffRead:
         approval = ExecutionHandoffApproval(
-            handoff_id="district-access-execution",
+            handoff_id="district-access-execution-order-control",
             revision=revision,
             previous_ref=previous,
             recipient=recipient,
@@ -407,7 +411,9 @@ def _deliver_handoff(
             trajectory_ref=_selected(trajectory_ref),
             study_ref=_selected(study_ref),
             issued_at=at - timedelta(minutes=2),
-            instructions=_instructions(at, revised=revision > 1),
+            instructions=_instructions(at, revised=revision > 1)
+            if instructions is None
+            else instructions,
         )
         signed_ref = publisher.sign(store, persist_execution_handoff_approval(store, approval))
         return _cli(
@@ -421,6 +427,15 @@ def _deliver_handoff(
 
     original = release("01-original", _ORIGINAL, 1, None)
     revised = release("02-revised", _REVISED, 2, original.result_ref)
+    revised_instructions = _instructions(_REVISED, revised=True)
+    with pytest.raises(ValueError, match="execution_handoff_action_order_or_window_mismatch"):
+        release(
+            "02-reversed-order",
+            _REVISED,
+            2,
+            original.result_ref,
+            tuple(reversed(revised_instructions)),
+        )
     assert original.package.revised_actions == ()
     assert revised.package.revised_actions == ("a", "b")
     assert revised.package.previous_ref == original.result_ref

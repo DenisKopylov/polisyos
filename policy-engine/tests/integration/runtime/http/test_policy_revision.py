@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import FileSystemCAS
@@ -31,11 +32,14 @@ from polisyos.core.security import (
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.routes import policy_revision as revision_routes
+from polisyos.runtime.http.services.control import policy_revision as revision_service
 from polisyos.runtime.http.services.control.policy_revision import (
     PolicyRevisionBranch,
     PolicyRevisionConfigurationError,
     PolicyRevisionEnrollment,
     PolicyRevisionLocator,
+    PolicyRevisionOfflineAuthority,
+    PolicyRevisionOfflineGrant,
     PolicyRevisionPreview,
     PolicyRevisionRead,
     PolicyRevisionService,
@@ -112,12 +116,13 @@ def seed_policy_revision_case(
     registry_bundle: ArtifactRef | None = None,
     tenant_id: str = _TENANT,
     cell_id: str = _CELL,
+    run_id: str = _RUN,
     reader_subjects: frozenset[str] = frozenset({_AUTHOR, _OTHER, _READER}),
     editor_subjects: frozenset[str] = frozenset({_AUTHOR, _OTHER}),
 ) -> Path:
     """Persist an actual signed comparison and the local operator's enrollment file."""
     store = FileSystemCAS(cas_root or root / "cas", tenant_id=tenant_id, cell_id=cell_id)
-    run_dir = (runs_root or root / "runs") / _RUN
+    run_dir = (runs_root or root / "runs") / run_id
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         fixture = persist_district_access_fixture(store)
         original = compare_current_policy(store, fixture.request, trust=fixture.rules.trust)
@@ -129,14 +134,14 @@ def seed_policy_revision_case(
             store=store,
             registry_bundle=registry_bundle,
             run_dir=run_dir,
-            run_id=_RUN,
+            run_id=run_id,
             tenant_id=tenant_id,
             cell_id=cell_id,
         )
         run.add_output(original)
         _finalize_fixture_run(run, tenant_id=tenant_id, cell_id=cell_id, status="completed")
     profile = PolicyRevisionEnrollment(
-        run_id=_RUN,
+        run_id=run_id,
         tenant_id=tenant_id,
         cell_id=cell_id,
         case_id=fixture.request.case_id,
@@ -655,6 +660,256 @@ def test_scoped_branch_survives_restart_and_binds_explicit_resolution(
                 "old_replay_after_later_edition": old_replay.model_dump(mode="json"),
                 "resolved_branch": resolved_branch.model_dump(mode="json"),
                 "preview": resolution_preview.model_dump(mode="json"),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("run_id", [_RUN, f"{_RUN}_second"])
+def test_signed_offline_grant_and_keep_decision_survive_independent_reconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    api = f"/api/v1/control/policy-revisions/{run_id}"
+    profile_path = seed_policy_revision_case(tmp_path, run_id=run_id)
+    profile = PolicyRevisionEnrollment.model_validate_json(profile_path.read_bytes())
+    key = Ed25519PrivateKey.generate()
+    key_path = tmp_path / "revision-operator.pem"
+    key_path.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    key_path.chmod(0o600)
+    authority = PolicyRevisionOfflineAuthority(
+        public_key_hex=key.public_key().public_bytes_raw().hex(),
+        subjects=frozenset({_AUTHOR, _OTHER}),
+    )
+    profile = profile.model_copy(update={"offline_authority": authority})
+    profile_path.write_text(profile.model_dump_json(), encoding="utf-8")
+    for name, value in {
+        "POLISYOS_EXECUTION_PROFILE": "dev",
+        "POLISYOS_CONTROL_WORKER_BACKEND": "external",
+        "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
+        "POLISYOS_CONTROL_SQLITE_PATH": str(tmp_path / "control.sqlite3"),
+        "POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE": "1",
+        "POLISYOS_CACHE_HOME": str(tmp_path / "cache"),
+        "POLISYOS_LLM_SIMULATION_MODE": "1",
+        "POLISYOS_LLM_GATEWAY_BASE_URL": "http://127.0.0.1:1/v1",
+        "POLISYOS_LLM_GATEWAY_API_KEY": "offline-test-local",
+        "POLISYOS_POLICY_REVISION_PROFILE_FILE": str(profile_path),
+        "POLISYOS_POLICY_REVISION_SQLITE_PATH": str(tmp_path / "editor.sqlite3"),
+        "POLISYOS_POLICY_REVISION_OFFLINE_KEY_FILE": str(key_path),
+    }.items():
+        monkeypatch.setenv(name, value)
+    jwt_key = Ed25519PrivateKey.generate()
+    provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url=_ISSUER,
+        keycloak_jwks_uri=f"{_ISSUER}/jwks",
+        expected_audience=_AUDIENCE,
+        allowed_jwt_kids=frozenset({_KEY_ID}),
+    )
+    public_key = SimpleNamespace(key=jwt_key.public_key())
+    monkeypatch.setattr(
+        provider,
+        "_get_jwks_client",
+        lambda _: SimpleNamespace(get_signing_key_from_jwt=lambda _: public_key),
+    )
+    manager = _access_headers(jwt_key, _AUTHOR)
+    author = _access_headers(jwt_key, _OTHER)
+    reader = _access_headers(jwt_key, _READER)
+
+    with TestClient(_app(tmp_path, provider)) as client:
+        first = _read(client.get(api, headers=author))
+        assert first.can_prepare_offline
+        first_base = first.document.base.model_dump(mode="json")
+        assert (
+            client.post(f"{api}/offline-grants", json=first_base, headers=reader).status_code == 403
+        )
+        issued = client.post(f"{api}/offline-grants", json=first_base, headers=author)
+        assert issued.status_code == 200, issued.text
+        grant = PolicyRevisionOfflineGrant.model_validate_json(issued.text)
+        assert grant.base == first.document.base
+        assert grant.expires_at - grant.issued_at == timedelta(hours=1)
+        manager_edit = first.document.model_copy(update={"maximum_wait_days": 15})
+        reviewed = client.post(
+            f"{api}/preview",
+            json={"origin": "form", "document": manager_edit.model_dump_json()},
+            headers=manager,
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        preview = PolicyRevisionPreview.model_validate_json(reviewed.text)
+        current = _read(
+            client.post(
+                f"{api}/confirm", json=preview.preview.model_dump(mode="json"), headers=manager
+            )
+        )
+        assert current.document.base_edition == 2
+        assert (
+            client.post(f"{api}/offline-grants", json=first_base, headers=author).status_code == 409
+        )
+
+    local_edit = first.document.model_copy(update={"maximum_wait_days": 9})
+    locator = grant.grant.model_dump(mode="json")
+    submission = {"origin": "offline_reconnect", "document": local_edit.model_dump_json()}
+    offline_submission = {**submission, "offline_grant": locator}
+    with TestClient(_app(tmp_path, provider)) as restored:
+        denied = restored.post(f"{api}/branches", json=submission, headers=author)
+        assert (
+            denied.status_code == 403
+            and denied.json()["code"] == "policy_revision_offline_grant_required"
+        )
+        denied = restored.post(f"{api}/branches", json=offline_submission, headers=manager)
+        assert (
+            denied.status_code == 403
+            and denied.json()["code"] == "policy_revision_offline_scope_mismatch"
+        )
+        wrong = current.document.model_copy(update={"maximum_wait_days": 9})
+        denied = restored.post(
+            f"{api}/branches",
+            json={**offline_submission, "document": wrong.model_dump_json()},
+            headers=author,
+        )
+        assert (
+            denied.status_code == 403
+            and denied.json()["code"] == "policy_revision_offline_scope_mismatch"
+        )
+        forged_locator = {**locator, "manifest_profile_sha256": "sha256:" + "f" * 64}
+        denied = restored.post(
+            f"{api}/branches", json={**submission, "offline_grant": forged_locator}, headers=author
+        )
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "policy_revision_offline_grant_unverified"
+
+        class ExpiredGrantTime(datetime):
+            @classmethod
+            def now(cls, tz: object = None) -> datetime:
+                del tz
+                return grant.expires_at
+
+        with monkeypatch.context() as controlled:
+            controlled.setattr(revision_service, "datetime", ExpiredGrantTime)
+            denied = restored.post(f"{api}/branches", json=offline_submission, headers=author)
+        assert (
+            denied.status_code == 403
+            and denied.json()["code"] == "policy_revision_offline_window_closed"
+        )
+
+        response = restored.post(f"{api}/branches", json=offline_submission, headers=author)
+        assert response.status_code == 200, response.text
+        branch = PolicyRevisionBranch.model_validate_json(response.text)
+        assert branch.offline_grant == grant.grant and branch.before == first.document
+        assert branch.after == local_edit and branch.current_edition == 2
+        retry = restored.post(f"{api}/branches", json=offline_submission, headers=author)
+        assert PolicyRevisionBranch.model_validate_json(retry.text) == branch
+        with monkeypatch.context() as controlled:
+            controlled.setattr(revision_service, "datetime", ExpiredGrantTime)
+            expired_retry = restored.post(
+                f"{api}/branches", json=offline_submission, headers=author
+            )
+            expired_new = restored.post(
+                f"{api}/branches",
+                json={
+                    **offline_submission,
+                    "document": local_edit.model_copy(
+                        update={"maximum_wait_days": 10}
+                    ).model_dump_json(),
+                },
+                headers=author,
+            )
+        assert PolicyRevisionBranch.model_validate_json(expired_retry.text) == branch
+        assert expired_new.status_code == 403
+        assert expired_new.json()["code"] == "policy_revision_offline_window_closed"
+        params = branch.branch.model_dump(mode="json")
+        reviewed = restored.post(
+            f"{api}/preview",
+            json={
+                "origin": "form",
+                "document": current.document.model_dump_json(),
+                "source_branch": params,
+            },
+            headers=author,
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        preview = PolicyRevisionPreview.model_validate_json(reviewed.text)
+        assert preview.effect == "unchanged"
+        confirm = preview.preview.model_dump(mode="json")
+        assert (
+            _read(restored.post(f"{api}/confirm", json=confirm, headers=author)).document
+            == current.document
+        )
+        assert (
+            _read(restored.post(f"{api}/confirm", json=confirm, headers=author)).document
+            == current.document
+        )
+
+    # Withdraw only offline authority and preserve online edit access and historical read.
+    revoked = authority.model_copy(update={"subjects": frozenset({_AUTHOR})})
+    profile_path.write_text(
+        profile.model_copy(update={"offline_authority": revoked}).model_dump_json(),
+        encoding="utf-8",
+    )
+    with TestClient(_app(tmp_path, provider)) as fresh:
+        kept_read = fresh.get(f"{api}/branches", params=params, headers=reader)
+        assert kept_read.status_code == 200, kept_read.text
+        kept = PolicyRevisionBranch.model_validate_json(kept_read.text)
+        assert kept.current_edition == 2 and kept.resolved_editions == ()
+        assert kept.offline_grant == grant.grant and len(kept.keep_decisions) == 1
+        assert kept.keep_decisions[0].base == current.document.base
+        assert kept.keep_decisions[0].edition == 2 and kept.keep_decisions[0].selected_by == _OTHER
+        author_view = _read(fresh.get(api, headers=author))
+        assert author_view.can_edit and not author_view.can_prepare_offline
+        assert author_view.document == current.document
+        denied = fresh.post(
+            f"{api}/branches",
+            json={
+                **offline_submission,
+                "document": local_edit.model_copy(
+                    update={"maximum_wait_days": 10}
+                ).model_dump_json(),
+            },
+            headers=author,
+        )
+        assert (
+            denied.status_code == 403
+            and denied.json()["code"] == "policy_revision_offline_not_permitted"
+        )
+        denied = fresh.post(
+            f"{api}/offline-grants",
+            json=current.document.base.model_dump(mode="json"),
+            headers=author,
+        )
+        assert (
+            denied.status_code == 403
+            and denied.json()["code"] == "policy_revision_offline_not_permitted"
+        )
+
+    with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM policy_revision_editions").fetchone() == (2,)
+        assert conn.execute("SELECT COUNT(*) FROM policy_revision_branches").fetchone() == (1,)
+        assert conn.execute("SELECT COUNT(*) FROM policy_revision_keep_decisions").fetchone() == (
+            1,
+        )
+    # A cold read re-verifies the signature anchored by the historical branch selection.
+    signature_paths = list((tmp_path / "cas").rglob(f"{grant.grant.artifact_id[7:]}*.sig"))
+    assert len(signature_paths) == 1
+    signature_path = signature_paths[0]
+    original_signature = signature_path.read_bytes()
+    tampered = json.loads(original_signature)
+    tampered["signature_hex"] = "0" * 128
+    try:
+        signature_path.write_text(json.dumps(tampered), encoding="utf-8")
+        with TestClient(_app(tmp_path, provider)) as altered:
+            denied = altered.get(f"{api}/branches", params=params, headers=reader)
+            assert denied.status_code == 403
+            assert denied.json()["code"] == "policy_revision_offline_grant_unverified"
+    finally:
+        signature_path.write_bytes(original_signature)
+    (tmp_path / "policy-revision-offline-evidence.json").write_text(
+        json.dumps(
+            {
+                "initial": first.model_dump(mode="json"),
+                "current": current.model_dump(mode="json"),
+                "grant": grant.model_dump(mode="json"),
+                "reconnected_branch": branch.model_dump(mode="json"),
+                "fresh_keep_history": kept.model_dump(mode="json"),
             },
             indent=2,
         ),

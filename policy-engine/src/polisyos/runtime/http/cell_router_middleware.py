@@ -21,7 +21,7 @@ from polisyos.core.security import (
     tenant_scope,
 )
 from polisyos.runtime.http.errors import problem_response
-from polisyos.runtime.http.security import clear_request_auth_context
+from polisyos.runtime.http.security import PUBLIC_DECISION_INDEX_PATH, clear_request_auth_context
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -80,7 +80,13 @@ class CellRouterMiddleware(_BaseHTTPMiddleware):
         call_next: Callable[[_Request], Awaitable[_Response]],
     ) -> _Response:
         path = str(getattr(request.url, "path", ""))
-        if path in {"/health", "/ready", "/metrics", "/api/v1/public-decisions/verification"}:
+        if path in {
+            "/health",
+            "/ready",
+            "/metrics",
+            "/api/v1/public-decisions/verification",
+            PUBLIC_DECISION_INDEX_PATH,
+        }:
             return await call_next(request)
         request_id = getattr(getattr(request, "state", object()), "request_id", None)
 

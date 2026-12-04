@@ -828,9 +828,9 @@ const V32_ACTIVE_LOCALE_ROOTS = [
   "phase35.viewer.governed.signatureReview",
   "policyRevision",
 ] as const;
-const V32_ACTIVE_LOCALE_LEAF_COUNT = 253;
+const V32_ACTIVE_LOCALE_LEAF_COUNT = 262;
 const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
-  "c4525f9ad71b0ee7e7168ed22ac9df247121df96f8b57f28322d9a07676060f7";
+  "6174950ae17e1469168f926ac33e9918999cfdb148a6301c5d2f08a9695c8696";
 const V32_RU_LOCALE_LEAF_COUNT = 13;
 const V32_RU_LEAF_VALUE_SHA256 =
   "21b672be6b1febe9640609f00825e3e1b2f11c1687dcd1f44b0724c585d5a5fe";
@@ -965,6 +965,10 @@ const V32_NUMERIC_USE_DECLARATIONS = [
     "The number identifies a single historical policy edition.",
   ],
   [
+    "policyRevision.keepDecision#{edition}",
+    "The number identifies the single edition retained by this decision.",
+  ],
+  [
     "policyRevision.waitChange#{after}",
     "Displays the new endpoint of the selected wait-limit metric in days.",
   ],
@@ -975,6 +979,7 @@ const V32_NUMERIC_USE_DECLARATIONS = [
 ] as const;
 const V32_VARIABLE_USE_IDENTITIES = [
   ...V32_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
+  "policyRevision.keepDecision#{actor}",
   "policyRevision.selection#{actor}",
 ];
 const V32_VARIABLE_MESSAGE_PATHS = new Set(

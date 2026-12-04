@@ -1021,6 +1021,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/control/policy-revisions/{run_id}/offline-grants": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Prepare Policy Revision Offline
+     * @description Prepare a signed candidate-branch grant for the exact authorized current edition.
+     */
+    post: operations["prepare_policy_revision_offline"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/control/policy-revisions/{run_id}/preview": {
     parameters: {
       query?: never;
@@ -1967,6 +1987,26 @@ export interface paths {
      * @description Replace the prior owner after the exact preappointed successor accepts.
      */
     post: operations["accept_organization_handoff"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/public-decisions/index": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Resolve Public Decision Alias
+     * @description Discover a record through an exact alias approved by its current disclosure mandate.
+     */
+    get: operations["resolve_public_decision_alias"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -20471,6 +20511,12 @@ export interface components {
       /** Current Edition */
       current_edition: number;
       /**
+       * Keep Decisions
+       * @default []
+       */
+      keep_decisions: components["schemas"]["PolicyRevisionKeepDecision"][];
+      offline_grant?: components["schemas"]["PolicyRevisionLocator"] | null;
+      /**
        * Recorded At
        * Format: date-time
        */
@@ -20516,6 +20562,23 @@ export interface components {
       variant_id: string;
     };
     /**
+     * PolicyRevisionKeepDecision
+     * @description Report an explicit decision to keep an exact current candidate edition.
+     */
+    PolicyRevisionKeepDecision: {
+      base: components["schemas"]["PolicyRevisionLocator"];
+      decision: components["schemas"]["PolicyRevisionLocator"];
+      /** Edition */
+      edition: number;
+      /**
+       * Selected At
+       * Format: date-time
+       */
+      selected_at: string;
+      /** Selected By */
+      selected_by: string;
+    };
+    /**
      * PolicyRevisionLocator
      * @description Select the immutable bytes and manifest profile of an edition or a preview.
      */
@@ -20524,6 +20587,30 @@ export interface components {
       artifact_id: string;
       /** Manifest Profile Sha256 */
       manifest_profile_sha256: string;
+    };
+    /**
+     * PolicyRevisionOfflineGrant
+     * @description Carry the selected signed artifact and its precise admission interval.
+     */
+    PolicyRevisionOfflineGrant: {
+      base: components["schemas"]["PolicyRevisionLocator"];
+      /**
+       * Expires At
+       * Format: date-time
+       */
+      expires_at: string;
+      grant: components["schemas"]["PolicyRevisionLocator"];
+      /**
+       * Issued At
+       * Format: date-time
+       */
+      issued_at: string;
+      /**
+       * Operation
+       * @default retain_candidate_branch
+       * @constant
+       */
+      operation: "retain_candidate_branch";
     };
     /**
      * PolicyRevisionOutcome
@@ -20574,6 +20661,11 @@ export interface components {
       authority_purpose: "local_candidate_design";
       /** Can Edit */
       can_edit: boolean;
+      /**
+       * Can Prepare Offline
+       * @default false
+       */
+      can_prepare_offline: boolean;
       comparison: components["schemas"]["PolicyRevisionLocator"];
       /** Current Edition */
       current_edition: number;
@@ -20599,11 +20691,12 @@ export interface components {
        * @constant
        */
       media_type?: "application/json";
+      offline_grant?: _RuntimeApiRequestView_50_6f_6c_69_63_79_52_65_76_69_73_69_6f_6e_4c_6f_63_61_74_6f_72 | null;
       /**
        * Origin
        * @enum {string}
        */
-      origin: "form" | "editable_document";
+      origin: "form" | "editable_document" | "offline_reconnect";
       source_branch?: _RuntimeApiRequestView_50_6f_6c_69_63_79_52_65_76_69_73_69_6f_6e_4c_6f_63_61_74_6f_72 | null;
     };
     /**
@@ -35614,6 +35707,7 @@ export interface operations {
            * @example {
            *       "authority_purpose": "local_candidate_design",
            *       "can_edit": true,
+           *       "can_prepare_offline": false,
            *       "comparison": {
            *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
            *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -35777,6 +35871,7 @@ export interface operations {
            *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
            *       },
            *       "current_edition": 1,
+           *       "keep_decisions": [],
            *       "recorded_at": "2026-01-01T00:00:00Z",
            *       "resolved_editions": []
            *     }
@@ -35912,6 +36007,7 @@ export interface operations {
            *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
            *       },
            *       "current_edition": 1,
+           *       "keep_decisions": [],
            *       "recorded_at": "2026-01-01T00:00:00Z",
            *       "resolved_editions": []
            *     }
@@ -36010,6 +36106,7 @@ export interface operations {
            * @example {
            *       "authority_purpose": "local_candidate_design",
            *       "can_edit": true,
+           *       "can_prepare_offline": false,
            *       "comparison": {
            *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
            *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -36044,6 +36141,111 @@ export interface operations {
            *     }
            */
           "application/json": components["schemas"]["PolicyRevisionRead"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  prepare_policy_revision_offline: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": _RuntimeApiRequestView_50_6f_6c_69_63_79_52_65_76_69_73_69_6f_6e_4c_6f_63_61_74_6f_72;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "base": {
+           *         "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+           *         "manifest_profile_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+           *       },
+           *       "expires_at": "2026-01-01T01:00:00Z",
+           *       "grant": {
+           *         "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+           *         "manifest_profile_sha256": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+           *       },
+           *       "issued_at": "2026-01-01T00:00:00Z",
+           *       "operation": "retain_candidate_branch"
+           *     }
+           */
+          "application/json": components["schemas"]["PolicyRevisionOfflineGrant"];
         };
       };
       /** @description Malformed request payload or parameters. */
@@ -41100,6 +41302,92 @@ export interface operations {
         };
       };
       /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  resolve_public_decision_alias: {
+    parameters: {
+      query: {
+        alias: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["GovernedPublicRecordIssued"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description No uniquely authorized public record matches the alias. */
       404: {
         headers: {
           [name: string]: unknown;

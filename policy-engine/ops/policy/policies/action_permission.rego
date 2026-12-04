@@ -246,7 +246,7 @@ protected_resource_paths := {
 	},
 	"runtime.policy_revision.edit": {
 		"method": "POST",
-		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}/(preview|confirm|branches)$"},
+		"patterns": {"^/api/v1/control/policy-revisions/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}/(preview|confirm|branches|offline-grants)$"},
 	},
 	"runtime.evidence.acquisition.candidate_experiment": {
 		"method": "POST",

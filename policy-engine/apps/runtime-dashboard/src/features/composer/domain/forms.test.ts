@@ -83,6 +83,35 @@ describe("composer form schemas and mappers", () => {
         .params,
     ).toMatchObject({ [inputParam]: input, run_label: '{"name":"district"}' });
 
+    const profile = `sha256:${"a".repeat(64)}`;
+    const selectedWorkspace = workflowLaunchSchema.parse({
+      ...values,
+      executionIntent: "Would spillover invalidate the staged rollout?",
+      dataSourceProfileSha256: profile,
+      customParams: [
+        ...values.customParams,
+        { key: "design_workspace_base_run", value: "R_selected_district" },
+        { key: "design_workspace_scenario", value: "counterexample" },
+      ],
+    });
+    expect(
+      buildWorkflowLaunchRequest(selectedWorkspace, context),
+    ).toMatchObject({
+      data_source: {
+        data_snapshot_ref: {
+          artifact_id: VALID_ARTIFACT_ID,
+          kind: "fabric.data_snapshot",
+          manifest_profile_sha256: profile,
+        },
+      },
+      params: {
+        [inputParam]: input,
+        design_workspace_base_run: "R_selected_district",
+        design_workspace_scenario: "counterexample",
+        operator_intent: "Would spillover invalidate the staged rollout?",
+      },
+    });
+
     for (const value of [undefined, "{", "[]", "null", '"text"']) {
       const invalid = {
         ...values,

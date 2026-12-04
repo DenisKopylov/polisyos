@@ -558,7 +558,7 @@ def _attempt_from_produced_source(produced_station, *, candidate_hash=None, worl
     return service, source_job, compiled_ref, launch
 
 
-def test_existing_blocked_generation_producer_is_read_before_n9_refusal(
+def test_completed_candidate_generation_is_read_before_n9_refusal(
     produced_station,
 ):
     owner = produced_station["principal"]
@@ -580,7 +580,16 @@ def test_existing_blocked_generation_producer_is_read_before_n9_refusal(
     assert f"cas_bytes:{_artifact_id(compiled_ref)}" in result["inputs_read"]
     assert f"cas_manifest:{source_job.progress['manifest_ref']}" in result["inputs_read"]
     assert any(value.startswith("terminal_trace:") for value in result["inputs_read"])
-    assert tuple(core_source.manifest.outputs) == (compiled_ref,)
+    outputs = core_source.manifest.outputs
+    assert {ref.kind for ref in outputs} == {
+        compiled_ref.kind,
+        "runtime.quality.n4_candidate_scenario_source",
+        "runtime.quality.candidate_simulation_n5_input",
+        "runtime.quality.candidate_simulation_execution",
+        "polisyos.runtime.joint_simulation_result",
+    }
+    assert len(outputs) == 5
+    assert compiled_ref in outputs
     assert source_job.progress["candidate_computation_status"] == "completed"
     assert source_job.progress["normative_disposition_status"] == "not_run"
     assert source_job.progress["s8_status"] == "not_run"
@@ -588,7 +597,12 @@ def test_existing_blocked_generation_producer_is_read_before_n9_refusal(
     compiled_bytes = _within_owner(owner, service._artifact_store.get_bytes, compiled_ref)
     compiled = canon.from_canonical_bytes(compiled_bytes)
     leaf = next(row for row in compiled["recursive_run"]["nodes"] if row["cycle_run"] is not None)
-    assert leaf["cycle_run"]["terminal_status"] == "blocked"
+    cycle = leaf["cycle_run"]
+    assert cycle["terminal_status"] == "completed"
+    assert cycle["value_port"]["status"] == "value_pending_n8"
+    assert cycle["value_port"]["authority_blockers"] == ["candidate_scenario_n5_only"]
+    assert cycle["promotion_port"]["status"] == "not_promoted"
+    assert cycle["promotion_port"]["receipts"] == []
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.runtime.http.services.control.evaluation_safety import (
         EvaluationSafetyPromotionSourceResolution,
@@ -605,7 +619,7 @@ def test_existing_blocked_generation_producer_is_read_before_n9_refusal(
     assert f"cas_bytes:{_artifact_id(compiled_ref)}" in resolution.inputs_read
     assert resolution.refusal_reasons == (
         f"promotion_source_unresolved:{source_job.run_id}:ValueError",
-        "promotion_source_blocked_generation_cycle_cannot_supply_n9_receipt",
+        "promotion_source_candidate_receipt_not_unique",
     )
     assert resolution.classification == "not_established"
     assert terminal.state == "failed"

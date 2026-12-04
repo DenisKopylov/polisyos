@@ -2179,6 +2179,7 @@ if TYPE_CHECKING:
     )
     from polisyos.runtime.http.services.control_plane_store import AcquisitionEvaluationFrontierCAS
     from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityLedger
+    from polisyos.runtime.http.services.run_design_workspace import RunDesignWorkspaceProfile
     from polisyos.runtime.http.services.source_retirement import SourceRetirementService
     from polisyos.runtime.quality.acquisition_evaluation import (
         CandidateEvaluationTerminalHistory,
@@ -8581,6 +8582,7 @@ class ControlPlaneService(
         organization_authority: OrganizationAuthorityLedger | None = None,
         source_retirement: SourceRetirementService | None = None,
         private_source_service: PrivateSourceService | None = None,
+        run_design_workspace_profiles: tuple[RunDesignWorkspaceProfile, ...] = (),
         cycle_substrate_context_admission_owner: _CycleSubstrateContextAdmissionOwner | None = None,
         generic_cycle_simulation_admission_owner: GenericCycleSimulationAdmissionOwner
         | None = None,
@@ -8598,6 +8600,7 @@ class ControlPlaneService(
 
         self._cas_root = cas_root
         self._core_runs_root = core_runs_root
+        self._run_design_workspace_profiles = run_design_workspace_profiles
         self._fastlane_resolution_policy = fastlane_resolution_policy
         from polisyos.scientist.orchestration.engine import (
             FileBudgetLedger as _WorkflowFileBudgetLedger,

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from fractions import Fraction
@@ -38,6 +41,8 @@ if TYPE_CHECKING:
     from polisyos.scientist.governance.continuous import GovernedPublicRecordOwner
 
 _PUBLIC_GET = "/api/v1/public-decisions/verification"
+_PUBLIC_INDEX = "/api/v1/public-decisions/index"
+_PUBLIC_MEDIA = "application/vnd.polisyos.public-decision+json"
 _VALIDITY_GET = "/api/v1/control/runs/packet-snapshot/decision-validity"
 _SCOPE_ISSUER = "test-counterexample-custodian"
 _REVIEWER = "test-independent-counterexample-reviewer"
@@ -413,7 +418,8 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
     assert permission not in permissions_for_roles(frozenset(PolicyOSRole))
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     case = _build_publication_case(tmp_path / "run", monkeypatch)
-    _prepare_and_authorize(case)
+    alias = "appointed-coverage-trial-v1"
+    _prepare_and_authorize(case, discoverable_alias=alias)
     participant_claims = _claims(
         tenant_id=_TENANT,
         cell_id=case.cell_id,
@@ -465,6 +471,7 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
             covered=(True, False, True, False),
             baseline_minimum_percent=40,
             permitted_minimum_percents=(40, 70),
+            disclose_signature_review=True,
             valid_from=clock,
             valid_until=clock + timedelta(minutes=2),
         )
@@ -472,13 +479,29 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         events.sign_artifact(
             scope_ref, Ed25519Signer(custodian.private_key), signer_identity=_SCOPE_ISSUER
         )
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            source_bytes = case.context.store.get_bytes(binding.decision_packet_ref)
+        assert str(binding.decision_packet_ref.artifact_id) == (
+            "sha256:" + hashlib.sha256(source_bytes).hexdigest()
+        )
+        (tmp_path / "selected-source.json").write_bytes(source_bytes)
+        attachment = normal.get(
+            _PUBLIC_GET, headers={"Accept": _PUBLIC_MEDIA}, params={"record_id": record_id}
+        )
+        assert attachment.status_code == 200
+        assert "sha256:" + hashlib.sha256(attachment.content).hexdigest() == (
+            scope.public_document_digest
+        )
+        (tmp_path / "verified-public-document.json").write_bytes(attachment.content)
+
+    journal_path = tmp_path / "http-receipts.sqlite3"
 
     def configure(live):
         live._synthetic_public_read_root_custody_for_tests = True
         return PublicCounterexampleOwner(
             publication=live,
             store=events,
-            journal_path=tmp_path / "http-receipts.sqlite3",
+            journal_path=journal_path,
             scope_ref=scope_ref,
             scope_issuer_id=_SCOPE_ISSUER,
             scope_issuer_public_key_pem=custodian.public_pem().decode(),
@@ -564,6 +587,9 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         )
         scientific_review = owner.retain_review(record_id, receipt, selection)
         assert scientific_review.status == "accepted"
+        pre_signature = app.get(route, headers={**user, receipt_name: receipt}, params=params)
+        assert pre_signature.status_code == 200, pre_signature.text
+        assert "signature_review" not in pre_signature.json()
         assert app.get(_VALIDITY_GET, headers=author).json()["status"] == "active"
         clock += timedelta(seconds=1)
         order_ref = owner.prepare_signature_review(record_id, receipt, directed_at=clock)
@@ -590,13 +616,49 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         counterexample_factory=configure, opa_client=_LocalCounterexampleRules()
     ) as fresh:
         appointments(fresh)
+        discovered = fresh.get(_PUBLIC_INDEX, params={"alias": alias})
+        assert discovered.status_code == 200, discovered.text
+        assert discovered.json()["record_id"] == record_id
+        assert (
+            discovered.json()["promoted_record"]["public_document_digest"]
+            == scope.public_document_digest
+        )
+        assert fresh.get(_VALIDITY_GET).status_code == 401
         checked = fresh.get(route, headers={**user, receipt_name: receipt}, params=params)
-        assert checked.status_code == 200 and checked.json()["status"] == "accepted"
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["status"] == "accepted"
         assert checked.json()["authority_purpose"] == "scientific_review_only"
         assert "receipt" not in checked.json()
+        claim_handle = issued["public_document"]["ledger"]["current_claims"][0]["claim_id"]
+        projected = checked.json()["signature_review"]
+        assert projected == {
+            "claim_handle": claim_handle,
+            "disposition": "review_required",
+            "directed_at": clock.isoformat().replace("+00:00", "Z"),
+        }
+        assert scope.claim_id not in checked.text and "sha256:" not in checked.text
         validity = fresh.get(_VALIDITY_GET, headers=author)
         assert validity.status_code == 200 and validity.json()["status"] == "review_required"
         assert validity.json()["superseded_by_ref"] is None
+        with closing(sqlite3.connect(journal_path)) as connection, connection:
+            (original,) = connection.execute(
+                "SELECT exact_result FROM counterexample_signature_reviews"
+            ).fetchone()
+            changed = json.loads(original)
+            changed["result"]["monitor_event_ref"] = changed["result"][
+                "lifecycle_bridge_result_ref"
+            ]
+            connection.execute(
+                "UPDATE counterexample_signature_reviews SET exact_result=?",
+                (json.dumps(changed),),
+            )
+        corrupt = fresh.get(route, headers={**user, receipt_name: receipt}, params=params)
+        assert corrupt.status_code == 404 and "signature_review" not in corrupt.json()
+        with closing(sqlite3.connect(journal_path)) as connection, connection:
+            connection.execute(
+                "UPDATE counterexample_signature_reviews SET exact_result=?",
+                (original,),
+            )
         clock = scope.valid_until
         assert (
             fresh.get(route, headers={**user, receipt_name: receipt}, params=params).status_code
@@ -606,11 +668,20 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         still_public = fresh.get(_PUBLIC_GET, params=params)
         assert still_public.json()["public_document_digest"] == scope.public_document_digest
         assert still_public.json()["dimensions"]["current_authority"] == "not_established"
+        historical_file = fresh.get(_PUBLIC_GET, headers={"Accept": _PUBLIC_MEDIA}, params=params)
+        assert historical_file.content == attachment.content
 
     (tmp_path / "appointed-signature-review-evidence.json").write_text(
         json.dumps(
             {
                 "record_id": record_id,
+                "profile": "v33-isolated-appointed-coverage-publication",
+                "case": "packet-snapshot",
+                "exact_source_ref": binding.decision_packet_ref.model_dump(mode="json"),
+                "public_lookup": discovered.json(),
+                "native_author_validity": {"before": "active", "after": validity.json()["status"]},
+                "anonymous_protected_validity": 401,
+                "foreign_appointment_with_valid_receipt": 404,
                 "publication_digest": scope.public_document_digest,
                 "measure": scope.measure,
                 "territory": scope.territory,

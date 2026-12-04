@@ -949,6 +949,11 @@ class RuntimeServiceContainer:
                     source_retirement=self.config.source_retirement,
                     local_paid_methodjob_profile=self.config.overrides.local_paid_methodjob_profile,
                     blueprint_hte_profile=self.config.overrides.blueprint_hte_profile,
+                    run_design_workspace_profiles=(
+                        self.config.overrides.run_design_workspace_profiles
+                        if self.deployment_policy.default_profile == "dev"
+                        else ()
+                    ),
                 )
                 self.control_service = control_service
             if getattr(app.state, "local_organization_onboarding", None) is not None:

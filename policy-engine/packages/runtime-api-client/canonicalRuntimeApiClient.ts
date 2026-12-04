@@ -1725,8 +1725,14 @@ export type PolicyRevisionBranch =
 export type PolicyRevisionDocument =
   RuntimeApiComponents["schemas"]["PolicyRevisionDocument"];
 
+export type PolicyRevisionKeepDecision =
+  RuntimeApiComponents["schemas"]["PolicyRevisionKeepDecision"];
+
 export type PolicyRevisionLocator =
   RuntimeApiComponents["schemas"]["PolicyRevisionLocator"];
+
+export type PolicyRevisionOfflineGrant =
+  RuntimeApiComponents["schemas"]["PolicyRevisionOfflineGrant"];
 
 export type PolicyRevisionOutcome =
   RuntimeApiComponents["schemas"]["PolicyRevisionOutcome"];
@@ -4112,6 +4118,22 @@ export class RuntimeApiClient {
     const path = `/api/v1/organization/operator-trials/${encodeURIComponent(String(this.readWireParam(params, "event_id", true)))}`;
     const query = undefined;
     return this.request<OperatorTrialReadback>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async resolvePublicDecisionAlias(params: {
+    alias: string;
+  }): Promise<GovernedPublicRecordIssued> {
+    const path = `/api/v1/public-decisions/index`;
+    const query = this.buildQuery({
+      ["alias"]: this.readWireParam(params, "alias", true),
+    });
+    return this.request<GovernedPublicRecordIssued>(
       "GET",
       path,
       query,

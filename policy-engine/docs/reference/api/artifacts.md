@@ -198,6 +198,21 @@ Source and test references above were inspected at the pinned source revision;
 the listed tests and HTTP contract check were not run for this documentation
 update.
 
+### `GET /api/v1/public-decisions/index?alias=...`
+
+Resolve an anonymous exact alias that an independently signed publication
+mandate explicitly approves for discovery. An alias has 3–64 characters,
+starts with a lowercase ASCII letter, and otherwise uses lowercase ASCII
+letters, digits and hyphens. The governed owner checks mandate validity,
+current trust and the exact active public-read closure.
+
+A unique match returns its `record_id`, `public_path` and signed record
+metadata. Follow the exact verification route for the document or attachment.
+An unknown, ambiguous, expired or withdrawn alias returns a no-store `404`
+with code `public_decision_unavailable`. This lookup exposes the named match
+from the owner's controlled index, with scope limited to admitted alias
+disclosure.
+
 ## `POST /api/v1/artifacts/batch`
 
 Return many artifact manifest views in one request so clients can avoid one-by-one metadata fetches.

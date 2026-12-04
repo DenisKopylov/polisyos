@@ -28,20 +28,21 @@ error.
 
 I compared the complete `_PUBLIC_PATHS` assignments in JWT authentication,
 fail-closed access-scope, and authorization middleware; their members match.
-The cell router has its own path short-circuit, which includes the verification
-route but does not include `/auth/callback`. The matching path set is:
+The cell router has its own path short-circuit with the two public decision
+reads. Its scope omits `/auth/callback`. The matching path set is:
 
 - `/health`
 - `/ready`
 - `/metrics`
 - `/auth/callback`
 - `/api/v1/public-decisions/verification`
+- `/api/v1/public-decisions/index`
 
-The last path serves the public `GET` verification route. JWT and fail-closed
+The public decision paths serve exact `GET` reads. JWT and fail-closed
 middleware bypass matching paths; the authorization middleware bypasses only
 methods outside its explicit unsafe set (`POST`, `PUT`, `PATCH`, `DELETE`) on
 those paths. The cell router short-circuits its own tenant
-routing for `/health`, `/ready`, `/metrics`, and the verification route.
+routing for `/health`, `/ready`, `/metrics`, and the two public decision reads.
 `DevelopmentFixtureIdentityMiddleware` has a separate path set and does
 not include the verification route. These path exceptions do not turn a
 verification report or its signature into policy-decision or publication

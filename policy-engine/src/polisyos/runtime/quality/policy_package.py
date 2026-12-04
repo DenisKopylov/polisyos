@@ -11,6 +11,7 @@ import numpy as np
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
+    ArtifactOwnershipError,
     ArtifactRef,
     Ed25519Verifier,
     ProducerInfo,
@@ -22,6 +23,7 @@ from polisyos.core.artifacts import (
     validate_core_model_json_artifact,
 )
 from polisyos.core.contracts import ExecuteRequest, ProgramGraph, ProgramGraphActuationSelection
+from polisyos.fabric import SourceAccessRefusal
 from polisyos.foundry.execute import (
     admit_execution_source,
     create_program_graph_actuation_selection,
@@ -49,6 +51,11 @@ from polisyos.runtime.quality.legal_action_applicability import (
     read_legal_action_applicability,
 )
 from polisyos.runtime.quality.policy_delivery_incidence import read_policy_delivery_capacity
+from polisyos.runtime.quality.policy_package_exchange import (
+    PackageHolderCapacityProfile,
+    PackageHolderCapacityReader,
+    PackageHolderExchangeTrust,
+)
 from polisyos.scientist.policy_design import CurrentPolicyTrust, MeasuredBoundReading
 
 if TYPE_CHECKING:
@@ -87,6 +94,9 @@ class PackageMandateSigner(_Record):
     valid_until: date
     max_service_slots: _Count
     required_order: tuple[tuple[_Name, _Name], ...] = ()
+    holder_capacity: PackageHolderCapacityProfile | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _valid_appointment(self) -> Self:
@@ -113,6 +123,17 @@ class PackageMandateProfile(_Record):
             raise ValueError("package_mandate_profile_signer_identities_must_be_unique")
         if len({row.public_key_pem.strip() for row in self.appointments}) != len(self.appointments):
             raise ValueError("package_mandate_profile_signing_keys_must_be_unique")
+        holders = [row.holder_capacity for row in self.appointments if row.holder_capacity]
+        if holders:
+            keys = [
+                key for row in holders for key in (row.authority_public_key, row.receipt_public_key)
+            ]
+            if (
+                len(holders) != len(self.appointments)
+                or len({row.holder.tenant_id for row in holders}) != len(holders)
+                or len(set(keys)) != len(keys)
+            ):
+                raise ValueError("package_mandate_holder_profiles_must_be_independent")
         return self
 
 
@@ -124,6 +145,9 @@ class PolicyPackageTrust(_Record):
     mandate_profile_ref: ArtifactRef | None = None
     mandate_profile_identity: _Name | None = None
     mandate_profile_public_key_pem: str | None = None
+    holder_exchange: PackageHolderExchangeTrust | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _complete_mandate_profile(self) -> Self:
@@ -161,6 +185,9 @@ class PolicyPackageMandate(_Record):
     issued_at: AwareDatetime
     effective_from: date
     withdraws_ref: ArtifactRef | None = None
+    holder_capacity_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _valid_record(self) -> Self:
@@ -175,6 +202,11 @@ class PolicyPackageMandate(_Record):
                 or self.effective_from != self.valid_from
             ):
                 raise ValueError("package_mandate_grant_scope_invalid")
+            if (
+                self.holder_capacity_ref is not None
+                and self.holder_capacity_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("package_mandate_holder_capacity_requires_exact_selected_ref")
         elif (
             self.withdraws_ref is None
             or self.measures
@@ -183,6 +215,7 @@ class PolicyPackageMandate(_Record):
             or self.max_service_slots is not None
             or self.required_order
             or self.basis_refs
+            or self.holder_capacity_ref is not None
         ):
             raise ValueError("package_mandate_withdrawal_scope_invalid")
         if self.issued_at.date() > self.effective_from:
@@ -484,6 +517,10 @@ def _mandate_inputs(value: PolicyPackageMandate) -> list[InputRef]:
     ]
     if value.withdraws_ref is not None:
         inputs.append(input_ref_from_artifact_ref(value.withdraws_ref, role="withdrawn_mandate"))
+    if value.holder_capacity_ref is not None:
+        inputs.append(
+            input_ref_from_artifact_ref(value.holder_capacity_ref, role="selected_holder_capacity")
+        )
     return inputs
 
 
@@ -1160,6 +1197,10 @@ def _read_mandate_profile(store: FileSystemCAS, trust: PolicyPackageTrust) -> Pa
         fingerprint in appointment_fingerprints
     ):
         raise ValueError("package_mandate_parties_not_independently_keyed")
+    if (trust.holder_exchange is not None) != any(
+        row.holder_capacity is not None for row in receipt.profile.appointments
+    ):
+        raise ValueError("package_mandate_holder_exchange_configuration_mismatch")
     return receipt.profile
 
 
@@ -1200,6 +1241,8 @@ def _read_mandate(
         raise ValueError("package_mandate_exact_edition_mismatch")
     all_measures = set(request.legal_refs)
     if value.record_type == "grant":
+        if signer.holder_capacity is None and value.holder_capacity_ref is not None:
+            raise ValueError("package_mandate_holder_capacity_not_appointed")
         if value.scope != signer.scope or value.scope != request.legal_scope:
             raise ValueError("package_mandate_scope_exceeds_independent_appointment")
         if (
@@ -1275,14 +1318,71 @@ def _read_mandated_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _MandatedR
     return receipt
 
 
+def _current_party_mandates(
+    mandates: list[tuple[ArtifactRef, PolicyPackageMandate]],
+    today: date,
+    package_scope: LegalActionScope,
+) -> list[tuple[ArtifactRef, PolicyPackageMandate]]:
+    withdrawn = {
+        artifact_ref_identity_key(value.withdraws_ref)
+        for _, value in mandates
+        if value.withdraws_ref is not None and value.effective_from <= today
+    }
+    return [
+        (ref, value)
+        for ref, value in mandates
+        if value.record_type == "grant"
+        and value.valid_from is not None
+        and value.valid_until is not None
+        and value.valid_from <= today < value.valid_until
+        and value.scope == package_scope
+        and artifact_ref_identity_key(ref) not in withdrawn
+    ]
+
+
+def _bind_holder_capacity(
+    store: FileSystemCAS,
+    package_ref: ArtifactRef,
+    profile: PackageMandateProfile,
+    trust: PackageHolderExchangeTrust,
+    active: list[tuple[ArtifactRef, PolicyPackageMandate]],
+) -> tuple[list[tuple[ArtifactRef, PolicyPackageMandate]], tuple[str, ...]]:
+    holders = {
+        row.party_id: row.holder_capacity
+        for row in profile.appointments
+        if row.holder_capacity is not None
+    }
+    reader = PackageHolderCapacityReader(store, trust, holders.values())
+    eligible = []
+    exclusions = []
+    for ref, mandate in active:
+        selection = mandate.holder_capacity_ref
+        if selection is None or mandate.max_service_slots is None:
+            exclusions.append(f"{mandate.party_id}:holder_capacity_input_missing")
+            continue
+        try:
+            available = reader.read(holders[mandate.party_id], package_ref, selection)
+        except SourceAccessRefusal as exc:
+            exclusions.append(f"{mandate.party_id}:{exc.reason}")
+        except (ArtifactOwnershipError, FileNotFoundError):
+            exclusions.append(f"{mandate.party_id}:holder_capacity_artifact_unavailable")
+        else:
+            ceiling = min(mandate.max_service_slots, available)
+            eligible.append((ref, mandate.model_copy(update={"max_service_slots": ceiling})))
+    return eligible, tuple(exclusions)
+
+
 def _party_mandate_readings(
     mandates: list[tuple[ArtifactRef, PolicyPackageMandate]],
+    active_mandates: list[tuple[ArtifactRef, PolicyPackageMandate]],
     evaluated_at: datetime,
-    package_scope: LegalActionScope,
 ) -> tuple[PackageMandatePartyReading, ...]:
     by_party: dict[str, list[tuple[ArtifactRef, PolicyPackageMandate]]] = {}
     for row in mandates:
         by_party.setdefault(row[1].party_id, []).append(row)
+    active_by_party: dict[str, list[PolicyPackageMandate]] = {}
+    for _, value in active_mandates:
+        active_by_party.setdefault(value.party_id, []).append(value)
     readings = []
     for party_id, records in sorted(by_party.items()):
         grants = [(ref, value) for ref, value in records if value.record_type == "grant"]
@@ -1292,15 +1392,7 @@ def _party_mandate_readings(
             for _, value in withdrawals
             if value.withdraws_ref is not None and value.effective_from <= evaluated_at.date()
         }
-        active = [
-            (ref, value)
-            for ref, value in grants
-            if value.valid_from is not None
-            and value.valid_until is not None
-            and value.valid_from <= evaluated_at.date() < value.valid_until
-            and artifact_ref_identity_key(ref) not in withdrawn
-            and value.scope == package_scope
-        ]
+        active = active_by_party.get(party_id, [])
         if active:
             status = "active"
         elif any(artifact_ref_identity_key(ref) in withdrawn for ref, _ in grants):
@@ -1317,7 +1409,7 @@ def _party_mandate_readings(
         else:
             status = "out_of_scope"
         basis_by_identity: dict[tuple[str, str, str, str | None], ArtifactRef] = {}
-        for _, value in active:
+        for value in active:
             for ref in value.basis_refs:
                 basis_by_identity.setdefault(artifact_ref_identity_key(ref), ref)
         readings.append(
@@ -1326,11 +1418,9 @@ def _party_mandate_readings(
                 status=status,
                 grant_refs=tuple(ref for ref, _ in grants),
                 withdrawal_refs=tuple(ref for ref, _ in withdrawals),
-                measures=tuple(
-                    sorted({measure for _, value in active for measure in value.measures})
-                ),
+                measures=tuple(sorted({measure for value in active for measure in value.measures})),
                 max_service_slots=(
-                    min(value.max_service_slots for _, value in active) if active else None
+                    min(value.max_service_slots for value in active) if active else None
                 ),
                 basis_refs=tuple(basis_by_identity.values()),
             )
@@ -1341,28 +1431,13 @@ def _party_mandate_readings(
 def _mandate_review(
     package: PolicyPackageRead,
     mandates: list[tuple[ArtifactRef, PolicyPackageMandate]],
+    active: list[tuple[ArtifactRef, PolicyPackageMandate]],
     *,
     result_ref: ArtifactRef,
     evaluated_at: datetime,
+    holder_exclusions: tuple[str, ...] = (),
 ) -> PackageMandateReview:
-    today = evaluated_at.date()
-    active = [
-        (ref, value)
-        for ref, value in mandates
-        if value.record_type == "grant"
-        and value.valid_from is not None
-        and value.valid_until is not None
-        and value.valid_from <= today < value.valid_until
-        and value.scope == package.request.legal_scope
-        and not any(
-            withdrawal.record_type == "withdrawal"
-            and withdrawal.withdraws_ref is not None
-            and _exact(withdrawal.withdraws_ref, ref)
-            and withdrawal.effective_from <= today
-            for _, withdrawal in mandates
-        )
-    ]
-    parties = _party_mandate_readings(mandates, evaluated_at, package.request.legal_scope)
+    parties = _party_mandate_readings(mandates, active, evaluated_at)
     party_ids = {value.party_id for _, value in active}
     scopes = {value.scope for _, value in active}
     common_scope = next(iter(scopes)) if len(scopes) == 1 and len(party_ids) >= 2 else None
@@ -1476,7 +1551,7 @@ def _mandate_review(
         joint_service_slots=joint_slots,
         separately_executable=tuple(sorted(separate)),
         parties=parties,
-        reasons=reasons,
+        reasons=(*reasons, *holder_exclusions),
     )
 
 
@@ -1525,7 +1600,22 @@ def read_mandated_policy_package(
         )
         loaded[artifact_ref_identity_key(mandate_ref)] = mandate
         mandates.append((mandate_ref, mandate))
-    review = _mandate_review(package, mandates, result_ref=ref, evaluated_at=receipt.evaluated_at)
+    active = _current_party_mandates(
+        mandates, receipt.evaluated_at.date(), package.request.legal_scope
+    )
+    holder_exclusions = ()
+    if trust.holder_exchange is not None and active:
+        active, holder_exclusions = _bind_holder_capacity(
+            store, receipt.source_package_ref, profile, trust.holder_exchange, active
+        )
+    review = _mandate_review(
+        package,
+        mandates,
+        active,
+        result_ref=ref,
+        evaluated_at=receipt.evaluated_at,
+        holder_exclusions=holder_exclusions,
+    )
     return PolicyPackageMandatedRead(
         result_ref=ref,
         source_package_ref=receipt.source_package_ref,

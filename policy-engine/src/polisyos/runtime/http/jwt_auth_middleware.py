@@ -27,6 +27,7 @@ from polisyos.runtime.http.access_audit import (
 )
 from polisyos.runtime.http.errors import problem_response
 from polisyos.runtime.http.security import (
+    PUBLIC_DECISION_INDEX_PATH,
     clear_request_auth_context,
     is_fixture_identity_claims,
 )
@@ -72,7 +73,14 @@ _current_user: contextvars.ContextVar[UserIdentityClaims | None] = contextvars.C
 )
 
 _PUBLIC_PATHS = frozenset(
-    {"/health", "/ready", "/metrics", "/auth/callback", "/api/v1/public-decisions/verification"}
+    {
+        "/health",
+        "/ready",
+        "/metrics",
+        "/auth/callback",
+        "/api/v1/public-decisions/verification",
+        PUBLIC_DECISION_INDEX_PATH,
+    }
 )
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 

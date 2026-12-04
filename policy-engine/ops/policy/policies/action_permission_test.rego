@@ -131,6 +131,19 @@ test_policy_revision_branch_requires_exact_route_permission_and_tenant if {
 	not action_permission.allow with input as runtime_action_input_at(editor, "POST", sprintf("%s/extra", [path]), source)
 }
 
+test_policy_revision_offline_grant_has_only_the_exact_editor_route if {
+	path := "/api/v1/control/policy-revisions/run-a/offline-grants"
+	reader := runtime_action_input("runs.view", "runtime.policy_revision.read", "tenant_collection", "tenant-a", ["runs.view"])
+	editor := runtime_action_input("runs.launch", "runtime.policy_revision.edit", "tenant_collection", "tenant-a", ["runs.launch"])
+	foreign := runtime_action_input("runs.launch", "runtime.policy_revision.edit", "tenant_collection", "tenant-b", ["runs.launch"])
+	source := "canonical_role_permissions"
+	action_permission.allow with input as runtime_action_input_at(editor, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(reader, "GET", path, source)
+	not action_permission.allow with input as runtime_action_input_at(reader, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(foreign, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(editor, "POST", sprintf("%s/extra", [path]), source)
+}
+
 owned_action_input(contract, authority, tenant, grants) := runtime_action_input_at(
 	runtime_action_input(contract.permission, contract.resource_class, authority, tenant, grants),
 	example.method,

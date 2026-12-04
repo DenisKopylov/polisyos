@@ -50,6 +50,12 @@ repository's [E02 work plan](../../../../../E02-WORK-PLAN.md).
   to the participant. Retained submissions and detached reviewer signatures
   support fresh receipt reads while the original publication allows access.
   The assessment carries the purpose `scientific_review_only`.
+  Local data-only receipts require a competence selection. The receipt reader
+  binds the selected Lex action to exact evidence on the published claim and
+  resolves the current signed docket at the legal day of the observation.
+  The approved directory supplies an address only for the verified recipient.
+  Withheld, ambiguous, or expired routing leaves the scientific history
+  available and holds new dependent signature advice.
 
 - `generation_cycle.py` owns candidate evaluation attempts, source-basis
   transitions and current-occurrence projections. A retained historical result

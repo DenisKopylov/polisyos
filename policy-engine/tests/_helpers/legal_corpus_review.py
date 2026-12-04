@@ -279,6 +279,7 @@ def make_legal_corpus_fixture(
     store: FileSystemCAS | None = None,
     start: date = date(2026, 7, 1),
     population: str = "residents",
+    purpose: str = "legal-corpus-review",
 ) -> LegalCorpusFixture:
     """Build a six-level case with a revision, transition, and late repeal."""
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -290,7 +291,7 @@ def make_legal_corpus_fixture(
             jurisdiction="TEST",
             territory="north",
             population=population,
-            purpose="legal-corpus-review",
+            purpose=purpose,
             audience="local-review",
         ),
         holder=SourceHolder(

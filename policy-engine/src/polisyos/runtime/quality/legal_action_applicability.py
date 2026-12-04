@@ -1431,6 +1431,27 @@ def _assessment_inputs(request: LegalActionApplicabilityRequest) -> list[InputRe
     ]
 
 
+def resolve_current_legal_action(
+    store: FileSystemCAS,
+    *,
+    corpus_ref: ArtifactRef,
+    target: LegalActionTarget,
+    as_of: date,
+    known_at: datetime,
+    trust: LegalActionTrust,
+) -> LegalActionResult:
+    """Read an action at the two supplied times from the current trusted docket."""
+    trust = LegalActionTrust.model_validate(trust)
+    request = LegalActionApplicabilityRequest(
+        corpus_ref=corpus_ref,
+        docket_ref=trust.head_docket_ref,
+        as_of=as_of,
+        known_at=known_at,
+        targets=(target,),
+    )
+    return _assess(store, request, trust).actions[0]
+
+
 def execute_legal_action_applicability(
     store: FileSystemCAS, request: LegalActionApplicabilityRequest, *, trust: LegalActionTrust
 ) -> ArtifactRef:

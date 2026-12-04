@@ -172,7 +172,11 @@ def build_legal_action_fixture(
     source_start = min(as_of, known_day) - timedelta(days=2)
     population = targets[0].scope.population if targets else LEGAL_SCOPE.population
     corpus = make_legal_corpus_fixture(
-        tmp_path, store=store, start=source_start, population=population
+        tmp_path,
+        store=store,
+        start=source_start,
+        population=population,
+        purpose=targets[0].scope.purpose if targets else LEGAL_SCOPE.purpose,
     )
     corpus_request = corpus.request.model_copy(update={"knowledge_cutoff": known_at})
     corpus_ref = execute_legal_corpus_review(store, corpus_request, trust=corpus.trust)

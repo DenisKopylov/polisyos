@@ -7,11 +7,20 @@ import secrets
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    StrictBool,
+    model_validator,
+)
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -24,6 +33,11 @@ from polisyos.core.artifacts import (
     read_core_manifest_profile,
 )
 from polisyos.ir.governance import ConstraintSpec
+from polisyos.runtime.quality.legal_action_applicability import (
+    LegalActionTarget,
+    LegalActionTrust,
+    resolve_current_legal_action,
+)
 from polisyos.scientist.governance.continuous import (
     GovernanceMonitorEvent,
     GovernedPublicCustodyBinding,
@@ -63,6 +77,7 @@ _Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
 _Percent = Annotated[int, Field(strict=True, ge=0, le=100)]
 _Count = Annotated[int, Field(strict=True, ge=0, le=4096)]
 _Verdict = Literal["accepted", "rejected", "insufficient"]
+COUNTEREXAMPLE_LEGAL_PURPOSE = "public_counterexample_review"
 
 
 class _Record(BaseModel):
@@ -77,6 +92,44 @@ class CounterexampleParticipant(_Record):
     subject: str = Field(min_length=1, max_length=400)
     tenant_id: str = Field(min_length=1, max_length=400)
     cell_id: str = Field(min_length=1, max_length=400)
+
+
+class CounterexampleRecipient(_Record):
+    """A public address explicitly selected by the appointed scope."""
+
+    institution: str = Field(min_length=1, max_length=400)
+    address: HttpUrl
+
+    @model_validator(mode="after")
+    def _qualify(self) -> CounterexampleRecipient:
+        if self.address.username is not None or self.address.password is not None:
+            raise ValueError("public_counterexample_address_credentials_forbidden")
+        return self
+
+
+class CounterexampleCompetenceScope(_Record):
+    """Bind one selected Lex action and a directory to the exact appointed claim."""
+
+    corpus_ref: ArtifactRef
+    target: LegalActionTarget
+    time_zone: str = Field(min_length=1, max_length=128)
+    directory: tuple[CounterexampleRecipient, ...] = Field(min_length=1, max_length=16)
+    disclose_route: StrictBool = False
+
+    @model_validator(mode="after")
+    def _qualify(self) -> CounterexampleCompetenceScope:
+        try:
+            ZoneInfo(self.time_zone)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError("public_counterexample_legal_time_zone_invalid") from exc
+        if (
+            self.corpus_ref.manifest_profile_sha256 is None
+            or self.target.policy_ref.manifest_profile_sha256 is None
+            or self.target.scope.purpose != COUNTEREXAMPLE_LEGAL_PURPOSE
+            or len({entry.institution for entry in self.directory}) != len(self.directory)
+        ):
+            raise ValueError("public_counterexample_legal_scope_invalid")
+        return self
 
 
 class PublicCounterexampleScope(_Record):
@@ -95,11 +148,15 @@ class PublicCounterexampleScope(_Record):
     measure: _Selector
     territory: _Selector
     cohort: _Selector
+    channel: _Selector | None = Field(default=None, exclude_if=lambda value: value is None)
     covered: tuple[StrictBool, ...] = Field(min_length=1, max_length=4096)
     baseline_minimum_percent: _Percent
     permitted_minimum_percents: tuple[_Percent, ...] = Field(min_length=2, max_length=16)
     submission_limit: Annotated[int, Field(strict=True, ge=1, le=128)] = 32
     disclose_signature_review: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    competence: CounterexampleCompetenceScope | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     valid_from: AwareDatetime
     valid_until: AwareDatetime
 
@@ -123,6 +180,14 @@ class PublicCounterexampleScope(_Record):
             != self.permitted_minimum_percents
         ):
             raise ValueError("public_counterexample_scope_invalid")
+        if self.competence is not None:
+            target = self.competence.target
+            if (target.step_id, target.scope.territory, target.scope.population) != (
+                self.measure,
+                self.territory,
+                self.cohort,
+            ):
+                raise ValueError("public_counterexample_legal_scope_not_selected")
         return self
 
 
@@ -153,6 +218,7 @@ class PublicCounterexampleView(_Record):
     measure: _Selector
     territory: _Selector
     cohort: _Selector
+    channel: _Selector | None = Field(default=None, exclude_if=lambda value: value is None)
     baseline_minimum_percent: _Percent
     permitted_minimum_percents: tuple[_Percent, ...]
     covered_count: _Count
@@ -175,6 +241,50 @@ class PublicCounterexampleSignatureReviewStatus(_Record):
     directed_at: AwareDatetime
 
 
+class PublicCounterexampleCompetenceStatus(_Record):
+    """A time-bounded public route lookup with no power to submit an appeal."""
+
+    authority_purpose: Literal["local_appeal_route_only"] = "local_appeal_route_only"
+    status: Literal["available", "unavailable", "contested", "withheld"]
+    reason: Literal[
+        "verified_local_recipient",
+        "competence_evidence_unavailable",
+        "legal_issuer_delegation_expired",
+        "route_address_unavailable",
+        "legal_acts_conflict",
+        "legal_action_interpretation_contested",
+        "competence_evidence_contested",
+        "route_disclosure_not_approved",
+    ]
+    as_of: date
+    observed_at: AwareDatetime
+    recipient: CounterexampleRecipient | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _qualify(self) -> PublicCounterexampleCompetenceStatus:
+        reasons = {
+            "available": {"verified_local_recipient"},
+            "unavailable": {
+                "competence_evidence_unavailable",
+                "legal_issuer_delegation_expired",
+                "route_address_unavailable",
+            },
+            "contested": {
+                "legal_acts_conflict",
+                "legal_action_interpretation_contested",
+                "competence_evidence_contested",
+            },
+            "withheld": {"route_disclosure_not_approved"},
+        }
+        if self.reason not in reasons[self.status] or (
+            (self.status == "available") != (self.recipient is not None)
+        ):
+            raise ValueError("public_counterexample_route_status_inconsistent")
+        return self
+
+
 class PublicCounterexampleStatus(_Record):
     """A public scientific assessment without the receipt secret."""
 
@@ -189,6 +299,9 @@ class PublicCounterexampleStatus(_Record):
     reason: str | None = None
     reviewed_at: AwareDatetime | None = None
     signature_review: PublicCounterexampleSignatureReviewStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    competence: PublicCounterexampleCompetenceStatus | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -302,10 +415,20 @@ def retain_public_counterexample_scope(
 
 
 def _scope_inputs(scope: PublicCounterexampleScope) -> list[InputRef]:
-    return [
+    inputs = [
         input_ref_from_artifact_ref(scope.binding.decision_packet_ref, role="published_packet"),
         input_ref_from_artifact_ref(scope.binding.signature_ref, role="public_signature"),
     ]
+    if scope.competence is not None:
+        inputs.extend(
+            [
+                input_ref_from_artifact_ref(scope.competence.corpus_ref, role="legal_corpus"),
+                input_ref_from_artifact_ref(
+                    scope.competence.target.policy_ref, role="published_claim_policy"
+                ),
+            ]
+        )
+    return inputs
 
 
 def _review_inputs(scope_ref: ArtifactRef, submission_ref: ArtifactRef) -> list[InputRef]:
@@ -313,6 +436,26 @@ def _review_inputs(scope_ref: ArtifactRef, submission_ref: ArtifactRef) -> list[
         input_ref_from_artifact_ref(scope_ref, role="public_scope"),
         input_ref_from_artifact_ref(submission_ref, role="participant_submission"),
     ]
+
+
+def _matches_released_observation(scope: PublicCounterexampleScope, local: object) -> bool:
+    if not isinstance(local, dict) or scope.competence is None or scope.channel is None:
+        return False
+    source = local.get("source")
+    if not isinstance(source, dict) or source.get("status") != "observed":
+        return False
+    completed, population = source.get("completed_cases"), source.get("population_cases")
+    return (
+        type(completed) is int
+        and type(population) is int
+        and (completed, population) == (sum(scope.covered), len(scope.covered))
+        and source.get("coordinates")
+        == {
+            "district": scope.territory,
+            "group": scope.cohort,
+            "channel": scope.channel,
+        }
+    )
 
 
 def _key(value: str) -> str:
@@ -372,6 +515,7 @@ class PublicCounterexampleOwner:
     scope_issuer_id: str
     scope_issuer_public_key_pem: str
     clock: Callable[[], datetime]
+    competence_trust: LegalActionTrust | None = None
 
     def _scope(
         self,
@@ -405,6 +549,7 @@ class PublicCounterexampleOwner:
                 "public_counterexample_scope_unavailable"
             ) from exc
         record = result.promoted_record
+        document = result.public_document
         if (
             result.report_authentication != "verified"
             or result.report_key_status != "trusted"
@@ -413,9 +558,92 @@ class PublicCounterexampleOwner:
             or result.issuer_id != scope.publication_issuer_id
             or scope_key == record.signing_key_id
             or binding != scope.binding
+            or (
+                document is not None
+                and "local_data_only" in document
+                and not _matches_released_observation(scope, document["local_data_only"])
+            )
         ):
             raise PublicCounterexampleUnavailableError("public_counterexample_scope_unavailable")
         return scope, now, frozenset({scope_key, record.signing_key_id})
+
+    def _competence(
+        self, scope: PublicCounterexampleScope, now: datetime
+    ) -> PublicCounterexampleCompetenceStatus | None:
+        selected = scope.competence
+        if selected is None:
+            return None
+        day = now.astimezone(ZoneInfo(selected.time_zone)).date()
+        if not selected.disclose_route:
+            return PublicCounterexampleCompetenceStatus(
+                status="withheld",
+                reason="route_disclosure_not_approved",
+                as_of=day,
+                observed_at=now,
+            )
+        unavailable = PublicCounterexampleCompetenceStatus(
+            status="unavailable",
+            reason="competence_evidence_unavailable",
+            as_of=day,
+            observed_at=now,
+        )
+        if self.competence_trust is None:
+            return unavailable
+        try:
+            self.publication.resolve_public_claim_handle(
+                scope.binding.record_id,
+                claim_id=scope.claim_id,
+                public_document_digest=scope.public_document_digest,
+                evidence_ref=selected.target.policy_ref,
+            )
+            action = resolve_current_legal_action(
+                self.store,
+                corpus_ref=selected.corpus_ref,
+                target=selected.target,
+                as_of=day,
+                known_at=now,
+                trust=self.competence_trust,
+            )
+        except (GovernedPublicRecordError, KeyError, OSError, TypeError, ValueError):
+            return unavailable
+        if action.status == "contested":
+            reason: Literal[
+                "legal_acts_conflict",
+                "legal_action_interpretation_contested",
+                "competence_evidence_contested",
+            ] = "competence_evidence_contested"
+            if action.reason == "legal_acts_conflict":
+                reason = "legal_acts_conflict"
+            elif action.reason == "legal_action_interpretation_contested":
+                reason = "legal_action_interpretation_contested"
+            return PublicCounterexampleCompetenceStatus(
+                status="contested", reason=reason, as_of=day, observed_at=now
+            )
+        if action.status != "admissible" or action.competence_status != "verified":
+            if action.reason == "legal_issuer_delegation_expired":
+                return unavailable.model_copy(update={"reason": "legal_issuer_delegation_expired"})
+            return unavailable
+        recipient = next(
+            (entry for entry in selected.directory if entry.institution == action.external_owner),
+            None,
+        )
+        if recipient is None:
+            return unavailable.model_copy(update={"reason": "route_address_unavailable"})
+        return PublicCounterexampleCompetenceStatus(
+            status="available",
+            reason="verified_local_recipient",
+            as_of=day,
+            observed_at=now,
+            recipient=recipient,
+        )
+
+    def _require_competence(self, scope: PublicCounterexampleScope, now: datetime) -> None:
+        if scope.competence is not None:
+            result = self._competence(scope, now)
+            if result is None or result.status != "available":
+                raise PublicCounterexampleUnavailableError(
+                    "public_counterexample_competence_unavailable"
+                )
 
     def _connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.journal_path, timeout=10)
@@ -505,6 +733,7 @@ class PublicCounterexampleOwner:
         receipt: str,
         review: _Review | None,
         signature_review: PublicCounterexampleSignatureReviewStatus | None = None,
+        competence: PublicCounterexampleCompetenceStatus | None = None,
     ) -> PublicCounterexampleReceipt:
         return PublicCounterexampleReceipt(
             record_id=submission.record_id,
@@ -517,6 +746,7 @@ class PublicCounterexampleOwner:
             reason=review.reason if review is not None else None,
             reviewed_at=review.reviewed_at if review is not None else None,
             signature_review=signature_review,
+            competence=competence,
         )
 
     def view(self, record_id: str) -> PublicCounterexampleView:
@@ -527,6 +757,7 @@ class PublicCounterexampleOwner:
             measure=scope.measure,
             territory=scope.territory,
             cohort=scope.cohort,
+            channel=scope.channel,
             baseline_minimum_percent=scope.baseline_minimum_percent,
             permitted_minimum_percents=scope.permitted_minimum_percents,
             covered_count=sum(scope.covered),
@@ -660,13 +891,19 @@ class PublicCounterexampleOwner:
             if review_ref is not None
             else None
         )
+        competence = self._competence(scope, now)
         signature_review = None
-        if scope.disclose_signature_review and review is not None and review.verdict == "accepted":
+        if (
+            scope.disclose_signature_review
+            and review is not None
+            and review.verdict == "accepted"
+            and (competence is None or competence.status == "available")
+        ):
             with closing(self._connection()) as connection:
                 retained = self._retained_signature_review(connection, submission.receipt_digest)
             if retained is not None:
                 signature_review = self._read_signature_review(record_id, receipt, retained)
-        return self._receipt(scope, submission, receipt, review, signature_review)
+        return self._receipt(scope, submission, receipt, review, signature_review, competence)
 
     def _signature_review_order(
         self, record_id: str, receipt: str, *, directed_at: datetime
@@ -702,6 +939,8 @@ class PublicCounterexampleOwner:
         self, record_id: str, receipt: str, *, directed_at: datetime
     ) -> ArtifactRef:
         """Persist a replayable order for the publisher's separate detached signature."""
+        scope, now, _ = self._scope(record_id)
+        self._require_competence(scope, now)
         order = self._signature_review_order(record_id, receipt, directed_at=directed_at)
         return _put(
             self.store,
@@ -796,7 +1035,8 @@ class PublicCounterexampleOwner:
             signed_order_ref,
             publisher_public_key_pem=publisher_public_key_pem,
         )
-        scope, _, _ = self._scope(record_id)
+        scope, now, _ = self._scope(record_id)
+        self._require_competence(scope, now)
         if not scope.disclose_signature_review:
             return _publish_signature_review(
                 self.publication.store, lifecycle_publisher, signed_order_ref, order

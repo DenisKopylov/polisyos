@@ -10,11 +10,21 @@ from dataclasses import replace
 from datetime import timedelta
 from fractions import Fraction
 from typing import TYPE_CHECKING, cast
+from zoneinfo import ZoneInfo
 
 import pytest
+from _helpers.public_counterexample_competence import (
+    DISTRICT_ADDRESS,
+    PUBLIC_LEGAL_COHORT,
+    PUBLIC_LEGAL_MEASURE,
+    REGIONAL_ADDRESS,
+    build_counterexample_competence_fixture,
+    retain_counterexample_policy,
+)
 
 from polisyos.core.artifacts import Ed25519Signer, FileSystemCAS, KeyPair, load_core_json_artifact
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.runtime.quality.legal_action_applicability import resolve_current_legal_action
 from polisyos.runtime.quality.public_counterexample import (
     PublicCounterexampleInput,
     PublicCounterexampleOwner,
@@ -417,6 +427,29 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
     permission = RuntimePermission.PUBLIC_COUNTEREXAMPLES_PARTICIPATE
     assert permission not in permissions_for_roles(frozenset(PolicyOSRole))
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    events = FileSystemCAS(tmp_path / "participation")
+    policy_ref = retain_counterexample_policy(events)
+    initialize = test_head_index._initialize_owner_from_ledger
+
+    def bind_policy_to_real_claim(*, ledger: ClaimLedger, owner, store):
+        assert retain_counterexample_policy(store) == policy_ref
+        selected = ledger.claims[0]
+        claim = selected.model_copy(
+            update={"text": _OPEN_CLAIM, "evidence_refs": [*selected.evidence_refs, policy_ref]}
+        )
+        neighbor = selected.model_copy(
+            update={
+                "claim_id": "independent-claim",
+                "text": "The program's other finding is outside the coverage objection.",
+            }
+        )
+        return initialize(
+            ledger=ledger.model_copy(update={"claims": [claim, neighbor]}),
+            owner=owner,
+            store=store,
+        )
+
+    monkeypatch.setattr(test_head_index, "_initialize_owner_from_ledger", bind_policy_to_real_claim)
     case = _build_publication_case(tmp_path / "run", monkeypatch)
     alias = "appointed-coverage-trial-v1"
     _prepare_and_authorize(case, discoverable_alias=alias)
@@ -446,7 +479,6 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
             cell_id=case.cell_id,
         )
 
-    events = FileSystemCAS(tmp_path / "participation")
     custodian, reviewer = KeyPair.generate(), KeyPair.generate()
     with case.client() as normal:
         assert route not in normal.app.openapi()["paths"]
@@ -456,24 +488,30 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         )
         binding = publication.resolve_selected_custody_binding(record_id)
         clock = binding.published_at + timedelta(seconds=1)
+        initially_observed = clock
+        legal = build_counterexample_competence_fixture(
+            events, tmp_path / "lex", policy_ref, observed_at=clock
+        )
+        legal_trust = legal.initial_trust
         scope = PublicCounterexampleScope(
             binding=binding,
-            claim_id=binding.affected_claim_ids[0],
+            claim_id=_COVERAGE_CLAIM_ID,
             public_document_digest=issued["public_document_digest"],
             publication_issuer_id=issued["issuer_id"],
             scope_issuer_id=_SCOPE_ISSUER,
             reviewer_id=_REVIEWER,
             reviewer_public_key_pem=reviewer.public_pem().decode(),
             participant=identity(participant_claims),
-            measure="service_coverage",
+            measure=PUBLIC_LEGAL_MEASURE,
             territory="north",
-            cohort="open_trial",
+            cohort=PUBLIC_LEGAL_COHORT,
             covered=(True, False, True, False),
             baseline_minimum_percent=40,
             permitted_minimum_percents=(40, 70),
             disclose_signature_review=True,
+            competence=legal.selection,
             valid_from=clock,
-            valid_until=clock + timedelta(minutes=2),
+            valid_until=legal.expiry_observed_at + timedelta(hours=1),
         )
         scope_ref = retain_public_counterexample_scope(events, scope)
         events.sign_artifact(
@@ -506,6 +544,7 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
             scope_issuer_id=_SCOPE_ISSUER,
             scope_issuer_public_key_pem=custodian.public_pem().decode(),
             clock=lambda: clock,
+            competence_trust=legal_trust,
         )
 
     def appointments(client):
@@ -590,6 +629,13 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         pre_signature = app.get(route, headers={**user, receipt_name: receipt}, params=params)
         assert pre_signature.status_code == 200, pre_signature.text
         assert "signature_review" not in pre_signature.json()
+        previous_route = pre_signature.json()["competence"]
+        assert previous_route["status"] == "available", previous_route
+        assert previous_route["reason"] == "verified_local_recipient"
+        assert previous_route["recipient"]["address"] == DISTRICT_ADDRESS
+        assert Fraction(command["candidate"]["reproduced_count"], known["population"]) < Fraction(
+            command["candidate"]["minimum_percent"], 100
+        )
         assert app.get(_VALIDITY_GET, headers=author).json()["status"] == "active"
         clock += timedelta(seconds=1)
         order_ref = owner.prepare_signature_review(record_id, receipt, directed_at=clock)
@@ -629,7 +675,12 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
         assert checked.json()["status"] == "accepted"
         assert checked.json()["authority_purpose"] == "scientific_review_only"
         assert "receipt" not in checked.json()
-        claim_handle = issued["public_document"]["ledger"]["current_claims"][0]["claim_id"]
+        assert checked.json()["competence"]["recipient"]["address"] == DISTRICT_ADDRESS
+        claim_handle = next(
+            claim["claim_id"]
+            for claim in issued["public_document"]["ledger"]["current_claims"]
+            if claim["text"] == _OPEN_CLAIM
+        )
         projected = checked.json()["signature_review"]
         assert projected == {
             "claim_handle": claim_handle,
@@ -659,7 +710,122 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
                 "UPDATE counterexample_signature_reviews SET exact_result=?",
                 (original,),
             )
-        clock = scope.valid_until
+    clock = legal.successor_known_at
+    legal_trust = legal.successor_trust
+    with case.client(
+        counterexample_factory=configure, opa_client=_LocalCounterexampleRules()
+    ) as moved:
+        appointments(moved)
+        successor = moved.get(route, headers={**user, receipt_name: receipt}, params=params)
+        assert successor.status_code == 200, successor.text
+        successor_route = successor.json()["competence"]
+        assert successor_route["status"] == "available", successor_route
+        assert successor_route["recipient"]["address"] == REGIONAL_ADDRESS
+        assert successor_route["as_of"] > previous_route["as_of"]
+        assert successor.json()["reviewed_at"] == checked.json()["reviewed_at"]
+        assert successor.json()["signature_review"] == checked.json()["signature_review"]
+        assert (
+            moved.get(_PUBLIC_GET, headers={"Accept": _PUBLIC_MEDIA}, params=params).content
+            == attachment.content
+        )
+
+    withheld_checks = {}
+    for label, legal_clock, trust in (
+        ("contested", legal.conflict_known_at, legal.conflict_trust),
+        ("unavailable", legal.expiry_observed_at, legal.successor_trust),
+    ):
+        clock = legal_clock
+        legal_trust = trust
+        with case.client(
+            counterexample_factory=configure, opa_client=_LocalCounterexampleRules()
+        ) as denied:
+            appointments(denied)
+            response = denied.get(route, headers={**user, receipt_name: receipt}, params=params)
+            assert response.status_code == 200, response.text
+            payload = response.json()
+            assert payload["status"] == "accepted"
+            assert payload["reviewed_at"] == checked.json()["reviewed_at"]
+            assert payload["competence"]["status"] == label, payload
+            expected = (
+                "legal_acts_conflict" if label == "contested" else "legal_issuer_delegation_expired"
+            )
+            assert payload["competence"]["reason"] == expected
+            assert "recipient" not in payload["competence"]
+            assert "signature_review" not in payload
+            with pytest.raises(
+                PublicCounterexampleUnavailableError, match="competence_unavailable"
+            ):
+                denied.app.state.runtime_container.public_counterexample_owner.prepare_signature_review(
+                    record_id, receipt, directed_at=clock
+                )
+            assert (
+                denied.get(_PUBLIC_GET, headers={"Accept": _PUBLIC_MEDIA}, params=params).content
+                == attachment.content
+            )
+            withheld_checks[label] = payload
+            if label == "unavailable":
+                assert payload["competence"]["as_of"] > clock.date().isoformat()
+
+    historical_scope_ref = scope_ref
+    wrong_policy = retain_counterexample_policy(events, profile="1.1")
+    assert wrong_policy.artifact_id == policy_ref.artifact_id
+    assert wrong_policy.manifest_profile_sha256 != policy_ref.manifest_profile_sha256
+    wrong_legal = build_counterexample_competence_fixture(
+        events, tmp_path / "foreign-edition-lex", wrong_policy, observed_at=initially_observed
+    )
+    clock = initially_observed + timedelta(seconds=2)
+    same_calendar = resolve_current_legal_action(
+        events,
+        corpus_ref=wrong_legal.selection.corpus_ref,
+        target=wrong_legal.selection.target,
+        known_at=clock,
+        as_of=clock.astimezone(ZoneInfo(legal.selection.time_zone)).date(),
+        trust=wrong_legal.initial_trust,
+    )
+    assert same_calendar.competence_status == "verified"
+    for label, selected_competence in (
+        ("foreign_policy_profile", wrong_legal.selection),
+        ("withheld", legal.selection.model_copy(update={"disclose_route": False})),
+    ):
+        selected_scope = scope.model_copy(update={"competence": selected_competence})
+        scope_ref = retain_public_counterexample_scope(events, selected_scope)
+        events.sign_artifact(
+            scope_ref, Ed25519Signer(custodian.private_key), signer_identity=_SCOPE_ISSUER
+        )
+        legal_trust = (
+            wrong_legal.initial_trust if label == "foreign_policy_profile" else legal.initial_trust
+        )
+        with case.client(
+            counterexample_factory=configure, opa_client=_LocalCounterexampleRules()
+        ) as limited:
+            appointments(limited)
+            received = limited.post(route, headers=user, json=command)
+            assert received.status_code == 201, received.text
+            allowed_receipt = received.headers[receipt_name]
+            response = limited.get(
+                route, headers={**user, receipt_name: allowed_receipt}, params=params
+            )
+            assert response.status_code == 200, response.text
+            restriction = response.json()["competence"]
+            assert restriction["status"] == (
+                "unavailable" if label == "foreign_policy_profile" else label
+            )
+            expected = (
+                "competence_evidence_unavailable"
+                if label == "foreign_policy_profile"
+                else "route_disclosure_not_approved"
+            )
+            assert restriction["reason"] == expected
+            assert "recipient" not in restriction and "signature_review" not in response.json()
+            withheld_checks[label] = response.json()
+
+    scope_ref = historical_scope_ref
+    legal_trust = legal.successor_trust
+    clock = scope.valid_until
+    with case.client(
+        counterexample_factory=configure, opa_client=_LocalCounterexampleRules()
+    ) as fresh:
+        appointments(fresh)
         assert (
             fresh.get(route, headers={**user, receipt_name: receipt}, params=params).status_code
             == 404
@@ -693,6 +859,9 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
                 "fresh_appointed_receipt": checked.json(),
                 "fresh_protected_validity": validity.json()["status"],
                 "fresh_public_authority": still_public.json()["dimensions"]["current_authority"],
+                "competent_before": previous_route,
+                "competent_after": successor_route,
+                "competence_refusals": withheld_checks,
             },
             indent=2,
         )

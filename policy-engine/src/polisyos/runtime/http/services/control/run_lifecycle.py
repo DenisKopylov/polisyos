@@ -8,7 +8,7 @@ import inspect
 import json
 import math
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -18098,12 +18098,76 @@ class ControlPlaneService(
             principal=principal,
         )
 
+    @staticmethod
+    def _pre_admission_user_recovery(authorization_source: str, roles: Iterable[str]) -> bool:
+        return authorization_source == CANONICAL_ROLE_AUTHORIZATION_SOURCE and bool(
+            _PRE_ADMISSION_USER_ROLES.intersection(roles)
+        )
+
+    def _pre_admission_linked_authorization_source(
+        self,
+        record: ControlPreAdmissionAttemptRecord,
+        job: ControlJobRecord,
+        scope: ControlJobExecutionScope,
+        created: Mapping[str, Any],
+    ) -> str | None:
+        """Recover the prior launch permission from its verified queue payload."""
+        from .job_attempt_publication import _build_control_execution_intent_binding
+        from .temporal_scope import read_nl_job_payload
+
+        payload = read_nl_job_payload(
+            store=self._artifact_store,
+            job=job,
+            created=created,
+            legacy_reader=self._load_payload_ref,
+        )
+        binding = _build_control_execution_intent_binding(
+            payload,
+            job_id=job.job_id,
+            run_id=record.run_id,
+            actor={
+                "subject": scope.actor_subject,
+                "authenticated": scope.actor_authenticated,
+                "roles": scope.actor_roles,
+                "tenant_id": scope.tenant_id,
+                "cell_id": scope.cell_id,
+            },
+        )
+        receipt = binding.get("authorization_receipt")
+        if (
+            binding.get("admission_status") != "established"
+            or not isinstance(receipt, Mapping)
+            or payload.get("execution_intent_binding") != binding
+            or created.get("execution_intent_binding") != binding
+            or created.get("intent_digest") != binding.get("intent_digest")
+            or (payload.get("run_id"), payload.get("tenant_id"), payload.get("cell_id"))
+            != (record.run_id, record.tenant_id, record.cell_id)
+            or receipt.get("request_id") != record.request_id
+            or receipt.get("request_content_hash")
+            != record.intent_binding.get("request_content_sha256")
+        ):
+            return None
+        snapshot = receipt.get("permission_snapshot")
+        if (
+            not isinstance(snapshot, Mapping)
+            or snapshot.get("subject") != record.actor_subject
+            or snapshot.get("tenant_id") != record.tenant_id
+            or tuple(snapshot.get("roles", ())) != scope.actor_roles
+            or snapshot.get("required_permission")
+            != record.intent_binding.get("authorization_permission")
+            or snapshot.get("resource_digest")
+            != record.intent_binding.get("authorization_resource_sha256")
+        ):
+            return None
+        source = snapshot.get("authorization_source")
+        return source if isinstance(source, str) else None
+
     def _pre_admission_actor_matches(
         self,
         record: ControlPreAdmissionAttemptRecord,
         principal: RuntimePrincipal | None,
         *,
-        user_recovery: bool = True,
+        authorization_source: str = CANONICAL_ROLE_AUTHORIZATION_SOURCE,
     ) -> bool:
         """Require the initiating scope, issuer and recovery audience."""
         if (
@@ -18116,17 +18180,26 @@ class ControlPlaneService(
             != (record.actor_subject, record.tenant_id, record.cell_id)
         ):
             return False
-        try:
-            owner_issuer, owner_user_recovery = (
-                self._control_store.pre_admission_attempt_owner_authority(record)
-            )
-        except ControlJobExecutionAdmissionError:
-            return False
+        user_recovery = self._pre_admission_user_recovery(authorization_source, principal.roles)
+        owner_issuer = record.intent_binding.get("actor_issuer_sha256")
         if owner_issuer is not None:
             return (
                 principal.actor_issuer_sha256 == owner_issuer
-                and user_recovery == owner_user_recovery
+                and record.intent_binding.get("actor_user_recovery") is user_recovery
             )
+        try:
+            linked_job = self._control_store.pre_admission_linked_job_evidence(record)
+            if linked_job is not None:
+                job, scope, created = linked_job
+                return (
+                    created["actor_issuer_sha256"] == principal.actor_issuer_sha256
+                    and self._pre_admission_linked_authorization_source(record, job, scope, created)
+                    == authorization_source
+                    and self._pre_admission_user_recovery(authorization_source, scope.actor_roles)
+                    == user_recovery
+                )
+        except (OSError, RuntimeError, ValueError):
+            return False
         # A historical user record cannot establish an issuer by role alone.
         # Keep the already-scoped, non-JWT internal path.
         return principal.actor_issuer_sha256 is None and (
@@ -20568,11 +20641,10 @@ class ControlPlaneService(
                 "authorization_resource_sha256": authorization_snapshot.get("resource_digest"),
             }
             actor_issuer = principal.actor_issuer_sha256
-            user_recovery = authorization_snapshot.get(
-                "authorization_source"
-            ) == CANONICAL_ROLE_AUTHORIZATION_SOURCE and bool(
-                _PRE_ADMISSION_USER_ROLES.intersection(principal.roles)
-            )
+            authorization_source = authorization_snapshot.get("authorization_source")
+            if not isinstance(authorization_source, str):
+                raise ValueError("nl_route_authorization_source_not_established")
+            user_recovery = self._pre_admission_user_recovery(authorization_source, principal.roles)
             bound_intent = (
                 {
                     **intent_binding,
@@ -20614,7 +20686,7 @@ class ControlPlaneService(
             except ControlPreAdmissionIdempotencyConflictError as exc:
                 existing = self._control_store.get_pre_admission_attempt(exc.attempt_id)
                 if existing is None or not self._pre_admission_actor_matches(
-                    existing, principal, user_recovery=user_recovery
+                    existing, principal, authorization_source=authorization_source
                 ):
                     raise not_found("Control pre-admission attempt not found") from exc
                 if existing.intent_binding != intent_binding:
@@ -20631,10 +20703,11 @@ class ControlPlaneService(
                 # A previous version claimed the same request without an issuer
                 # in its intent hash. Preserve the original idempotency slot.
                 attempt_record, attempt_created = existing, False
-            if not attempt_created and not self._pre_admission_actor_matches(
-                attempt_record, principal, user_recovery=user_recovery
-            ):
-                raise not_found("Control pre-admission attempt not found")
+            else:
+                if not attempt_created and not self._pre_admission_actor_matches(
+                    attempt_record, principal, authorization_source=authorization_source
+                ):
+                    raise not_found("Control pre-admission attempt not found")
             pre_admission_attempt_id = attempt_record.attempt_id
             if on_pre_admission_attempt is not None:
                 on_pre_admission_attempt(pre_admission_attempt_id)

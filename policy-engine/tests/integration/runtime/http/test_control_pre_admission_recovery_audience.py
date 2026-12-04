@@ -22,8 +22,12 @@ from polisyos.core.security import (
     TenantSpec,
 )
 from polisyos.runtime.http.app import create_runtime_api_app
-from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
+from polisyos.runtime.http.authorization import (
+    DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
+    DeploymentPrincipalGrantResolver,
+)
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.services.control import temporal_scope
 from tests._helpers.candidate_cycle_source_profile import (
     build_candidate_cycle_catalog_serving_source,
 )
@@ -118,6 +122,15 @@ def _client(
     return TestClient(app), headers
 
 
+def _r04_intent(binding: dict[str, Any]) -> dict[str, Any]:
+    """Keep the launch path while projecting its persisted intent to R04."""
+    intent = dict(binding)
+    intent.pop("actor_issuer_sha256")
+    intent.pop("actor_user_recovery")
+    intent["schema_version"] = "polisyos.runtime.control_pre_admission_intent.v1"
+    return intent
+
+
 def _verify_pending_attempt_recovery(
     launcher: TestClient,
     sign: Callable[..., dict[str, str]],
@@ -138,11 +151,7 @@ def _verify_pending_attempt_recovery(
     def hold_after_start(**kwargs: Any) -> Any:
         if historical_intent:
             # R04 persisted a v1 intent and recorded the issuer when it enqueued the job.
-            intent = dict(kwargs["intent_binding"])
-            intent.pop("actor_issuer_sha256")
-            intent.pop("actor_user_recovery")
-            intent["schema_version"] = "polisyos.runtime.control_pre_admission_intent.v1"
-            kwargs["intent_binding"] = intent
+            kwargs["intent_binding"] = _r04_intent(kwargs["intent_binding"])
         record, created = start(**kwargs)
         assert created and record.status == "started"
         attempt_ids.append(record.attempt_id)
@@ -344,6 +353,57 @@ def test_nl_recovery_reopens_owned_attempt_for_a_fresh_verified_reviewer(
         assert service_launch.json()["job_id"] == service_replay.json()["job_id"]
         denied_service_read = resumed.get(open_key, headers=sign_fresh(**service))
         assert denied_service_read.status_code == 403, denied_service_read.text
+
+        legacy_service = {"key": "r04-service-origin"}
+        control = resumed.app.state._control_service
+        store = control._control_store
+        start = store.start_pre_admission_attempt
+
+        def start_historical_service(**kwargs: Any) -> Any:
+            kwargs["intent_binding"] = _r04_intent(kwargs["intent_binding"])
+            return start(**kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "start_pre_admission_attempt", start_historical_service)
+            legacy_launch = resumed.post(_LAUNCH, headers=sign_fresh(**legacy_service), json=_BODY)
+        assert legacy_launch.status_code == 200, legacy_launch.text
+        created = store.get_job_created_event_payload(legacy_launch.json()["job_id"])
+        permission = created["execution_intent_binding"]["authorization_receipt"][
+            "permission_snapshot"
+        ]
+        assert permission["roles"] == ["analyst"]
+        assert permission["authorization_source"] == DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE
+        legacy_replay = resumed.post(_LAUNCH, headers=sign_fresh(**legacy_service), json=_BODY)
+        assert legacy_replay.status_code == 200, legacy_replay.text
+        legacy_attempt_id = legacy_launch.headers["X-Control-Admission-Attempt-ID"]
+        assert legacy_replay.headers["X-Control-Admission-Attempt-ID"] == legacy_attempt_id
+        assert legacy_replay.json()["job_id"] == legacy_launch.json()["job_id"]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(resumed.app.state, "runtime_deployment_principal_grants", None)
+            for path in (open_key, f"{_RECOVERY}/{legacy_attempt_id}"):
+                human_read = resumed.get(path, headers=sign_fresh(**legacy_service))
+                assert human_read.status_code == 404, human_read.text
+                assert human_read.headers["Cache-Control"] == "no-store"
+                assert "history" not in human_read.json()
+            human_replay = resumed.post(_LAUNCH, headers=sign_fresh(**legacy_service), json=_BODY)
+            assert human_replay.status_code == 404, human_replay.text
+            assert "X-Control-Admission-Attempt-ID" not in human_replay.headers
+            assert "job_id" not in human_replay.json()
+
+        read_payload = temporal_scope.read_nl_job_payload
+
+        def read_payload_without_receipt(**kwargs: Any) -> dict[str, Any]:
+            payload = dict(read_payload(**kwargs))
+            payload.pop("nl_authorization_receipt")
+            return payload
+
+        with monkeypatch.context() as patch:
+            patch.setattr(temporal_scope, "read_nl_job_payload", read_payload_without_receipt)
+            unknown_origin = resumed.post(_LAUNCH, headers=sign_fresh(**legacy_service), json=_BODY)
+            assert unknown_origin.status_code == 404, unknown_origin.text
+            assert "X-Control-Admission-Attempt-ID" not in unknown_origin.headers
+            assert "X-Control-Pre-Admission-Outcome" not in unknown_origin.headers
 
     other_issuer, sign_foreign = _client(
         tmp_path, monkeypatch, catalog, source_cell, issuer="https://recovery-secondary.test"

@@ -2849,6 +2849,17 @@ class ControlPlaneStore:
         *,
         expected_actor_issuer_sha256: str | None = None,
     ) -> tuple[ControlJobExecutionScope, str | None]:
+        scope, admission_manifest_ref, _ = self._read_control_job_creation_envelope(
+            job, expected_actor_issuer_sha256=expected_actor_issuer_sha256
+        )
+        return scope, admission_manifest_ref
+
+    def _read_control_job_creation_envelope(
+        self,
+        job: ControlJobRecord,
+        *,
+        expected_actor_issuer_sha256: str | None = None,
+    ) -> tuple[ControlJobExecutionScope, str | None, dict[str, Any]]:
         """Reconcile a persisted job with its unique creation event and outbox copy.
 
         This is the shared durable owner predicate for live and historical reads.
@@ -2945,7 +2956,7 @@ class ControlPlaneStore:
                         "control_job_created_stable_field_missing"
                     )
 
-        return scope, admission_manifest_ref
+        return scope, admission_manifest_ref, event_payload
 
     def historical_completed_job_execution_scope(
         self,
@@ -4873,40 +4884,36 @@ class ControlPlaneStore:
         self._validate_pre_admission_attempt_history(record)
         return record
 
-    def pre_admission_attempt_owner_authority(
+    def pre_admission_linked_job_evidence(
         self, record: ControlPreAdmissionAttemptRecord
-    ) -> tuple[str | None, bool | None]:
-        """Resolve the issuer and recovery audience of the prior launch."""
-        bound_issuer = record.intent_binding.get("actor_issuer_sha256")
-        if _is_prefixed_sha256(bound_issuer):
-            return str(bound_issuer), record.intent_binding["actor_user_recovery"] is True
+    ) -> tuple[ControlJobRecord, ControlJobExecutionScope, dict[str, Any]] | None:
+        """Resolve the exact legacy job and its reconciled creation-time evidence."""
         if record.job_id is None:
-            return None, None
+            return None
         job = self.get_job(record.job_id)
         if job is None:
-            return None, None
-        if job.run_id != record.run_id or job.kind != "natural_language_run":
-            raise ControlJobExecutionAdmissionError("pre_admission_linked_job_identity_mismatch")
-        try:
-            value = self.get_job_created_event_payload(job.job_id).get("actor_issuer_sha256")
-        except RuntimeError as exc:
-            raise ControlJobExecutionAdmissionError(
-                "pre_admission_linked_job_event_unavailable"
-            ) from exc
-        if value is None:
-            return None, None
-        if not _is_prefixed_sha256(value):
-            raise ControlJobExecutionAdmissionError("pre_admission_linked_job_issuer_unverified")
-        scope, _ = self._reconcile_control_job_creation_envelope(
-            job, expected_actor_issuer_sha256=str(value)
-        )
+            return None
         if (
-            scope.tenant_id,
-            scope.cell_id,
-            scope.actor_subject,
-        ) != (record.tenant_id, record.cell_id, record.actor_subject):
+            job.run_id != record.run_id
+            or job.kind != "natural_language_run"
+            or not job.payload_ref
+            or job.effective_execution_profile != record.effective_execution_profile
+        ):
+            raise ControlJobExecutionAdmissionError("pre_admission_linked_job_identity_mismatch")
+        scope, _, created = self._read_control_job_creation_envelope(job)
+        issuer = created.get("actor_issuer_sha256")
+        if issuer is None:
+            return None
+        if not _is_prefixed_sha256(issuer):
             raise ControlJobExecutionAdmissionError("pre_admission_linked_job_issuer_unverified")
-        return str(value), bool(_PRE_ADMISSION_USER_ROLES.intersection(scope.actor_roles))
+        if (
+            scope.status != "established"
+            or not scope.actor_authenticated
+            or (scope.tenant_id, scope.cell_id, scope.actor_subject)
+            != (record.tenant_id, record.cell_id, record.actor_subject)
+        ):
+            raise ControlJobExecutionAdmissionError("pre_admission_linked_job_issuer_unverified")
+        return job, scope, created
 
     @staticmethod
     def _validate_pre_admission_attempt_history(

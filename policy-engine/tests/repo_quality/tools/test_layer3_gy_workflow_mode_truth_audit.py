@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import builtins
+import hashlib
 import importlib
+import json
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -122,3 +125,130 @@ def test_live_spec_loading_propagates_logger_setup_failures(
 
     with pytest.raises(RuntimeError, match="logger sink removal failed"):
         audit._live_specs()
+
+
+@pytest.fixture
+def current_builders(monkeypatch: pytest.MonkeyPatch):
+    from polisyos.core.components import ComponentId
+    from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+
+    def causal_full() -> WorkflowSpec:
+        return WorkflowSpec(
+            workflow_id="causal_full",
+            nodes=[
+                NodeInvocation(alias="input", node_id=ComponentId("fixture.input@1.0.0")),
+                NodeInvocation(
+                    alias="refresh_governance",
+                    node_id=ComponentId("fixture.governance@1.0.0"),
+                    depends_on=["input"],
+                ),
+                NodeInvocation(
+                    alias="packet",
+                    node_id=ComponentId("fixture.packet@1.0.0"),
+                    depends_on=["refresh_governance"],
+                ),
+            ],
+        )
+
+    def policy_design() -> WorkflowSpec:
+        return WorkflowSpec(workflow_id="policy_design")
+
+    def policy_verified() -> WorkflowSpec:
+        return WorkflowSpec(workflow_id="policy_verified")
+
+    monkeypatch.setattr(
+        _audit_module(),
+        "_live_builders",
+        lambda: {
+            "causal_full": causal_full,
+            "policy_design": policy_design,
+            "policy_verified": policy_verified,
+        },
+        raising=False,
+    )
+
+
+@pytest.mark.usefixtures("current_builders")
+def test_current_projection_rejects_rehashed_edge_change_and_preserves_archive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    audit = _audit_module()
+    archive = audit.ART.read_bytes()
+    output = tmp_path / "workflow-modes.v1.json"
+
+    assert audit.main(["--write-current", str(output)]) == 0
+    written = json.loads(capsys.readouterr().out)
+    assert written["status"] == "pass"
+    projection_bytes = output.read_bytes()
+    projection = json.loads(projection_bytes)
+    assert projection["historical_audit_sha256"] == "sha256:" + hashlib.sha256(archive).hexdigest()
+    assert not {"execution_census_real_panel", "selection_truth"} & projection.keys()
+    assert "runtime_dispatch_and_execution" in projection["unresolved_by_construction"]
+
+    assert audit.main(["--check-current", str(output)]) == 0
+    checked = json.loads(capsys.readouterr().out)
+    actual_paths = {entry["path"] for entry in checked["read_measurement"]["inputs"]}
+    assert str(output) in actual_paths
+    assert (
+        "architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_workflow_mode_truth_audit.json"
+        in actual_paths
+    )
+
+    assert audit.main(["--write-current", str(output)]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "UNRUN"
+    assert output.read_bytes() == projection_bytes
+    assert audit.ART.read_bytes() == archive
+
+    packet = projection["workflow_specs"]["causal_full"]["nodes"][-1]
+    packet["depends_on"] = ["input"]
+    del projection["digest"]
+    projection["digest"] = (
+        "sha256:" + hashlib.sha256(json.dumps(projection, sort_keys=True).encode()).hexdigest()
+    )
+    output.write_text(json.dumps(projection), encoding="utf-8")
+
+    assert audit.main(["--check-current", str(output)]) == 1
+    rejected = json.loads(capsys.readouterr().out)
+    assert rejected["read_measurement"]["complete_verdict"] is True
+    assert rejected["violations"] == [
+        {"code": "current_workflow_projection_drift", "detail": "workflow_specs"}
+    ]
+
+
+@pytest.mark.usefixtures("current_builders")
+def test_current_projection_reports_unreadable_input_and_bounds_selection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    audit = _audit_module()
+    archive = tmp_path / "historical.json"
+    other = tmp_path / "outside-selector.json"
+    other.write_text(audit.ART.read_text(encoding="utf-8"), encoding="utf-8")
+    output = tmp_path / "workflow-modes.v1.json"
+
+    assert audit.main(["--artifact", str(archive), "--write-current", str(output)]) == 2
+    unreadable = json.loads(capsys.readouterr().out)
+    assert unreadable["status"] == "UNRUN"
+    assert unreadable["read_measurement"]["complete_verdict"] is False
+    assert unreadable["read_measurement"]["inputs"] == [
+        {
+            "path": str(archive),
+            "operation": "read_bytes",
+            "status": "unreadable",
+            "error": "FileNotFoundError",
+        }
+    ]
+    assert "runtime_dispatch_and_execution" in unreadable["unresolved_by_construction"]
+    assert not output.exists()
+
+    archive.write_bytes(other.read_bytes())
+    assert audit.main(["--artifact", str(archive), "--write-current", str(output)]) == 0
+    written = json.loads(capsys.readouterr().out)
+    assert str(other) not in {read["path"] for read in written["read_measurement"]["inputs"]}
+    assert "runtime_dispatch_and_execution" in written["unresolved_by_construction"]
+
+    archive.write_bytes(archive.read_bytes() + b"\n")
+    assert audit.main(["--artifact", str(archive), "--check-current", str(output)]) == 1
+    rejected = json.loads(capsys.readouterr().out)
+    assert rejected["violations"] == [
+        {"code": "current_workflow_projection_drift", "detail": "historical_audit_sha256"}
+    ]

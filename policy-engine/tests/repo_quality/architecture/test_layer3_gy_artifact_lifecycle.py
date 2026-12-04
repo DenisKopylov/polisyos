@@ -4,6 +4,7 @@ import contextlib
 import json
 import re
 import subprocess
+import sys
 import tomllib
 from copy import deepcopy
 from pathlib import Path
@@ -3202,6 +3203,77 @@ def test_gy_l_actual_read_states_distinguish_absence_and_track_complete_changes(
     absent.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="read_state_changed"):
         guard.recheck_json_reads()
+
+
+@pytest.mark.parametrize(
+    ("operation", "expected_error"),
+    [
+        ("read", None),
+        ("native_load", "gx_write_attempt_was_caught_inside_owner"),
+        ("write", "gx_write_attempt_was_caught_inside_owner"),
+        ("shadow", "gx_ctypes_bootstrap_origin_not_stdlib"),
+    ],
+)
+def test_gy_l_cold_child_bootstraps_only_trusted_ctypes(tmp_path, operation, expected_error):
+    runner = """
+import sys
+from pathlib import Path
+from tools.quality.validation import check_layer3_gy_loop_artifacts as owner
+from tools.quality.validation import check_policy_design_case_layer3_gx_hardening as gx
+
+root = Path(sys.argv[1])
+operation = sys.argv[2]
+assert "ctypes" not in sys.modules
+if operation == "shadow":
+    sys.path.insert(0, str(root))
+
+
+def validate(root, *, case, write):
+    import numpy
+    assert numpy.array([1, 2]).sum() == 3
+    try:
+        if operation == "native_load":
+            import ctypes
+            ctypes.CDLL(None)
+        elif operation == "write":
+            (root / "side-effect").write_bytes(b"attempted write")
+    except PermissionError:
+        pass
+    return {"case_id": case, "issues": [], "write": write}
+
+
+gx.validate_layer3_gx_hardening = validate
+raise SystemExit(owner._gx_child(root))
+"""
+    if operation == "shadow":
+        (tmp_path / "ctypes.py").write_text(
+            'raise RuntimeError("untrusted ctypes path executed")\n', encoding="utf-8"
+        )
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", runner, str(tmp_path), operation],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=90,
+    )
+    prefix = "GY_POST_GX_RESULT "
+    (packet,) = [
+        json.loads(line.removeprefix(prefix))
+        for line in completed.stdout.splitlines()
+        if line.startswith(prefix)
+    ]
+    assert completed.returncode == (0 if expected_error is None else 2), packet
+    assert packet.get("error") == expected_error
+    if expected_error is None:
+        assert packet["report"] == {"case_id": "ua-msme", "issues": [], "write": False}
+    elif operation == "native_load":
+        assert packet["denied_events"] == ["ctypes.dlopen"]
+    elif operation == "write":
+        assert packet["denied_events"] == [f"open:{tmp_path / 'side-effect'}"]
+        assert not (tmp_path / "side-effect").exists()
+    else:
+        assert packet["denied_events"] == []
 
 
 def test_gy_l_full_gx_refuses_invalid_actual_mapping_input(gy_l_complete_live_population):

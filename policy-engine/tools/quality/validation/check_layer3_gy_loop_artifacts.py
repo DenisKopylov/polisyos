@@ -12,12 +12,15 @@ import ast
 import contextlib
 import difflib
 import hashlib
+import importlib
+import importlib.util
 import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import tomllib
 import uuid
@@ -2656,6 +2659,32 @@ def _gx_json_read_boundary(gx: ModuleType, guard: _GXReadOnlyPythonGuard) -> Ite
         gx._read_json = original
 
 
+def _gx_initialize_ctypes() -> None:
+    """Initialize the interpreter's process handle before recording owner inputs."""
+    stdlib = Path(sysconfig.get_path("stdlib")).resolve(strict=True)
+    package = importlib.util.find_spec("ctypes")
+    if (
+        package is None
+        or package.origin is None
+        or Path(package.origin).resolve() != stdlib / "ctypes" / "__init__.py"
+    ):
+        raise ValueError("gx_ctypes_bootstrap_origin_not_stdlib")
+
+    native = importlib.util.find_spec("_ctypes")
+    if native is None or native.origin is None:
+        raise ValueError("gx_ctypes_bootstrap_native_origin_not_stdlib")
+    if native.origin != "built-in":
+        native_library_dir = (
+            Path(sys.base_prefix).resolve() / "DLLs" if os.name == "nt" else stdlib / "lib-dynload"
+        )
+        if Path(native.origin).resolve().parent != native_library_dir:
+            raise ValueError("gx_ctypes_bootstrap_native_origin_not_stdlib")
+
+    # On a cold interpreter, NumPy's lazy ctypes import opens the existing
+    # process handle. The file and subprocess fence is already installed.
+    importlib.import_module("ctypes")
+
+
 def _gx_child(root: Path) -> int:
     # Resolve Python's station scratch before installing the input write fence:
     # its first call tests directory usability by creating and deleting a file.
@@ -2664,6 +2693,7 @@ def _gx_child(root: Path) -> int:
     guard = _GXReadOnlyPythonGuard(root)
     sys.addaudithook(guard)
     try:
+        _gx_initialize_ctypes()
         gx, data_owner = _gx_current_owner()
         guard.source_root = Path(gx.__file__).resolve().parents[3]
         guard.recording = True

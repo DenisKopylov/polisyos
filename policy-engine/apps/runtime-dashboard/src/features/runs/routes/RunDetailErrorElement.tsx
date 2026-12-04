@@ -18,25 +18,30 @@ import {
   type PolicyRevisionDocument,
   type PolicyRevisionLocator,
 } from "@/features/runs/api/policyRevision";
+import { PolicyRevisionEditor } from "@/features/runs/components/PolicyRevisionEditor";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { Card } from "@polisyos/atlas-ui";
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/;
 
-function exactSelection(pathname: string, search: string) {
+function exactOverviewRun(pathname: string) {
   const match = matchPath(
     { path: "/runs/:runId/overview", end: true },
     pathname,
   );
   const runId = match?.params.runId;
+  return runId && RUN_ID.test(runId) ? runId : null;
+}
+
+function exactSelection(pathname: string, search: string) {
+  const runId = exactOverviewRun(pathname);
   const query = new URLSearchParams(search);
   const keys = [...query.keys()];
   const artifact = query.getAll("policyBranch");
   const profile = query.getAll("policyBranchProfile");
   if (
     !runId ||
-    !RUN_ID.test(runId) ||
     keys.length !== 2 ||
     artifact.length !== 1 ||
     profile.length !== 1 ||
@@ -212,15 +217,30 @@ function ProtectedBranchRead({
 export function RunDetailErrorElement() {
   const error = useRouteError();
   const location = useLocation();
+  const { flags } = useFeatureFlags();
   const status = isRouteErrorResponse(error)
     ? error.status
     : isRuntimeApiRequestError(error)
       ? error.status
       : null;
   const selected = exactSelection(location.pathname, location.search);
-  return status === 403 && selected ? (
-    <ProtectedBranchRead {...selected} />
-  ) : (
-    <RouteErrorElement />
-  );
+  if (status === 403 && selected) {
+    return <ProtectedBranchRead {...selected} />;
+  }
+  if (status === 403 && flags.enableRunsWorkspace) {
+    const runId = exactOverviewRun(location.pathname);
+    const query = new URLSearchParams(location.search);
+    const edition = query.get("policyRevision");
+    if (
+      runId &&
+      [...query.keys()].length === 1 &&
+      edition &&
+      /^\d+$/.test(edition) &&
+      Number.isSafeInteger(Number(edition)) &&
+      Number(edition) >= 1
+    ) {
+      return <PolicyRevisionEditor runId={runId} readOnly />;
+    }
+  }
+  return <RouteErrorElement />;
 }

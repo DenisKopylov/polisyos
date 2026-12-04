@@ -7,12 +7,14 @@ import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
 import { initialPolicyRevision } from "@/test/fixtures/policyRevision";
 import { createTestQueryClient } from "@/test/queryClient";
 
-const { read, identity } = vi.hoisted(() => ({
+const { read, readEdition, identity } = vi.hoisted(() => ({
   read: vi.fn(),
+  readEdition: vi.fn(),
   identity: { canView: true, workspaceEnabled: true, userId: "reader-a" },
 }));
 vi.mock("@/features/runs/api/policyRevision", () => ({
   readPolicyRevisionBranch: read,
+  readPolicyRevision: readEdition,
 }));
 vi.mock("@/app/authz/AuthzProvider", () => ({
   useMaybeAuthz: () => ({
@@ -187,5 +189,40 @@ describe("protected branch route fallback", () => {
       await screen.findByText(/This saved candidate is unavailable/),
     ).toBeVisible();
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe("protected policy edition route fallback", () => {
+  beforeEach(() => {
+    identity.canView = true;
+    identity.workspaceEnabled = true;
+    readEdition.mockReset().mockResolvedValue(initialPolicyRevision);
+  });
+
+  it("displays the authorized edition after a broad read refusal and disables edit", async () => {
+    renderFailure(`/runs/${runId}/overview?policyRevision=1`);
+    const editor = await screen.findByTestId("policy-revision-editor");
+    expect(readEdition).toHaveBeenCalledExactlyOnceWith(runId, 1);
+    expect(
+      within(editor).getByRole("button", { name: "Review change" }),
+    ).toBeDisabled();
+    expect(screen.queryByText("Broad run content")).not.toBeInTheDocument();
+  });
+
+  it("keeps the exact edition unavailable when the authorized reader gets a refusal", async () => {
+    readEdition.mockResolvedValueOnce(null);
+    renderFailure(`/runs/${runId}/overview?policyRevision=1`);
+    expect(
+      await screen.findByText(/The selected edition could not be opened/i),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("policy-revision-editor"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("preserves the refusal for an ambiguous selection", async () => {
+    renderFailure(`/runs/${runId}/overview?policyRevision=1&policyRevision=2`);
+    expect(await screen.findByText("Unavailable")).toBeVisible();
+    expect(readEdition).not.toHaveBeenCalled();
   });
 });

@@ -1127,7 +1127,13 @@ function PolicyRevisionForm({
   );
 }
 
-export function PolicyRevisionEditor({ runId }: { runId: string }) {
+export function PolicyRevisionEditor({
+  runId,
+  readOnly = false,
+}: {
+  runId: string;
+  readOnly?: boolean;
+}) {
   const authz = useMaybeAuthz();
   const decision = authz?.decision;
   const network = useMaybeNetworkStatus();
@@ -1151,7 +1157,8 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
       Number.isSafeInteger(revision) &&
       revision >= 1);
   const canView = decision?.kind === "verified" && decision.can("runs.view");
-  const canEdit = decision?.kind === "verified" && decision.can("runs.launch");
+  const canEdit =
+    !readOnly && decision?.kind === "verified" && decision.can("runs.launch");
   const generation = authz?.sessionGeneration ?? null;
   const scopeKey =
     authz?.user?.tenant_id && authz.user.cell_id && authz.user.user_id
@@ -1256,8 +1263,10 @@ export function PolicyRevisionEditor({ runId }: { runId: string }) {
     const changed = new URLSearchParams(search);
     changed.delete(BRANCH_PARAM);
     changed.delete(BRANCH_PROFILE_PARAM);
-    if (edition === undefined) changed.delete(EDITION_PARAM);
-    else changed.set(EDITION_PARAM, String(edition));
+    const selected =
+      edition ?? (readOnly ? query.data?.current_edition : undefined);
+    if (selected === undefined) changed.delete(EDITION_PARAM);
+    else changed.set(EDITION_PARAM, String(selected));
     return `?${changed.toString()}`;
   }
 

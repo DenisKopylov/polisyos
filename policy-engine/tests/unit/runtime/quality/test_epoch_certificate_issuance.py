@@ -219,7 +219,7 @@ def test_basis_reader_rejects_extra_manifest_input_from_real_owner_write(
     )
     raw = canon.to_canonical_bytes(basis.model_dump(mode="json"), issuance._CANON)
     expected_id = artifacts.ArtifactID("sha256:" + hashlib.sha256(raw).hexdigest())
-    target_ids = {expected_id}
+    target_id = str(expected_id)
     reads: list[str] = []
     original_put_bytes = type(store).put_bytes
     original_get_bytes = type(store).get_bytes
@@ -242,12 +242,12 @@ def test_basis_reader_rejects_extra_manifest_input_from_real_owner_write(
         return ref
 
     def record_get_bytes(owner: object, ref: object) -> bytes:
-        if getattr(ref, "artifact_id", ref) in target_ids:
+        if str(getattr(ref, "artifact_id", ref)) == target_id:
             reads.append("get_bytes")
         return original_get_bytes(owner, ref)
 
     def record_verify(owner: object, ref: object) -> object:
-        if getattr(ref, "artifact_id", ref) in target_ids:
+        if str(getattr(ref, "artifact_id", ref)) == target_id:
             reads.append("verify")
         return original_verify(owner, ref)
 

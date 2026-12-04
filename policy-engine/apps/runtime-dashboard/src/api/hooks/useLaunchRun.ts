@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
+
+import { captureAuthSessionGuard } from "@/app/auth/authSession";
 
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
@@ -35,9 +36,6 @@ async function launchRun(
 
 export function useLaunchRun() {
   const queryClient = useQueryClient();
-  const pendingWorkspaceLaunch = useRef<{ digest: string; key: string } | null>(
-    null,
-  );
   return useControlPlaneMutation({
     blockWhenOffline: true,
     errorToast: {
@@ -55,6 +53,7 @@ export function useLaunchRun() {
       ) {
         return launchRun(body);
       }
+      const requireCurrentSession = captureAuthSessionGuard();
       const requestBytes = new TextEncoder().encode(JSON.stringify(body));
       const hash = await globalThis.crypto.subtle.digest(
         "SHA-256",
@@ -63,20 +62,14 @@ export function useLaunchRun() {
       const digest = Array.from(new Uint8Array(hash), (byte) =>
         byte.toString(16).padStart(2, "0"),
       ).join("");
-      const retained = pendingWorkspaceLaunch.current;
-      const attempt =
-        retained?.digest === digest
-          ? retained
-          : {
-              digest,
-              key: `workspace-${globalThis.crypto.randomUUID()}-${digest}`,
-            };
-      pendingWorkspaceLaunch.current = attempt;
-      const response = await launchRun(body, attempt.key);
-      if (pendingWorkspaceLaunch.current === attempt) {
-        pendingWorkspaceLaunch.current = null;
+      // Runtime further scopes this request key to the authorized actor, cell and
+      // tenant. The same exact selected input keeps its admission across remounts.
+      requireCurrentSession();
+      try {
+        return await launchRun(body, `workspace-${digest}`);
+      } finally {
+        requireCurrentSession();
       }
-      return response;
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runsRoot() });

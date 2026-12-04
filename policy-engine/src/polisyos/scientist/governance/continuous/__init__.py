@@ -6,6 +6,7 @@ import importlib
 
 __all__ = [
     "GovernedPublicCustodyBinding",
+    "GovernedPublicIssuanceRefusal",
     "GovernedPublicSignatureObservation",
     "GovernedPublicRecord",
     "GovernedPublicRecordDraft",
@@ -104,6 +105,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "GovernedPublicSignatureObservation": (
         "polisyos.scientist.governance.continuous.governed_public_record_contracts",
         "GovernedPublicSignatureObservation",
+    ),
+    "GovernedPublicIssuanceRefusal": (
+        "polisyos.scientist.governance.continuous.governed_public_record_contracts",
+        "GovernedPublicIssuanceRefusal",
     ),
     "GovernedPublicRecord": (
         "polisyos.scientist.governance.continuous.governed_public_record",

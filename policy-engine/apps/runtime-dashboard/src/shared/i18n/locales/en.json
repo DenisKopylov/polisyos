@@ -950,6 +950,14 @@
     },
     "runs": {
       "designWorkspace": {
+        "executor": {
+          "title": "Prepare for rollout review",
+          "openRun": "Open the original run",
+          "action": {
+            "observe_for_review": "Collect the listed observation for an authorized review.",
+            "request_authorized_review": "Ask an authorized reviewer to check the missing basis."
+          }
+        },
         "counterexampleCandidate": "Runtime candidate under the counterexample",
         "saveAvailable": "Save the selected option for this edition.",
         "saveChoose": "Choose an available option to save it.",

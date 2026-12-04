@@ -60,6 +60,7 @@ from polisyos.runtime.quality.public_counterexample import (
     PublicCounterexampleView,
 )
 from polisyos.scientist.governance.continuous import (
+    GovernedPublicIssuanceRefusal,
     GovernedPublicRecordError,
     GovernedPublicRecordProjection,
     GovernedPublicRecordVerificationResponse,
@@ -353,6 +354,58 @@ def resolve_public_decision_alias(
     )
 
 
+def _owned_decision_packet(
+    run_id: str, request: Request, ctx: RuntimeApiContext
+) -> artifacts.ArtifactRef:
+    try:
+        run = ctx.run_index.get_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="run_not_found") from exc
+    enforce_run_tenant_access(request, ctx=ctx, run=run)
+    if run.decision_packet_ref is None:
+        raise HTTPException(status_code=409, detail="decision_packet_not_established")
+    return run.decision_packet_ref
+
+
+@router.get(
+    "/api/v1/runs/{run_id}/public-verification-record",
+    response_model=tuple[GovernedPublicIssuanceRefusal, ...],
+    operation_id="read_public_decision_issuance_refusals",
+    dependencies=[Depends(_ISSUE_AUTHZ)],
+)
+def read_public_decision_issuance_refusals(
+    run_id: str,
+    request: Request,
+    response: Response,
+    ctx: Annotated[RuntimeApiContext, Depends(get_runtime_api_context)],
+) -> tuple[GovernedPublicIssuanceRefusal, ...] | Response:
+    """Read operator-only issuance refusals for this run's current exact packet."""
+    response.headers["Cache-Control"] = "no-store"
+    packet_ref = _owned_decision_packet(run_id, request, ctx)
+    owner = _service(request).governed_owner
+    if owner is None:
+        raise HTTPException(status_code=503, detail="governed_public_record_owner_unconfigured")
+    try:
+        return owner.read_issuance_refusals(decision_id=run_id, decision_packet_ref=packet_ref)
+    except GovernedPublicRecordError as exc:
+        return _refusal_history_unavailable(request, exc.code)
+
+
+def _refusal_history_unavailable(
+    request: Request, code: str, *, refusal_code: str | None = None
+) -> Response:
+    problem = problem_response(
+        status_code=503,
+        code=code,
+        detail="The scoped issuance refusal history is unavailable.",
+        request_id=getattr(request.state, "request_id", None),
+        instance=request.url.path,
+        extensions={"refusal_code": refusal_code} if refusal_code is not None else None,
+    )
+    problem.headers["Cache-Control"] = "no-store"
+    return problem
+
+
 @router.post(
     "/api/v1/runs/{run_id}/public-verification-record",
     response_model=(
@@ -389,7 +442,12 @@ def issue_public_decision_record(
         "governed_public_record",
         "governed_public_record_candidate",
     ] = "verification_report_only",
-) -> PublicDecisionVerificationIssued | GovernedPublicRecordIssued | GovernedPublicRecordPrepared:
+) -> (
+    PublicDecisionVerificationIssued
+    | GovernedPublicRecordIssued
+    | GovernedPublicRecordPrepared
+    | Response
+):
     """Resolve an owned run and invoke its explicitly selected publication owner.
 
     The caller selects an owned run, never supplies a document, key or authority
@@ -399,15 +457,9 @@ def issue_public_decision_record(
     response.headers["Cache-Control"] = "no-store"
     if request.headers.get("content-length", "0") != "0":
         raise HTTPException(status_code=422, detail="verification_issuance_body_not_allowed")
+    packet_ref = _owned_decision_packet(run_id, request, ctx)
     try:
-        run = ctx.run_index.get_run(run_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="run_not_found") from exc
-    enforce_run_tenant_access(request, ctx=ctx, run=run)
-    if run.decision_packet_ref is None:
-        raise HTTPException(status_code=409, detail="decision_packet_not_established")
-    try:
-        packet_read = read_core_json_artifact(ctx.store, run.decision_packet_ref)
+        packet_read = read_core_json_artifact(ctx.store, packet_ref)
         packet = require_declared_profile(packet_read)
     except CanonicalProfileRefusalError as exc:
         raise conflict(exc.code, code=exc.code) from exc
@@ -420,7 +472,7 @@ def issue_public_decision_record(
             if publication_class == "governed_public_record_candidate":
                 draft = owner.prepare(
                     decision_id=run_id,
-                    decision_packet_ref=run.decision_packet_ref,
+                    decision_packet_ref=packet_ref,
                     issued_at=issued_at,
                 )
                 return GovernedPublicRecordPrepared(
@@ -428,11 +480,31 @@ def issue_public_decision_record(
                     public_document=draft.public_document,
                     public_document_digest=draft.public_document_digest,
                 )
-            record_id = owner.issue(
-                decision_id=run_id,
-                decision_packet_ref=run.decision_packet_ref,
-                issued_at=issued_at,
-            )
+            try:
+                record_id = owner.issue(
+                    decision_id=run_id,
+                    decision_packet_ref=packet_ref,
+                    issued_at=issued_at,
+                )
+            except GovernedPublicRecordError as refusal:
+                try:
+                    owner.record_issuance_refusal(
+                        decision_id=run_id,
+                        decision_packet_ref=packet_ref.model_copy(
+                            update={
+                                "manifest_profile_sha256": (
+                                    packet_read.selected_manifest_profile_sha256
+                                )
+                            }
+                        ),
+                        observed_at=datetime.now(UTC),
+                        reason_code=refusal.code,
+                    )
+                except GovernedPublicRecordError as storage_error:
+                    return _refusal_history_unavailable(
+                        request, storage_error.code, refusal_code=refusal.code
+                    )
+                raise
             readback = owner.verify(record_id)
             if readback.promoted_record is None:
                 raise HTTPException(

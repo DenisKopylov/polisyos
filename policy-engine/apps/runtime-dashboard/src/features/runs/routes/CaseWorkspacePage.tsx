@@ -15,6 +15,7 @@ import {
 } from "@/features/runs/api/useHumanDecisions";
 import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 import { AcquisitionApprovalFlow } from "@/features/runs/components/AcquisitionApprovalFlow";
+import { CaseExecutorWorkspace } from "@/features/runs/components/CaseExecutorWorkspace";
 import { CaseRolloutWorkspace } from "@/features/runs/components/CaseRolloutWorkspace";
 import {
   epochSemanticsFromProjection,
@@ -704,6 +705,9 @@ export default function CaseWorkspacePage() {
     );
   }
   if (!authzDecision.can("runs.review")) {
+    if (authzDecision.can("runs.view")) {
+      return <CaseExecutorWorkspace runId={runId} />;
+    }
     return (
       <Card data-testid="case-inspection-access-denied">
         <EmptyState

@@ -35,7 +35,8 @@ const {
   useCaseInspectionMock: vi.fn(),
 }));
 
-vi.mock("@/app/authz/AuthzProvider", () => ({
+vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/authz/AuthzProvider")>()),
   useAuthzDecision: () => useAuthzDecisionMock(),
 }));
 

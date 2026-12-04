@@ -524,6 +524,7 @@ def test_selected_route_reads_missing_mixed_and_complete_from_one_profile(
     configured = load_run_design_workspace_profile(profile_path)
     assert isinstance(configured.rollout_store, ReadOnlyFileSystemCAS)
     profile_body = json.loads(profile_path.read_text())
+    profile_body["executor_subjects"] = ["viewer"]
     profile_path.write_text(json.dumps({**profile_body, "grant_release": True}), encoding="utf-8")
     with pytest.raises(ValueError, match="grant_release"):
         load_run_design_workspace_profile(profile_path)
@@ -553,6 +554,14 @@ def test_selected_route_reads_missing_mixed_and_complete_from_one_profile(
         assert response.headers["Cache-Control"] == "no-store"
         return response.json()
 
+    def read_executor():
+        response = client.get(
+            f"{root}/design-workspace-executor", headers=headers[PolicyOSRole.VIEWER]
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        return response.json()
+
     # Hide only the selected payloads, keeping run status, IDs and manifest unchanged.
     claim_blob, _ = store._paths(selected.claim_ledger_ref.artifact_id)
     rollout_blob, _ = rollout_store._paths(rollout.result_ref.artifact_id)
@@ -562,8 +571,10 @@ def test_selected_route_reads_missing_mixed_and_complete_from_one_profile(
     try:
         rollout_blob.rename(backup_rollout)
         missing = read()
+        missing_delivery = read_executor()
         backup_rollout.rename(rollout_blob)
         mixed = read()
+        mixed_delivery = read_executor()
     finally:
         if backup_rollout.exists():
             backup_rollout.rename(rollout_blob)
@@ -593,6 +604,34 @@ def test_selected_route_reads_missing_mixed_and_complete_from_one_profile(
     assert read(PolicyOSRole.ADMIN) == complete
     viewer = client.get(f"{root}/design-workspace", headers=headers[PolicyOSRole.VIEWER])
     assert viewer.status_code == 403, viewer.text
+    delivery = read_executor()
+    for key in (
+        "case_id",
+        "run_id",
+        "run_manifest_ref",
+        "claim_ledger_ref",
+        "rollout_ref",
+        "candidate_strategy_id",
+        "release_status",
+    ):
+        assert delivery[key] == complete[key]
+    assert delivery["authority_purpose"] == "local_executor_preparation"
+    assert delivery["next_action"] == "observe_for_review"
+    assert delivery["next_signal"]
+    assert not {"comparison_claim", "counterexample_claim", "alternatives"} & delivery.keys()
+    for status, incomplete in (("missing", missing_delivery), ("mixed", mixed_delivery)):
+        assert incomplete["status"] == status
+        assert incomplete["run_manifest_ref"] == delivery["run_manifest_ref"]
+        assert incomplete["next_action"] == "request_authorized_review"
+        assert incomplete["release_status"] == "held_for_authorized_review"
+        assert incomplete["candidate_strategy_id"] is None
+        assert incomplete["assumed_incremental_effect"] is None
+        assert incomplete["next_signal"] is None
+        assert incomplete["stop_condition"] is None
+    unappointed = client.get(
+        f"{root}/design-workspace-executor", headers=headers[PolicyOSRole.ANALYST]
+    )
+    assert unappointed.status_code == 404, unappointed.text
     generic = client.get(f"{root}/authority-values", headers=headers[PolicyOSRole.VIEWER])
     assert generic.status_code == 200, generic.text
     assert "design_workspace" not in generic.json()

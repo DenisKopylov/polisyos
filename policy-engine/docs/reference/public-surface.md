@@ -6993,8 +6993,8 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 67 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
-| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 92 |
-| `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 89 |
+| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 93 |
+| `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 90 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
 | `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 138 |
@@ -7139,7 +7139,7 @@ run_job
 - Facade: `eager_exports`
 - Summary: Claim/evidence/readiness spine for Scientist artifacts.
 
-<details><summary>Entrypoint exports (92)</summary>
+<details><summary>Entrypoint exports (93)</summary>
 
 ```text
 CLAIMS_REF_KEY
@@ -7187,6 +7187,7 @@ ClaimSupportStatus
 ClaimType
 ClaimUse
 ClaimValidationResult
+DecisionReadiness
 ComparisonEvidenceRef
 ComparisonOptionKind
 ComparisonOptionRecord
@@ -7244,10 +7245,11 @@ validate_state_claim_projection
 - Facade: `lazy_facade`
 - Summary: Continuous governance and reissue loop for Scientist decision artifacts.
 
-<details><summary>Entrypoint exports (89)</summary>
+<details><summary>Entrypoint exports (90)</summary>
 
 ```text
 GovernedPublicCustodyBinding
+GovernedPublicIssuanceRefusal
 GovernedPublicSignatureObservation
 GovernedPublicRecord
 GovernedPublicRecordDraft

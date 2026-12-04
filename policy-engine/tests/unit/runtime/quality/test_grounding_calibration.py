@@ -138,7 +138,7 @@ def test_refusal_suite_predeclared_complete_and_refusal_reason_is_structural() -
     from tests.unit.runtime.quality.test_grounding_bind import _reference
 
     owner = importlib.import_module("polisyos.runtime.quality.grounding_calibration")
-    original = _reference()
+    original = _reference(include_legal_associations=False)
     edges = {
         key: replace(edge, provenance={**edge.provenance, "synthetic": True}).with_content_hash()
         for key, edge in original.essential_edges.items()

@@ -19,7 +19,9 @@
   .trust-inspector,
   [data-a11y-overlay="true"],
   [data-run-detail-screen-only="true"],
-  [data-print-hidden="true"] {
+  [data-print-hidden="true"],
+  body:has(> [data-policy-revision-print="true"])
+    > :not([data-policy-revision-print="true"]) {
     display: none !important;
   }
 

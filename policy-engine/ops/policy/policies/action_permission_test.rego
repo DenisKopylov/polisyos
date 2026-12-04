@@ -110,6 +110,11 @@ protected_owned_action_examples := {
 		"path": "/api/v1/runs/run-a/human-decisions/recovery",
 		"source": "canonical_role_permissions",
 	},
+	"runtime.run.design_workspace_executor": {
+		"method": "GET",
+		"path": "/api/v1/runs/run-a/design-workspace-executor",
+		"source": "canonical_role_permissions",
+	},
 	"runtime.run.model_input_use_result": {
 		"method": "GET",
 		"path": "/api/v1/runs/run-a/model-input-use/job-a/n5-result",
@@ -142,6 +147,16 @@ test_policy_revision_offline_grant_has_only_the_exact_editor_route if {
 	not action_permission.allow with input as runtime_action_input_at(reader, "POST", path, source)
 	not action_permission.allow with input as runtime_action_input_at(foreign, "POST", path, source)
 	not action_permission.allow with input as runtime_action_input_at(editor, "POST", sprintf("%s/extra", [path]), source)
+}
+
+test_design_workspace_executor_does_not_admit_review if {
+	path := "/api/v1/runs/run-a/design-workspace-executor"
+	reader := runtime_action_input("runs.view", "runtime.run.design_workspace_executor", "ownership_verified", "tenant-a", ["runs.view"])
+	source := "canonical_role_permissions"
+	action_permission.allow with input as runtime_action_input_at(reader, "GET", path, source)
+	not action_permission.allow with input as runtime_action_input_at(reader, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(reader, "GET", "/api/v1/runs/run-a/case-inspection", source)
+	not action_permission.allow with input as runtime_action_input_at(reader, "GET", "/api/v1/runs/run-a/design-workspace", source)
 }
 
 owned_action_input(contract, authority, tenant, grants) := runtime_action_input_at(

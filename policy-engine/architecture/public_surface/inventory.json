@@ -15632,8 +15632,8 @@
         {
           "module": "polisyos.scientist.evidence.claims",
           "facade_mode_observed": "eager_exports",
-          "export_count": 92,
-          "known_export_count": 92,
+          "export_count": 93,
+          "known_export_count": 93,
           "exports": [
             "CLAIMS_REF_KEY",
             "CLAIM_LEDGER_KIND",
@@ -15680,6 +15680,7 @@
             "ClaimType",
             "ClaimUse",
             "ClaimValidationResult",
+            "DecisionReadiness",
             "ComparisonEvidenceRef",
             "ComparisonOptionKind",
             "ComparisonOptionRecord",
@@ -15752,8 +15753,8 @@
                 "path": "src/polisyos/scientist/evidence/claims/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 6218,
-                "sha256": "baf98db2f5c68293ddf2d5c02bbcf586e120595fa4f9f24f08b21ffc4eb74d5d"
+                "bytes": 6320,
+                "sha256": "2835da0d2e6c35966f5da700ae1ed1038b608b57463a3133b1e27a386c8d47e6"
               },
               {
                 "path": "src/polisyos/scientist/evidence/claims",
@@ -15857,10 +15858,11 @@
         {
           "module": "polisyos.scientist.governance.continuous",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 89,
-          "known_export_count": 89,
+          "export_count": 90,
+          "known_export_count": 90,
           "exports": [
             "GovernedPublicCustodyBinding",
+            "GovernedPublicIssuanceRefusal",
             "GovernedPublicSignatureObservation",
             "GovernedPublicRecord",
             "GovernedPublicRecordDraft",
@@ -15974,8 +15976,8 @@
                 "path": "src/polisyos/scientist/governance/continuous/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 16962,
-                "sha256": "2e1649a09e0e65abcff52e1184ce11832a1d2bbf045451c1c31a374846c54b58"
+                "bytes": 17171,
+                "sha256": "e5fce2f8f60152421349c244ea4807fd4116f0f01de13c93e2187759f7346b61"
               },
               {
                 "path": "src/polisyos/scientist/governance/continuous",

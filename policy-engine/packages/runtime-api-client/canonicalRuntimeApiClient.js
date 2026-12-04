@@ -1040,6 +1040,12 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async getRunDesignWorkspaceExecutor(params) {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/design-workspace-executor`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async getRunEvidenceContext(params) {
     const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/evidence-context`;
     const query = this.buildQuery({
@@ -1237,6 +1243,12 @@ export class RuntimeApiClient {
 
   async getRunPredictiveCalibration(params) {
     const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/predictive-calibration`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async readPublicDecisionIssuanceRefusals(params) {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/public-verification-record`;
     const query = undefined;
     return this.request("GET", path, query, undefined, undefined);
   }

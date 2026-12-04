@@ -211,8 +211,10 @@ from polisyos.runtime.http.services.retained_fabric_input_scope import (
 )
 from polisyos.runtime.http.services.run_design_workspace import (
     RUN_DESIGN_WORKSPACE_MISSING_EXAMPLE,
+    RunDesignWorkspaceExecutorProjection,
     RunDesignWorkspaceProjection,
     read_run_design_workspace,
+    read_run_design_workspace_executor,
 )
 from polisyos.runtime.http.services.run_paper_contracts import (
     RunPaperPacket,
@@ -305,6 +307,15 @@ _GET_CASE_INSPECTION_AUTHZ = require_action_permission(
     ResourceBindingSpec(
         source=ResourceBindingSource.TENANT_COLLECTION,
         resource_kind="runtime.case_inspection",
+        allow_empty_body=True,
+    ),
+)
+_GET_DESIGN_WORKSPACE_EXECUTOR_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_VIEW,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.OWNED_EXISTING_PATH,
+        resource_kind="runtime.run.design_workspace_executor",
+        path_parameter="run_id",
         allow_empty_body=True,
     ),
 )
@@ -9224,6 +9235,62 @@ if router is not None:
             resource_id=run_id,
             tenant_id=run.details.tenant_id,
             outcome="design_workspace_projected",
+            metadata={"bundle_status": projection.status, "rule_version": projection.rule_version},
+        )
+        response.headers["Cache-Control"] = "no-store"
+        add_run_link_relations(response, run_id=run_id)
+        return projection
+
+    @router.get(
+        "/{run_id}/design-workspace-executor",
+        response_model=RunDesignWorkspaceExecutorProjection,
+        dependencies=[Depends(_GET_DESIGN_WORKSPACE_EXECUTOR_AUTHZ)],
+        operation_id="get_run_design_workspace_executor",
+        summary="Read an appointed executor's local candidate and preparation step",
+        responses={
+            200: {
+                "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+            },
+        },
+    )
+    def get_run_design_workspace_executor(
+        run_id: str,
+        request: Request,
+        response: Response,
+        ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+    ) -> RunDesignWorkspaceExecutorProjection:
+        try:
+            run = ctx.run_index.get_run(run_id)
+        except KeyError as exc:
+            raise not_found(
+                "The appointed executor workspace was not found",
+                code="design_workspace_executor_not_found",
+            ) from exc
+        enforce_run_tenant_access(request, ctx=ctx, run=run)
+        container = get_runtime_container(request)
+        projection = (
+            read_run_design_workspace_executor(
+                run,
+                store=ctx.store,
+                core_runs_root=ctx.core_runs_root,
+                profiles=container.config.overrides.run_design_workspace_profiles,
+            )
+            if container is not None and container.deployment_policy.default_profile == "dev"
+            else None
+        )
+        if projection is None:
+            raise not_found(
+                "The appointed executor workspace was not found",
+                code="design_workspace_executor_not_found",
+            )
+        set_authz_resource(
+            request, tenant_id=run.details.tenant_id, kind="runtime.run.design_workspace_executor"
+        )
+        record_data_access_audit(
+            request,
+            resource_id=run_id,
+            tenant_id=run.details.tenant_id,
+            outcome="design_workspace_executor_projected",
             metadata={"bundle_status": projection.status, "rule_version": projection.rule_version},
         )
         response.headers["Cache-Control"] = "no-store"

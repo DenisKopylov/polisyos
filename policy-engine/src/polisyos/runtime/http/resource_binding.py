@@ -172,6 +172,7 @@ _OWNED_PATH_RESOLVERS = {
     ("runtime.control_job.resume", "job_id"): _ResolverKind.JOB,
     ("runtime.run.normative_evidence", "run_id"): _ResolverKind.RUN,
     ("runtime.run.epoch_staleness", "run_id"): _ResolverKind.RUN,
+    ("runtime.run.design_workspace_executor", "run_id"): _ResolverKind.RUN,
     ("runtime.run.feedback_evaluation", "run_id"): _ResolverKind.RUN,
     ("runtime.run.predictive_calibration", "run_id"): _ResolverKind.RUN,
     ("runtime.run.method_execution_selection", "run_id"): _ResolverKind.RUN,

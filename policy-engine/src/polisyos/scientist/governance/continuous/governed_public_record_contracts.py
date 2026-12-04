@@ -66,6 +66,14 @@ class GovernedPublicRecordBoundaryRead(_StrictModel):
     )
 
 
+class GovernedPublicIssuanceRefusal(_StrictModel):
+    """An operator-only observation of an exact governed issuance refusal."""
+
+    event_id: str = Field(pattern=r"^refusal_[0-9a-f]{64}$")
+    observed_at: AwareDatetime
+    reason_code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")
+
+
 class GovernedPublicRecordError(RuntimeError):
     """Fail-closed admission or readback result; receipts are never public DTOs."""
 

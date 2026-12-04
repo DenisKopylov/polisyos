@@ -91,6 +91,15 @@ The response distinguishes missing, mixed and complete inputs, carries the
 versioned composition rule, and identifies the source of the available action
 and its limits. The authority inventory retains its existing format.
 
+The profile may appoint exact identity subjects in `executor_subjects`.
+An appointed user with `runs.view` can open the same scoped candidate in
+`GET /api/v1/runs/{run_id}/design-workspace-executor` or the Dashboard case view.
+The executor response carries the exact manifest and available evidence
+references, the candidate effect, the stop condition and the next observation.
+With incomplete inputs it permits only a request for authorized review.
+Release stays held for authorized review in every state. The reviewer endpoint
+and case inspection continue to require `runs.review`.
+
 ## Selected attractor basin maps
 
 `GET /api/v1/analysis/{analysis_id}/basin/{basin_id}` reads the exact

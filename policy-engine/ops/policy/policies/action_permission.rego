@@ -182,6 +182,7 @@ action_contracts := {
 	"runs.view": {
 		"runtime.artifact.policy_view": {"ownership_verified"},
 		"runtime.policy_revision.read": {"tenant_collection"},
+		"runtime.run.design_workspace_executor": {"ownership_verified"},
 	},
 	"runs.review": {
 		"runtime.acquisition_route": {"tenant_collection"},
@@ -344,6 +345,10 @@ protected_resource_paths := {
 	"runtime.run.human_decision_recovery": {
 		"method": "POST",
 		"patterns": {"^/api/v1/runs/[^/]+/human-decisions/recovery$"},
+	},
+	"runtime.run.design_workspace_executor": {
+		"method": "GET",
+		"patterns": {"^/api/v1/runs/[^/]+/design-workspace-executor$"},
 	},
 	"runtime.run.model_input_use_result": {
 		"method": "GET",

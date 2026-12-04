@@ -19,12 +19,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar
 
-from pydantic import AwareDatetime, BaseModel, JsonValue
+from pydantic import AwareDatetime, BaseModel, Field, JsonValue
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts, canon
+from polisyos.core.security import get_current_cell_id, get_current_tenant_id_or_none
 from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
 from polisyos.scientist.evidence.claims.export import ClaimExportAudience
 from polisyos.scientist.evidence.claims.head_index import (
@@ -44,6 +46,7 @@ from polisyos.scientist.governance.continuous.governed_public_record_contracts i
     PUBLICATION_PROFILE_V2,
     PUBLICATION_PURPOSE,
     GovernedPublicCustodyBinding,
+    GovernedPublicIssuanceRefusal,
     GovernedPublicRecord,
     GovernedPublicRecordBoundaryRead,
     GovernedPublicRecordDimensions,
@@ -221,6 +224,16 @@ class _ExactSignature(_StrictModel):
     artifact_ref: artifacts.ArtifactRef
     manifest_ref: artifacts.ArtifactRef
     signature_ref: artifacts.ArtifactRef
+
+
+class _PrivateIssuanceRefusal(_StrictModel):
+    schema_version: Literal["polisyos.governed_public_issuance_refusal.v1"] = (
+        "polisyos.governed_public_issuance_refusal.v1"
+    )
+    scope_digest: str
+    nonce: str = Field(pattern=r"^[0-9a-f]{32}$")
+    observed_at: AwareDatetime
+    reason_code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")
 
 
 class _PrivateAdmission(_StrictModel):
@@ -682,6 +695,92 @@ class GovernedPublicRecordOwner:
             if existing != raw:
                 raise GovernedPublicRecordError(code)
 
+    def _refusal_scope(
+        self, decision_id: str, decision_packet_ref: artifacts.ArtifactRef
+    ) -> tuple[str, Path]:
+        tenant_id = get_current_tenant_id_or_none()
+        cell_id = get_current_cell_id()
+        if not tenant_id or not cell_id:
+            raise GovernedPublicRecordError("publication_refusal_scope_not_established")
+        try:
+            manifest, _ = artifacts.read_core_manifest_profile(self.store, decision_packet_ref)
+        except (CanonicalProfileRefusalError, artifacts.ArtifactOwnershipError, OSError) as exc:
+            raise GovernedPublicRecordError("publication_refusal_packet_unavailable") from exc
+        exact_packet_ref = artifacts.artifact_ref_for_manifest(manifest)
+        scope_digest = _digest(
+            _bytes(
+                {
+                    "tenant_id": tenant_id,
+                    "cell_id": cell_id,
+                    "decision_id": decision_id,
+                    "packet_identity": artifacts.artifact_ref_identity_key(exact_packet_ref),
+                    "purpose": "governed_public_issuance_refusal",
+                }
+            )
+        ).removeprefix("sha256:")
+        directory = self.index_root / "refusals" / scope_digest
+        self._validate_owner_directories((self.index_root, directory.parent, directory))
+        return scope_digest, directory
+
+    def record_issuance_refusal(
+        self,
+        *,
+        decision_id: str,
+        decision_packet_ref: artifacts.ArtifactRef,
+        observed_at: datetime,
+        reason_code: str,
+    ) -> None:
+        """Persist one actual issuance refusal in the established operator scope."""
+        scope_digest, directory = self._refusal_scope(decision_id, decision_packet_ref)
+        try:
+            event = _PrivateIssuanceRefusal(
+                scope_digest=scope_digest,
+                nonce=secrets.token_hex(16),
+                observed_at=observed_at,
+                reason_code=reason_code,
+            )
+            raw = _bytes(event)
+            filename = _digest(raw).removeprefix("sha256:") + ".json"
+            self._publish_immutable(directory / filename, raw, code="publication_refusal_invalid")
+        except (OSError, ValueError) as exc:
+            raise GovernedPublicRecordError("publication_refusal_storage_unavailable") from exc
+
+    def read_issuance_refusals(
+        self, *, decision_id: str, decision_packet_ref: artifacts.ArtifactRef
+    ) -> tuple[GovernedPublicIssuanceRefusal, ...]:
+        """Reopen owner observations for the current tenant, cell, run and packet view."""
+        scope_digest, directory = self._refusal_scope(decision_id, decision_packet_ref)
+        try:
+            paths = tuple(directory.iterdir())
+        except FileNotFoundError:
+            return ()
+        except OSError as exc:
+            raise GovernedPublicRecordError("publication_refusal_storage_unavailable") from exc
+        try:
+            rows = []
+            for path in paths:
+                if path.suffix != ".json":
+                    continue
+                raw = self._read_regular_file(path, code="publication_refusal_invalid")
+                digest = _digest(raw).removeprefix("sha256:")
+                event = _PrivateIssuanceRefusal.model_validate_json(raw)
+                if (
+                    path.stem != digest
+                    or event.scope_digest != scope_digest
+                    or raw != _bytes(event)
+                ):
+                    raise GovernedPublicRecordError("publication_refusal_invalid")
+                rows.append(
+                    GovernedPublicIssuanceRefusal(
+                        event_id="refusal_" + digest,
+                        observed_at=event.observed_at,
+                        reason_code=event.reason_code,
+                    )
+                )
+        except (OSError, ValueError) as exc:
+            raise GovernedPublicRecordError("publication_refusal_storage_unavailable") from exc
+        return tuple(sorted(rows, key=lambda row: (row.observed_at, row.event_id)))
+
     def _require_public_read_root_custody(self) -> None:
         """Fail closed until the deployment root's publication appointment exists."""
         if not self._synthetic_public_read_root_custody_for_tests:
@@ -696,12 +795,18 @@ class GovernedPublicRecordOwner:
         containing issuance transactions, completions, or public locators. The
         configured parent outside ``index_root`` remains a runtime custody input.
         """
-        for directory in (
-            self.index_root,
-            self.index_root / "transactions",
-            self.index_root / "completions",
-            self.index_root / "issued",
-        ):
+        self._validate_owner_directories(
+            (
+                self.index_root,
+                self.index_root / "transactions",
+                self.index_root / "completions",
+                self.index_root / "issued",
+            )
+        )
+
+    @staticmethod
+    def _validate_owner_directories(directories: tuple[Path, ...]) -> None:
+        for directory in directories:
             try:
                 mode = directory.lstat().st_mode
             except FileNotFoundError:

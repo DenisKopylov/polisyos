@@ -83,6 +83,7 @@ class RunDesignWorkspaceProfile:
     comparison_claim_id: str
     counterexample_claim_id: str
     launch_source_ref: ArtifactRef | None = None
+    executor_subjects: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         values = (
@@ -93,6 +94,7 @@ class RunDesignWorkspaceProfile:
             self.case_id,
             self.comparison_claim_id,
             self.counterexample_claim_id,
+            *self.executor_subjects,
         )
         if any(not value or value != value.strip() for value in values):
             raise ValueError("design workspace profile requires explicit normalized identities")
@@ -159,6 +161,7 @@ class _LocalProfileFile(_Projection):
     comparison_claim_id: str
     counterexample_claim_id: str
     launch_source_ref: ArtifactRef | None = None
+    executor_subjects: frozenset[str] = frozenset()
 
 
 def load_run_design_workspace_profile(path: Path) -> RunDesignWorkspaceProfile:
@@ -188,6 +191,7 @@ def load_run_design_workspace_profile(path: Path) -> RunDesignWorkspaceProfile:
         comparison_claim_id=selected.comparison_claim_id,
         counterexample_claim_id=selected.counterexample_claim_id,
         launch_source_ref=selected.launch_source_ref,
+        executor_subjects=selected.executor_subjects,
     )
 
 
@@ -460,6 +464,28 @@ class RunDesignWorkspaceProjection(_Projection):
     release_status: Literal["held_for_authorized_review"] = "held_for_authorized_review"
 
 
+class RunDesignWorkspaceExecutorProjection(_Projection):
+    """The appointed executor's candidate result and permitted preparation step."""
+
+    rule_version: Literal["run-design-workspace-executor.v1"] = "run-design-workspace-executor.v1"
+    authority_purpose: Literal["local_executor_preparation"] = "local_executor_preparation"
+    run_id: str
+    case_id: str
+    scope: PolicySlice
+    status: Literal["missing", "mixed", "complete"]
+    run_manifest_ref: ArtifactRef
+    claim_ledger_ref: ArtifactRef | None
+    rollout_ref: ArtifactRef | None
+    candidate_strategy_id: str | None
+    outcome_id: str | None
+    outcome_unit: str | None
+    assumed_incremental_effect: Decimal | None
+    stop_condition: str | None
+    next_signal: str | None
+    next_action: Literal["observe_for_review", "request_authorized_review"]
+    release_status: Literal["held_for_authorized_review"] = "held_for_authorized_review"
+
+
 RUN_DESIGN_WORKSPACE_MISSING_EXAMPLE = RunDesignWorkspaceProjection(
     run_id="R_example_local_district_access",
     owner="local-district-service-owner",
@@ -604,13 +630,69 @@ def read_run_design_workspace(
     core_runs_root: Path,
     profiles: tuple[RunDesignWorkspaceProfile, ...],
 ) -> RunDesignWorkspaceProjection | None:
-    """Read exact same-run claims and recompute the selected local rollout.
+    """Read exact same-run claims and replay the reviewer workspace."""
 
-    Each of the three inputs contributes separately. An unresolved input stays
-    missing; a claim's support or conflict stays visible independently of bundle
-    completeness. Release authority is always held on this route.
-    """
+    return _read_selected_workspace(
+        run, store=store, core_runs_root=core_runs_root, profiles=profiles, audience="reviewer"
+    )
+
+
+def read_run_design_workspace_executor(
+    run: IndexedRunRecord,
+    *,
+    store: ArtifactStore,
+    core_runs_root: Path,
+    profiles: tuple[RunDesignWorkspaceProfile, ...],
+) -> RunDesignWorkspaceExecutorProjection | None:
+    """Project the same verified edition within an explicit executor appointment."""
+    workspace = _read_selected_workspace(
+        run, store=store, core_runs_root=core_runs_root, profiles=profiles, audience="executor"
+    )
+    if workspace is None or workspace.run_manifest_ref is None:
+        return None
+    selected = next(
+        (
+            option
+            for option in workspace.alternatives
+            if workspace.status == "complete"
+            and option.strategy_id == workspace.candidate_strategy_id
+            and option.route_status != "infeasible"
+        ),
+        None,
+    )
+    return RunDesignWorkspaceExecutorProjection(
+        run_id=workspace.run_id,
+        case_id=workspace.case_id,
+        scope=workspace.scope,
+        status=workspace.status,
+        run_manifest_ref=workspace.run_manifest_ref,
+        claim_ledger_ref=workspace.claim_ledger_ref,
+        rollout_ref=workspace.rollout_ref,
+        candidate_strategy_id=selected.strategy_id if selected is not None else None,
+        outcome_id=workspace.outcome_id,
+        outcome_unit=workspace.outcome_unit,
+        assumed_incremental_effect=(
+            selected.assumed_incremental_effect if selected is not None else None
+        ),
+        stop_condition=selected.stop_condition if selected is not None else None,
+        next_signal=selected.next_signal if selected is not None else None,
+        next_action=("observe_for_review" if selected is not None else "request_authorized_review"),
+    )
+
+
+def _read_selected_workspace(
+    run: IndexedRunRecord,
+    *,
+    store: ArtifactStore,
+    core_runs_root: Path,
+    profiles: tuple[RunDesignWorkspaceProfile, ...],
+    audience: Literal["reviewer", "executor"],
+) -> RunDesignWorkspaceProjection | None:
+    """Resolve one exact bundle without lending it release authority."""
     scope = get_current_access_scope_or_none()
+    permission = (
+        RuntimePermission.RUNS_REVIEW if audience == "reviewer" else RuntimePermission.RUNS_VIEW
+    )
     if (
         not profiles
         or scope is None
@@ -618,7 +700,7 @@ def read_run_design_workspace(
         or run.summary.run_terminality != RunTerminality.TERMINAL
         or not (scope.user_sub or scope.spiffe_id)
         or (scope.tenant_id, scope.cell_id) != (run.details.tenant_id, run.details.cell_id)
-        or RuntimePermission.RUNS_REVIEW not in permissions_for_roles(scope.roles)
+        or permission not in permissions_for_roles(scope.roles)
     ):
         return None
     try:
@@ -659,6 +741,10 @@ def read_run_design_workspace(
     if len(selections) != 1:
         return None
     profile = selections[0]
+    if audience == "executor" and (
+        scope.user_sub is None or scope.user_sub not in profile.executor_subjects
+    ):
+        return None
 
     ledger_ref, claims = _read_ledger(store, outputs, terminal.run_id)
     if launch_refs:

@@ -19,8 +19,46 @@ import { API_BASE_URL } from "@/shared/lib/constants";
 
 export type RunDesignWorkspace =
   components["schemas"]["RunDesignWorkspaceProjection"];
+export type RunDesignWorkspaceExecutor =
+  components["schemas"]["RunDesignWorkspaceExecutorProjection"];
 
 export function useRunDesignWorkspace(runId: string) {
+  return useScopedWorkspaceProjection(
+    runId,
+    "runs.review",
+    "design-workspace",
+    (baseUrl, run_id) =>
+      runtimeApiClient.GET("/api/v1/runs/{run_id}/design-workspace", {
+        baseUrl,
+        cache: "no-store",
+        params: { path: { run_id } },
+      }),
+  );
+}
+
+export function useRunDesignWorkspaceExecutor(runId: string) {
+  return useScopedWorkspaceProjection(
+    runId,
+    "runs.view",
+    "design-workspace-executor",
+    (baseUrl, run_id) =>
+      runtimeApiClient.GET("/api/v1/runs/{run_id}/design-workspace-executor", {
+        baseUrl,
+        cache: "no-store",
+        params: { path: { run_id } },
+      }),
+  );
+}
+
+function useScopedWorkspaceProjection<Projection extends { run_id: string }>(
+  runId: string,
+  permission: "runs.review" | "runs.view",
+  key: "design-workspace" | "design-workspace-executor",
+  readProjection: (
+    baseUrl: string,
+    runId: string,
+  ) => Promise<{ data?: Projection; error?: unknown; response: Response }>,
+) {
   const authz = useMaybeAuthz();
   const session = useSyncExternalStore(
     subscribeAuthSession,
@@ -31,7 +69,7 @@ export function useRunDesignWorkspace(runId: string) {
   const user =
     authz?.status === "ready" &&
     authz.sessionGeneration === generation &&
-    authz.can("runs.review")
+    authz.can(permission)
       ? authz.user
       : undefined;
   const scope =
@@ -46,7 +84,7 @@ export function useRunDesignWorkspace(runId: string) {
     governedQueryOptions(
       {
         enabled: scope !== null,
-        queryKey: ["runs", runId, "design-workspace", generation, scope],
+        queryKey: ["runs", runId, key, generation, scope],
         queryFn: async () => {
           if (
             scope === null ||
@@ -61,13 +99,9 @@ export function useRunDesignWorkspace(runId: string) {
               API_BASE_URL,
               globalThis.location.origin,
             ).toString();
-            const { data, error, response } = await runtimeApiClient.GET(
-              "/api/v1/runs/{run_id}/design-workspace",
-              {
-                baseUrl,
-                cache: "no-store",
-                params: { path: { run_id: runId } },
-              },
+            const { data, error, response } = await readProjection(
+              baseUrl,
+              runId,
             );
             if (error || !response.ok || !data) {
               throw createRuntimeApiError(

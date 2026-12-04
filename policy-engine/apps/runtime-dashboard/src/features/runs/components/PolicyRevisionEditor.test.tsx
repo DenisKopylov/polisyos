@@ -144,7 +144,22 @@ describe("PolicyRevisionEditor", () => {
     ).toHaveFocus();
     await user.keyboard("{Enter}");
 
-    expect(await screen.findByText("Current edition 2")).toBeVisible();
+    expect(
+      await within(
+        await screen.findByTestId("policy-revision-editor"),
+      ).findByText("Current edition 2"),
+    ).toBeVisible();
+    const printedEdition = screen.getByTestId("policy-revision-print");
+    expect(printedEdition).not.toBeVisible();
+    expect(printedEdition).toHaveTextContent("Current edition 2");
+    expect(
+      within(printedEdition).getByText("Open calculation basis"),
+    ).toHaveAttribute(
+      "href",
+      screen
+        .getByRole("link", { name: "Open calculation basis" })
+        .getAttribute("href"),
+    );
     expect(confirm).toHaveBeenCalledExactlyOnceWith(
       policyRevisionPreview.preview,
     );
@@ -159,7 +174,11 @@ describe("PolicyRevisionEditor", () => {
       `/runs/${runId}?surface=case&policyRevision=1`,
     );
     await user.click(previous);
-    expect(await screen.findByText("Historical edition 1")).toBeVisible();
+    expect(
+      await within(
+        await screen.findByTestId("policy-revision-editor"),
+      ).findByText("Historical edition 1"),
+    ).toBeVisible();
     expect(read).toHaveBeenCalledWith("1", "no-store");
     expect(
       screen.getByRole("spinbutton", { name: "Maximum wait in days" }),
@@ -172,7 +191,11 @@ describe("PolicyRevisionEditor", () => {
     await user.click(
       screen.getByRole("link", { name: "Open current edition" }),
     );
-    expect(await screen.findByText("Current edition 2")).toBeVisible();
+    expect(
+      await within(
+        await screen.findByTestId("policy-revision-editor"),
+      ).findByText("Current edition 2"),
+    ).toBeVisible();
   });
 
   it("keeps offline form edits local and blocks protected review", async () => {
@@ -202,7 +225,9 @@ describe("PolicyRevisionEditor", () => {
     });
     fireEvent.change(days, { target: { value: "12" } });
     expect(
-      screen.getByText("Last verified edition while offline 1"),
+      within(await screen.findByTestId("policy-revision-editor")).getByText(
+        "Last verified edition while offline 1",
+      ),
     ).toBeVisible();
     expect(screen.getByText(/form changes are local/)).toBeVisible();
     expect(
@@ -274,7 +299,9 @@ describe("PolicyRevisionEditor", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    await screen.findByText("Current edition 2");
+    await within(
+      await screen.findByTestId("policy-revision-editor"),
+    ).findByText("Current edition 2");
     const contents = JSON.stringify({
       ...initialPolicyRevision.document,
       maximum_wait_days: 9,
@@ -393,7 +420,9 @@ describe("PolicyRevisionEditor", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    await screen.findByText("Current edition 2");
+    await within(
+      await screen.findByTestId("policy-revision-editor"),
+    ).findByText("Current edition 2");
     const contents = JSON.stringify({
       schema_version: "policy_revision.offline_document.v1",
       grant,
@@ -433,7 +462,11 @@ describe("PolicyRevisionEditor", () => {
       "Your decision to keep the current edition was recorded.",
     );
     expect(confirm).toHaveBeenCalledExactlyOnceWith(keepPreview.preview);
-    expect(screen.getByText("Current edition 2")).toBeVisible();
+    expect(
+      within(await screen.findByTestId("policy-revision-editor")).getByText(
+        "Current edition 2",
+      ),
+    ).toBeVisible();
   });
 
   it("preserves an independent server title and refuses malformed or foreign local files", async () => {
@@ -486,7 +519,9 @@ describe("PolicyRevisionEditor", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    await screen.findByText("Current edition 2");
+    await within(
+      await screen.findByTestId("policy-revision-editor"),
+    ).findByText("Current edition 2");
     const original = {
       ...initialPolicyRevision.document,
       maximum_wait_days: 9,
@@ -688,7 +723,9 @@ describe("PolicyRevisionEditor", () => {
     ).toBeVisible();
     identity.user_id = "editor-b";
     view.rerender(tree());
-    await screen.findByText("Current edition 2");
+    await within(
+      await screen.findByTestId("policy-revision-editor"),
+    ).findByText("Current edition 2");
     expect(
       screen.queryByText("Local file and current edition"),
     ).not.toBeInTheDocument();

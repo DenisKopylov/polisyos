@@ -2408,6 +2408,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/design-workspace-executor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an appointed executor's local candidate and preparation step */
+        get: operations["get_run_design_workspace_executor"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/evidence-context": {
         parameters: {
             query?: never;
@@ -2761,7 +2778,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read Public Decision Issuance Refusals
+         * @description Read operator-only issuance refusals for this run's current exact packet.
+         */
+        get: operations["read_public_decision_issuance_refusals"];
         put?: never;
         /**
          * Issue Public Decision Record
@@ -13129,6 +13150,21 @@ export interface components {
             /** Verdict */
             verdict?: string | null;
         };
+        /**
+         * GovernedPublicIssuanceRefusal
+         * @description An operator-only observation of an exact governed issuance refusal.
+         */
+        GovernedPublicIssuanceRefusal: {
+            /** Event Id */
+            event_id: string;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Reason Code */
+            reason_code: string;
+        };
         GovernedPublicJsonValue: _RuntimeApiRecursiveSchema_GovernedPublicJsonValue;
         /**
          * GovernedPublicRecord
@@ -22882,6 +22918,60 @@ export interface components {
              * @constant
              */
             source_currentness: "unknown";
+        };
+        /**
+         * RunDesignWorkspaceExecutorProjection
+         * @description The appointed executor's candidate result and permitted preparation step.
+         */
+        RunDesignWorkspaceExecutorProjection: {
+            /** Assumed Incremental Effect */
+            assumed_incremental_effect: string | null;
+            /**
+             * Authority Purpose
+             * @default local_executor_preparation
+             * @constant
+             */
+            authority_purpose: "local_executor_preparation";
+            /** Candidate Strategy Id */
+            candidate_strategy_id: string | null;
+            /** Case Id */
+            case_id: string;
+            claim_ledger_ref: components["schemas"]["ArtifactRef-Output"] | null;
+            /**
+             * Next Action
+             * @enum {string}
+             */
+            next_action: "observe_for_review" | "request_authorized_review";
+            /** Next Signal */
+            next_signal: string | null;
+            /** Outcome Id */
+            outcome_id: string | null;
+            /** Outcome Unit */
+            outcome_unit: string | null;
+            /**
+             * Release Status
+             * @default held_for_authorized_review
+             * @constant
+             */
+            release_status: "held_for_authorized_review";
+            rollout_ref: components["schemas"]["ArtifactRef-Output"] | null;
+            /**
+             * Rule Version
+             * @default run-design-workspace-executor.v1
+             * @constant
+             */
+            rule_version: "run-design-workspace-executor.v1";
+            /** Run Id */
+            run_id: string;
+            run_manifest_ref: components["schemas"]["ArtifactRef-Output"];
+            scope: components["schemas"]["PolicySlice"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "missing" | "mixed" | "complete";
+            /** Stop Condition */
+            stop_condition: string | null;
         };
         /**
          * RunDesignWorkspaceProjection
@@ -41211,6 +41301,93 @@ export interface operations {
             };
         };
     };
+    get_run_design_workspace_executor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunDesignWorkspaceExecutorProjection"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
     get_run_evidence_context: {
         parameters: {
             query?: {
@@ -43147,6 +43324,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProductionApprovalResponse"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    read_public_decision_issuance_refusals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GovernedPublicIssuanceRefusal"][];
                 };
             };
             /** @description Malformed request payload or parameters. */

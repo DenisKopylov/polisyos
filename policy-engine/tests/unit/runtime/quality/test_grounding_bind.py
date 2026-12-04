@@ -31,7 +31,7 @@ from polisyos.runtime.quality.grounding_relation import (
 
 
 def test_calibrated_exact_robust_singleton_binds_and_records_risk() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-bind")
 
@@ -225,7 +225,7 @@ def test_public_policy_rejects_bind_authority_knobs() -> None:
 
 
 def test_fabricated_caller_calibration_is_rejected_and_freezes_bind() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-fake-cal")
     fabricated = GroundingCalibrationLedger(
@@ -254,7 +254,7 @@ def test_fabricated_caller_calibration_is_rejected_and_freezes_bind() -> None:
 
 
 def test_spoofed_caller_calibration_still_freezes_bind() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-spoof-cal")
     anchor_id = f"cg2_contract_seed_anchor:{reference.reference_epoch}:tax_relief_rate:global:exact"
@@ -295,7 +295,7 @@ def test_spoofed_caller_calibration_still_freezes_bind() -> None:
 
 
 def test_cold_start_exact_freezes_bind() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-cold")
 
@@ -373,7 +373,7 @@ def test_contested_support_is_not_a_robust_singleton() -> None:
 
 
 def test_multiple_safe_atoms_abstain_without_picking_one() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-ambiguous")
     selected_atom = cg1.cross_modal_witnesses["selected_pair"]["atom_id"]
@@ -469,7 +469,7 @@ def test_false_analog_hard_abstain_mutation_is_causal_when_other_obligations_clo
 
 
 def test_candidate_unverified_obligation_abstains() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-open")
     payload = cg1.model_dump(mode="json")
@@ -491,7 +491,7 @@ def test_candidate_unverified_obligation_abstains() -> None:
 
 
 def test_unsafe_bind_decision_certificate_cannot_be_deserialized() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-dto")
     decision = GroundingBindGate(reference).certificate_for(cg1)
@@ -511,7 +511,7 @@ def test_unsafe_bind_decision_certificate_cannot_be_deserialized() -> None:
 
 
 def test_bind_decision_certificate_rejects_caller_supplied_calibration_source() -> None:
-    reference = _reference()
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="cg2-dto-caller")
     decision = GroundingBindGate.for_contract_testing(

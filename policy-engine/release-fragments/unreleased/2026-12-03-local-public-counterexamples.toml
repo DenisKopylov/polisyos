@@ -13,9 +13,20 @@ evidence = [
   "schemas/runtime_api_v1.openapi.json",
 ]
 surface_classification = "public_stable: Runtime API v1 public-decision index and RuntimePermission schema"
-compatibility = "Runtime API v1 adds a read-only alias endpoint. The deployment-only counterexample route has an optional receipt projection. Existing exact public-record reads retain their meaning."
+compatibility = "Runtime API v1 adds a read-only alias endpoint and an operator-only refusal history. The deployment-only counterexample route has an optional receipt projection. Existing exact public-record reads retain their meaning."
 migration = "Regenerate clients using the alias endpoint or the closed RuntimePermission type. Alias disclosure requires discoverable_alias in the exact signed mandate. Local receipt disclosure requires the exact deployment grant and disclose_signature_review in the signed scope."
 limitations = "Alias lookup requires a unique live governed record and an active exact read closure. Unknown, ambiguous, expired and withdrawn aliases are unavailable. Receipt disclosure exposes the existing opaque claim handle and the status and time of the publisher's advisory review order. The scope covers bounded governed publication and scientific review. Data-only promotion, complete history and external recourse require their own evidence."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "governed-public-decision-issuance-refusals"
+change_class = "schema-openapi-abi"
+impact = "added"
+surface = "public_stable: GET /api/v1/runs/{run_id}/public-verification-record"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "An authorized operator can reopen observed governed-issuance refusals for the current exact packet of an owned run."
 generated_client_compatibility = "requires_regeneration"
 
 [[compatibility_change]]

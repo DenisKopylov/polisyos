@@ -1129,6 +1129,9 @@ export type GovernanceDebugResponse =
 export type GovernanceDebugView =
   RuntimeApiComponents["schemas"]["GovernanceDebugView"];
 
+export type GovernedPublicIssuanceRefusal =
+  RuntimeApiComponents["schemas"]["GovernedPublicIssuanceRefusal"];
+
 export type GovernedPublicJsonValue =
   RuntimeApiComponents["schemas"]["GovernedPublicJsonValue"];
 
@@ -2044,6 +2047,9 @@ export type RunCompareView = RuntimeApiComponents["schemas"]["RunCompareView"];
 
 export type RunConditionalTransportCandidateProjection =
   RuntimeApiComponents["schemas"]["RunConditionalTransportCandidateProjection"];
+
+export type RunDesignWorkspaceExecutorProjection =
+  RuntimeApiComponents["schemas"]["RunDesignWorkspaceExecutorProjection"];
 
 export type RunDesignWorkspaceProjection =
   RuntimeApiComponents["schemas"]["RunDesignWorkspaceProjection"];
@@ -4558,6 +4564,20 @@ export class RuntimeApiClient {
     );
   }
 
+  async getRunDesignWorkspaceExecutor(params: {
+    run_id: string;
+  }): Promise<RunDesignWorkspaceExecutorProjection> {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/design-workspace-executor`;
+    const query = undefined;
+    return this.request<RunDesignWorkspaceExecutorProjection>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
   async getRunEvidenceContext(params: {
     run_id: string;
     valid_at?: string | null;
@@ -4920,6 +4940,20 @@ export class RuntimeApiClient {
     const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/predictive-calibration`;
     const query = undefined;
     return this.request<PredictiveCalibrationResponse>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async readPublicDecisionIssuanceRefusals(params: {
+    run_id: string;
+  }): Promise<Array<GovernedPublicIssuanceRefusal>> {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/public-verification-record`;
+    const query = undefined;
+    return this.request<Array<GovernedPublicIssuanceRefusal>>(
       "GET",
       path,
       query,

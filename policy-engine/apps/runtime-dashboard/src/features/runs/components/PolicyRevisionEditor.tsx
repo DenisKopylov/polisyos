@@ -6,6 +6,7 @@ import {
   type ChangeEvent,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
 
 import {
@@ -16,8 +17,10 @@ import { isRuntimeApiRequestError, RuntimeApiRequestError } from "@/api/http";
 import { captureAuthSessionGuard } from "@/app/auth/authSession";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { buildArtifactHref } from "@/features/artifacts";
+import { triggerPrint } from "@/shared/export/printExport";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { useMaybeNetworkStatus } from "@/shared/network";
+import { exportCsv } from "@/shared/ui/dataExport";
 import { Button, Card } from "@polisyos/atlas-ui";
 
 import {
@@ -413,6 +416,13 @@ function PolicyRevisionForm({
   const scope = [document.district, document.group, document.channel]
     .filter(Boolean)
     .join(" · ");
+  const basisHref = buildArtifactHref(edition.comparison.artifact_id, {
+    artifactRef: {
+      ...edition.comparison,
+      kind: "scientist.current_policy_comparison",
+      media_type: "application/json",
+    },
+  });
   const limitations = outcome.limitations.filter(
     (finding) =>
       finding !== "candidate_timing_requires_process_owner_confirmation",
@@ -601,14 +611,93 @@ function PolicyRevisionForm({
             : !usableInput
               ? "policyRevision.invalidFields"
               : "policyRevision.reviewHelp";
+  const editionNumber = { edition: document.base_edition };
+  const editionName = historical
+    ? t("policyRevision.historicalEdition", editionNumber)
+    : !online
+      ? `${t("policyRevision.offlineEdition")} ${document.base_edition}`
+      : revalidationRequired
+        ? t("policyRevision.checkingCurrent")
+        : t("policyRevision.currentEdition", editionNumber);
+  const editionFacts = [
+    ["policyRevision.scope", scope],
+    ["policyRevision.maximumWait", document.maximum_wait_days],
+    ["policyRevision.selectedCases", outcome.selected_cases],
+    ["policyRevision.completedCases", outcome.completed_cases],
+    ["policyRevision.alteredCases", outcome.altered_cases],
+  ] as const;
+  const printId = `${editionId}-print`;
+
+  function downloadEditionCsv() {
+    const columns = [
+      ["policyRevision.heading", editionName],
+      ...editionFacts.map(
+        ([key, value]) =>
+          [
+            key,
+            typeof value === "string" && /^(\s*[=+\-@]|[\t\r\n])/u.test(value)
+              ? `'${value}`
+              : value,
+          ] as const,
+      ),
+      ["policyRevision.evidenceLimits", t("policyRevision.limited")],
+      [
+        "policyRevision.calculationBasis",
+        new URL(basisHref, window.location.href).href,
+      ],
+    ] as const;
+    exportCsv(
+      `policy-revision-${document.base_edition}.csv`,
+      [document.base],
+      columns.map(([key, value]) => ({
+        key,
+        header: t(key),
+        exportValue: () => value,
+      })),
+    );
+  }
 
   return (
     <Card
       role="region"
       aria-labelledby={headingId}
-      className="space-y-4"
+      className="space-y-4 [overflow-wrap:anywhere] [&_button]:whitespace-normal"
       data-testid="policy-revision-editor"
     >
+      {createPortal(
+        <article
+          id={printId}
+          style={{ display: "none" }}
+          data-print-document="true"
+          data-policy-revision-print="true"
+          data-testid="policy-revision-print"
+        >
+          <h1>{t("policyRevision.heading")}</h1>
+          <h2>{editionName}</h2>
+          {edition.selected_by && edition.selected_at ? (
+            <p>
+              {t("policyRevision.selection", { actor: edition.selected_by })} ·{" "}
+              <time dateTime={edition.selected_at}>{edition.selected_at}</time>
+            </p>
+          ) : null}
+          <dl>
+            {editionFacts.map(([key, value]) => (
+              <div key={key}>
+                <dt>{t(key)}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <p>{t("policyRevision.limited")}</p>
+          {outcome.next_action ? <p>{outcome.next_action}</p> : null}
+          <p>
+            <Link className="[overflow-wrap:anywhere]" to={basisHref}>
+              {t("policyRevision.calculationBasis")}
+            </Link>
+          </p>
+        </article>,
+        window.document.body,
+      )}
       <header>
         <h2
           id={headingId}
@@ -619,21 +708,7 @@ function PolicyRevisionForm({
           {t("policyRevision.heading")}
         </h2>
         <p id={editionId} className="text-muted text-sm">
-          {historical ? (
-            t("policyRevision.historicalEdition", {
-              edition: document.base_edition,
-            })
-          ) : online && revalidationRequired ? (
-            t("policyRevision.checkingCurrent")
-          ) : online ? (
-            t("policyRevision.currentEdition", {
-              edition: document.base_edition,
-            })
-          ) : (
-            <>
-              {t("policyRevision.offlineEdition")} {document.base_edition}
-            </>
-          )}
+          {editionName}
         </p>
         {edition.selected_by && edition.selected_at ? (
           <p className="text-muted text-sm">
@@ -659,16 +734,7 @@ function PolicyRevisionForm({
             {t("policyRevision.current")}
           </Link>
         ) : null}
-        <Link
-          className="underline"
-          to={buildArtifactHref(edition.comparison.artifact_id, {
-            artifactRef: {
-              ...edition.comparison,
-              kind: "scientist.current_policy_comparison",
-              media_type: "application/json",
-            },
-          })}
-        >
+        <Link className="underline" to={basisHref}>
           {t("policyRevision.calculationBasis")}
         </Link>
       </nav>
@@ -874,7 +940,7 @@ function PolicyRevisionForm({
             />
           </label>
         </div>
-        <p id={editReasonId} className="text-muted text-sm">
+        <p id={editReasonId} role="status" className="text-muted text-sm">
           {t(actionReason)}
         </p>
         {localChanged ? (
@@ -898,6 +964,27 @@ function PolicyRevisionForm({
           onClick={() => downloadDocument(document)}
         >
           {t("policyRevision.download")}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={online && revalidationRequired}
+          onClick={downloadEditionCsv}
+        >
+          {t("common.exportCsv")}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={online && revalidationRequired}
+          onClick={() =>
+            triggerPrint({
+              contentSelector: `[id="${printId}"]`,
+              title: editionName,
+            })
+          }
+        >
+          {t("pages.artifacts.bureaucratic.print")}
         </Button>
         {mayEdit ? (
           <Button
@@ -929,10 +1016,11 @@ function PolicyRevisionForm({
           </Button>
         ) : null}
         {mayEdit ? (
-          <label className="grid gap-1 text-sm">
+          <label className="grid max-w-full min-w-0 gap-1 text-sm">
             {t("policyRevision.upload")}
             <input
               type="file"
+              className="max-w-full min-w-0"
               accept=".json,application/json"
               disabled={operation !== null || !online || revalidationRequired}
               aria-describedby={editReasonId}

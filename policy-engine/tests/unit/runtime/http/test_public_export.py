@@ -1297,8 +1297,10 @@ def test_governed_http_rejects_invalid_mandate_signature_before_issuance(
     publication_case: _PublicationCase,
     tmp_path: Path,
 ) -> None:
-    """Capturing a present but invalid signature must not grant publication authority."""
+    """A real denial is durable and remains private to the exact authorized run."""
     case = publication_case
+    path = "/api/v1/runs/packet-snapshot/public-verification-record"
+    headers = {"Authorization": f"Bearer {case.bearer}"}
     _prepare_and_authorize(case)
     mandate_ref = ArtifactRef.model_validate(case.config["mandate_ref"])
     with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
@@ -1311,10 +1313,102 @@ def test_governed_http_rejects_invalid_mandate_signature_before_issuance(
         tmp_root=tmp_path,
     )
     with case.client() as client:
-        refused = case.post(client, "governed_public_record")
-        assert refused.status_code == 409, refused.text
-        assert refused.json()["detail"] == "record_signature_invalid"
+        before = client.get(path, headers=headers).json()
+        assert [row["reason_code"] for row in before] == ["publication_mandate_not_configured"]
+        requested_at = datetime.now(UTC)
+        for _ in range(2):
+            refused = case.post(client, "governed_public_record")
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["detail"] == "record_signature_invalid"
         assert (
             client.app.state.runtime_container.public_decision_verification_service.issued_record_ids()
             == ()
         )
+    with case.client() as client:
+        readback = client.get(path, headers=headers)
+        assert readback.status_code == 200, readback.text
+        assert readback.headers["cache-control"] == "no-store"
+        observations = readback.json()
+        assert observations[:1] == before
+        new_observations = observations[1:]
+        assert len(new_observations) == 2
+        assert len({row["event_id"] for row in observations}) == 3
+        times = [datetime.fromisoformat(row["observed_at"]) for row in new_observations]
+        assert requested_at <= times[0] <= times[1] <= datetime.now(UTC)
+        for row in observations:
+            assert row.keys() == {"event_id", "observed_at", "reason_code"}
+            public_read = client.get(
+                "/api/v1/public-decisions/verification",
+                params={"record_id": row["event_id"]},
+                headers=_PUBLIC_DOCUMENT_REQUEST,
+            )
+            assert public_read.status_code == 409, public_read.text
+            assert "content-disposition" not in public_read.headers
+        assert {row["reason_code"] for row in new_observations} == {"record_signature_invalid"}
+        assert client.get(path).status_code == 401
+        foreign_headers = {"Authorization": f"Bearer {case.foreign_bearer}"}
+        assert client.get(path, headers=foreign_headers).status_code == 403
+        foreign_issue = client.post(
+            path,
+            params={"publication_class": "governed_public_record"},
+            headers=foreign_headers,
+        )
+        assert foreign_issue.status_code == 403
+        assert client.get(path, headers=headers).json() == observations
+
+        owner = (
+            client.app.state.runtime_container.public_decision_verification_service.governed_owner
+        )
+        assert owner is not None
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            packet = case.context.store.get_manifest(case.packet_ref)
+            original = case.context.store.get_bytes(case.packet_ref)
+            alternate_ref = case.context.store.put_bytes(
+                original,
+                ArtifactWriteOptions(
+                    kind=packet.kind,
+                    media_type=packet.media_type,
+                    schema=SchemaInfo(name=packet.kind, version="distinct-test-profile"),
+                    canon=packet.canon,
+                ),
+                return_selected_profile=True,
+            )
+            assert alternate_ref.artifact_id == case.packet_ref.artifact_id
+            assert alternate_ref.manifest_profile_sha256 != case.packet_ref.manifest_profile_sha256
+            assert (
+                owner.read_issuance_refusals(
+                    decision_id="packet-snapshot", decision_packet_ref=alternate_ref
+                )
+                == ()
+            )
+        files = tuple((owner.index_root / "refusals").glob("*/*.json"))
+        assert len(files) == 3
+        for file in files:
+            stored = file.read_text()
+            assert json.loads(stored).keys() == {
+                "schema_version",
+                "scope_digest",
+                "nonce",
+                "observed_at",
+                "reason_code",
+            }
+            assert "packet-snapshot" not in stored
+            assert _TENANT not in stored
+            assert str(case.packet_ref.artifact_id) not in stored
+            assert str(mandate_ref.artifact_id) not in stored
+
+        scope_directory = files[0].parent
+        original_directory = scope_directory.with_name(scope_directory.name + "-retained")
+        scope_directory.rename(original_directory)
+        scope_directory.symlink_to(original_directory, target_is_directory=True)
+        unavailable = client.get(path, headers=headers)
+        assert unavailable.status_code == 503
+        assert unavailable.headers["cache-control"] == "no-store"
+        assert unavailable.json()["code"] == "issuance_owner_directory_invalid"
+        denial_without_record = case.post(client, "governed_public_record")
+        assert denial_without_record.status_code == 503
+        assert denial_without_record.json()["code"] == "issuance_owner_directory_invalid"
+        assert denial_without_record.json()["extensions"] == {
+            "refusal_code": "record_signature_invalid"
+        }
+        assert len(list(original_directory.iterdir())) == 3

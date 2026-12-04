@@ -122,6 +122,7 @@ from polisyos.core.contracts.fabric import DataSnapshotRef
 from polisyos.core.contracts.runtime import CompletedMethodHTESource
 from polisyos.core.observability import get_metrics, get_tracer
 from polisyos.core.security import AccessScope, clear_tenant_context
+from polisyos.runtime.http.authorization import CANONICAL_ROLE_AUTHORIZATION_SOURCE
 from polisyos.runtime.http.errors import (
     RuntimeDependencyTimeoutError,
     RuntimeHTTPError,
@@ -318,6 +319,7 @@ from ..control_plane_store import (
     _N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
     _PRE_ADMISSION_INTENT_V1,
     _PRE_ADMISSION_INTENT_V2,
+    _PRE_ADMISSION_USER_ROLES,
     _WORKFLOW_LAUNCH_PURPOSE,
     _WORKFLOW_LAUNCH_SCOPE,
     AcquisitionActionHeadRecord,
@@ -335,6 +337,7 @@ from ..control_plane_store import (
     HumanDecisionReservationResult,
     HumanDecisionWriteFence,
     PendingAcquisitionActionAuthorizationCAS,
+    _pre_admission_attempt_id,
     _PreparedAcquisitionActionHeadPublication,
     _PreparedWorkflowLaunchPublication,
     _require_native_model_input_use_step_up_fresh,
@@ -18001,6 +18004,29 @@ class ControlPlaneService(
             return None
         return diagnostic
 
+    @staticmethod
+    def _valid_pre_admission_idempotency_key(value: str) -> bool:
+        return 0 < len(value) <= 128 and all(33 <= ord(character) <= 126 for character in value)
+
+    def pre_admission_key_is_unclaimed(
+        self, idempotency_key: str, *, principal: RuntimePrincipal
+    ) -> bool:
+        """Check occupancy of the exact slot without projecting another actor's record."""
+        if (
+            not principal.authenticated
+            or not principal.subject
+            or not principal.tenant_id
+            or not principal.cell_id
+            or not self._valid_pre_admission_idempotency_key(idempotency_key)
+        ):
+            return False
+        return self._control_store.pre_admission_slot_is_unclaimed(
+            tenant_id=principal.tenant_id,
+            cell_id=principal.cell_id,
+            actor_subject=principal.subject,
+            key_digest=hashlib.sha256(idempotency_key.encode("ascii")).hexdigest(),
+        )
+
     def get_pre_admission_attempt_status_by_idempotency_key(
         self,
         idempotency_key: str,
@@ -18009,12 +18035,8 @@ class ControlPlaneService(
         principal: RuntimePrincipal,
     ) -> ControlPreAdmissionAttemptResponse:
         """Resolve recovery using the authenticated principal and header key only."""
-        if (
-            not isinstance(idempotency_key, str)
-            or not idempotency_key
-            or idempotency_key != idempotency_key.strip()
-            or len(idempotency_key) > 128
-            or any(ord(character) < 33 or ord(character) > 126 for character in idempotency_key)
+        if not isinstance(idempotency_key, str) or not self._valid_pre_admission_idempotency_key(
+            idempotency_key
         ):
             raise unprocessable_entity(
                 (
@@ -18077,11 +18099,16 @@ class ControlPlaneService(
         )
 
     def _pre_admission_actor_matches(
-        self, record: ControlPreAdmissionAttemptRecord, principal: RuntimePrincipal
+        self,
+        record: ControlPreAdmissionAttemptRecord,
+        principal: RuntimePrincipal | None,
+        *,
+        user_recovery: bool = True,
     ) -> bool:
-        """Require the initiating actor and the issuer underlying their scoped identity."""
+        """Require the initiating scope, issuer and recovery audience."""
         if (
-            not principal.authenticated
+            principal is None
+            or not principal.authenticated
             or record.actor_subject is None
             or record.tenant_id is None
             or record.cell_id is None
@@ -18090,15 +18117,20 @@ class ControlPlaneService(
         ):
             return False
         try:
-            owner_issuer = self._control_store.pre_admission_attempt_owner_issuer(record)
+            owner_issuer, owner_user_recovery = (
+                self._control_store.pre_admission_attempt_owner_authority(record)
+            )
         except ControlJobExecutionAdmissionError:
             return False
         if owner_issuer is not None:
-            return principal.actor_issuer_sha256 == owner_issuer
-        # Only pre-existing privileged and internal readers can recover an
-        # issuer-less historical intent without a corroborating job envelope.
-        return principal.is_privileged or (
-            not principal.roles and principal.actor_issuer_sha256 is None
+            return (
+                principal.actor_issuer_sha256 == owner_issuer
+                and user_recovery == owner_user_recovery
+            )
+        # A historical user record cannot establish an issuer by role alone.
+        # Keep the already-scoped, non-JWT internal path.
+        return principal.actor_issuer_sha256 is None and (
+            principal.is_privileged or not principal.roles
         )
 
     def get_pre_admission_attempt_status(
@@ -20459,11 +20491,8 @@ class ControlPlaneService(
                     profile_id=policy.effective_profile,
                     control_job_id=job_id,
                 )
-            if idempotency_key is not None and (
-                not idempotency_key
-                or idempotency_key != idempotency_key.strip()
-                or len(idempotency_key) > 128
-                or any(ord(character) < 33 or ord(character) > 126 for character in idempotency_key)
+            if idempotency_key is not None and not self._valid_pre_admission_idempotency_key(
+                idempotency_key
             ):
                 raise unprocessable_entity(
                     (
@@ -20539,11 +20568,17 @@ class ControlPlaneService(
                 "authorization_resource_sha256": authorization_snapshot.get("resource_digest"),
             }
             actor_issuer = principal.actor_issuer_sha256
+            user_recovery = authorization_snapshot.get(
+                "authorization_source"
+            ) == CANONICAL_ROLE_AUTHORIZATION_SOURCE and bool(
+                _PRE_ADMISSION_USER_ROLES.intersection(principal.roles)
+            )
             bound_intent = (
                 {
                     **intent_binding,
                     "schema_version": _PRE_ADMISSION_INTENT_V2,
                     "actor_issuer_sha256": actor_issuer,
+                    "actor_user_recovery": user_recovery,
                 }
                 if actor_issuer is not None
                 else intent_binding
@@ -20555,9 +20590,12 @@ class ControlPlaneService(
             )
             if idempotency_digest is None:
                 raise RuntimeError("billable pre-admission intent key was not established")
-            pre_admission_attempt_id = hashlib.sha256(
-                f"control.nl_pre_admission.v1\0control.runs.nl\0{principal.tenant_id}\0{principal.cell_id}\0{principal.subject}\0{idempotency_digest}".encode()
-            ).hexdigest()[:32]
+            pre_admission_attempt_id = _pre_admission_attempt_id(
+                str(principal.tenant_id),
+                str(principal.cell_id),
+                principal.subject,
+                idempotency_digest,
+            )
             try:
                 attempt_record, attempt_created = self._control_store.start_pre_admission_attempt(
                     attempt_id=pre_admission_attempt_id,
@@ -20575,7 +20613,9 @@ class ControlPlaneService(
                 )
             except ControlPreAdmissionIdempotencyConflictError as exc:
                 existing = self._control_store.get_pre_admission_attempt(exc.attempt_id)
-                if existing is None or not self._pre_admission_actor_matches(existing, principal):
+                if existing is None or not self._pre_admission_actor_matches(
+                    existing, principal, user_recovery=user_recovery
+                ):
                     raise not_found("Control pre-admission attempt not found") from exc
                 if existing.intent_binding != intent_binding:
                     if on_pre_admission_attempt is not None:
@@ -20592,7 +20632,7 @@ class ControlPlaneService(
                 # in its intent hash. Preserve the original idempotency slot.
                 attempt_record, attempt_created = existing, False
             if not attempt_created and not self._pre_admission_actor_matches(
-                attempt_record, principal
+                attempt_record, principal, user_recovery=user_recovery
             ):
                 raise not_found("Control pre-admission attempt not found")
             pre_admission_attempt_id = attempt_record.attempt_id

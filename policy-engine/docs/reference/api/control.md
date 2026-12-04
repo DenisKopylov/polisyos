@@ -90,14 +90,26 @@ All `POST /api/v1/control/*` mutations pass through
   Analyst or Admin may also read the same attempt by ID. The read uses the
   original subject, tenant, cell and verified issuer. A fresh token for the
   same identity works. Earlier attempts can carry issuer evidence in their
-  linked job's creation event. Pending records without issuer evidence retain
-  their earlier privileged recovery scope. A no-store `404` leaves the
+  linked job's creation event. A historical attempt without issuer evidence
+  stays unresolved for a signed user. A no-store `404` leaves the
   attempt and any provider work unresolved. The dashboard retains the same
   key when a terminal status has an unavailable producer observation, and clears
   it only after the owner binding, caller scope, complete status history, and
   profile-specific producer basis agree. A missing or mismatched producer-call
   state/reason pair keeps the key unresolved. Malformed or missing persisted evidence
   fails closed and is never interpreted as an empty observation.
+- The existing key slot remains tied to route, tenant, cell and subject. A
+  second issuer with the same subject cannot claim that slot or recover its
+  attempt. An independent intent uses a fresh key. A service launch can
+  replay its own accepted intent. It cannot replay an intent submitted under
+  human launch authority.
+- For a keyed 4xx, Runtime sends the no-attempt marker only after verifying
+  the slot is unclaimed. A browser retains a key that has been used for a
+  prior or overlapping send even when one response reports no attempt.
+- Before enabling issuer-bound writes, update all processes serving NL launch
+  or admission recovery to a release that reads both intent versions. This
+  reader must remain in place for recovery of issuer-bound attempts when
+  rolling back other runtime components.
 - Concurrent reuse while the first request is still pending returns
   `409 idempotency_request_in_progress`.
 

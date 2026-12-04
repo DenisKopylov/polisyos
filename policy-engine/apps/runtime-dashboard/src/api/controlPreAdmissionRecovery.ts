@@ -26,6 +26,7 @@ export type ControlPreAdmissionRecoveryRecord = Readonly<{
   producerEventIds: readonly string[];
   lastSequence: number;
   lastEventId: string | null;
+  noAttemptReleaseState: "first_internal_claim" | "retained";
   updatedAt: string | null;
 }>;
 
@@ -89,7 +90,14 @@ const RECORD_KEYS = [
   ...LEGACY_RECORD_KEYS,
   "intentSha256",
   "lastEventId",
+  "noAttemptReleaseState",
 ].sort();
+const PREVIOUS_RECORD_KEYS = [
+  ...LEGACY_RECORD_KEYS,
+  "intentSha256",
+  "lastEventId",
+].sort();
+const NO_ATTEMPT_RELEASE_STATES = new Set(["first_internal_claim", "retained"]);
 const SCOPE_SENTINELS = new Set([
   "anonymous",
   "cell-unknown",
@@ -231,12 +239,21 @@ function validateRecord(
   }
   const raw = value as Record<string, unknown>;
   const keys = Object.keys(raw).sort();
-  const legacy = keys.join("\u0000") === LEGACY_RECORD_KEYS.join("\u0000");
+  const keySet = keys.join("\u0000");
+  const legacy = keySet === LEGACY_RECORD_KEYS.join("\u0000");
+  const previous = keySet === PREVIOUS_RECORD_KEYS.join("\u0000");
   const record: Record<string, unknown> = legacy
-    ? { ...raw, intentSha256: null, lastEventId: null }
-    : raw;
+    ? {
+        ...raw,
+        intentSha256: null,
+        lastEventId: null,
+        noAttemptReleaseState: "retained",
+      }
+    : previous
+      ? { ...raw, noAttemptReleaseState: "retained" }
+      : raw;
   if (
-    (!legacy && keys.join("\u0000") !== RECORD_KEYS.join("\u0000")) ||
+    (!legacy && !previous && keySet !== RECORD_KEYS.join("\u0000")) ||
     record.scopeKey !== expectedKey ||
     typeof record.scopeSha256 !== "string" ||
     !/^[a-f0-9]{64}$/.test(record.scopeSha256) ||
@@ -266,6 +283,8 @@ function validateRecord(
       record.lastEventId === null ||
       (typeof record.lastEventId === "string" && record.lastEventId.length > 0)
     ) ||
+    typeof record.noAttemptReleaseState !== "string" ||
+    !NO_ATTEMPT_RELEASE_STATES.has(record.noAttemptReleaseState) ||
     !Array.isArray(record.producerEventIds) ||
     record.producerEventIds.some((item) => typeof item !== "string") ||
     !Number.isSafeInteger(record.lastSequence) ||
@@ -662,6 +681,7 @@ export function createControlPreAdmissionRecoveryRepository(
       const bodySha256 = await sha256Hex(requestJson, cryptoProvider);
       const candidateKey = requestedKey ?? cryptoProvider.randomUUID();
       validateIdempotencyKey(candidateKey);
+      let claimConflict: ControlPreAdmissionRecoveryError | null = null;
       const value = await port.update(scopeKey, (existing) => {
         if (existing !== undefined) {
           const record = validateRecord(existing, scopeKey);
@@ -682,19 +702,25 @@ export function createControlPreAdmissionRecoveryRepository(
             );
           }
           if (record.idempotencyKey !== null) {
+            const retainedRecord = {
+              ...record,
+              noAttemptReleaseState: "retained" as const,
+            };
             if (record.bodySha256 !== bodySha256) {
-              throw new ControlPreAdmissionRecoveryError(
+              claimConflict = new ControlPreAdmissionRecoveryError(
                 "control_pre_admission_recovery_intent_unresolved",
                 "A prior launch is still unresolved. Restore and retry that exact request before starting a different launch.",
               );
+              return retainedRecord;
             }
             if (requestedKey && requestedKey !== record.idempotencyKey) {
-              throw new ControlPreAdmissionRecoveryError(
+              claimConflict = new ControlPreAdmissionRecoveryError(
                 "control_pre_admission_recovery_key_conflict",
                 "The supplied key differs from the unresolved launch key; the request was not sent.",
               );
+              return retainedRecord;
             }
-            return record;
+            return retainedRecord;
           }
         }
         return {
@@ -710,9 +736,12 @@ export function createControlPreAdmissionRecoveryRepository(
           producerEventIds: [],
           lastSequence: 0,
           lastEventId: null,
+          noAttemptReleaseState:
+            requestedKey === undefined ? "first_internal_claim" : "retained",
           updatedAt: null,
         } satisfies ControlPreAdmissionRecoveryRecord;
       });
+      if (claimConflict !== null) throw claimConflict;
       return validateRecord(value, scopeKey);
     },
 
@@ -745,12 +774,17 @@ export function createControlPreAdmissionRecoveryRepository(
           record.idempotencyKey !== idempotencyKey ||
           record.bodySha256 !== bodySha256 ||
           record.attemptId !== null ||
-          record.status !== null
+          record.status !== null ||
+          record.noAttemptReleaseState !== "first_internal_claim"
         ) {
           return record;
         }
         released = true;
-        return { ...record, idempotencyKey: null };
+        return {
+          ...record,
+          idempotencyKey: null,
+          noAttemptReleaseState: "retained",
+        };
       });
       validateRecord(value, scopeKey);
       return released;
@@ -787,7 +821,11 @@ export function createControlPreAdmissionRecoveryRepository(
             "The server returned a different attempt for the unresolved launch key.",
           );
         }
-        return { ...record, attemptId };
+        return {
+          ...record,
+          attemptId,
+          noAttemptReleaseState: "retained",
+        };
       });
       return validateRecord(value, scopeKey);
     },
@@ -883,6 +921,7 @@ export function createControlPreAdmissionRecoveryRepository(
         return {
           ...record,
           idempotencyKey: isResolved(response) ? null : record.idempotencyKey,
+          noAttemptReleaseState: "retained",
           attemptId: response.attempt_id,
           status: response.status,
           runId: response.run_id,

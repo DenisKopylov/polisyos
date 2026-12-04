@@ -22,6 +22,8 @@ from polisyos.core.security import (
     TenantSpec,
 )
 from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
+from polisyos.runtime.http.permissions import RuntimePermission
 from tests._helpers.candidate_cycle_source_profile import (
     build_candidate_cycle_catalog_serving_source,
 )
@@ -30,6 +32,8 @@ from tests.integration.runtime.http.test_control_job_status_audience import _Can
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+
+    from httpx import Response
 
     from polisyos.core.catalog import CatalogServingSourceSelection
 
@@ -114,47 +118,84 @@ def _client(
     return TestClient(app), headers
 
 
-def _verify_pending_attempt_is_available(
+def _verify_pending_attempt_recovery(
     launcher: TestClient,
     sign: Callable[..., dict[str, str]],
     reader: TestClient,
     sign_reader: Callable[..., dict[str, str]],
     patch: pytest.MonkeyPatch,
-) -> None:
+    *,
+    key: str,
+    historical_intent: bool = False,
+) -> Response:
     """Hold one real launch at the committed claim before any job is created."""
     store = launcher.app.state._control_service._control_store
     start = store.start_pre_admission_attempt
     stored = Event()
     release = Event()
+    attempt_ids: list[str] = []
 
     def hold_after_start(**kwargs: Any) -> Any:
+        if historical_intent:
+            # R04 persisted a v1 intent and recorded the issuer when it enqueued the job.
+            intent = dict(kwargs["intent_binding"])
+            intent.pop("actor_issuer_sha256")
+            intent.pop("actor_user_recovery")
+            intent["schema_version"] = "polisyos.runtime.control_pre_admission_intent.v1"
+            kwargs["intent_binding"] = intent
         record, created = start(**kwargs)
         assert created and record.status == "started"
+        attempt_ids.append(record.attempt_id)
         stored.set()
         if not release.wait(20):
             raise TimeoutError("test did not release its held NL launch")
         return record, created
 
-    key = "temporarily-held-admission"
     patch.setattr(store, "start_pre_admission_attempt", hold_after_start)
     with ThreadPoolExecutor(max_workers=1) as executor:
         launching = executor.submit(launcher.post, _LAUNCH, headers=sign(key=key), json=_BODY)
         try:
             assert stored.wait(15)
-            pending = reader.get(f"{_RECOVERY}/by-idempotency-key", headers=sign_reader(key=key))
-            assert pending.status_code == 200, pending.text
-            attempt = pending.json()
-            assert attempt["job_id"] is None
-            assert attempt["status"] == "started"
-            assert [event["event_type"] for event in attempt["history"]] == ["started"]
-            by_id = reader.get(f"{_RECOVERY}/{attempt['attempt_id']}", headers=sign_reader())
-            assert by_id.status_code == 200, by_id.text
-            assert by_id.json()["history"] == attempt["history"]
+            key_path = f"{_RECOVERY}/by-idempotency-key"
+            id_path = f"{_RECOVERY}/{attempt_ids[0]}"
+
+            if historical_intent:
+                reader_store = reader.app.state._control_service._control_store
+                retained = reader_store.get_pre_admission_attempt(attempt_ids[0])
+                assert retained is not None and retained.status == "started"
+                assert retained.job_id is None
+                for role in ("polisyos_analyst", "polisyos_admin"):
+                    for path in (key_path, id_path):
+                        missing_basis = reader.get(path, headers=sign_reader(key=key, role=role))
+                        assert missing_basis.status_code == 404, missing_basis.text
+                        assert "history" not in missing_basis.json()
+                retry = reader.post(_LAUNCH, headers=sign_reader(key=key), json=_BODY)
+                assert retry.status_code == 404, retry.text
+                assert "X-Control-Admission-Attempt-ID" not in retry.headers
+                assert "job_id" not in retry.json()
+                assert "X-Control-Pre-Admission-Outcome" not in retry.headers
+                early_failure = reader.post(
+                    _LAUNCH, headers=sign_reader(key=key), json={"request": _BODY["request"]}
+                )
+                assert early_failure.status_code == 422, early_failure.text
+                assert "X-Control-Pre-Admission-Outcome" not in early_failure.headers
+            else:
+                pending = reader.get(key_path, headers=sign_reader(key=key))
+                assert pending.status_code == 200, pending.text
+                attempt = pending.json()
+                assert attempt["attempt_id"] == attempt_ids[0]
+                assert attempt["job_id"] is None
+                assert attempt["status"] == "started"
+                assert [event["event_type"] for event in attempt["history"]] == ["started"]
+                by_id = reader.get(id_path, headers=sign_reader())
+                assert by_id.status_code == 200, by_id.text
+                assert by_id.json()["history"] == attempt["history"]
         finally:
             release.set()
         accepted = launching.result(timeout=20)
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["status"] == "accepted"
+    return accepted
 
 
 @pytest.mark.integration
@@ -191,27 +232,22 @@ def test_nl_recovery_reopens_owned_attempt_for_a_fresh_verified_reviewer(
         assert incomplete.headers["X-Control-Pre-Admission-Outcome"] == "not_created"
 
         pending_reader, sign_pending = _client(tmp_path, monkeypatch, catalog, source_cell)
-        with pending_reader, monkeypatch.context() as patch:
-            _verify_pending_attempt_is_available(
-                launcher, sign, pending_reader, sign_pending, patch
-            )
-
-        # Reproduce the R04 writer contract: the attempt has a v1 intent, while
-        # the real job created by the launch carries its verified issuer.
-        store = launcher.app.state._control_service._control_store
-        start = store.start_pre_admission_attempt
-
-        def old_start(**kwargs: Any) -> Any:
-            intent = dict(kwargs["intent_binding"])
-            intent.pop("actor_issuer_sha256")
-            intent["schema_version"] = "polisyos.runtime.control_pre_admission_intent.v1"
-            return start(**{**kwargs, "intent_binding": intent})
-
         old_key = "r04-historical-attempt"
-        with monkeypatch.context() as patch:
-            patch.setattr(store, "start_pre_admission_attempt", old_start)
-            old_launch = launcher.post(_LAUNCH, headers=sign(key=old_key), json=_BODY)
-        assert old_launch.status_code == 200, old_launch.text
+        with pending_reader:
+            with monkeypatch.context() as patch:
+                _verify_pending_attempt_recovery(
+                    launcher, sign, pending_reader, sign_pending, patch, key="held-current-attempt"
+                )
+            with monkeypatch.context() as patch:
+                old_launch = _verify_pending_attempt_recovery(
+                    launcher,
+                    sign,
+                    pending_reader,
+                    sign_pending,
+                    patch,
+                    key=old_key,
+                    historical_intent=True,
+                )
 
     resumed, sign_fresh = _client(tmp_path, monkeypatch, catalog, source_cell)
     exact = f"{_RECOVERY}/{attempt_id}"
@@ -239,6 +275,15 @@ def test_nl_recovery_reopens_owned_attempt_for_a_fresh_verified_reviewer(
         assert replay.status_code == 200, replay.text
         assert replay.headers["X-Control-Admission-Attempt-ID"] == attempt_id
         assert replay.json()["job_id"] == attempt["job_id"]
+
+        admin_as_author = {"role": "polisyos_admin"}
+        elevated = resumed.get(open_key, headers=sign_fresh(**admin_as_author))
+        assert elevated.status_code == 200, elevated.text
+        assert elevated.json()["job_id"] == attempt["job_id"]
+        elevated_replay = resumed.post(_LAUNCH, headers=sign_fresh(**admin_as_author), json=_BODY)
+        assert elevated_replay.status_code == 200, elevated_replay.text
+        assert elevated_replay.json()["job_id"] == attempt["job_id"]
+
         changed = resumed.post(
             _LAUNCH, headers=sign_fresh(), json={**_BODY, "request": "Compare a different trial."}
         )
@@ -275,6 +320,31 @@ def test_nl_recovery_reopens_owned_attempt_for_a_fresh_verified_reviewer(
         assert old_replay.headers["X-Control-Admission-Attempt-ID"] == old_attempt_id
         assert old_replay.json()["job_id"] == old_launch.json()["job_id"]
 
+        # The actual external grant resolver changes the source of launch
+        # authority for the same verified issuer, user and scoped deployment.
+        resumed.app.state.runtime_deployment_principal_grants = DeploymentPrincipalGrantResolver(
+            (
+                (
+                    (_ISSUER, "polisyos-web", "analyst-author", _TENANT, source_cell.cell_id),
+                    (RuntimePermission.RUNS_LAUNCH,),
+                ),
+            )
+        )
+        refused_human_replay = resumed.post(_LAUNCH, headers=sign_fresh(), json=_BODY)
+        assert refused_human_replay.status_code == 404, refused_human_replay.text
+        assert "X-Control-Admission-Attempt-ID" not in refused_human_replay.headers
+        assert "X-Control-Pre-Admission-Outcome" not in refused_human_replay.headers
+        assert "job_id" not in refused_human_replay.json()
+
+        service = {"key": "service-origin"}
+        service_launch = resumed.post(_LAUNCH, headers=sign_fresh(**service), json=_BODY)
+        service_replay = resumed.post(_LAUNCH, headers=sign_fresh(**service), json=_BODY)
+        assert service_launch.status_code == 200, service_launch.text
+        assert service_replay.status_code == 200, service_replay.text
+        assert service_launch.json()["job_id"] == service_replay.json()["job_id"]
+        denied_service_read = resumed.get(open_key, headers=sign_fresh(**service))
+        assert denied_service_read.status_code == 403, denied_service_read.text
+
     other_issuer, sign_foreign = _client(
         tmp_path, monkeypatch, catalog, source_cell, issuer="https://recovery-secondary.test"
     )
@@ -287,10 +357,19 @@ def test_nl_recovery_reopens_owned_attempt_for_a_fresh_verified_reviewer(
         refused_replay = other_issuer.post(_LAUNCH, headers=sign_foreign(), json=_BODY)
         assert refused_replay.status_code >= 400, refused_replay.text
         assert "X-Control-Admission-Attempt-ID" not in refused_replay.headers
+        assert "X-Control-Pre-Admission-Outcome" not in refused_replay.headers
         assert "job_id" not in refused_replay.json()
         foreign_old = other_issuer.get(open_key, headers=sign_foreign(key=old_key))
         assert foreign_old.status_code == 404, foreign_old.text
         assert "job_id" not in foreign_old.json()
+
+        distinct_key = "independent-issuer-admission"
+        independent = other_issuer.post(_LAUNCH, headers=sign_foreign(key=distinct_key), json=_BODY)
+        assert independent.status_code == 200, independent.text
+        assert independent.json()["job_id"] != launch.json()["job_id"]
+        own = other_issuer.get(open_key, headers=sign_foreign(key=distinct_key))
+        assert own.status_code == 200, own.text
+        assert own.json()["job_id"] == independent.json()["job_id"]
 
     foreign_cell, sign_other_cell = _client(
         tmp_path, monkeypatch, catalog, CellSpec(tier=CellTier.SHARED, region=source_cell.region)

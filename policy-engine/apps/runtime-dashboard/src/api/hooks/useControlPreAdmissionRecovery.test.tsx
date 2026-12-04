@@ -1,6 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
+
+import { queryKeys } from "@/api/queryKeys";
+import { AuthzProvider } from "@/app/authz/AuthzProvider";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 
 const { readMock, observeMock, byKeyMock, byIdMock } = vi.hoisted(() => ({
   readMock: vi.fn(),
@@ -24,7 +30,13 @@ vi.mock("./useControlPreAdmissionAttemptStatus", () => ({
 
 import { useControlPreAdmissionRecovery } from "./useControlPreAdmissionRecovery";
 
-const scope = { tenantId: "tenant-a", cellId: "cell-a", userId: "principal-a" };
+const scope = {
+  tenantId: TEST_AUTH_ME_RESPONSE.tenant_id,
+  cellId: TEST_AUTH_ME_RESPONSE.cell_id,
+  userId: TEST_AUTH_ME_RESPONSE.user_id,
+};
+const firstRevision = "sha256:" + "a".repeat(64);
+const secondRevision = "sha256:" + "b".repeat(64);
 const attempt = {
   attempt_id: "a".repeat(32),
   status: "settled",
@@ -51,13 +63,29 @@ function renderRecovery() {
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <QueryClientProvider client={client}>
+      <AuthzProvider>{children}</AuthzProvider>
+    </QueryClientProvider>
   );
-  return renderHook(() => useControlPreAdmissionRecovery(scope), { wrapper });
+  return {
+    ...renderHook(() => useControlPreAdmissionRecovery(scope), { wrapper }),
+    client,
+  };
 }
 
 describe("useControlPreAdmissionRecovery", () => {
+  let authSessionRevision: string | undefined;
+
   beforeEach(() => {
+    authSessionRevision = firstRevision;
+    server.use(
+      http.get("*/api/v1/auth/me", () =>
+        HttpResponse.json({
+          ...TEST_AUTH_ME_RESPONSE,
+          auth_session_revision: authSessionRevision,
+        }),
+      ),
+    );
     readMock.mockReset();
     readMock.mockResolvedValue(pendingRecord);
     observeMock.mockReset();
@@ -107,6 +135,65 @@ describe("useControlPreAdmissionRecovery", () => {
     );
     expect(result.current.data?.attempt).toBeNull();
     expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the same durable key after the verified credential revision changes", async () => {
+    const changedAttempt = { ...attempt, attempt_id: "b".repeat(32) };
+    let completeLookup!: (value: typeof changedAttempt) => void;
+    const lookup = new Promise<typeof changedAttempt>((resolve) => {
+      completeLookup = resolve;
+    });
+    byKeyMock.mockResolvedValueOnce(attempt).mockReturnValueOnce(lookup);
+    const { client, result } = renderRecovery();
+    await waitFor(() =>
+      expect(result.current.data?.attempt?.attempt_id).toBe(attempt.attempt_id),
+    );
+
+    authSessionRevision = secondRevision;
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: queryKeys.authMe(),
+        exact: true,
+      });
+    });
+    await waitFor(() => expect(byKeyMock).toHaveBeenCalledTimes(2));
+    expect(result.current.data?.attempt).toBeUndefined();
+    await act(async () => completeLookup(changedAttempt));
+    await waitFor(() =>
+      expect(result.current.data?.attempt?.attempt_id).toBe(
+        changedAttempt.attempt_id,
+      ),
+    );
+    expect(byKeyMock.mock.calls).toEqual([
+      ["opaque-recovery-key"],
+      ["opaque-recovery-key"],
+    ]);
+    expect(readMock.mock.calls).toEqual([[scope], [scope]]);
+
+    byKeyMock.mockResolvedValueOnce(null);
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: queryKeys.controlPreAdmissionRecovery(scope),
+      });
+    });
+    await waitFor(() => expect(result.current.data?.attempt).toBeNull());
+    expect(byKeyMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not read durable recovery data without a verified credential revision", async () => {
+    authSessionRevision = undefined;
+    byKeyMock.mockResolvedValue(attempt);
+    const { client, result } = renderRecovery();
+    await waitFor(() =>
+      expect(client.getQueryData(queryKeys.authMe())).toBeDefined(),
+    );
+
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(result.current.data?.attempt).toBeUndefined();
+    expect(readMock).not.toHaveBeenCalled();
+    expect(byKeyMock).not.toHaveBeenCalled();
   });
 
   it("reconciles after an early empty lookup in a new query context", async () => {

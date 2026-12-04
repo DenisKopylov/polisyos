@@ -5048,6 +5048,42 @@ def test_pre_admission_recovery_rejects_tampered_request_content_basis(tmp_path)
         )
 
 
+def test_pre_admission_occupied_owner_cannot_report_no_attempt_without_projection(
+    tmp_path,
+) -> None:
+    """An isolated orphaned owner row retains the slot even if its projection is absent."""
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "orphaned-owner.sqlite3")
+    scope = {
+        "tenant_id": "tenant-scope",
+        "cell_id": "cell-scope",
+        "actor_subject": "actor-scope",
+    }
+    key_digest = hashlib.sha256(b"old-occupied-idempotency-key").hexdigest()
+    assert store.pre_admission_slot_is_unclaimed(**scope, key_digest=key_digest)
+    attempt_id = hashlib.sha256(
+        (
+            "control.nl_pre_admission.v1\0control.runs.nl\0"
+            f"{scope['tenant_id']}\0{scope['cell_id']}\0{scope['actor_subject']}\0{key_digest}"
+        ).encode()
+    ).hexdigest()[:32]
+    owner = store.begin_runtime_operation_intent(
+        RuntimeOperationIntentKey(
+            purpose="control.nl_pre_admission.v1",
+            tenant_id=scope["tenant_id"],
+            cell_id=scope["cell_id"],
+            actor_subject_sha256=hashlib.sha256(scope["actor_subject"].encode()).hexdigest(),
+            run_id="run-orphaned-pre-admission",
+            intent_id=attempt_id,
+            body_sha256=hashlib.sha256(b"retained owner only").hexdigest(),
+            scope_kind="route",
+            scope_id="control.runs.nl",
+        )
+    )
+    assert owner.disposition == "owner"
+    assert store.get_pre_admission_attempt(attempt_id) is None
+    assert not store.pre_admission_slot_is_unclaimed(**scope, key_digest=key_digest)
+
+
 def test_pre_admission_route_claim_shares_the_generic_owner_across_store_instances(
     tmp_path,
 ) -> None:

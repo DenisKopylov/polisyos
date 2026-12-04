@@ -317,7 +317,14 @@ export const queryKeys = {
     ["control", "pre-admission-attempt", attemptId] as const,
   controlPreAdmissionRecovery: (
     scope: { tenantId: string; cellId: string; userId: string } | null,
-  ) => ["control", "pre-admission-recovery", scope] as const,
+    session?: Readonly<{
+      authSessionRevision: string;
+      sessionGeneration: number;
+    }> | null,
+  ) =>
+    session === undefined
+      ? (["control", "pre-admission-recovery", scope] as const)
+      : (["control", "pre-admission-recovery", scope, session] as const),
   connectors: () => ["control", "connectors"] as const,
   cacheStatus: () => ["control", "cache"] as const,
   sourceProfiles: () => ["control", "profiles"] as const,

@@ -65,6 +65,14 @@ const recovered = {
     producer_event_ids: [],
   },
 } as unknown as ControlPreAdmissionRecoveryData;
+const storedRecord = {
+  ...recovered.record,
+  attemptId: "stored-attempt",
+  runId: "stored-run",
+  jobId: "stored-job",
+  status: "settled",
+  producerEventIds: ["stored-event"],
+} as const;
 const recoveredForTenantB = {
   ...recovered,
   record: {
@@ -855,11 +863,17 @@ describe("ControlPreAdmissionRecoveryNotice", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
-  it("never treats a locally retained run ID or failed status read as a link", () => {
+  it("keeps stored identifiers hidden when the current lookup finds no attempt", () => {
     const get = vi.spyOn(runtimeApiClient, "GET");
-    renderNotice({ ...recovered, attempt: null });
+    renderNotice({ record: storedRecord, attempt: null });
 
-    expect(screen.getByText("run-A")).toBeInTheDocument();
+    expect(
+      screen.getByText("common.admissionRecovery.pending"),
+    ).toBeInTheDocument();
+    expect(screen.queryAllByText(/^stored-/)).toHaveLength(0);
+    expect(
+      screen.getByTestId("pre-admission-recovery-status"),
+    ).toHaveTextContent("unknown");
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
     expect(get).not.toHaveBeenCalled();
   });
@@ -918,24 +932,29 @@ describe("ControlPreAdmissionRecoveryNotice", () => {
     expect(get).not.toHaveBeenCalled();
   });
 
-  it("keeps a confirmed refusal and last known state distinct from read errors", () => {
-    const get = vi.spyOn(runtimeApiClient, "GET");
-    renderNotice(
-      {
-        ...recovered,
-        record: { ...recovered.record, status: "settled" },
-        attempt: null,
-      },
-      { status: 503, code: "temporary_unavailable" },
-    );
+  it("hides a previously verified receipt when a current read is denied", () => {
+    readFreshJob({ ...completedJob, state: "running" });
+    const data = {
+      record: storedRecord,
+      attempt: { ...recovered.attempt!, producer_event_ids: ["server-event"] },
+    };
+    const view = renderNotice(data);
+    expect(screen.getByText("server-event")).toBeInTheDocument();
+    expect(screen.queryAllByText(/^stored-/)).toHaveLength(0);
+
+    view.rerenderNotice(data, { status: 403, code: "forbidden" });
 
     expect(
       screen.getByText("common.admissionRecovery.unverified"),
     ).toBeInTheDocument();
+    expect(screen.queryByText(data.attempt.attempt_id)).not.toBeInTheDocument();
+    expect(screen.queryByText(data.attempt.run_id)).not.toBeInTheDocument();
+    expect(screen.queryByText("job-A")).not.toBeInTheDocument();
+    expect(screen.queryByText("server-event")).not.toBeInTheDocument();
+    expect(screen.queryAllByText(/^stored-/)).toHaveLength(0);
     expect(
       screen.getByTestId("pre-admission-recovery-status"),
-    ).toHaveTextContent("settled");
+    ).toHaveTextContent("unknown");
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
-    expect(get).not.toHaveBeenCalled();
   });
 });

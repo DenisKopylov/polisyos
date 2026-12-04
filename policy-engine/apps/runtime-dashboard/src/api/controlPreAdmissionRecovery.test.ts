@@ -600,6 +600,86 @@ describe("control pre-admission recovery repository", () => {
     expect(next.idempotencyKey).not.toBe(first.idempotencyKey);
   });
 
+  it("retains an externally supplied key after a no-attempt response", async () => {
+    const repository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    const externalKey = "caller-supplied-launch-key";
+    const first = await repository.claim(scope, request, externalKey);
+
+    expect(first.idempotencyKey).toBe(externalKey);
+    expect(
+      await repository.releaseKnownNoAttempt(scope, request, externalKey),
+    ).toBe(false);
+    expect((await repository.read(scope))?.idempotencyKey).toBe(externalKey);
+  });
+
+  it("normalizes historical unresolved records as non-releasable", async () => {
+    const port = memoryPort();
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    const first = await repository.claim(scope, request);
+    const record = await repository.read(scope);
+    expect(record).not.toBeNull();
+    const historical = { ...record! } as Record<string, unknown>;
+    delete historical.intentSha256;
+    delete historical.lastEventId;
+    delete historical.noAttemptReleaseState;
+    port.records.set(record!.scopeKey, historical);
+
+    const remounted = createControlPreAdmissionRecoveryRepository(port);
+    const retry = await remounted.claim(scope, request);
+
+    expect(retry.idempotencyKey).toBe(first.idempotencyKey);
+    expect(retry.noAttemptReleaseState).toBe("retained");
+    expect(
+      await remounted.releaseKnownNoAttempt(
+        scope,
+        request,
+        retry.idempotencyKey!,
+      ),
+    ).toBe(false);
+    expect((await remounted.read(scope))?.idempotencyKey).toBe(
+      first.idempotencyKey,
+    );
+  });
+
+  it("keeps an unresolved key when a retry receives a no-attempt response", async () => {
+    const port = memoryPort();
+    const original = createControlPreAdmissionRecoveryRepository(port);
+    const first = await original.claim(scope, request);
+    const reopened = createControlPreAdmissionRecoveryRepository(port);
+    const retry = await reopened.claim(scope, request);
+
+    expect(retry.idempotencyKey).toBe(first.idempotencyKey);
+    expect(
+      await reopened.releaseKnownNoAttempt(
+        scope,
+        request,
+        retry.idempotencyKey!,
+      ),
+    ).toBe(false);
+    expect((await reopened.read(scope))?.idempotencyKey).toBe(
+      first.idempotencyKey,
+    );
+  });
+
+  it("keeps the shared launch key after two concurrent claims", async () => {
+    const port = memoryPort();
+    const original = createControlPreAdmissionRecoveryRepository(port);
+    const sibling = createControlPreAdmissionRecoveryRepository(port);
+    const [one, two] = await Promise.all([
+      original.claim(scope, request),
+      sibling.claim(scope, request),
+    ]);
+
+    expect(one.idempotencyKey).toBe(two.idempotencyKey);
+    expect(
+      await original.releaseKnownNoAttempt(scope, request, one.idempotencyKey!),
+    ).toBe(false);
+    expect((await sibling.read(scope))?.idempotencyKey).toBe(
+      one.idempotencyKey,
+    );
+  });
+
   it("retains an attempt key when the body differs or the server attempt is known", async () => {
     const repository =
       createControlPreAdmissionRecoveryRepository(memoryPort());
@@ -634,6 +714,7 @@ describe("control pre-admission recovery repository", () => {
     const legacy = { ...record! } as Record<string, unknown>;
     delete legacy.intentSha256;
     delete legacy.lastEventId;
+    delete legacy.noAttemptReleaseState;
     legacy.idempotencyKey = null;
     port.records.set(record!.scopeKey, legacy);
 

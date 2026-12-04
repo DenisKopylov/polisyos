@@ -1,5 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 
 import { buildFeatureFlags } from "@/test/featureFlags";
 import { createTestQueryClient } from "@/test/queryClient";
@@ -18,6 +19,14 @@ const {
 
 vi.mock("@/app/providers/FeatureFlagProvider", () => ({
   useFeatureFlags: (...args: unknown[]) => useFeatureFlagsMock(...args),
+}));
+
+vi.mock("@/app/providers/TelemetryProvider", () => ({
+  useTelemetry: () => ({ track: vi.fn() }),
+}));
+
+vi.mock("@/app/providers/ToastProvider", () => ({
+  useToast: () => ({ pushToast: vi.fn() }),
 }));
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
@@ -106,7 +115,9 @@ describe("ChatContainer", () => {
   it("renders the Atlas shell-lite brand treatment when Atlas v2 is enabled", () => {
     render(
       <QueryClientProvider client={createTestQueryClient()}>
-        <ChatContainer />
+        <MemoryRouter>
+          <ChatContainer />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 
@@ -121,7 +132,8 @@ describe("ChatContainer", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByTestId("pre-admission-recovery-status"),
-    ).toHaveTextContent("settled");
-    expect(screen.getByText("producer-cost-event")).toBeInTheDocument();
+    ).toHaveTextContent("unknown");
+    expect(screen.queryByText("run-recovered")).not.toBeInTheDocument();
+    expect(screen.queryByText("producer-cost-event")).not.toBeInTheDocument();
   });
 });

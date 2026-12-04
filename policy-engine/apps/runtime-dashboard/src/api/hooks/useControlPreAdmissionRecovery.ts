@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
+
 import { queryKeys } from "../queryKeys";
 import { classifyRuntimeApiError } from "../http";
 import {
@@ -24,12 +26,30 @@ export type ControlPreAdmissionRecoveryData = Readonly<{
 export function useControlPreAdmissionRecovery(
   scope: ControlPreAdmissionRecoveryScope | null,
 ) {
-  return useQuery({
-    queryKey: queryKeys.controlPreAdmissionRecovery(scope),
-    enabled: scope !== null,
-    queryFn: async (): Promise<ControlPreAdmissionRecoveryData | null> => {
-      if (scope === null) return null;
+  const authz = useMaybeAuthz();
+  const identity = authz?.user;
+  const authSessionRevision = identity?.auth_session_revision;
+  const sessionGeneration = authz?.sessionGeneration;
+  const session =
+    authz?.status === "ready" &&
+    authz.decision.kind === "verified" &&
+    scope !== null &&
+    identity?.tenant_id === scope.tenantId &&
+    identity.cell_id === scope.cellId &&
+    identity.user_id === scope.userId &&
+    authSessionRevision &&
+    typeof sessionGeneration === "number"
+      ? { authSessionRevision, sessionGeneration }
+      : null;
+  const query = useQuery({
+    queryKey: queryKeys.controlPreAdmissionRecovery(scope, session),
+    enabled: session !== null,
+    queryFn: async ({
+      signal,
+    }): Promise<ControlPreAdmissionRecoveryData | null> => {
+      if (scope === null || session === null) return null;
       const record = await controlPreAdmissionRecoveryRepository.read(scope);
+      signal.throwIfAborted();
       if (record === null) return null;
       if (
         record.idempotencyKey === null &&
@@ -41,10 +61,12 @@ export function useControlPreAdmissionRecovery(
       let attempt = record.attemptId
         ? await fetchControlPreAdmissionAttemptStatus(record.attemptId)
         : null;
+      signal.throwIfAborted();
       if (!attempt && record.idempotencyKey) {
         attempt = await fetchControlPreAdmissionAttemptByIdempotencyKey(
           record.idempotencyKey,
         );
+        signal.throwIfAborted();
       }
       const updatedRecord = attempt
         ? await controlPreAdmissionRecoveryRepository.observe(scope, attempt)
@@ -61,4 +83,11 @@ export function useControlPreAdmissionRecovery(
     refetchOnMount: "always",
     staleTime: 0,
   });
+
+  // A new observer must verify the receipt for its current session.
+  const data = query.data;
+  return data?.attempt &&
+    (!query.isFetchedAfterMount || !query.isSuccess || query.isPaused)
+    ? { ...query, data: { ...data, attempt: null } }
+    : query;
 }

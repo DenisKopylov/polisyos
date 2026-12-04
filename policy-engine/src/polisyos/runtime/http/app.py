@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from polisyos.core.security import AccessScope
 from polisyos.fabric import FastLaneResolutionPolicy
 from polisyos.runtime.http.access_audit import (
     RuntimeAuthorizationOutcome,
@@ -25,6 +26,7 @@ from polisyos.runtime.http.container import (
     RuntimeContainerConfig,
     RuntimeContainerOverrides,
     RuntimeServiceContainer,
+    resolve_control_service,
     resolve_runtime_metrics,
     resolve_runtime_tracer,
 )
@@ -44,6 +46,7 @@ from polisyos.runtime.http.errors import install_exception_handlers, problem_res
 from polisyos.runtime.http.execution_policy import (
     RuntimeBootstrapError,
     RuntimeExecutionPolicyResolver,
+    RuntimePrincipal,
 )
 from polisyos.runtime.http.fail_closed_middleware import FailClosedAccessScopeMiddleware
 from polisyos.runtime.http.jwt_auth_middleware import JWTAuthMiddleware
@@ -742,6 +745,29 @@ def _is_csrf_protection_enabled(explicit: bool | None) -> bool:
     return str(cookie_auth or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+async def _nl_attempt_definitely_not_created(request: Any) -> bool:
+    """Mark only an unclaimed key in the verified scope as safe to release."""
+    from starlette.concurrency import run_in_threadpool
+
+    keys = request.headers.getlist("idempotency-key")
+    if not keys:
+        return True
+    scope = getattr(request.state, "authz_effective_scope", None)
+    if len(keys) != 1 or not isinstance(scope, AccessScope):
+        return False
+    control = resolve_control_service(request)
+    if control is None:
+        return False
+    try:
+        return await run_in_threadpool(
+            control.pre_admission_key_is_unclaimed,
+            keys[0],
+            principal=RuntimePrincipal.from_access_scope(scope),
+        )
+    except Exception:  # The absence of a readable store is not evidence of an unclaimed key.
+        return False
+
+
 def _install_request_telemetry_middleware(
     app: Any,
     *,
@@ -812,6 +838,7 @@ def _install_request_telemetry_middleware(
             and request_path == "/api/v1/control/runs/nl"
             and 400 <= status_code < 500
             and attempt_id is None
+            and await _nl_attempt_definitely_not_created(request)
         ):
             response.headers["X-Control-Pre-Admission-Outcome"] = "not_created"
         if attempt_id is not None:

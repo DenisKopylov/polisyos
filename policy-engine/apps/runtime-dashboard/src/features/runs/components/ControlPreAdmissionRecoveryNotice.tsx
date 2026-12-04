@@ -229,7 +229,6 @@ export function ControlPreAdmissionRecoveryNotice({
 }) {
   const { t, label } = useI18n();
   const authz = useMaybeAuthz();
-  const attempt = data?.attempt ?? null;
   const verifiedIdentity = authz?.user;
   const tenantId = verifiedIdentity?.tenant_id;
   const cellId = verifiedIdentity?.cell_id;
@@ -253,26 +252,26 @@ export function ControlPreAdmissionRecoveryNotice({
           sessionGeneration,
         }
       : null;
-  const attemptMatchesScope =
-    attempt !== null &&
+  const receivedAttempt = data?.attempt;
+  const attempt =
+    !error &&
+    receivedAttempt &&
     statusScope !== null &&
-    attempt.owner_binding.tenant_id === statusScope.tenantId &&
-    attempt.owner_binding.cell_id === statusScope.cellId &&
-    attempt.owner_binding.run_id === attempt.run_id;
-  const recoveredRunId =
-    attempt?.status === "admitted" && attempt.job_id && attemptMatchesScope
-      ? attempt.run_id
+    receivedAttempt.owner_binding.tenant_id === statusScope.tenantId &&
+    receivedAttempt.owner_binding.cell_id === statusScope.cellId &&
+    receivedAttempt.owner_binding.run_id === receivedAttempt.run_id
+      ? receivedAttempt
       : null;
+  const recoveredRunId =
+    attempt?.status === "admitted" && attempt.job_id ? attempt.run_id : null;
   const canReadRuns = statusScope !== null && authz?.can("runs.view") === true;
   const jobStatus = useControlJobStatus(
-    recoveredRunId && canReadRuns && !error ? attempt?.job_id : null,
+    recoveredRunId && canReadRuns ? attempt?.job_id : null,
     statusScope,
   );
   const currentJob =
     recoveredRunId &&
-    attemptMatchesScope &&
     canReadRuns &&
-    !error &&
     jobStatus.isSuccess &&
     jobStatus.isFetchedAfterMount &&
     !jobStatus.isFetching &&
@@ -399,12 +398,11 @@ export function ControlPreAdmissionRecoveryNotice({
     staleTime: 0,
   });
   if (data === null && !error) return null;
-  const record = data?.record ?? null;
-  const status = attempt?.status ?? record?.status ?? "unknown";
-  const attemptId = attempt?.attempt_id ?? record?.attemptId;
-  const jobId = attempt?.job_id ?? record?.jobId;
-  const runId = attempt?.run_id ?? record?.runId;
-  const events = attempt?.producer_event_ids ?? record?.producerEventIds ?? [];
+  const status = attempt?.status ?? "unknown";
+  const attemptId = attempt?.attempt_id;
+  const jobId = attempt?.job_id;
+  const runId = attempt?.run_id;
+  const events = attempt?.producer_event_ids ?? [];
   const readableRun = runAccess.data?.run;
   const selectedRunId = readableRun?.run_id;
   const currentRunRead =

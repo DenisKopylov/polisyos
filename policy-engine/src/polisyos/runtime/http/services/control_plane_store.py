@@ -134,6 +134,7 @@ _NATIVE_MODEL_INPUT_RESULT_CUSTODY_FAILURE = (
 _CANDIDATE_TERMINAL_CUSTODY_EVENT = "candidate_experiment_terminal_custody_settled"
 _PRE_ADMISSION_INTENT_V1 = "polisyos.runtime.control_pre_admission_intent.v1"
 _PRE_ADMISSION_INTENT_V2 = "polisyos.runtime.control_pre_admission_intent.v2"
+_PRE_ADMISSION_USER_ROLES = frozenset({"admin", "analyst"})
 _PRE_ADMISSION_INTENT_FIELDS = frozenset(
     {
         "schema_version",
@@ -422,14 +423,30 @@ def _is_prefixed_sha256(value: object) -> bool:
     )
 
 
+def _pre_admission_attempt_id(
+    tenant_id: str, cell_id: str, actor_subject: str, key_digest: str
+) -> str:
+    parts = (
+        "control.nl_pre_admission.v1",
+        "control.runs.nl",
+        tenant_id,
+        cell_id,
+        actor_subject,
+        key_digest,
+    )
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:32]
+
+
 def _pre_admission_intent_schema_valid(binding: Mapping[str, Any]) -> bool:
     version = binding.get("schema_version")
     if version == _PRE_ADMISSION_INTENT_V1:
         return binding.keys() == _PRE_ADMISSION_INTENT_FIELDS
     return (
         version == _PRE_ADMISSION_INTENT_V2
-        and binding.keys() == _PRE_ADMISSION_INTENT_FIELDS | {"actor_issuer_sha256"}
+        and binding.keys()
+        == _PRE_ADMISSION_INTENT_FIELDS | {"actor_issuer_sha256", "actor_user_recovery"}
         and _is_prefixed_sha256(binding.get("actor_issuer_sha256"))
+        and type(binding.get("actor_user_recovery")) is bool
     )
 
 
@@ -4344,9 +4361,9 @@ class ControlPlaneStore:
             for value in (tenant_id, cell_id, actor_subject)
         ):
             raise ValueError("control_pre_admission_scope_not_established")
-        expected_attempt = hashlib.sha256(
-            f"control.nl_pre_admission.v1\0control.runs.nl\0{tenant_id}\0{cell_id}\0{actor_subject}\0{idempotency_key_sha256}".encode()
-        ).hexdigest()[:32]
+        expected_attempt = _pre_admission_attempt_id(
+            tenant_id, cell_id, actor_subject, idempotency_key_sha256
+        )
         if attempt_id != expected_attempt:
             raise ValueError("control_pre_admission_attempt_id_not_bound_to_scoped_key")
         normalized_binding = (
@@ -4691,6 +4708,29 @@ class ControlPlaneStore:
                 raise RuntimeError("control_pre_admission_attempt_update_not_observed")
             return record
 
+    def pre_admission_slot_is_unclaimed(
+        self, *, tenant_id: str, cell_id: str, actor_subject: str, key_digest: str
+    ) -> bool:
+        """Require absence of both the typed projection and its durable operation owner."""
+        attempt_id = _pre_admission_attempt_id(tenant_id, cell_id, actor_subject, key_digest)
+        row = self._fetchone(
+            "SELECT 1 FROM control_pre_admission_attempts WHERE attempt_id = ? "
+            "UNION ALL SELECT 1 FROM runtime_operation_intents "
+            + self._runtime_operation_intent_where()
+            + " LIMIT 1",
+            (
+                attempt_id,
+                "control.nl_pre_admission.v1",
+                tenant_id,
+                cell_id,
+                hashlib.sha256(actor_subject.encode("utf-8")).hexdigest(),
+                "route",
+                "control.runs.nl",
+                attempt_id,
+            ),
+        )
+        return row is None
+
     def get_pre_admission_attempt_by_idempotency_key(
         self,
         *,
@@ -4709,9 +4749,9 @@ class ControlPlaneStore:
             character not in "0123456789abcdef" for character in idempotency_key_sha256
         ):
             raise ValueError("control_pre_admission_idempotency_digest_invalid")
-        attempt_id = hashlib.sha256(
-            f"control.nl_pre_admission.v1\0control.runs.nl\0{tenant_id}\0{cell_id}\0{actor_subject}\0{idempotency_key_sha256}".encode()
-        ).hexdigest()[:32]
+        attempt_id = _pre_admission_attempt_id(
+            tenant_id, cell_id, actor_subject, idempotency_key_sha256
+        )
         record = self.get_pre_admission_attempt(attempt_id)
         if record is None:
             return None
@@ -4818,9 +4858,9 @@ class ControlPlaneStore:
                 and content_sha256.startswith("sha256:")
                 and all(character in "0123456789abcdef" for character in content_sha256[7:])
             )
-            expected_attempt_id = hashlib.sha256(
-                f"control.nl_pre_admission.v1\0control.runs.nl\0{row['tenant_id']}\0{row['cell_id']}\0{row['actor_subject']}\0{key_digest}".encode()
-            ).hexdigest()[:32]
+            expected_attempt_id = _pre_admission_attempt_id(
+                str(row["tenant_id"]), str(row["cell_id"]), str(row["actor_subject"]), key_digest
+            )
             if (
                 not binding_is_exact
                 or expected_attempt_id != str(row["attempt_id"])
@@ -4833,18 +4873,18 @@ class ControlPlaneStore:
         self._validate_pre_admission_attempt_history(record)
         return record
 
-    def pre_admission_attempt_owner_issuer(
+    def pre_admission_attempt_owner_authority(
         self, record: ControlPreAdmissionAttemptRecord
-    ) -> str | None:
-        """Read the bound issuer or reconcile the exact historical linked job."""
+    ) -> tuple[str | None, bool | None]:
+        """Resolve the issuer and recovery audience of the prior launch."""
         bound_issuer = record.intent_binding.get("actor_issuer_sha256")
         if _is_prefixed_sha256(bound_issuer):
-            return str(bound_issuer)
+            return str(bound_issuer), record.intent_binding["actor_user_recovery"] is True
         if record.job_id is None:
-            return None
+            return None, None
         job = self.get_job(record.job_id)
         if job is None:
-            return None
+            return None, None
         if job.run_id != record.run_id or job.kind != "natural_language_run":
             raise ControlJobExecutionAdmissionError("pre_admission_linked_job_identity_mismatch")
         try:
@@ -4854,7 +4894,7 @@ class ControlPlaneStore:
                 "pre_admission_linked_job_event_unavailable"
             ) from exc
         if value is None:
-            return None
+            return None, None
         if not _is_prefixed_sha256(value):
             raise ControlJobExecutionAdmissionError("pre_admission_linked_job_issuer_unverified")
         scope, _ = self._reconcile_control_job_creation_envelope(
@@ -4866,7 +4906,7 @@ class ControlPlaneStore:
             scope.actor_subject,
         ) != (record.tenant_id, record.cell_id, record.actor_subject):
             raise ControlJobExecutionAdmissionError("pre_admission_linked_job_issuer_unverified")
-        return str(value)
+        return str(value), bool(_PRE_ADMISSION_USER_ROLES.intersection(scope.actor_roles))
 
     @staticmethod
     def _validate_pre_admission_attempt_history(

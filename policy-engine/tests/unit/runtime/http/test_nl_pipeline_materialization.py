@@ -681,9 +681,9 @@ async def test_design_problem_front_door_materializes_explicit_outcome_coordinat
     assert "measurement_unit" in outcome_properties
 
     spurious_status = _design_problem_tool_args()
-    spurious_status["outcome_of_interest"][
-        "query_coordinate_status"
-    ] = "candidate_proposed_unverified"
+    spurious_status["outcome_of_interest"]["query_coordinate_status"] = (
+        "candidate_proposed_unverified"
+    )
     assert not Draft202012Validator(provider_schema).is_valid(spurious_status)
     with pytest.raises(ValueError, match="outcome_query_coordinate_status_without_coordinates"):
         DesignProblem.model_validate(spurious_status)

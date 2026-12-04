@@ -18,7 +18,10 @@ from polisyos.runtime.http.dependencies import (
     RuntimeApiContext,
     build_runtime_api_context,
 )
-from polisyos.runtime.http.errors import RuntimeDependencyTimeoutError
+from polisyos.runtime.http.errors import (
+    RuntimeDependencyTimeoutError,
+    RuntimeDependencyUnavailableError,
+)
 from polisyos.runtime.http.mutation_policy import build_runtime_mutation_services
 from polisyos.runtime.http.resilience import GuardedDependencyProxy, build_runtime_opa_async_guard
 from polisyos.runtime.http.services.acquisition_action_service import (
@@ -413,6 +416,7 @@ class RuntimeServiceContainer:
     acquisition_movement_service: AcquisitionMovementService | None = None
     production_approval_resolver: ProductionApprovalPacketResolver | None = None
     lifecycle: RuntimeLifecycleState = field(default_factory=RuntimeLifecycleState)
+    _unbind_control_plane_queue_age: Callable[[], None] | None = field(default=None, init=False)
 
     @classmethod
     def build(
@@ -1093,6 +1097,7 @@ class RuntimeServiceContainer:
             self.lifecycle.mark("ready")
             if type(control_service) is ControlPlaneService:
                 control_service._start_external_advisory_memory_maintenance()
+                self._bind_control_plane_queue_age(control_service)
         except (
             AttributeError,
             KeyError,
@@ -1104,9 +1109,26 @@ class RuntimeServiceContainer:
             self.lifecycle.mark("failed", error=str(exc))
             raise
 
+    def _bind_control_plane_queue_age(self, control_service: ControlPlaneService) -> None:
+        bind = getattr(self.runtime_metrics, "bind_control_plane_queue_age_source", None)
+        if not callable(bind):
+            return
+        store = control_service._control_store
+
+        def read_age() -> float | None:
+            try:
+                return store.oldest_eligible_job_age_seconds()
+            except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError):
+                return None
+
+        self._unbind_control_plane_queue_age = bind(read_age)
+
     async def shutdown(self, app: Any, *, await_worker_drain: bool = False) -> None:
         """Close owned resources in dependency order with an optional lifespan drain wait."""
         self.lifecycle.mark("stopping")
+        if self._unbind_control_plane_queue_age is not None:
+            self._unbind_control_plane_queue_age()
+            self._unbind_control_plane_queue_age = None
         try:
             control_service = self.control_service
             worker = getattr(control_service, "_worker", None)

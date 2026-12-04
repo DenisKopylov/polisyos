@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 
 from opentelemetry import metrics
 from opentelemetry.metrics import Observation
@@ -31,6 +31,9 @@ from ..observability.config import (
     get_default_config,
     get_resource_config,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 __all__ = ["MetricsRegistryBase"]
 
@@ -201,6 +204,7 @@ class _MetricsRegistryBase:
     control_plane_job_executions_total: metrics.Counter | None = None
     control_plane_job_execution_duration_seconds: metrics.Histogram | None = None
     control_plane_job_queue_lag_seconds: metrics.Histogram | None = None
+    control_plane_queue_oldest_age_seconds: metrics.ObservableGauge | None = None
 
     # -- Singleton ----------------------------------------------------------
 
@@ -227,6 +231,8 @@ class _MetricsRegistryBase:
         if not hasattr(self, "_calibration_run_lock"):
             self._calibration_run_lock = threading.RLock()
             self._calibration_active_run_states: dict[str, tuple[str, str, float]] = {}
+        if not hasattr(self, "_control_plane_queue_age_sources"):
+            self._control_plane_queue_age_sources: set[Callable[[], float | None]] = set()
 
         if _MetricsRegistryBase._initialized:
             return
@@ -1122,6 +1128,12 @@ class _MetricsRegistryBase:
             description="Control-plane queue lag from job creation to worker execution",
             unit="s",
         )
+        self.control_plane_queue_oldest_age_seconds = self._meter.create_observable_gauge(
+            name="polisyos_control_plane_queue_oldest_age_seconds",
+            callbacks=[self._observe_control_plane_queue_age],
+            description="Age since creation of the oldest control job eligible for a worker lease",
+            unit="s",
+        )
 
     # -- Lifecycle ----------------------------------------------------------
 
@@ -1158,6 +1170,32 @@ class _MetricsRegistryBase:
                 }
             }
         return {"metrics": {"status": "unknown", "failures": []}}
+
+    def bind_control_plane_queue_age_source(
+        self, source: Callable[[], float | None]
+    ) -> Callable[[], None]:
+        """Register a Runtime queue for scrape-time observation and return its unbinder."""
+        with self._lock:
+            self._control_plane_queue_age_sources.add(source)
+
+        def unbind() -> None:
+            with self._lock:
+                self._control_plane_queue_age_sources.discard(source)
+
+        return unbind
+
+    def _observe_control_plane_queue_age(
+        self, _options: metrics.CallbackOptions
+    ) -> list[Observation]:
+        with self._lock:
+            sources = tuple(self._control_plane_queue_age_sources)
+        ages = []
+        for read_age in sources:
+            age = read_age()
+            if age is None:
+                return []
+            ages.append(age)
+        return [Observation(max(ages), self._with_env(None))] if ages else []
 
     # -- Calibration lifecycle observations --------------------------------
 

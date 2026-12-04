@@ -50,6 +50,18 @@ groups:
             Job kind {{ $labels.job_kind }} has p95 queue lag {{ $value | printf "%.1f" }}s.
             Check worker health, dependency degradation, and backlog growth.
 
+      - alert: ControlPlaneQueueOldestAgeHigh
+        expr: polisyos_control_plane_queue_oldest_age_seconds > 30
+        for: 10m
+        labels:
+          severity: warning
+          team: runtime
+        annotations:
+          summary: "An eligible control-plane job is waiting for a worker"
+          description: |
+            Oldest eligible job at {{ $labels.instance }} was created {{ $value | printf "%.1f" }}s ago.
+            Inspect control-plane worker leases and dependency health.
+
       - alert: RuntimeCacheRebuildStorm
         expr: increase(polisyos_runtime_cache_operations_total{operation="refresh",outcome="rebuild"}[15m]) > 10
         for: 10m

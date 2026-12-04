@@ -26,6 +26,9 @@ alerts:
   - name: ControlPlaneQueueLagHigh
     source: ops/observability/prometheus/rules/runtime_operability_alerts.yml
     runbook: docs/runbooks/runtime-graceful-shutdown-and-stuck-worker.md
+  - name: ControlPlaneQueueOldestAgeHigh
+    source: ops/observability/prometheus/rules/runtime_operability_alerts.yml
+    runbook: docs/runbooks/runtime-graceful-shutdown-and-stuck-worker.md
   - name: RuntimeCacheRebuildStorm
     source: ops/observability/prometheus/rules/runtime_operability_alerts.yml
     runbook: docs/runbooks/cache-rebuild-storm.md

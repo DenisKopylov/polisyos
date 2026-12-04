@@ -191,6 +191,7 @@ alerts = [
   "RuntimeDependencyCircuitOpen",
   "RuntimeRateLimitSaturation",
   "ControlPlaneQueueLagHigh",
+  "ControlPlaneQueueOldestAgeHigh",
   "RuntimeCacheRebuildStorm",
   "RuntimeCacheStalenessHigh",
   "CellRoutingErrorRateHigh",
@@ -548,6 +549,11 @@ runbooks = ["docs/runbooks/cas-opa-outage.md"]
 
 [[alert_mapping]]
 alert = "ControlPlaneQueueLagHigh"
+component = "runtime"
+runbooks = ["docs/runbooks/runtime-graceful-shutdown-and-stuck-worker.md"]
+
+[[alert_mapping]]
+alert = "ControlPlaneQueueOldestAgeHigh"
 component = "runtime"
 runbooks = ["docs/runbooks/runtime-graceful-shutdown-and-stuck-worker.md"]
 

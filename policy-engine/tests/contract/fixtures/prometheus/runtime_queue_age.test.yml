@@ -1,0 +1,36 @@
+rule_files:
+  - ../../../../ops/observability/prometheus/rules/runtime_operability_alerts.yml
+evaluation_interval: 30s
+tests:
+  - name: healthy scrape with stalled job, healthy control, and unavailable observation
+    interval: 30s
+    input_series:
+      - series: 'up{job="polisyos",instance="stalled"}'
+        values: '1x25'
+      - series: 'up{job="polisyos",instance="ordinary"}'
+        values: '1x25'
+      - series: 'up{job="polisyos",instance="unavailable"}'
+        values: '1x25'
+      - series: 'polisyos_control_plane_queue_oldest_age_seconds{env="test",job="polisyos",instance="stalled"}'
+        values: '0 31+30x20 0x3'
+      - series: 'polisyos_control_plane_queue_oldest_age_seconds{env="test",job="polisyos",instance="ordinary"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ControlPlaneQueueOldestAgeHigh
+        exp_alerts: []
+      - eval_time: 10m30s
+        alertname: ControlPlaneQueueOldestAgeHigh
+        exp_alerts:
+          - exp_labels:
+              env: test
+              job: polisyos
+              instance: stalled
+              severity: warning
+              team: runtime
+            exp_annotations:
+              summary: "An eligible control-plane job is waiting for a worker"
+              description: "Oldest eligible job at stalled was created 631.0s ago.\nInspect control-plane worker leases and dependency health.\n"
+      - eval_time: 11m
+        alertname: ControlPlaneQueueOldestAgeHigh
+        exp_alerts: []

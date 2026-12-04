@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from polisyos_tests_runtime_http_conftest import build_runtime_api_env
@@ -592,10 +593,8 @@ def test_human_decision_gate_records_distinct_data_access_resource(tmp_path) -> 
     )
 
 
-def test_runtime_slo_producer_emits_get_and_post_to_real_otel_metrics(
-    monkeypatch: pytest.MonkeyPatch,
-    runtime_api_env,
-) -> None:
+@pytest.fixture
+def real_runtime_metrics(monkeypatch: pytest.MonkeyPatch):
     from opentelemetry import metrics as otel_metrics
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -635,6 +634,17 @@ def test_runtime_slo_producer_emits_get_and_post_to_real_otel_metrics(
 
     metrics = MetricsRegistry()
     metrics.ensure_initialized()
+    try:
+        yield metrics, reader
+    finally:
+        provider.shutdown()
+
+
+def test_runtime_slo_producer_emits_get_and_post_to_real_otel_metrics(
+    runtime_api_env,
+    real_runtime_metrics,
+) -> None:
+    metrics, reader = real_runtime_metrics
     app = runtime_api_env["app"]
     app.state.runtime_metrics = metrics
     app.state.runtime_container.runtime_metrics = metrics
@@ -688,3 +698,61 @@ def test_runtime_slo_producer_emits_get_and_post_to_real_otel_metrics(
         key = tuple(sorted(labels.items()))
         assert request_counts.get(key, 0) >= 1
         assert duration_counts.get(key, 0) >= 1
+
+
+def test_live_control_queue_age_uses_dispatch_eligibility_before_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    real_runtime_metrics,
+) -> None:
+    from polisyos.runtime.http.services import control_plane_store
+    from tests._helpers.runtime_http import close_runtime_api_env
+
+    metrics, reader = real_runtime_metrics
+    now = datetime.now(UTC).replace(microsecond=0)
+    monkeypatch.setattr(control_plane_store, "_utc_now", lambda: now)
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "queue.sqlite3"))
+
+    def queue_age():
+        data = reader.get_metrics_data()
+        if data is None:
+            return []
+        return [
+            (point.value, dict(point.attributes))
+            for resource in data.resource_metrics
+            for scope in resource.scope_metrics
+            for metric in scope.metrics
+            if metric.name == "polisyos_control_plane_queue_oldest_age_seconds"
+            for point in metric.data.data_points
+        ]
+
+    env = build_runtime_api_env(tmp_path, app_kwargs={"metrics_factory": lambda: metrics})
+    try:
+        with env["client"] as client:
+            assert queue_age() == [(0, {"env": "test"})]
+            launch = client.post("/api/v1/control/runs", json=_launch_payload(env))
+            assert launch.status_code == 200
+            job_id = launch.json()["job_id"]
+            store = env["app"].state._control_service._control_store
+
+            now += timedelta(seconds=31)
+            assert client.get("/ready").json()["status"] == "ready"
+            assert queue_age() == [(31, {"env": "test"})]
+            leased = store.lease_next_job(worker_id="interrupted-test-worker", lease_seconds=2)
+            assert leased is not None and leased.job_id == job_id and leased.attempt == 1
+            assert queue_age() == [(0, {"env": "test"})]
+
+            now += timedelta(seconds=2)
+            assert queue_age() == [(33, {"env": "test"})]
+            retry = store.lease_next_job(worker_id="replacement-test-worker", lease_seconds=2)
+            assert retry is not None and retry.job_id == job_id and retry.attempt == 2
+            store.complete_job(job_id=job_id, progress={})
+            assert queue_age() == [(0, {"env": "test"})]
+            assert client.get(f"/api/v1/control/jobs/{job_id}").json()["state"] == "completed"
+
+            store.seal_for_shutdown()
+            assert queue_age() == []
+    finally:
+        close_runtime_api_env(env)
+    assert queue_age() == []

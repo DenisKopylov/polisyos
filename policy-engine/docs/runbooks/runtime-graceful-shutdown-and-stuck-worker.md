@@ -5,7 +5,8 @@ Related reference: [Platform Architecture Diagrams](../reference/operations/plat
 
 > Use this runbook when runtime shutdown hangs, long-lived connections do not
 > drain, or background workers remain alive after the process should be
-> stopping.
+> stopping. Use the control queue checks when a Runtime scrape is healthy and
+> eligible control jobs keep waiting for a worker.
 
 Owner: `@runtime-owners`
 Historical validation receipt (as recorded by this page): `2026-04-17` — lifecycle and resilience evidence available at that time; this is not a fresh validation.
@@ -29,6 +30,27 @@ Rollback path: capture lifecycle evidence, prefer one controlled restart, and av
 - live WebSocket or SSE clients do not disconnect after shutdown begins;
 - worker leases or background threads survive after the main service should have
   exited.
+- `ControlPlaneQueueOldestAgeHigh` fires when the age of the oldest eligible
+  control job stays above 30 seconds for 10 consecutive minutes. The Runtime
+  API can stay ready throughout that interval.
+
+## Control Queue Triage
+
+1. Check the alert's scrape target and the **Control Queue Wait** dashboard
+   panel. The current oldest age covers pending jobs and running jobs whose
+   leases have expired. Age is measured from job creation, including time before
+   a lease expired. A successful read of an empty queue shows zero. A
+   missing series leaves the queue state unknown. Use the scrape and dependency
+   checks in [Runtime API Outage](runtime-api-outage.md) in that case.
+2. Check `GET /api/v1/control/workers` using the deployment's authorized
+   operator identity. With an incident's job ID and approved support scope,
+   use `GET /api/v1/control/jobs/{job_id}/support-status` for the current
+   disposition. Keep prompts, credentials, and document contents out of the
+   handoff record.
+3. Route the alert to `team-runtime` and involve `team-platform` for a P1 or
+   cross-component outage. Record the age, target, lease state, and incident ID
+   before a controlled worker restart or reassignment. Confirm that an eligible
+   job was leased and that a useful outcome reached its normal consumer.
 
 ## Likely Causes
 

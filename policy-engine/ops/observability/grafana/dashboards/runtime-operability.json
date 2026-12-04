@@ -92,13 +92,17 @@
     },
     {
       "id": 7,
-      "title": "Control Queue Lag p95",
+      "title": "Control Queue Wait",
       "type": "timeseries",
       "gridPos": { "h": 6, "w": 6, "x": 18, "y": 8 },
       "targets": [
         {
           "expr": "histogram_quantile(0.95, sum by (le, job_kind) (rate(polisyos_control_plane_job_queue_lag_seconds_bucket{env=\"$environment\"}[5m])))",
-          "legendFormat": "{{job_kind}}"
+          "legendFormat": "Dispatched p95 ({{job_kind}})"
+        },
+        {
+          "expr": "polisyos_control_plane_queue_oldest_age_seconds{env=\"$environment\"}",
+          "legendFormat": "Oldest eligible ({{instance}})"
         }
       ]
     },

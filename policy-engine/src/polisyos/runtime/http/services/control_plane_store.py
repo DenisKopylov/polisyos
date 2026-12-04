@@ -133,6 +133,10 @@ _NATIVE_MODEL_INPUT_RESULT_CUSTODY_FAILURE = (
 )
 _CANDIDATE_TERMINAL_CUSTODY_EVENT = "candidate_experiment_terminal_custody_settled"
 _WORKFLOW_LAUNCH_PURPOSE = "control.workflow_launch.v1"
+_LEASE_ELIGIBLE_CONTROL_JOB = (
+    "state = 'pending' OR "
+    "(state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)"
+)
 _WORKFLOW_LAUNCH_SCOPE = "control.runs"
 _WORKFLOW_LAUNCH_BINDING = "workflow_launch_intent"
 _CANDIDATE_REENTRY_CUSTODY_EVENT = "candidate_experiment_reentry_custody_settled"
@@ -8552,6 +8556,17 @@ class ControlPlaneStore:
                 payload={"job_id": job_id, "run_id": record.run_id, **event_payload},
             )
 
+    def oldest_eligible_job_age_seconds(self) -> float:
+        """Measure age since creation of the oldest job eligible for a worker lease."""
+        now = _utc_now()
+        row = self._fetchone(
+            f"SELECT MIN(created_at) AS oldest_created_at FROM control_jobs "
+            f"WHERE {_LEASE_ELIGIBLE_CONTROL_JOB}",
+            (_iso(now),),
+        )
+        oldest = _parse_dt(row["oldest_created_at"])
+        return max(0.0, (now - oldest).total_seconds()) if oldest is not None else 0.0
+
     def lease_next_job(
         self,
         *,
@@ -14285,15 +14300,10 @@ class ControlPlaneStore:
             with self._sqlite_mutation_connection() as conn:
                 try:
                     row = conn.execute(
-                        """
+                        f"""
                         SELECT job_id
                         FROM control_jobs
-                        WHERE state = 'pending'
-                           OR (
-                                state = 'running'
-                                AND lease_expires_at IS NOT NULL
-                                AND lease_expires_at <= ?
-                           )
+                        WHERE {_LEASE_ELIGIBLE_CONTROL_JOB}
                         ORDER BY created_at ASC
                         LIMIT 1
                         """,
@@ -14325,16 +14335,11 @@ class ControlPlaneStore:
         lease_expires_at = now + timedelta(seconds=max(lease_seconds, 1))
         with self._postgres_mutation_cursor() as cur:
             cur.execute(
-                """
+                self._translate_sql(f"""
                 WITH candidate AS (
                     SELECT job_id
                     FROM control_jobs
-                    WHERE state = 'pending'
-                       OR (
-                            state = 'running'
-                            AND lease_expires_at IS NOT NULL
-                            AND lease_expires_at <= %s
-                       )
+                    WHERE {_LEASE_ELIGIBLE_CONTROL_JOB}
                     ORDER BY created_at ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -14348,7 +14353,7 @@ class ControlPlaneStore:
                 FROM candidate
                 WHERE j.job_id = candidate.job_id
                 RETURNING j.job_id
-                """,
+                """),
                 (_iso(now), _iso(now), worker_id, _iso(lease_expires_at)),
             )
             row = cur.fetchone()

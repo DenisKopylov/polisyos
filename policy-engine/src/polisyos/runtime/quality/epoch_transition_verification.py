@@ -33,6 +33,8 @@ from polisyos.runtime.quality.epoch_validity_cascade import EpochTransitionSigni
 from polisyos.scientist import DecisionValidityService
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from polisyos.runtime.quality.epoch_certificate_issuance import DecisionPacketEpochIssuanceOwner
     from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.epoch_transition_inputs import EpochTransitionProductionBridge
@@ -54,6 +56,7 @@ class _EpochStalenessReadback:
     dependencies: cascade.EpochDependencyDenominatorReceipt
     status: DecisionValidityStatus
     selected_target_ids: frozenset[str]
+    owner_as_of: datetime | None = None
 
 
 class ProducingEpochDenominatorReconciliationReader:
@@ -200,11 +203,13 @@ class CanonicalEpochTransitionVerifier:
         transition_artifact_ref: artifacts.ArtifactRef,
         requested_query_context_ref: str,
         served_query_context_ref: str | None = None,
+        tx_at: datetime | None = None,
     ) -> _EpochStalenessReadback | None:
         """Reopen an adverse batch at its native context for a selected run query.
 
         The served context comes from the deployment selection. Signature and
         owner readback always use the transition's independently bound context.
+        A transaction cursor selects the batch's recorded owner evaluation.
         """
 
         try:
@@ -228,11 +233,12 @@ class CanonicalEpochTransitionVerifier:
                 raw=raw,
                 snapshot=frozen,
             )
-            status = self._owner.read_completed_epoch_transition_status(
+            evaluation = self._owner.read_completed_epoch_transition_evaluation(
                 decision_packet_ref=decision_packet_ref,
                 receipt=receipt,
+                tx_at=tx_at,
             )
-            if status is None or status not in {
+            if evaluation is None or evaluation.status not in {
                 DecisionValidityStatus.STALE,
                 DecisionValidityStatus.REVIEW_REQUIRED,
                 DecisionValidityStatus.WITHDRAWN,
@@ -263,12 +269,13 @@ class CanonicalEpochTransitionVerifier:
                 native_query_context_ref=requested_query_context_ref,
                 transition=transition,
                 dependencies=dependencies,
-                status=status,
+                status=evaluation.status,
                 selected_target_ids=frozenset(
                     row.artifact_id
                     for row in frozen.snapshot.owner_rows
                     if row.dependency_key in selected_keys
                 ),
+                owner_as_of=evaluation.evaluated_at if tx_at is not None else None,
             )
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             return None

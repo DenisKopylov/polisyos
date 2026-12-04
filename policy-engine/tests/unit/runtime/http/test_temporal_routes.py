@@ -1248,13 +1248,15 @@ def test_epoch_staleness_semantics_do_not_substitute_server_read_time(
 
 @pytest.mark.parametrize("distinct_native_context", [False, True], ids=["legacy", "native"])
 def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(
-    runtime_api_env, tmp_path, distinct_native_context: bool
+    runtime_api_env, tmp_path, monkeypatch, distinct_native_context: bool
 ):
     """A completed canonical transition changes the native projection for its exact scoped run."""
     from polisyos.core.contracts.decision_validity import (
         DecisionBasisSection,
         DecisionDependencyKind,
         DecisionDependencyRef,
+        DecisionTriggerRecord,
+        DecisionTriggerType,
         DecisionValidityEnvelope,
         DecisionValidityEvaluation,
         DecisionValidityStatus,
@@ -1372,10 +1374,34 @@ def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(
                 )
             transition = result.transition_artifact_ref
             verifier = configure_epoch_decision_validity_owner(owner=owner, origins=origins)
-            owner.admit_epoch_validity_batch(
-                transition_artifact_ref=transition,
-                requested_query_context_ref=result.requested_query_context_ref,
+            precompletion_witness = {}
+            save_receipt = owner._state.save_epoch_receipt
+
+            def observe_cas_before_owner_record(receipt, *, receipt_artifact_ref, **kwargs):
+                assert owner._state.load_epoch_receipt(receipt.batch_id) is None
+                precompletion_witness["ref"] = receipt_artifact_ref
+                precompletion_witness["raw"] = store.get_bytes(receipt_artifact_ref)
+                precompletion_witness["cutoff"] = datetime.now(UTC)
+                assert (
+                    store.get_manifest(receipt_artifact_ref).created_at
+                    < (precompletion_witness["cutoff"])
+                )
+                return save_receipt(receipt, receipt_artifact_ref=receipt_artifact_ref, **kwargs)
+
+            with monkeypatch.context() as observer:
+                observer.setattr(
+                    owner._state, "save_epoch_receipt", observe_cas_before_owner_record
+                )
+                completed = owner.admit_epoch_validity_batch(
+                    transition_artifact_ref=transition,
+                    requested_query_context_ref=result.requested_query_context_ref,
+                )
+            completed_cutoff = datetime.now(UTC)
+            persisted = owner.resolve_completed_epoch_batch_evidence_by_id(
+                batch_id=completed.batch_id
             )
+            assert persisted.batch_receipt_ref == precompletion_witness["ref"]
+            assert persisted.receipt_bytes == precompletion_witness["raw"]
             sibling = store.put_bytes(
                 store.get_bytes(transition),
                 ArtifactWriteOptions(
@@ -1430,6 +1456,57 @@ def test_epoch_staleness_http_reads_exact_enrolled_signed_transition(
         scoped_query = client.get(path, headers=headers, params={"tx_at": historical_cutoff})
         assert scoped_query.status_code == 200, scoped_query.text
         assert scoped_query.json()["projection"]["status"] == "not_established"
+
+        if distinct_native_context:
+            early_scope = {"tx_at": precompletion_witness["cutoff"].isoformat()}
+            admitted_scope = {"tx_at": completed_cutoff.isoformat()}
+            exact_history = []
+            for cursor in (early_scope, admitted_scope):
+                unselected = client.get(path, headers=headers, params=cursor)
+                assert unselected.status_code == 200, unselected.text
+                projection = unselected.json()["projection"]
+                assert projection["status"] == "not_established"
+                exact_history.append(
+                    selected.model_copy(
+                        update={
+                            "requested_query_context_ref": projection["requested_query_context_ref"]
+                        }
+                    )
+                )
+            context.temporal.configure_epoch_staleness_reader(verifier, (selected, *exact_history))
+            rejected = client.get(path, headers=headers, params=early_scope)
+            historical = client.get(path, headers=headers, params=admitted_scope)
+            assert rejected.status_code == historical.status_code == 200
+            assert rejected.json()["projection"]["status"] == "not_established"
+            older = historical.json()["projection"]
+            assert older["status"] == "stale"
+            assert older["decision_validity_status"] == "stale"
+            assert older["owner_as_of"] is not None
+            assert datetime.fromisoformat(older["owner_as_of"]) < completed_cutoff
+            assert older["scoped_epoch_refs"] == active_read["scoped_epoch_refs"]
+
+            with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+                changed = owner.mark_packet_trigger(
+                    packet_ref=str(packet.artifact_id),
+                    trigger=DecisionTriggerRecord(
+                        trigger_type=DecisionTriggerType.REVOKED,
+                        status=DecisionValidityStatus.WITHDRAWN,
+                        reason="Later fixture owner withdrew this packet.",
+                    ),
+                )
+                assert changed.status is DecisionValidityStatus.WITHDRAWN
+            current = client.get(path, headers=headers)
+            assert current.status_code == 200, current.text
+            assert current.json()["projection"]["decision_validity_status"] == "withdrawn"
+            replay_pin = historical.headers["x-policyos-export-projection-hash"]
+            replay = client.get(
+                path,
+                headers=headers,
+                params={**admitted_scope, "export_projection_hash": replay_pin},
+            )
+            assert replay.status_code == 200, replay.text
+            assert replay.headers["x-policyos-export-projection-hash"] == replay_pin
+            assert replay.json()["projection"]["decision_validity_status"] == "stale"
 
         decoys: list[dict[str, object]] = [{"transition_artifact_ref": sibling}]
         if distinct_native_context:

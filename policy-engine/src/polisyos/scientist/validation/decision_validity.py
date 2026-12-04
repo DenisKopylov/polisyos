@@ -16,7 +16,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Concatenate, Literal, TypeVar, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.common.timestamps import to_iso_utc, utc_now
 from polisyos.core.artifacts import (
@@ -216,6 +216,9 @@ class _PersistedEpochBatchReceiptState(BaseModel):
     receipt: EpochValidityBatchReceipt
     receipt_artifact_ref: ArtifactRef
     receipt_content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    completion_recorded_at: AwareDatetime | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 @dataclass(frozen=True)
@@ -638,6 +641,7 @@ class _DecisionValidityStateStore:
                 receipt=receipt,
                 receipt_artifact_ref=receipt_artifact_ref,
                 receipt_content_hash=receipt_content_hash,
+                completion_recorded_at=utc_now(),
             ),
         )
 
@@ -2225,7 +2229,6 @@ class DecisionValidityService:
         state = self._state.load_packet(packet_ref)
         return state.owner.selected_packet_ref if state is not None and state.owner else None
 
-    @_owner_transactional
     def read_completed_epoch_transition_status(
         self,
         *,
@@ -2233,6 +2236,25 @@ class DecisionValidityService:
         receipt: EpochTransitionVerificationReceipt,
     ) -> DecisionValidityStatus | None:
         """Read the selected packet status backed by a completed strict epoch batch."""
+
+        evaluation = self.read_completed_epoch_transition_evaluation(
+            decision_packet_ref=decision_packet_ref, receipt=receipt
+        )
+        return evaluation.status if evaluation is not None else None
+
+    @_owner_transactional
+    def read_completed_epoch_transition_evaluation(
+        self,
+        *,
+        decision_packet_ref: ArtifactRef,
+        receipt: EpochTransitionVerificationReceipt,
+        tx_at: datetime | None = None,
+    ) -> DecisionValidityEvaluation | None:
+        """Read the scoped current evaluation or the batch's visible recorded evaluation.
+
+        A transaction cursor reopens the evaluation recorded for this particular
+        batch event. It does not select the latest evaluation at an arbitrary time.
+        """
 
         packet_id = str(decision_packet_ref.artifact_id)
         state = self._state.load_packet(packet_id)
@@ -2270,6 +2292,10 @@ class DecisionValidityService:
             batch_id=batch_id,
         )
         self._require_completed_matches_verification(completed=completed, receipt=receipt)
+        if tx_at is not None:
+            return self._read_exact_epoch_batch_evaluation(
+                state=state, completed=completed, tx_at=tx_at
+            )
         evaluation = self._load_evaluation(state.evaluation_ref)
         if (
             evaluation is None
@@ -2278,7 +2304,83 @@ class DecisionValidityService:
             or evaluation.status != state.current_status
         ):
             return None
-        return self._overlay_epoch_pending(evaluation).status
+        return self._overlay_epoch_pending(evaluation)
+
+    def _read_exact_epoch_batch_evaluation(
+        self,
+        *,
+        state: _DecisionPacketState,
+        completed: EpochValidityBatchReceipt,
+        tx_at: datetime,
+    ) -> DecisionValidityEvaluation | None:
+        retained = self._state.load_epoch_receipt_evidence(completed.batch_id)
+        if retained is None or retained.receipt != completed:
+            return None
+        recorded_at = retained.completion_recorded_at
+        if tx_at.utcoffset() is None or recorded_at is None or recorded_at >= tx_at:
+            return None
+        packet_id = state.packet_ref
+        event_id = f"{completed.batch_id}:{self._state.make_key(packet_id)}"
+        events = [row for row in state.lifecycle_events if row.event_id == event_id]
+        transitions = [
+            row for row in state.transition_history if row.triggered_by_event_id == event_id
+        ]
+        if len(events) != 1 or len(transitions) != 1:
+            return None
+        event, transition = events[0], transitions[0]
+        targets = [row for row in completed.targets if row.packet_ref == packet_id]
+        if (
+            event.dedupe_key != event_id
+            or event.trigger_type is not DecisionTriggerType.HISTORICAL_SEMANTIC_REVISION
+            or event.source_ref != str(completed.transition_artifact_ref.artifact_id)
+            or event.payload
+            != {
+                "epoch_batch_id": completed.batch_id,
+                "requested_query_context_ref": completed.requested_query_context_ref,
+                "dependency_denominator_ref": completed.dependency_denominator_ref,
+                "adjudication_denominator_ref": completed.adjudication_denominator_ref,
+                "target_dispositions": [row.model_dump(mode="json") for row in targets],
+            }
+            or event.dependency_keys != [row.dependency_key for row in targets]
+            or transition.packet_ref != packet_id
+            or transition.decision_lineage_key != state.decision_lineage_key
+            or transition.reason != event.reason
+            or transition.evaluation_ref is None
+        ):
+            return None
+        evaluation_id = ArtifactID.model_validate(transition.evaluation_ref)
+        manifest = self._store.get_manifest(evaluation_id)
+        if (
+            manifest.kind != "scientist.decision_validity_evaluation"
+            or manifest.media_type != "application/json"
+            or manifest.artifact_schema
+            != SchemaInfo(
+                name=_DECISION_VALIDITY_EVALUATION_SCHEMA,
+                version=_DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION,
+            )
+            or manifest.inputs
+            != [InputRef(artifact_id=ArtifactID.model_validate(packet_id), role="decision_packet")]
+        ):
+            return None
+        selected_ref = artifact_ref_for_manifest(manifest)
+        evaluation = DecisionValidityEvaluation.model_validate(
+            read_core_json_artifact(self._store, selected_ref).value
+        )
+        times = (event.recorded_at, evaluation.evaluated_at, transition.occurred_at, recorded_at)
+        if (
+            evaluation.schema_version != _DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION
+            or evaluation.decision_packet_ref != packet_id
+            or evaluation.decision_lineage_key != state.decision_lineage_key
+            or evaluation.status != transition.current_status
+            or evaluation.review_required != transition.review_required
+            or any(
+                trigger not in evaluation.triggers for trigger in _trigger_records_from_event(event)
+            )
+            or any(time.utcoffset() is None for time in times)
+            or times != tuple(sorted(times))
+        ):
+            return None
+        return evaluation
 
     def read_run_index_projection(
         self, selected_ref: ArtifactRef

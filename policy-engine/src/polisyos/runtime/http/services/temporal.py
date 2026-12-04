@@ -520,7 +520,7 @@ class TemporalService:
                 decision_packet_ref=run.decision_packet_ref,
                 temporal_scope=scope,
                 requested_query_context_ref=requested_query_context_ref,
-                owner_as_of=None,
+                owner_as_of=owner_readback.owner_as_of if owner_readback is not None else None,
                 observed_at=observed_at,
                 epoch_gate=epoch_gate,
                 transition=transition,
@@ -528,7 +528,12 @@ class TemporalService:
                 monitor_events=self._monitor_events_for_packet(
                     run.decision_packet_ref, tx_at=scope.tx_at
                 ),
-                recompute_reader=self._epoch_recompute_reader,
+                # Later derived recomputations must not enter an older signed evaluation.
+                recompute_reader=(
+                    None
+                    if owner_readback is not None and owner_readback.owner_as_of is not None
+                    else self._epoch_recompute_reader
+                ),
                 recompute_authority_purpose=(
                     owner_readback.transition.authority_purpose
                     if owner_readback is not None
@@ -553,11 +558,12 @@ class TemporalService:
         packet = run.decision_packet_ref
         tenant_id = get_current_tenant_id_or_none()
         cell_id = get_current_cell_id()
-        # The current owner evaluation does not answer historical or branch queries.
+        # Decision Validity can reopen an exact batch evaluation at a transaction
+        # cursor. Other finite scopes still require their independently bound owners.
         if (
             owner is None
             or packet is None
-            or scope != TemporalScope()
+            or scope != TemporalScope(tx_at=scope.tx_at)
             or tenant_id is None
             or cell_id is None
             or tenant_id != run.details.tenant_id
@@ -583,6 +589,7 @@ class TemporalService:
                 selection.native_requested_query_context_ref or requested_query_context_ref
             ),
             served_query_context_ref=requested_query_context_ref,
+            tx_at=scope.tx_at,
         )
 
     def _monitor_events_for_packet(

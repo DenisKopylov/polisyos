@@ -33,6 +33,13 @@ def test_cycle_board_health_preserves_scope_missingness_and_access(
     response = client.get(HEALTH_PATH, headers=headers)
 
     assert response.status_code == 200, response.text
+    operation = runtime_api_env["app"].openapi()["paths"][HEALTH_PATH]["get"]
+    assert {"200", "409"}.issubset(operation["responses"])
+    conflict_media = operation["responses"]["409"]["content"]["application/problem+json"]
+    assert conflict_media["schema"] == {"$ref": "#/components/schemas/RuntimeApiProblem"}
+    conflict_example = conflict_media["examples"]["cycle_board_health_replay_conflict"]["value"]
+    assert conflict_example["code"] == "cycle_board_health_replay_conflict"
+    assert conflict_example["status"] == conflict_example["status_code"] == 409
     payload = response.json()
     assert payload["status"] == "not_established"
     assert payload["campaign"] is None
@@ -145,7 +152,8 @@ def test_cycle_board_health_preserves_scope_missingness_and_access(
     assert substituted_payload["projection_hash"] != payload["projection_hash"]
     replay = client.get(payload["replay_address"], headers=headers)
     assert replay.status_code == 409
-    assert replay.json()["code"] == "cycle_board_health_replay_conflict"
+    assert replay.headers["content-type"].startswith("application/problem+json")
+    assert replay.json()["code"] == conflict_example["code"]
 
     report["search_recall_freshness"]["missed_seed_refs"] = ["a-different-seed"]
     destination.write_text(json.dumps(report))

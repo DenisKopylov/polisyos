@@ -9,6 +9,7 @@ from hmac import compare_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
+from polisyos.runtime.http._openapi_contract_helpers import runtime_problem_example
 from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
     ResourceBindingSpec,
@@ -272,6 +273,29 @@ if router is not None:
         response_model=CycleBoardHealthProjection,
         operation_id="get_cycle_board_health_projection",
         summary="Get bounded G8 health observations for the Cycle Board",
+        responses={
+            409: {
+                "description": "The Cycle Board health replay no longer matches its sources.",
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/RuntimeApiProblem"},
+                        "examples": {
+                            "cycle_board_health_replay_conflict": {
+                                "summary": "The stored Cycle Board health source changed.",
+                                "value": runtime_problem_example(
+                                    status_code=409,
+                                    code="cycle_board_health_replay_conflict",
+                                    path=(
+                                        "/api/v1/exports/governed-projections/cycle-board-health"
+                                    ),
+                                    request_id="req_cycle_board_health_replay_conflict",
+                                ),
+                            }
+                        },
+                    }
+                },
+            }
+        },
         dependencies=[Depends(_CYCLE_BOARD_EXPORT_AUTHZ)],
     )
     def get_cycle_board_health_projection(

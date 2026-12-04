@@ -51,7 +51,9 @@ original document representations from their respective stores. It selects the
 latest document visible in both the original document store and the committed
 frontier. The recipient's exact signed use is verified at the separate
 admission cutoff. The prepared manifest retains the complete
-boundary denominator. Native production remains unallocated for this owner.
+boundary denominator. A fresh boundary owner can read the exact prepared
+profile and recompute that source cut with `resolve_prepared_source_cut()`.
+Native production remains unallocated for this owner.
 
 - [public_counterexample.py](public_counterexample.py) replays the measured
   coverage condition for an exact governed public release. An explicitly

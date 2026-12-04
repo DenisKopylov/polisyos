@@ -3052,6 +3052,23 @@ class PreparedSemanticEpoch(_EpochModel):
         return self
 
 
+def _read_prepared_epoch(
+    store: ArtifactStore, prepared_epoch_ref: ArtifactRef
+) -> PreparedSemanticEpoch:
+    mapping = epoch_contract.load_verified_epoch_statement(
+        store=store,
+        ref=prepared_epoch_ref,
+        expected_kind="epoch.prepared",
+    )
+    return PreparedSemanticEpoch.model_validate(
+        {
+            **mapping,
+            "prepared_epoch_ref": prepared_epoch_ref.model_dump(mode="json"),
+            "prepared_content_hash": _model_hash(b"polisyos.epoch.prepared.v1\0", mapping),
+        }
+    )
+
+
 class SemanticEpochProductionReceipt(epoch_contract.SemanticEpochProductionReceiptStatement):
     """Runtime name for the import-safe exact production statement."""
 
@@ -5801,16 +5818,7 @@ class SemanticEpochService:
                     self._artifact_store, ref, expected_kind=kind
                 )
 
-            prepared_mapping = load_mapping(prepared_epoch_ref, kind="epoch.prepared")
-            prepared = PreparedSemanticEpoch.model_validate(
-                {
-                    **prepared_mapping,
-                    "prepared_epoch_ref": prepared_epoch_ref.model_dump(mode="json"),
-                    "prepared_content_hash": _model_hash(
-                        b"polisyos.epoch.prepared.v1\0", prepared_mapping
-                    ),
-                }
-            )
+            prepared = _read_prepared_epoch(self._artifact_store, prepared_epoch_ref)
             prepared_for_failure = prepared
             admitted = epoch_contract.AdmittedAcquisitionBoundaryEvidence.model_validate(
                 load_mapping(

@@ -16,6 +16,7 @@ from polisyos.core.artifacts import (
     read_core_json_artifact_bytes,
 )
 from polisyos.core.canon import to_canonical_bytes
+from polisyos.core.contracts import epoch as epoch_contract
 from polisyos.core.security import get_current_access_scope_or_none
 from polisyos.fabric.data_plane.epoch_source_progress import (
     SourceCutProgressMember,
@@ -32,14 +33,19 @@ from polisyos.runtime.quality.semantic_epoch import (
     BoundaryOwnerKind,
     Digest,
     EpochBoundaryAssessment,
+    EpochBoundaryDenominatorReceipt,
     EpochBoundaryOwnerBatch,
     EpochBoundarySourceRegistration,
     EpochOwnerEvidenceBinding,
     EpochOwnerQuery,
     EpochResolutionQuery,
     EpochScopeIdentity,
+    PreparedBoundaryCandidateBinding,
+    SemanticEpochManifest,
     _model_hash,
     _owner_batch_hash,
+    _read_prepared_epoch,
+    build_boundary_registry,
     build_epoch_resolution_query_from_evidence,
     build_epoch_scope_identity,
 )
@@ -236,6 +242,92 @@ class FabricSourceCutEpochBoundaryAdapter:
         self._frontier_artifacts = frontier_artifacts
         self._cursors = cursors
         self._bindings = dict(bindings)
+
+    def resolve_prepared_source_cut(
+        self,
+        *,
+        registration: EpochBoundarySourceRegistration,
+        query: EpochResolutionQuery,
+        prepared_epoch_ref: ArtifactRef,
+    ) -> EpochBoundaryOwnerBatch:
+        """Read the exact prepared single-source boundary and reconcile it again.
+
+        Args:
+            registration: The boundary owner's installed source selection.
+            query: The independently selected scope, purpose, and time coordinates.
+            prepared_epoch_ref: The persisted candidate's exact manifest profile.
+
+        Returns:
+            The verified Fabric boundary batch for the candidate.
+
+        Raises:
+            ValueError: The candidate, registration or actual source basis differs.
+        """
+        if prepared_epoch_ref.manifest_profile_sha256 is None:
+            raise ValueError("fabric_source_cut_prepared_profile_missing")
+        prepared = _read_prepared_epoch(self._artifacts, prepared_epoch_ref)
+        stamp = prepared.stamp
+        if prepared.query != query or prepared.boundary_candidates_by_registration != (
+            PreparedBoundaryCandidateBinding(
+                registration_id=registration.registration_id,
+                candidate_refs=(),
+            ),
+        ):
+            raise ValueError("fabric_source_cut_prepared_query_or_registration_mismatch")
+        if any(
+            ref.manifest_profile_sha256 is None
+            for ref in (stamp.semantic_manifest_ref, stamp.boundary_denominator_receipt_ref)
+        ):
+            raise ValueError("fabric_source_cut_prepared_profile_missing")
+        denominator = EpochBoundaryDenominatorReceipt.model_validate(
+            epoch_contract.load_verified_epoch_statement(
+                store=self._artifacts,
+                ref=stamp.boundary_denominator_receipt_ref,
+                expected_kind="epoch.boundary_denominator_receipt",
+            )
+        )
+        if (
+            denominator.query != query
+            or denominator.status != "resolved"
+            or len(denominator.batches) != 1
+            or denominator.boundary_registry_content_hash
+            != build_boundary_registry((registration,)).registry_content_hash
+            or stamp.boundary_denominator_receipt_hash
+            != _model_hash(b"epoch.boundary_denominator_receipt\0", denominator)
+        ):
+            raise ValueError("fabric_source_cut_prepared_denominator_mismatch")
+        [batch] = denominator.batches
+        manifest = SemanticEpochManifest.model_validate(
+            epoch_contract.load_verified_epoch_statement(
+                store=self._artifacts,
+                ref=stamp.semantic_manifest_ref,
+                expected_kind="epoch.semantic_manifest",
+            )
+        )
+        if (
+            prepared.owner_denominator_receipt_refs != batch.all_owner_evidence_refs
+            or manifest.epoch_ref != stamp.epoch_ref
+            or manifest.manifest_content_hash != stamp.semantic_manifest_hash
+            or manifest.scope_identity != query.scope_identity
+            or manifest.authority_purpose != query.authority_purpose
+            or manifest.requested_query_context_ref != query.requested_query_context_ref
+            or manifest.valid_effect_coordinate_ref != query.valid_effect_coordinate_ref
+            or manifest.visibility_knowledge_cutoff_ref != query.visibility_knowledge_cutoff_ref
+            or manifest.purpose_admission_cutoff_ref != query.purpose_admission_cutoff_ref
+            or manifest.boundary_registry_content_hash != denominator.boundary_registry_content_hash
+            or manifest.boundary_denominator_hash != denominator.denominator_hash
+            or manifest.boundary_semantic_hashes
+            != tuple(
+                sorted(
+                    row.semantic_value_hash
+                    for row in batch.assessments
+                    if row.disposition == "applicable" and row.semantic_value_hash is not None
+                )
+            )
+        ):
+            raise ValueError("fabric_source_cut_prepared_manifest_mismatch")
+        self.verify_complete_batch(registration=registration, owner_query=query, persisted=batch)
+        return batch
 
     def resolve_complete_batch(
         self,

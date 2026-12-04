@@ -1661,6 +1661,11 @@ def _print_instrumented_report(
     print("Declared direct artifact inputs:")
     for item in measurement["declared_inputs"]["direct_artifact_inputs"]:
         print(f"  - {item}")
+    if actual_reads := measurement.get("actual_reads"):
+        print(f"Actual explicit file reads (complete verdict={actual_reads['complete_verdict']})")
+        for item in actual_reads["inputs"]:
+            identity = item.get("sha256") or item.get("error")
+            print(f"  - {item['operation']} {item['status']} {item['path']} {identity}")
     print("Unresolved by construction:")
     for item in measurement["unresolved_by_construction"]:
         print(f"  - {item}")

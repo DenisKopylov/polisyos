@@ -4,8 +4,55 @@ from __future__ import annotations
 
 import importlib
 from datetime import UTC
+from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.mark.parametrize(
+    ("declared_version", "manifest_version", "world_version", "stale_time", "expected"),
+    [
+        ("v1", "v1", "v1", False, True),
+        ("v2", "v2", "v2", False, True),
+        ("v2", "v1", "v2", False, False),
+        ("v2", "v2", "v1", False, False),
+        ("v2", "v2", "v2", True, False),
+        ("v3", "v3", "v3", False, False),
+    ],
+)
+def test_grounding_world_binding_requires_supported_matching_owner_schema(
+    declared_version: str,
+    manifest_version: str,
+    world_version: str,
+    stale_time: bool,
+    expected: bool,
+) -> None:
+    owner = importlib.import_module("polisyos.runtime.quality.grounding_calibration")
+    pdc = importlib.import_module("polisyos.pdc")
+    prefix = "policyos.runtime.world_model_record."
+    source_ref = SimpleNamespace(
+        artifact_id="sha256:" + "d" * 64,
+        kind=pdc.WORLD_MODEL_RECORD_ARTIFACT_KIND,
+        media_type="application/json",
+    )
+    manifest = SimpleNamespace(
+        **vars(source_ref),
+        artifact_schema=SimpleNamespace(
+            name=pdc.WORLD_MODEL_RECORD_SCHEMA_NAME, version=prefix + manifest_version
+        ),
+    )
+    world = SimpleNamespace(
+        schema_version=prefix + world_version,
+        content_hash="sha256:" + "e" * 64,
+        created_at="2026-12-04T00:00:00+00:00",
+    )
+    declaration = SimpleNamespace(
+        source_ref=source_ref,
+        source_schema_version=prefix + declared_version,
+        world_content_hash=world.content_hash,
+        world_created_at="2026-12-03T00:00:00+00:00" if stale_time else world.created_at,
+    )
+    assert owner._world_matches_proof_input(declaration, manifest, world) is expected
 
 
 def test_frame_tier_is_blind_to_binding_outcomes_and_shared_sources_cluster() -> None:

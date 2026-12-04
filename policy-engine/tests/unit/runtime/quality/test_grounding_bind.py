@@ -468,6 +468,70 @@ def test_false_analog_hard_abstain_mutation_is_causal_when_other_obligations_clo
     assert all(item["status"] == "closed" for item in unsafe["obligations"])
 
 
+def test_novel_currentness_replays_the_same_critical_pair(monkeypatch) -> None:
+    """An unrelated representative's unknown axis is not the issued pair's missing axis."""
+    reference = _reference()
+    engine = GroundingRelationEngine(reference)
+    probe = _pure_synonym_probe(engine)
+    signature = probe["signature"]
+    assert isinstance(signature, dict)
+    signature["sign"] = "increase" if signature["sign"] == "decrease" else "decrease"
+    issued = engine.certificate_for(probe, proposal_id="cg2-pair-currentness")
+    gate = GroundingBindGate.for_contract_testing(reference, calibration_seed_anchor=True)
+    replayed = gate._replay_certificate(issued)
+    assert issued.selected_relation == replayed.selected_relation == "novel-candidate"
+    issued_pair = issued.cross_modal_witnesses["selected_pair"]
+    replayed_pair = replayed.cross_modal_witnesses["selected_pair"]
+    assert issued_pair["atom_id"] != replayed_pair["atom_id"]
+    assert "sign" in issued.critical_contradictions
+
+    def selected_pair_row(payload, identity):
+        return next(
+            row
+            for row in payload["relation_set"]["candidate_results"]
+            if row["atom_id"] == identity["atom_id"]
+            and row["hypothesis_id"] == identity["hypothesis_id"]
+        )
+
+    raw_replay = replayed.model_dump(mode="json")
+    replay_axes = sorted({*replayed.unresolved_axes, "unit"})
+    assert tuple(replay_axes) != issued.unresolved_axes
+    raw_replay["unresolved_axes"] = replay_axes
+    selected_pair_row(raw_replay, replayed_pair)["unresolved_axes"] = replay_axes
+    alternate = _with_recomputed_content_hash(replayed, raw_replay)
+    monkeypatch.setattr(gate, "_replay_certificate", lambda _certificate: alternate)
+
+    decision = gate.certificate_for(issued)
+    assert decision.revalidation.content_hash_valid is True
+    assert decision.revalidation.status == "passed"
+    assert decision.revalidation.selected_atom_reproduced is False
+    assert decision.revalidation.currentness_reasons == ()
+    assert decision.decisive_reason == "false_analog_hard_abstain"
+
+    wrong_axes = issued.model_dump(mode="json")
+    wrong_axes["unresolved_axes"] = replay_axes
+    wrong_row = selected_pair_row(wrong_axes, issued_pair)
+    wrong_row["unresolved_axes"] = replay_axes
+    for witnesses in (wrong_axes["axis_witnesses"], wrong_row["axis_witnesses"]):
+        for witness in witnesses:
+            if witness["axis"] in replay_axes:
+                witness["relation"] = "unknown"
+
+    wrong_selector = issued.model_dump(mode="json")
+    wrong_selector["cross_modal_witnesses"]["selected_pair"]["solver_status"] = "UNKNOWN"
+    wrong_top_witness = issued.model_dump(mode="json")
+    wrong_top_witness["axis_witnesses"][0]["relation"] = "unknown"
+
+    for payload in (wrong_axes, wrong_selector, wrong_top_witness):
+        forged = _with_recomputed_content_hash(issued, payload)
+        assert forged.content_hash != issued.content_hash
+        rejected = gate.certificate_for(forged)
+        assert rejected.revalidation.content_hash_valid is True
+        assert rejected.revalidation.status == "mismatch"
+        assert rejected.revalidation.currentness_reasons == ("cg1_unresolved_axes_mismatch",)
+        assert rejected.decisive_reason == "relation_revalidation_mismatch"
+
+
 def test_candidate_unverified_obligation_abstains() -> None:
     reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)

@@ -8,7 +8,7 @@ Reference scaffolding and mismatch derivatives are explicitly synthetic.
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -96,6 +96,7 @@ def _world_matches_proof_input(
     from polisyos.pdc import (
         WORLD_MODEL_RECORD_ARTIFACT_KIND,
         WORLD_MODEL_RECORD_SCHEMA_NAME,
+        WORLD_MODEL_RECORD_SCHEMA_V2_VERSION,
         WORLD_MODEL_RECORD_SCHEMA_VERSION,
     )
 
@@ -107,9 +108,11 @@ def _world_matches_proof_input(
         and schema is not None
         and schema.name == WORLD_MODEL_RECORD_SCHEMA_NAME
         and schema.version
-        == declaration.source_schema_version
-        == world.schema_version
-        == WORLD_MODEL_RECORD_SCHEMA_VERSION
+        in (
+            WORLD_MODEL_RECORD_SCHEMA_VERSION,
+            WORLD_MODEL_RECORD_SCHEMA_V2_VERSION,
+        )
+        and schema.version == declaration.source_schema_version == world.schema_version
         and world.content_hash == declaration.world_content_hash
         and world.created_at == declaration.world_created_at
     )
@@ -194,21 +197,34 @@ def load_grounding_proof_world_input(
     repo_root: Path,
     *,
     binding_path: Path | None = None,
+    read_binding: Callable[[Path], bytes] | None = None,
 ) -> tuple[GroundingProofWorldInput, WorldModelRecord]:
-    """Read the sole proof-source declaration and resolve its original WMR."""
+    """Read the selected proof-source declaration and resolve its original WMR."""
     path = binding_path or repo_root / PROOF_WORLD_INPUT_PATH
-    declaration = GroundingProofWorldInput.model_validate_json(path.read_bytes())
+    raw = read_binding(path) if read_binding is not None else path.read_bytes()
+    declaration = GroundingProofWorldInput.model_validate_json(raw)
     return declaration, resolve_grounding_proof_world_input(repo_root, declaration)
 
 
 def grounding_proof_world_input_evidence(
     repo_root: Path,
+    *,
+    binding_path: Path | None = None,
+    read_binding: Callable[[Path], bytes] | None = None,
 ) -> tuple[dict[str, Any], WorldModelRecord]:
     """Recompute exact-input replay and the decisive source-matching transition."""
     from datetime import timedelta
     from unittest.mock import patch
 
-    declaration, world = load_grounding_proof_world_input(repo_root)
+    relative_binding = (
+        PROOF_WORLD_INPUT_PATH
+        if binding_path is None
+        else binding_path.resolve().relative_to(repo_root.resolve()).as_posix()
+    )
+    binding_ref = f"repo:{relative_binding}"
+    declaration, world = load_grounding_proof_world_input(
+        repo_root, binding_path=binding_path, read_binding=read_binding
+    )
     repeated = resolve_grounding_proof_world_input(repo_root, declaration)
     changed = declaration.model_dump(mode="json")
     changed["world_created_at"] = (
@@ -236,7 +252,7 @@ def grounding_proof_world_input_evidence(
         "replaced_path": "fresh_composed_WMR_for_each_structural_proof",
         "default_path": "declared_exact_WMR_bytes_schema_logical_hash_and_creation_time",
         "predicate_provenance": "recomputed",
-        "binding_ref": f"repo:{PROOF_WORLD_INPUT_PATH}",
+        "binding_ref": binding_ref,
         "binding_content_hash": declaration.content_hash,
         "source_artifact_id": str(declaration.source_ref.artifact_id),
         "repeat_source_bytes_and_time_equal": replay_equal,
@@ -245,7 +261,7 @@ def grounding_proof_world_input_evidence(
         "default_flipped": replay_equal and refused and removal_accepts_mismatch,
     }
     evidence = {
-        "binding_ref": f"repo:{PROOF_WORLD_INPUT_PATH}",
+        "binding_ref": binding_ref,
         "binding_content_hash": declaration.content_hash,
         "synthetic": declaration.synthetic,
         "purpose": declaration.purpose,

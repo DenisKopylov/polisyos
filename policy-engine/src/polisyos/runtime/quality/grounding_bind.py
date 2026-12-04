@@ -18,6 +18,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    ValidationError,
     model_serializer,
     model_validator,
 )
@@ -1657,13 +1658,91 @@ def _cg1_currentness_reasons(
         reasons.append(
             f"cg1_solver_status_mismatch:{consumed.solver_status}->{replayed.solver_status}"
         )
-    if tuple(consumed.unresolved_axes) != tuple(replayed.unresolved_axes):
+    if not _reproduces_unresolved_axes(consumed, replayed):
         reasons.append("cg1_unresolved_axes_mismatch")
     if _solver_attempt_currentness_projection(consumed) != _solver_attempt_currentness_projection(
         replayed
     ):
         reasons.append("cg1_solver_attempts_mismatch")
     return tuple(reasons)
+
+
+def _reproduces_unresolved_axes(
+    consumed: GroundingRelationCertificate,
+    replayed: GroundingRelationCertificate,
+) -> bool:
+    if (
+        consumed.selected_relation != "novel-candidate"
+        or replayed.selected_relation != "novel-candidate"
+        or not replayed.critical_contradictions
+        or not _has_in_lever_coverage(replayed)
+    ):
+        return consumed.unresolved_axes == replayed.unresolved_axes
+
+    issued_selector = _mapping(consumed.cross_modal_witnesses.get("selected_pair"))
+    replayed_selector = _mapping(replayed.cross_modal_witnesses.get("selected_pair"))
+    issued_identity = _selected_pair_identity(issued_selector)
+    replayed_identity = _selected_pair_identity(replayed_selector)
+    if issued_identity is None or replayed_identity is None:
+        return False
+    if issued_identity == replayed_identity:
+        return consumed.unresolved_axes == replayed.unresolved_axes
+
+    # Retrieval can rank a different rejected neighbor first. Revalidate the
+    # issued hypothesis/atom pair against the same pair in the live replay.
+    if not consumed.critical_contradictions or not _has_in_lever_coverage(consumed):
+        return False
+    issued = _pair_result(consumed, issued_identity)
+    live = _pair_result(replayed, issued_identity)
+    issued_core = issued_selector.get("unsat_core_if_any")
+    return (
+        issued is not None
+        and live is not None
+        and issued_selector.get("solver_status")
+        == issued.solver_status
+        == live.solver_status
+        == "SAT"
+        and isinstance(issued_core, list | tuple)
+        and tuple(issued_core) == issued.unsat_core_if_any == live.unsat_core_if_any == ()
+        and consumed.unsat_core_if_any == issued.unsat_core_if_any
+        and issued.unresolved_axes == live.unresolved_axes == consumed.unresolved_axes
+        and issued.critical_contradictions
+        == live.critical_contradictions
+        == consumed.critical_contradictions
+        and consumed.axis_witnesses == issued.axis_witnesses == live.axis_witnesses
+    )
+
+
+def _has_in_lever_coverage(certificate: GroundingRelationCertificate) -> bool:
+    coverage = _mapping(certificate.relation_set.get("known_space_coverage"))
+    return (
+        coverage.get("known_space_verdict") == "in_lever_space"
+        and coverage.get("coverage_sufficient") is True
+    )
+
+
+def _selected_pair_identity(pair: Mapping[str, Any]) -> tuple[str, str] | None:
+    hypothesis_id = pair.get("hypothesis_id")
+    atom_id = pair.get("atom_id")
+    if isinstance(hypothesis_id, str) and hypothesis_id and isinstance(atom_id, str) and atom_id:
+        return hypothesis_id, atom_id
+    return None
+
+
+def _pair_result(
+    certificate: GroundingRelationCertificate, identity: tuple[str, str]
+) -> _cg1.CandidateRelationResult | None:
+    matches = [
+        row
+        for row in _candidate_results(certificate)
+        if (row.get("hypothesis_id"), row.get("atom_id")) == identity
+    ]
+    if len(matches) != 1:
+        return None
+    try:
+        return _cg1.CandidateRelationResult.model_validate(matches[0])
+    except ValidationError:
+        return None
 
 
 def _solver_attempt_currentness_projection(

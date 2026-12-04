@@ -3276,6 +3276,65 @@ raise SystemExit(owner._gx_child(root))
         assert packet["denied_events"] == []
 
 
+def test_gy_l_gx_native_overlay_has_independent_readable_database(tmp_path):
+    import duckdb
+
+    owner = check_layer3_gy_loop_artifacts
+    root = tmp_path / "source"
+    root.mkdir()
+    source = root / "native.duckdb"
+    with duckdb.connect(str(source)) as connection:
+        connection.execute("CREATE TABLE observations AS SELECT 1 AS id")
+    original_digest = owner._gx_file_digest(source)
+
+    view = tmp_path / "view"
+    owner._gx_make_overlay(
+        root, view, {}, {"state": "present", "path": source.name, "sha256": original_digest}
+    )
+    copied = view / source.name
+    assert copied.stat().st_ino != source.stat().st_ino
+    assert owner._gx_file_digest(copied) == original_digest
+    with duckdb.connect(str(copied)) as connection:
+        connection.execute("INSERT INTO observations VALUES (2)")
+    assert owner._gx_file_digest(source) == original_digest
+    with duckdb.connect(str(source), read_only=True) as connection:
+        assert connection.execute("SELECT id FROM observations").fetchall() == [(1,)]
+
+    with duckdb.connect(str(source)) as connection:
+        connection.execute("INSERT INTO observations VALUES (3)")
+    with pytest.raises(ValueError, match="gx_native_input_copy_changed"):
+        owner._gx_make_overlay(
+            root,
+            tmp_path / "stale-view",
+            {},
+            {"state": "present", "path": source.name, "sha256": original_digest},
+        )
+
+
+def test_gy_l_gx_native_copy_refuses_to_cross_configured_disk_floor(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    owner = check_layer3_gy_loop_artifacts
+    source = tmp_path / "source"
+    source.write_bytes(b"retained bytes")
+    target = tmp_path / "overlay"
+    reserve = 3_000_000_000
+    monkeypatch.setenv("POLISYOS_GX_MINIMUM_FREE_BYTES", str(reserve))
+    monkeypatch.setattr(owner, "_gx_clone_native_input", lambda *_: False)
+    monkeypatch.setattr(
+        owner.shutil,
+        "disk_usage",
+        lambda _: SimpleNamespace(free=reserve + source.stat().st_size - 1),
+    )
+    with pytest.raises(ValueError, match="gx_native_input_copy_would_cross_disk_floor"):
+        owner._gx_stage_native_input(source, target)
+    assert not target.exists()
+    target.write_bytes(b"existing output")
+    with pytest.raises(FileExistsError):
+        owner._gx_stage_native_input(source, target)
+    assert target.read_bytes() == b"existing output"
+
+
 def test_gy_l_full_gx_refuses_invalid_actual_mapping_input(gy_l_complete_live_population):
     from unittest.mock import patch
 

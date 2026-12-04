@@ -11,6 +11,7 @@ import argparse
 import ast
 import contextlib
 import difflib
+import errno
 import hashlib
 import importlib
 import importlib.util
@@ -2385,6 +2386,47 @@ def _gx_require_native_readable(path: Path) -> None:
             connection.close()
 
 
+def _gx_clone_native_input(source: Path, target: Path) -> bool:
+    """Clone local macOS storage while preserving independent file identity."""
+    if sys.platform != "darwin":
+        return False
+
+    import ctypes
+
+    clonefile = getattr(ctypes.CDLL(None, use_errno=True), "clonefile", None)
+    if clonefile is None:
+        return False
+    clonefile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int)
+    clonefile.restype = ctypes.c_int
+    if clonefile(os.fsencode(source.resolve(strict=True)), os.fsencode(target), 0) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV}:
+        return False
+    raise OSError(code, os.strerror(code), source)
+
+
+def _gx_stage_native_input(source: Path, target: Path) -> None:
+    """Stage native bytes after checking any configured local disk reserve."""
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), os.fspath(target))
+    reserve = int(os.environ.get("POLISYOS_GX_MINIMUM_FREE_BYTES", "0"))
+    if reserve < 0:
+        raise ValueError("gx_native_input_disk_reserve_invalid")
+    if reserve and shutil.disk_usage(target.parent).free < reserve:
+        raise ValueError("gx_native_input_disk_floor_not_met")
+    if _gx_clone_native_input(source, target):
+        return
+    if reserve:
+        free = shutil.disk_usage(target.parent).free
+        copy_bytes = source.stat().st_size
+        if free - copy_bytes < reserve:
+            raise ValueError(
+                f"gx_native_input_copy_would_cross_disk_floor:{free}:{copy_bytes}:{reserve}"
+            )
+    shutil.copyfile(source, target)
+
+
 def _gx_make_overlay(
     root: Path, view: Path, inputs: dict[str, dict[str, Any]], native: dict[str, Any]
 ) -> None:
@@ -2419,7 +2461,7 @@ def _gx_make_overlay(
             if child in inputs:
                 target.write_bytes(serialize_loop_artifact(inputs[child]))
             elif native["state"] == "present" and child == native["path"]:
-                shutil.copyfile(source, target)
+                _gx_stage_native_input(source, target)
                 original_stat, copied_stat = source.stat(), target.stat()
                 if (original_stat.st_dev, original_stat.st_ino) == (
                     copied_stat.st_dev,

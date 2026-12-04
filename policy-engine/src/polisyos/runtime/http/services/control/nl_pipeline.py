@@ -870,6 +870,26 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
         "end_date",
     }.issubset(properties):
         raise ValueError("design_problem_provider_time_completion_fields_missing")
+    date_pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    for field_name in ("start_date", "end_date"):
+        field_schema = properties.get(field_name)
+        if not isinstance(field_schema, dict):
+            raise ValueError(f"design_problem_provider_{field_name}_schema_invalid")
+        if field_schema.get("type") == "string":
+            date_schemas = [field_schema]
+        else:
+            field_branches = field_schema.get("anyOf")
+            if not isinstance(field_branches, list):
+                raise ValueError(f"design_problem_provider_{field_name}_schema_invalid")
+            date_schemas = [
+                branch
+                for branch in field_branches
+                if isinstance(branch, dict) and branch.get("type") == "string"
+            ]
+        if len(date_schemas) != 1:
+            raise ValueError(f"design_problem_provider_{field_name}_schema_invalid")
+        date_schemas[0]["format"] = "date"
+        date_schemas[0]["pattern"] = date_pattern
     time_object["anyOf"] = [
         {
             "required": ["step_count"],

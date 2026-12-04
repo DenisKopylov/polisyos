@@ -965,6 +965,75 @@ def test_design_problem_provider_constraint_exposes_existing_time_rule() -> None
         )
 
 
+def test_design_problem_provider_schema_projects_full_calendar_dates() -> None:
+    """Provider dates use full calendar form while the native schema stays unchanged."""
+
+    from jsonschema import Draft202012Validator, FormatChecker
+
+    canonical_before = json.dumps(
+        DesignProblem.model_json_schema(),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    provider_schema = design_problem_provider_constraint_schema()
+    canonical_after = json.dumps(
+        DesignProblem.model_json_schema(),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    validator = Draft202012Validator(provider_schema, format_checker=FormatChecker())
+    time_schema = next(
+        item
+        for item in provider_schema["properties"]["jurisdiction_time"]["properties"][
+            "time_semantics"
+        ]["anyOf"]
+        if item.get("type") == "object"
+    )
+    date_pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+
+    assert canonical_after == canonical_before
+    for field_name in ("start_date", "end_date"):
+        field_schema = time_schema["properties"][field_name]
+        string_schemas = (
+            [field_schema]
+            if field_schema.get("type") == "string"
+            else [
+                branch
+                for branch in field_schema.get("anyOf", [])
+                if branch.get("type") == "string"
+            ]
+        )
+        assert len(string_schemas) == 1
+        assert string_schemas[0]["format"] == "date"
+        assert string_schemas[0]["pattern"] == date_pattern
+
+    end_date_branch = next(
+        branch
+        for branch in time_schema["anyOf"]
+        if "end_date" in branch.get("required", [])
+    )
+    assert end_date_branch["properties"]["end_date"]["minLength"] == 1
+
+    for field_name in ("start_date", "end_date"):
+        valid_payload = _design_problem_tool_args()
+        time_values = valid_payload["jurisdiction_time"]["time_semantics"]
+        if field_name == "end_date":
+            time_values.pop("step_count")
+            time_values["end_date"] = "2024-12-31"
+        assert validator.is_valid(valid_payload)
+        DesignProblem.model_validate(valid_payload)
+
+        for invalid_date in ("2025-01", "2025-02-30"):
+            invalid_payload = _design_problem_tool_args()
+            invalid_time = invalid_payload["jurisdiction_time"]["time_semantics"]
+            if field_name == "end_date":
+                invalid_time.pop("step_count")
+            invalid_time[field_name] = invalid_date
+            assert not validator.is_valid(invalid_payload), (field_name, invalid_date)
+            with pytest.raises(ValueError):
+                DesignProblem.model_validate(invalid_payload)
+
+
 def test_design_problem_provider_constraint_requires_native_non_empty_collections() -> None:
     """The provider schema projects the four native non-empty collection rules."""
 

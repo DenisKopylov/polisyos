@@ -11938,6 +11938,7 @@ class ControlPlaneService(
         policy_flags: Mapping[str, Any],
         capability_manifest_ref: str | None,
         execution_scope: ControlJobExecutionScope,
+        actor_issuer_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Build the complete immutable stable envelope stored with the creation event."""
         return {
@@ -11952,6 +11953,11 @@ class ControlPlaneService(
             "policy_flags": dict(policy_flags),
             "capability_manifest_ref": capability_manifest_ref,
             "execution_scope": ControlPlaneService._execution_scope_payload(execution_scope),
+            **(
+                {"actor_issuer_sha256": actor_issuer_sha256}
+                if execution_scope.status == "established" and actor_issuer_sha256 is not None
+                else {}
+            ),
         }
 
     def _bootstrap_observational_method_registration(
@@ -20772,6 +20778,7 @@ class ControlPlaneService(
                             policy_flags=policy.policy_flags.model_dump(mode="json"),
                             capability_manifest_ref=capability_manifest_ref,
                             execution_scope=execution_scope,
+                            actor_issuer_sha256=policy.actor_issuer_sha256,
                         ),
                         initial_state="failed",
                         initial_error_message=str(

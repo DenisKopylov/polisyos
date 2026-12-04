@@ -121,6 +121,15 @@ curl -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8000/api/v1/control/jobs/$JOB_ID"
 ```
 
+Use the exact job ID returned by launch. Runtime checks the job's creation
+record against the authenticated tenant and cell. An Analyst with `runs.view`
+can read a job bound to their verified identity provider and subject.
+An Admin or a deployment principal with an explicit `runs.view` grant can
+read a job owned by their tenant and cell. Unknown IDs and jobs outside the
+reader's scope return 404. Jobs with established tenant and cell ownership
+and no verified creator issuer remain readable to those Admin or deployment
+readers.
+
 Focus on:
 
 - `state`: `pending`, `running`, `completed`, `failed`

@@ -105,6 +105,11 @@ protected_owned_action_examples := {
 		"path": "/api/v1/control/jobs/job-a/cancel",
 		"source": "deployment_service_principal",
 	},
+	"runtime.control_job.status": {
+		"method": "GET",
+		"path": "/api/v1/control/jobs/job-a",
+		"source": "canonical_role_permissions",
+	},
 	"runtime.run.human_decision_recovery": {
 		"method": "POST",
 		"path": "/api/v1/runs/run-a/human-decisions/recovery",
@@ -397,11 +402,9 @@ test_mixed_deployment_grants_keep_launch_read_and_cancel_distinct if {
 	source := "deployment_service_principal"
 	launch := runtime_action_input("runs.launch", "runtime.run_collection", "tenant_collection", "tenant-a", grants)
 	cancel := runtime_action_input("jobs.cancel", "runtime.control_job.cancel", "ownership_verified", "tenant-a", grants)
+	read := runtime_action_input("runs.view", "runtime.control_job.status", "ownership_verified", "tenant-a", grants)
 	decision.allow with input as runtime_action_input_at(launch, "POST", "/api/v1/control/runs", source)
-	decision.allow with input as object.union(
-		runtime_service_read_input("/api/v1/control/jobs/job-a", "tenant-a", grants, source),
-		{"peer": {"spiffe_id": ""}},
-	)
+	decision.allow with input as runtime_action_input_at(read, "GET", "/api/v1/control/jobs/job-a", source)
 	decision.allow with input as runtime_action_input_at(cancel, "POST", path, source)
 	not decision.allow with input as runtime_action_input_at(cancel, "POST", path, "canonical_role_permissions")
 	not decision.allow with input as runtime_action_input_at(launch, "POST", path, source)
@@ -662,9 +665,27 @@ test_denies_malformed_action_without_evaluation_error if {
 	}
 }
 
-test_service_read_allows_exact_canary_job_grant if {
+test_service_job_read_requires_exact_owned_action if {
+	source := "deployment_service_principal"
+	path := "/api/v1/control/jobs/job-1"
+	grants := ["runs.launch", "runs.view"]
+	not decision.allow with input as runtime_service_read_input(
+		path,
+		"tenant-a",
+		grants,
+		source,
+	)
+	authorized := runtime_action_input("runs.view", "runtime.control_job.status", "ownership_verified", "tenant-a", grants)
+	unscoped := runtime_action_input("runs.view", "runtime.control_job.status", "content_resolved_unscoped", "", grants)
+	decision.allow with input as runtime_action_input_at(authorized, "GET", path, source)
+	not decision.allow with input as runtime_action_input_at(authorized, "GET", concat("", [path, "/support-status"]), source)
+	not decision.allow with input as runtime_action_input_at(authorized, "POST", path, source)
+	not decision.allow with input as runtime_action_input_at(unscoped, "GET", path, source)
+}
+
+test_service_read_preserves_exact_canary_run_grant if {
 	action_permission.service_read_allow with input as runtime_service_read_input(
-		"/api/v1/control/jobs/job-1",
+		"/api/v1/runs/run-1",
 		"tenant-a",
 		["runs.launch", "runs.view"],
 		"deployment_service_principal",
@@ -673,7 +694,7 @@ test_service_read_allows_exact_canary_job_grant if {
 
 test_service_read_denies_overbroad_role_without_exact_grant if {
 	not action_permission.service_read_allow with input as runtime_service_read_input(
-		"/api/v1/control/jobs/job-1",
+		"/api/v1/runs/run-1",
 		"tenant-a",
 		["runs.launch"],
 		"deployment_service_principal",
@@ -717,10 +738,17 @@ test_support_status_read_requires_typed_action_guard if {
 }
 
 test_support_status_read_denies_full_job_status if {
-	not action_permission.service_read_allow with input as runtime_service_read_input(
-		"/api/v1/control/jobs/job-1",
+	candidate := runtime_action_input(
+		"runs.view",
+		"runtime.control_job.status",
+		"ownership_verified",
 		"tenant-a",
 		["control.support_status.view"],
+	)
+	not decision.allow with input as runtime_action_input_at(
+		candidate,
+		"GET",
+		"/api/v1/control/jobs/job-1",
 		"deployment_service_principal",
 	)
 }

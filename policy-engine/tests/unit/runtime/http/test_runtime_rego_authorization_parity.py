@@ -506,7 +506,7 @@ def test_rego_allows_exact_guarded_human_decision_read() -> None:
 @pytest.mark.parametrize(
     ("path", "grants", "expected"),
     [
-        ("/api/v1/control/jobs/job-1", (RuntimePermission.RUNS_VIEW,), True),
+        ("/api/v1/control/jobs/job-1", (RuntimePermission.RUNS_VIEW,), False),
         ("/api/v1/runs/run-1", (RuntimePermission.RUNS_VIEW,), True),
         (
             "/api/v1/control/jobs/job-1/support-status",
@@ -582,7 +582,6 @@ def test_server_service_read_expectation_matches_rego(
     )
     allowed_service_reads = {
         RuntimePermission.RUNS_VIEW: {
-            "/api/v1/control/jobs/job-1",
             "/api/v1/runs/run-1",
             "/api/v1/runs/run-1/timeline",
         },

@@ -1,4 +1,4 @@
-"""Resolve immutable, pre-policy resources for mutating Runtime HTTP routes.
+"""Resolve immutable, pre-policy resources for protected Runtime HTTP routes.
 
 The action-permission preflight runs before this module is called.  This
 binder then resolves only facts supported by installed runtime services.  In
@@ -19,7 +19,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts, canon
+from polisyos.core.security import PolicyOSRole
 from polisyos.runtime.http.authorization import (
+    DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
     ActionPermissionVerification,
     RelatedRunBindingSource,
     ResourceBindingSource,
@@ -30,19 +32,23 @@ from polisyos.runtime.http.authorization import (
 from polisyos.runtime.http.container import (
     resolve_control_service,
     resolve_runtime_api_context,
+    resolve_runtime_security,
 )
 from polisyos.runtime.http.dependencies import RuntimeAccessScope as AccessScope
 from polisyos.runtime.http.errors import (
     bad_request,
     conflict,
     forbidden,
+    not_found,
     service_unavailable,
     unauthorized,
 )
+from polisyos.runtime.http.execution_policy import verified_runtime_user_issuer_sha256
 from polisyos.runtime.http.production_approval_binding import (
     production_approval_context_kind,
     resolve_production_approval_scorecard,
 )
+from polisyos.runtime.http.security import is_fixture_identity_claims
 from polisyos.runtime.http.services.scenarios import (
     resolve_scenario_target_id,
 )
@@ -75,6 +81,18 @@ _HUMAN_DECISION_RECORD_CONTEXT_KIND = "runtime.human_decision.record.v1"
 _HUMAN_DECISION_READ_CONTEXT_KIND = "runtime.human_decision.read.v1"
 _CONTROL_JOB_CANCELLATION_CONTEXT_KIND = "runtime.control_job.cancellation.v1"
 _METHOD_METRIC_RUN_CONTEXT_KIND = "runtime.run.method_metric_context.v1"
+_CONTROL_JOB_STATUS_RESOURCE = "runtime.control_job.status"
+
+
+def allows_legacy_control_job_status_fixture(request: Request) -> bool:
+    """Allow existing envelope-less status fixtures only without an OPA evaluator."""
+    security = resolve_runtime_security(request)
+    return bool(
+        security is not None
+        and security.allow_fixture_identity
+        and security.opa_client is None
+        and is_fixture_identity_claims(getattr(request.state, "user_claims", None))
+    )
 
 
 class _ResolverKind(StrEnum):
@@ -170,6 +188,7 @@ _OWNED_PATH_RESOLVERS = {
     ("runtime.control_job.cancel", "job_id"): _ResolverKind.JOB,
     ("runtime.control_job.pause", "job_id"): _ResolverKind.JOB,
     ("runtime.control_job.resume", "job_id"): _ResolverKind.JOB,
+    (_CONTROL_JOB_STATUS_RESOURCE, "job_id"): _ResolverKind.JOB,
     ("runtime.run.normative_evidence", "run_id"): _ResolverKind.RUN,
     ("runtime.run.epoch_staleness", "run_id"): _ResolverKind.RUN,
     ("runtime.run.design_workspace_executor", "run_id"): _ResolverKind.RUN,
@@ -1195,6 +1214,7 @@ def bind_authorization_resource(
         return _bind_owned_existing_path(
             request,
             requirement=requirement,
+            verification=verification,
             spec=spec,
             scope=scope,
             body=body,
@@ -1275,6 +1295,7 @@ def _bind_owned_existing_path(
     request: Request,
     *,
     requirement: RouteAuthorizationRequirement,
+    verification: ActionPermissionVerification,
     spec: ResourceBindingSpec,
     scope: AccessScope,
     body: Mapping[str, Any],
@@ -1383,6 +1404,22 @@ def _bind_owned_existing_path(
             resource_id, tenant_id = _resolve_owned_run(ctx, scope, value)
         selector_name = "run_id"
     elif resolver_kind is _ResolverKind.JOB:
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionAdmissionError,
+        )
+
+        is_job_status = spec.resource_kind == _CONTROL_JOB_STATUS_RESOURCE
+        needs_creator_identity = is_job_status and not (
+            verification.authorization_source == DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE
+            or PolicyOSRole.ADMIN in verification.roles
+        )
+        creator_issuer_sha256 = None
+        if needs_creator_identity:
+            creator_issuer_sha256 = verified_runtime_user_issuer_sha256(
+                scope, getattr(request.state, "user_claims", None)
+            )
+            if PolicyOSRole.ANALYST not in verification.roles or creator_issuer_sha256 is None:
+                raise not_found("Control job not found")
         control = resolve_control_service(request)
         if control is None:
             raise service_unavailable(
@@ -1391,26 +1428,55 @@ def _bind_owned_existing_path(
             )
         try:
             record = control._control_store.get_job(value)
-            if record is None:
+            if record is None or record.job_id != value:
                 raise KeyError(value)
-            creation_scope, _event = (
-                control._control_store._reconcile_control_job_creation_envelope(record)
-            )
+            reconcile = control._control_store._reconcile_control_job_creation_envelope
+            if creator_issuer_sha256 is None:
+                creation_scope, _event = reconcile(record)
+            else:
+                creation_scope, _event = reconcile(
+                    record, expected_actor_issuer_sha256=creator_issuer_sha256
+                )
         except Exception as exc:
+            if is_job_status:
+                if isinstance(exc, (KeyError, ControlJobExecutionAdmissionError)):
+                    raise not_found("Control job not found") from exc
+                raise
             raise forbidden(
                 "Control job resource could not be resolved",
                 code="authorization_binding_job_unresolved",
             ) from exc
+        if (
+            is_job_status
+            and creation_scope.status != "established"
+            and allows_legacy_control_job_status_fixture(request)
+        ):
+            return _build_bound_resource(
+                request=request,
+                requirement=requirement,
+                tenant_id=None,
+                authority=BindingAuthority.CONTENT_RESOLVED_UNSCOPED,
+                body_sha256=body_sha256,
+                selectors=(("job_id", _canonical_json(record.job_id)),),
+                include_body_in_digest=False,
+            )
         if (
             creation_scope.status != "established"
             or creation_scope.tenant_id != scope.tenant_id
             or not scope.cell_id
             or creation_scope.cell_id != scope.cell_id
         ):
+            if is_job_status:
+                raise not_found("Control job not found")
             raise forbidden(
                 "Control job ownership is not established for this tenant and cell",
                 code="authorization_binding_job_scope_mismatch",
             )
+        if needs_creator_identity and not (
+            creation_scope.actor_authenticated
+            and creation_scope.actor_subject == verification.subject
+        ):
+            raise not_found("Control job not found")
         resource_id, tenant_id, selector_name = record.job_id, creation_scope.tenant_id, "job_id"
     else:
         raise forbidden(
@@ -1444,7 +1510,7 @@ def _bind_owned_existing_path(
     resolved_context_kind: str | None = None
     resolved_context: bytes | None = None
     policy_targets: tuple[BoundAuthorizationResource, ...] = ()
-    if resolver_kind is _ResolverKind.JOB:
+    if resolver_kind is _ResolverKind.JOB and spec.resource_kind != _CONTROL_JOB_STATUS_RESOURCE:
         from polisyos.core.contracts.control import (
             ControlJobCancellationRequest,
             ControlJobPauseRequest,

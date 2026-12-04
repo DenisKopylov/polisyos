@@ -40,6 +40,28 @@ class _RuntimeAccessScope(Protocol):
     @property
     def roles(self) -> frozenset[PolicyOSRole]: ...
 
+    @property
+    def principal_type(self) -> str: ...
+
+    @property
+    def jwt_jti(self) -> str: ...
+
+
+def verified_runtime_user_issuer_sha256(
+    scope: _RuntimeAccessScope, claims: object | None
+) -> str | None:
+    """Identify the issuer only when the verified user owns the effective scope."""
+    if not isinstance(claims, UserIdentityClaims) or scope.principal_type != "user":
+        return None
+    if (
+        (scope.user_sub, scope.tenant_id, scope.jwt_jti)
+        != (claims.sub, claims.tenant_id, claims.jti)
+        or (claims.cell_id is not None and claims.cell_id != scope.cell_id)
+        or not claims.iss
+    ):
+        return None
+    return "sha256:" + hashlib.sha256(claims.iss.encode()).hexdigest()
+
 
 _PRIVILEGED_ROLES = frozenset({PolicyOSRole.ADMIN, PolicyOSRole.SERVICE, PolicyOSRole.SYSTEM})
 
@@ -81,6 +103,7 @@ class RuntimePrincipal:
     roles: frozenset[str] = frozenset()
     authenticated: bool = False
     fixture_identity: bool = False
+    actor_issuer_sha256: str | None = None
 
     @property
     def is_privileged(self) -> bool:
@@ -99,6 +122,9 @@ class RuntimePrincipal:
             roles=frozenset(role.value for role in claims.roles),
             authenticated=True,
             fixture_identity=is_fixture_identity_claims(claims),
+            actor_issuer_sha256=("sha256:" + hashlib.sha256(claims.iss.encode()).hexdigest())
+            if claims.iss
+            else None,
         )
 
     @classmethod
@@ -107,6 +133,7 @@ class RuntimePrincipal:
         scope: _RuntimeAccessScope | None,
         *,
         fixture_identity: bool = False,
+        verified_claims: object | None = None,
     ) -> RuntimePrincipal:
         """Convert the effective verified scope into the execution-policy principal."""
         if scope is None:
@@ -121,6 +148,7 @@ class RuntimePrincipal:
             roles=frozenset(role.value for role in scope.roles),
             authenticated=True,
             fixture_identity=fixture_identity,
+            actor_issuer_sha256=verified_runtime_user_issuer_sha256(scope, verified_claims),
         )
 
 
@@ -146,6 +174,7 @@ class ResolvedExecutionPolicy:
     gateway_posture: dict[str, Any]
     actor: dict[str, Any]
     config_fingerprint: str
+    actor_issuer_sha256: str | None = None
 
 
 class RuntimeExecutionPolicyResolver:
@@ -346,6 +375,7 @@ class RuntimeExecutionPolicyResolver:
                 "authenticated": actor.authenticated,
             },
             config_fingerprint=config_fingerprint,
+            actor_issuer_sha256=actor.actor_issuer_sha256,
         )
 
     def validate_bootstrap(

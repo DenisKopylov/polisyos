@@ -1759,7 +1759,8 @@ class ControlJobDiagnosticsMixin:
                 cell_id=None,
                 roles=[],
             )
-        return replace(policy, actor=actor)
+        issuer = policy.actor_issuer_sha256 if actor == policy.actor else None
+        return replace(policy, actor=actor, actor_issuer_sha256=issuer)
 
     def _attach_job_actor_scope(
         self,
@@ -2111,6 +2112,7 @@ class ControlJobDiagnosticsMixin:
                     policy_flags=policy.policy_flags.model_dump(mode="json"),
                     capability_manifest_ref=capability_manifest_ref,
                     execution_scope=execution_scope,
+                    actor_issuer_sha256=policy.actor_issuer_sha256,
                 ),
                 **(
                     {

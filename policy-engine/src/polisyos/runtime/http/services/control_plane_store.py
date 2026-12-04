@@ -2795,6 +2795,8 @@ class ControlPlaneStore:
     def _reconcile_control_job_creation_envelope(
         self,
         job: ControlJobRecord,
+        *,
+        expected_actor_issuer_sha256: str | None = None,
     ) -> tuple[ControlJobExecutionScope, str | None]:
         """Reconcile a persisted job with its unique creation event and outbox copy.
 
@@ -2870,6 +2872,12 @@ class ControlPlaneStore:
 
         if scope.status == "established" and scope.actor_subject != job.submitted_by:
             raise ControlJobExecutionAdmissionError("control_job_execution_actor_subject_mismatch")
+        if (
+            scope.status == "established"
+            and expected_actor_issuer_sha256 is not None
+            and event_payload.get("actor_issuer_sha256") != expected_actor_issuer_sha256
+        ):
+            raise ControlJobExecutionAdmissionError("control_job_execution_actor_issuer_mismatch")
 
         admission_manifest_ref = event_payload.get(
             "capability_manifest_ref",

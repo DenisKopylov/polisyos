@@ -184,6 +184,7 @@ action_contracts := {
 	"runs.reissue": {"runtime.run.reissue": {"ownership_verified"}},
 	"runs.view": {
 		"runtime.artifact.policy_view": {"ownership_verified"},
+		"runtime.control_job.status": {"ownership_verified"},
 		"runtime.policy_revision.read": {"tenant_collection"},
 		"runtime.run.design_workspace_executor": {"ownership_verified"},
 		"runtime.run_collection.nl_framing.read": {"tenant_collection"},
@@ -260,6 +261,10 @@ protected_resource_paths := {
 	"runtime.control_job.support_status": {
 		"method": "GET",
 		"patterns": {"^/api/v1/control/jobs/[^/]+/support-status$"},
+	},
+	"runtime.control_job.status": {
+		"method": "GET",
+		"patterns": {"^/api/v1/control/jobs/[^/]+$"},
 	},
 	"runtime.policy_revision.read": {
 		"method": "GET",
@@ -386,7 +391,6 @@ service_read_contracts := {
 		"^/api/v1/artifacts/sha256:[0-9a-f]{64}/(content|download)$",
 	},
 	"runs.view": {
-		"^/api/v1/control/jobs/[^/]+$",
 		"^/api/v1/runs/[^/]+$",
 		"^/api/v1/runs/[^/]+/(agents|lineage|timeline)$",
 	},

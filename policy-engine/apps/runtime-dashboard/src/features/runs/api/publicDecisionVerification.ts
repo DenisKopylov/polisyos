@@ -114,6 +114,42 @@ const governedPublicDocumentFields = {
   ]),
   limitations: z.array(z.string()),
 };
+const localDataOnlyPublicationView = z.strictObject({
+  schema_version: z.literal("polisyos.local_data_only_publication_view.v1"),
+  scope: z.literal("isolated_local_test"),
+  audience: z.literal("public"),
+  authority: z.strictObject({
+    status: z.literal("empty"),
+    authoritative_for: z.tuple([]),
+  }),
+  classification_rule: z.literal("fg-39.local-data-only.v1"),
+  valid_until: z.iso.datetime({ offset: true }),
+  omitted_fields: z.tuple([
+    z.literal("unselected_claims"),
+    z.literal("source_identifiers"),
+    z.literal("protected_fields"),
+    z.literal("policy_authority"),
+  ]),
+  source: z
+    .strictObject({
+      status: z.literal("observed"),
+      coordinates: z.strictObject({
+        district: z.string().min(1),
+        group: z.string().min(1),
+        channel: z.string().min(1),
+      }),
+      completed_cases: z.int().nonnegative(),
+      population_cases: z.int().positive(),
+      registered_cases: z.int().nonnegative(),
+      observed_through: z.iso.date(),
+    })
+    .refine(
+      (counts) =>
+        counts.completed_cases <= counts.registered_cases &&
+        counts.registered_cases <= counts.population_cases,
+      "local_data_only_source_counts_invalid",
+    ),
+});
 const governedPublicDocument = z.discriminatedUnion("schema_version", [
   z.strictObject({
     schema_version: z.literal("polisyos.governed_public_document.v1"),
@@ -124,6 +160,7 @@ const governedPublicDocument = z.discriminatedUnion("schema_version", [
     schema_version: z.literal("polisyos.governed_public_document.v2"),
     profile: z.literal("exact_owner_ledger_v2"),
     ...governedPublicDocumentFields,
+    local_data_only: localDataOnlyPublicationView.optional(),
   }),
 ]);
 const governedPublicRecordFields = {
@@ -239,9 +276,30 @@ const governedVerificationResponse = z
         });
       }
     }
+    const { public_document: document } = response;
+    const localView =
+      document.schema_version === "polisyos.governed_public_document.v2"
+        ? document.local_data_only
+        : undefined;
+    if (
+      localView &&
+      (response.report_key_status !== "trusted" ||
+        Date.parse(localView.valid_until) <= Date.parse(response.issued_at) ||
+        document.ledger.current_claims.length !== 1 ||
+        document.ledger.current_claims[0]?.claim_type !== "factual")
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["public_document", "local_data_only"],
+        message: "local_data_only_publication_scope_invalid",
+      });
+    }
   });
 
 type VerificationReport = z.infer<typeof verificationResponse>;
+export type LocalDataOnlyPublicationView = z.infer<
+  typeof localDataOnlyPublicationView
+>;
 export type GovernedPublicRecordVerification = z.infer<
   typeof governedVerificationResponse
 >;

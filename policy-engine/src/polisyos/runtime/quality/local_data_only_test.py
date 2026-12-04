@@ -273,23 +273,46 @@ def resolve_local_data_only_test_eligibility(
     run_id: str,
     trust: CurrentPolicyTrust,
 ) -> LocalDataOnlyTestEligibility:
-    """Replay selected receipt, scope and evidence before a test record is consumed."""
-    _require_selected(receipt_ref, _KIND)
-    selected_store = store.for_tenant(tenant_id, cell_id)
-    receipt = validate_core_model_json_artifact(
-        LocalDataOnlyTestEligibility, selected_store, receipt_ref
+    """Replay the selected receipt through its tenant-scoped view."""
+    return replay_local_data_only_test_eligibility(
+        store.for_tenant(tenant_id, cell_id),
+        receipt_ref,
+        bundle_ref=bundle_ref,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        run_id=run_id,
+        trust=trust,
     )
+
+
+def replay_local_data_only_test_eligibility(
+    store: FileSystemCAS,
+    receipt_ref: ArtifactRef,
+    *,
+    bundle_ref: ArtifactRef,
+    tenant_id: str,
+    cell_id: str,
+    run_id: str,
+    trust: CurrentPolicyTrust,
+) -> LocalDataOnlyTestEligibility:
+    """Recompute the receipt on the caller's already authorized store instance.
+
+    The publication owner records and replays an exact read closure. Creating a
+    second store here would discard that instance's capability and read capture.
+    """
+    _require_selected(receipt_ref, _KIND)
+    receipt = validate_core_model_json_artifact(LocalDataOnlyTestEligibility, store, receipt_ref)
     if (receipt.tenant_id, receipt.cell_id, receipt.run_id) != (
         tenant_id,
         cell_id,
         run_id,
     ) or artifact_ref_identity_key(receipt.bundle_ref) != artifact_ref_identity_key(bundle_ref):
         raise ValueError("local_data_only_test_scope_mismatch")
-    manifest = selected_store.get_manifest(receipt_ref)
+    manifest = store.get_manifest(receipt_ref)
     if manifest.producer != _PRODUCER or list(manifest.inputs or ()) != _inputs(receipt):
         raise ValueError("local_data_only_test_receipt_lineage_mismatch")
     expected = _derive(
-        selected_store,
+        store,
         bundle_ref=bundle_ref,
         comparison_ref=receipt.comparison_ref,
         tenant_id=tenant_id,

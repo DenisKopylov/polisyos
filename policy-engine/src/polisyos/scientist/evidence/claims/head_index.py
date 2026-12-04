@@ -2634,8 +2634,9 @@ class ClaimLedgerOwnerPort(Protocol):
         self,
         *,
         snapshot: PacketBoundClaimLedgerSnapshot,
+        selected_public_claim_ids: tuple[str, ...] | None = None,
     ) -> AppendOnlyClaimLedger | ClaimLedgerHeadResolutionNonReceipt:
-        """Reverify immutable source and intrinsic PUBLIC eligibility, not past currentness."""
+        """Verify immutable source and intrinsic PUBLIC eligibility of the selected claims."""
         ...
 
     def advance_verified_batch(
@@ -2974,9 +2975,10 @@ class UnappointedClaimLedgerOwner:
         self,
         *,
         snapshot: PacketBoundClaimLedgerSnapshot,
+        selected_public_claim_ids: tuple[str, ...] | None = None,
     ) -> ClaimLedgerHeadResolutionNonReceipt:
         """Refuse historical Claim authority without an appointed source verifier."""
-        del snapshot
+        del snapshot, selected_public_claim_ids
         return ClaimLedgerHeadResolutionNonReceipt(
             status="not_established",
             code="claim_head_issuance_unverified",
@@ -3971,13 +3973,15 @@ class _RepositoryClaimLedgerOwner:
         self,
         *,
         snapshot: PacketBoundClaimLedgerSnapshot,
+        selected_public_claim_ids: tuple[str, ...] | None = None,
     ) -> AppendOnlyClaimLedger | ClaimLedgerHeadResolutionNonReceipt:
         """Recompute immutable source authority independently of a publisher's snapshot.
 
         This initial-root profile verifies the retained root/head/ledger and intrinsic Claim and
         lifecycle visibility. It does not establish that the head was current
         at a past time or that no pending obligations then existed. No supplied
-        PUBLIC export or currentness assertion participates in this result.
+        PUBLIC export or currentness assertion participates in this result. When an
+        exact subset is selected, visibility is established only for those claims.
         """
         from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
         from polisyos.scientist.evidence.claims.export import _format_resolved_claim_ledger
@@ -4046,7 +4050,17 @@ class _RepositoryClaimLedgerOwner:
                     completed_batch_denominator_established=True,
                 ),
             )
-            if not ledger.current_claims or intrinsic.omitted_claim_ids:
+            if selected_public_claim_ids is None:
+                visible = bool(ledger.current_claims) and not intrinsic.omitted_claim_ids
+            else:
+                selected = set(selected_public_claim_ids)
+                intrinsic_visible = {claim.claim_id for claim in intrinsic.claims if claim.visible}
+                visible = (
+                    bool(selected)
+                    and len(selected) == len(selected_public_claim_ids)
+                    and selected <= intrinsic_visible
+                )
+            if not visible:
                 raise ValueError("claim_historical_intrinsic_visibility_rejected")
             return ledger
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):

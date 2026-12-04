@@ -19,6 +19,7 @@ import {
   publicDecisionVerificationUrl,
   publicVerificationReason,
   type AuthenticatedGovernedPublicRecord,
+  type LocalDataOnlyPublicationView,
   type PublicDecisionVerification,
 } from "../api/publicDecisionVerification";
 
@@ -143,10 +144,113 @@ function PublicDocumentDownload({
   );
 }
 
+function LocalDataOnlyScope({ view }: { view: LocalDataOnlyPublicationView }) {
+  const { locale, t } = useI18n();
+  const counts = new Intl.NumberFormat(locale);
+  const { district, group, channel } = view.source.coordinates;
+
+  return (
+    <section
+      className="border-line mt-6 rounded-lg border p-4"
+      aria-labelledby="local-data-only-scope"
+    >
+      <h2 id="local-data-only-scope" className="text-lg font-semibold">
+        {t("phase35.viewer.governed.localDataOnly.scope")}
+      </h2>
+      <dl className="mt-3 flex flex-wrap gap-x-6 gap-y-3 text-sm">
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.audience")}</dt>
+          <dd>{t("phase35.viewer.governed.localDataOnly.publicAudience")}</dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.authority")}</dt>
+          <dd>{t("phase35.viewer.governed.localDataOnly.emptyAuthority")}</dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.validUntil")}</dt>
+          <dd>
+            <time dateTime={view.valid_until}>{view.valid_until}</time>
+          </dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.classification")}</dt>
+          <dd>
+            <code>{view.classification_rule}</code>
+          </dd>
+        </div>
+      </dl>
+      <h3 className="mt-4 font-semibold">
+        {t("phase35.viewer.governed.localDataOnly.omittedFields")}
+      </h3>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
+        {view.omitted_fields.map((field) => (
+          <li key={field}>
+            {t(`phase35.viewer.governed.localDataOnly.omissions.${field}`)}
+          </li>
+        ))}
+      </ul>
+      <h3
+        id="local-data-only-source"
+        className="mt-4 scroll-mt-24 font-semibold"
+      >
+        {t("phase35.viewer.governed.localDataOnly.source")}
+      </h3>
+      <dl
+        className="mt-2 flex flex-wrap gap-x-6 gap-y-3 text-sm"
+        data-testid="local-data-only-source"
+      >
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.district")}</dt>
+          <dd>{district}</dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.group")}</dt>
+          <dd>{group}</dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.channel")}</dt>
+          <dd>{channel}</dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.observedThrough")}</dt>
+          <dd>
+            <time dateTime={view.source.observed_through}>
+              {view.source.observed_through}
+            </time>
+          </dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.population")}</dt>
+          <dd>{counts.format(view.source.population_cases)}</dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.registered")}</dt>
+          <dd>{counts.format(view.source.registered_cases)}</dd>
+        </div>
+        <div>
+          <dt>{t("phase35.viewer.governed.localDataOnly.completed")}</dt>
+          <dd>{counts.format(view.source.completed_cases)}</dd>
+        </div>
+      </dl>
+      <h3 className="mt-4 font-semibold">
+        {t("phase35.viewer.governed.localDataOnly.counterexampleTitle")}
+      </h3>
+      <p className="mt-2 max-w-3xl text-sm">
+        {t("phase35.viewer.governed.localDataOnly.counterexampleBody")}
+      </p>
+      <code className="mt-2 block text-sm break-all">
+        /api/v1/public-decisions/counterexamples
+      </code>
+    </section>
+  );
+}
+
 function GovernedPublicRecordView({
   response,
+  localView,
 }: {
   response: AuthenticatedGovernedPublicRecord;
+  localView: LocalDataOnlyPublicationView | undefined;
 }) {
   const { t } = useI18n();
   const document = response.public_document;
@@ -157,10 +261,18 @@ function GovernedPublicRecordView({
     >
       <p className="eyebrow">{t("phase35.viewer.errorEyebrow")}</p>
       <h1 className="text-2xl font-semibold">
-        {t("phase35.viewer.governed.title")}
+        {t(
+          localView
+            ? "phase35.viewer.governed.localDataOnly.title"
+            : "phase35.viewer.governed.title",
+        )}
       </h1>
       <p className="mt-2 max-w-3xl text-sm text-[var(--ink)]">
-        {t("phase35.viewer.governed.caveat")}
+        {t(
+          localView
+            ? "phase35.viewer.governed.localDataOnly.caveat"
+            : "phase35.viewer.governed.caveat",
+        )}
       </p>
       <dl className="mt-4 space-y-2 text-sm">
         <div>
@@ -212,6 +324,11 @@ function GovernedPublicRecordView({
         >
           {t("phase35.viewer.governed.machineVerification")}
         </a>
+        {localView && (
+          <a className="underline" href="#local-data-only-source">
+            {t("phase35.viewer.governed.localDataOnly.openSource")}
+          </a>
+        )}
         {response.report_key_status === "trusted" && (
           <PublicDocumentDownload
             recordId={response.record_id}
@@ -219,6 +336,7 @@ function GovernedPublicRecordView({
           />
         )}
       </div>
+      {localView && <LocalDataOnlyScope view={localView} />}
       <h2 className="mt-6 text-lg font-semibold">
         {t("phase35.viewer.dimensionsTitle")}
       </h2>
@@ -351,10 +469,19 @@ export default function PublicDecisionViewerPage() {
   const authenticated = report && isAuthenticatedVerificationRecord(report);
   const authenticatedGoverned =
     governed?.report_authentication === "verified" ? governed : null;
+  const localView =
+    authenticatedGoverned?.public_document.schema_version ===
+    "polisyos.governed_public_document.v2"
+      ? authenticatedGoverned.public_document.local_data_only
+      : undefined;
   const statusLabel = !current
     ? t("common.loading")
     : authenticatedGoverned
-      ? t("phase35.viewer.governed.recordAuthenticated")
+      ? t(
+          localView
+            ? "phase35.viewer.governed.localDataOnly.recordAuthenticated"
+            : "phase35.viewer.governed.recordAuthenticated",
+        )
       : authenticated
         ? t("phase35.viewer.recordAuthenticated")
         : t("phase35.viewer.unavailable");
@@ -408,7 +535,10 @@ export default function PublicDecisionViewerPage() {
         {!current ? (
           <p role="status">{t("common.loading")}</p>
         ) : authenticatedGoverned ? (
-          <GovernedPublicRecordView response={authenticatedGoverned} />
+          <GovernedPublicRecordView
+            response={authenticatedGoverned}
+            localView={localView}
+          />
         ) : authenticated ? (
           <section
             className="border-line bg-panel rounded-2xl border p-6"

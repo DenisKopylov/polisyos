@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import suppress
 from datetime import UTC, datetime
+from ipaddress import ip_address
 from sqlite3 import Error as SQLiteError
 from typing import Annotated, Literal
 
@@ -141,6 +142,28 @@ def _service(request: Request) -> PublicDecisionVerificationService:
     return request.app.state.runtime_container.public_decision_verification_service
 
 
+def _local_publication_is_remote(request: Request) -> bool:
+    owner = _service(request).governed_owner
+    if owner is None or not owner.local_data_only:
+        return False
+    try:
+        return request.client is None or not ip_address(request.client.host).is_loopback
+    except ValueError:
+        return True
+
+
+def _public_decision_unavailable(request: Request) -> Response:
+    refusal = problem_response(
+        status_code=404,
+        code="public_decision_unavailable",
+        detail="The selected public decision is unavailable.",
+        request_id=getattr(request.state, "request_id", None),
+        instance=request.url.path,
+    )
+    refusal.headers.update(_PUBLIC_READ_HEADERS)
+    return refusal
+
+
 def _appointed_participant(
     request: Request,
     proof: BoundActionPermissionVerification,
@@ -197,7 +220,7 @@ def read_local_public_counterexample(
     """Read the locally appointed scope or a receipt's current assessment."""
     response.headers.update(_COUNTEREXAMPLE_HEADERS)
     owner = request.app.state.runtime_container.public_counterexample_owner
-    if owner is None:
+    if owner is None or _local_publication_is_remote(request):
         return _counterexample_refusal(request)
     try:
         party = _appointed_participant(request, proof)
@@ -235,7 +258,7 @@ def submit_local_public_counterexample(
     """Retain one bounded candidate from the exact appointed participant."""
     response.headers.update(_COUNTEREXAMPLE_HEADERS)
     owner = request.app.state.runtime_container.public_counterexample_owner
-    if owner is None:
+    if owner is None or _local_publication_is_remote(request):
         return _counterexample_refusal(request)
     try:
         party = _appointed_participant(request, proof)
@@ -293,6 +316,8 @@ def verify_public_decision_record(
 ) -> PublicDecisionVerificationResponse | GovernedPublicRecordVerificationResponse | Response:
     """Verify an issued locator without admitting any browser-provided document."""
     response.headers.update(_PUBLIC_READ_HEADERS)
+    if record_id.startswith("gpr_") and _local_publication_is_remote(request):
+        return _public_decision_unavailable(request)
     service = _service(request)
     if request.headers.get("Accept", "").strip().casefold() != _DOCUMENT_MEDIA_TYPE:
         return service.verify(record_id)
@@ -332,21 +357,15 @@ def resolve_public_decision_alias(
 ) -> GovernedPublicRecordIssued | Response:
     """Discover a record through an exact alias approved by its current disclosure mandate."""
     response.headers.update(_PUBLIC_READ_HEADERS)
+    if _local_publication_is_remote(request):
+        return _public_decision_unavailable(request)
     owner = _service(request).governed_owner
     record = None
     if owner is not None:
         with suppress(GovernedPublicRecordError, KeyError, OSError, TypeError, ValueError):
             record = owner.resolve_public_alias(alias, observed_at=datetime.now(UTC))
     if record is None:
-        refusal = problem_response(
-            status_code=404,
-            code="public_decision_unavailable",
-            detail="The selected public decision is unavailable.",
-            request_id=getattr(request.state, "request_id", None),
-            instance=request.url.path,
-        )
-        refusal.headers.update(_PUBLIC_READ_HEADERS)
-        return refusal
+        return _public_decision_unavailable(request)
     return GovernedPublicRecordIssued(
         record_id=record.record_id,
         public_path=f"/public/decisions/{record.record_id}",
@@ -381,6 +400,8 @@ def read_public_decision_issuance_refusals(
 ) -> tuple[GovernedPublicIssuanceRefusal, ...] | Response:
     """Read operator-only issuance refusals for this run's current exact packet."""
     response.headers["Cache-Control"] = "no-store"
+    if _local_publication_is_remote(request):
+        return _public_decision_unavailable(request)
     packet_ref = _owned_decision_packet(run_id, request, ctx)
     owner = _service(request).governed_owner
     if owner is None:
@@ -455,6 +476,8 @@ def issue_public_decision_record(
     admission limits; its refusal precedes every public link.
     """
     response.headers["Cache-Control"] = "no-store"
+    if publication_class != "verification_report_only" and _local_publication_is_remote(request):
+        return _public_decision_unavailable(request)
     if request.headers.get("content-length", "0") != "0":
         raise HTTPException(status_code=422, detail="verification_issuance_body_not_allowed")
     packet_ref = _owned_decision_packet(run_id, request, ctx)

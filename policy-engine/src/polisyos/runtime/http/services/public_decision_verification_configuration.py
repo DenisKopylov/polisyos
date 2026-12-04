@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -10,10 +11,17 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.core import artifacts
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
+from polisyos.core.security import tenant_scope
+from polisyos.runtime.http.services.policy_bundle_view import require_local_policy_bundle_binding
 from polisyos.runtime.http.services.public_decision_verification import (
     PublicDecisionVerificationService,
     PublicDecisionVerificationTrustedKey,
 )
+from polisyos.scientist.governance.continuous import (
+    LocalDataOnlyPublication,
+    LocalDataOnlyPublicationObservation,
+)
+from polisyos.scientist.policy_design import CurrentPolicyTrust
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -43,6 +51,13 @@ class _Configuration(BaseModel):
     trusted_keys: list[_KeyConfiguration]
 
 
+class _LocalDataOnlyConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    views: tuple[LocalDataOnlyPublication, ...] = Field(min_length=1)
+    current_policy_trust: CurrentPolicyTrust
+
+
 class _PublicationConfiguration(BaseModel):
     """Separate deployment appointment; report keys cannot implicitly fill this slot."""
 
@@ -53,6 +68,47 @@ class _PublicationConfiguration(BaseModel):
     publisher_trusted_keys: list[_KeyConfiguration]
     mandate_trusted_keys: list[_KeyConfiguration]
     mandate_ref: artifacts.ArtifactRef | None = None
+    local_data_only: _LocalDataOnlyConfiguration | None = None
+
+
+def _read_local_data_only_observation(
+    store: artifacts.FileSystemCAS,
+    view: LocalDataOnlyPublication,
+    *,
+    trust: CurrentPolicyTrust,
+) -> LocalDataOnlyPublicationObservation:
+    from polisyos.runtime.quality.local_data_only_test import (
+        replay_local_data_only_test_eligibility,
+    )
+
+    with tenant_scope(None, tenant_id=view.tenant_id, cell_id=view.cell_id):
+        require_local_policy_bundle_binding(
+            store,
+            selected_packet=view.decision_packet_ref,
+            selected_bundle=view.bundle_ref,
+            run_id=view.run_id,
+        )
+        evidence = replay_local_data_only_test_eligibility(
+            store,
+            view.eligibility_ref,
+            bundle_ref=view.bundle_ref,
+            tenant_id=view.tenant_id,
+            cell_id=view.cell_id,
+            run_id=view.run_id,
+            trust=trust,
+        )
+    observed = evidence.observation
+    return LocalDataOnlyPublicationObservation(
+        comparison_ref=evidence.comparison_ref,
+        data_claim=evidence.data_claim,
+        completed_cases=observed.completed_cases,
+        population_cases=observed.population_cases,
+        registered_cases=observed.registered_cases,
+        observed_through=observed.observed_through.isoformat(),
+        district=observed.scope.district,
+        group=observed.scope.group,
+        channel=observed.scope.channel,
+    )
 
 
 def _build_governed_public_record_owner(
@@ -60,6 +116,7 @@ def _build_governed_public_record_owner(
     cas_root: Path,
     store: artifacts.ArtifactStore,
     claim_owner: ClaimLedgerOwnerPort,
+    allow_local_data_only: bool,
     custody_observation_reader: (
         Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None] | None
     ) = None,
@@ -73,10 +130,14 @@ def _build_governed_public_record_owner(
     )
 
     slot = PublicationSigningSlot.empty()
+    local = None
     configured_path = os.environ.get("POLISYOS_PUBLIC_PUBLICATION_CONFIG")
     if configured_path is not None:
         path = Path(configured_path).resolve(strict=True)
         config = _PublicationConfiguration.model_validate_json(path.read_bytes())
+        local = config.local_data_only
+        if local is not None and not allow_local_data_only:
+            raise ValueError("local_data_only_publication_requires_dev")
         signer = None
         if config.private_key_path is not None:
             private_path = path.parent / config.private_key_path
@@ -119,6 +180,12 @@ def _build_governed_public_record_owner(
         index_root=cas_root / "runtime" / "governed-public-record",
         slot=slot,
         custody_observation_reader=custody_observation_reader,
+        local_data_only_views=() if local is None else local.views,
+        local_data_only_observer=(
+            None
+            if local is None
+            else partial(_read_local_data_only_observation, store, trust=local.current_policy_trust)
+        ),
     )
 
 
@@ -127,6 +194,7 @@ def build_public_decision_verification_service(
     cas_root: Path,
     store: artifacts.ArtifactStore | None = None,
     claim_owner: ClaimLedgerOwnerPort | None = None,
+    allow_local_data_only: bool = False,
     custody_observation_reader: (
         Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None] | None
     ) = None,
@@ -178,6 +246,7 @@ def build_public_decision_verification_service(
                 cas_root=cas_root,
                 store=store,
                 claim_owner=claim_owner,
+                allow_local_data_only=allow_local_data_only,
                 custody_observation_reader=custody_observation_reader,
             )
             if store is not None and claim_owner is not None

@@ -42,7 +42,15 @@ _OWNERSHIP_INDEX_SCHEMA_VERSION_V2 = "policyos.artifact_ownership_index.v2"
 _OWNERSHIP_SIGNATURE_SCHEMA_VERSION_V2 = "policyos.artifact_ownership_index_signature.v2"
 _PUBLIC_READ_CLOSURE_SCHEMA_VERSION = "policyos.governed_public_read_closure.v1"
 _PUBLIC_READ_OPERATIONS = frozenset(
-    {"get_bytes", "get_manifest", "get_manifest_bytes", "get_signature_bytes", "verify"}
+    {
+        "get_bytes",
+        "get_manifest",
+        "get_manifest_bytes",
+        "get_signature_bytes",
+        "verify",
+        "_load_verified_snapshot",
+        "_verify_signature_under_transaction_lease",
+    }
 )
 _PUBLIC_RECORD_ID = re.compile(r"^gpr_[A-Za-z0-9_-]{32}$")
 OWNERSHIP_MODE_SHARED_CAS = "shared_immutable_cas"

@@ -38,7 +38,7 @@ from polisyos.scientist.evidence.claims.lifecycle import (
     ClaimLifecycleAction,
     ClaimLifecycleEvent,
 )
-from polisyos.scientist.evidence.claims.models import ClaimRecord, MethodNeedPrecondition
+from polisyos.scientist.evidence.claims.models import ClaimRecord, ClaimType, MethodNeedPrecondition
 from polisyos.scientist.governance.continuous.governed_public_record_contracts import (
     MANDATE_PURPOSE,
     PUBLICATION_PROFILE,
@@ -55,6 +55,8 @@ from polisyos.scientist.governance.continuous.governed_public_record_contracts i
     GovernedPublicRecordVerificationResponse,
     GovernedPublicSignatureObservation,
     GovernedPublicSignatureWindow,
+    LocalDataOnlyPublication,
+    LocalDataOnlyPublicationObservation,
     PublicationMandateStatement,
     PublicationSigningSlot,
     PublicationTrustedKey,
@@ -218,6 +220,9 @@ class _PrivateDraft(_StrictModel):
     relocation: dict[str, str]
     public_document: dict[str, JsonValue]
     public_document_digest: str
+    local_data_only: LocalDataOnlyPublication | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class _ExactSignature(_StrictModel):
@@ -437,6 +442,126 @@ def _project(
     return document, mapping
 
 
+def _project_local_data(
+    snapshot: PacketBoundClaimLedgerSnapshot,
+    selection: LocalDataOnlyPublication,
+    observation: LocalDataOnlyPublicationObservation,
+    *,
+    mapping: dict[str, str] | None,
+) -> tuple[dict[str, JsonValue], dict[str, str]]:
+    selected = [
+        claim for claim in snapshot.ledger.current_claims if claim.claim_id == selection.claim_id
+    ]
+    visible = [
+        row
+        for row in snapshot.public_export.claims
+        if row.claim_id == selection.claim_id and row.visible
+    ]
+    if len(selected) != 1 or len(visible) != 1:
+        raise GovernedPublicRecordError("local_data_only_claim_not_public")
+    claim = selected[0]
+    exported = visible[0]
+    if (
+        claim.claim_type is not ClaimType.FACTUAL
+        or exported.text != claim.text
+        or claim.text != observation.data_claim
+        or observation.comparison_ref not in claim.evidence_refs
+        or snapshot.current_head_projection.claim_currentness != "current"
+        or snapshot.current_head_projection.claim_bridge_pending
+    ):
+        raise GovernedPublicRecordError("local_data_only_claim_binding_invalid")
+
+    run_id, claim_id = snapshot.ledger.run_id, claim.claim_id
+    originals = {run_id, claim_id}
+    if len(originals) != 2:
+        raise GovernedPublicRecordError("local_data_only_claim_binding_invalid")
+    if mapping is None:
+        mapping = {value: "gph_" + secrets.token_urlsafe(24) for value in sorted(originals)}
+    if (
+        set(mapping) != originals
+        or len(set(mapping.values())) != 2
+        or any(
+            re.fullmatch(r"gph_[A-Za-z0-9_-]{32}", handle) is None for handle in mapping.values()
+        )
+        or any(value in observation.data_claim for value in originals)
+    ):
+        raise GovernedPublicRecordError("projection_relocation_invalid")
+
+    row: dict[str, JsonValue] = {
+        "schema_version": "1.0",
+        "claim_id": mapping[claim_id],
+        "run_id": mapping[run_id],
+        "claim_type": "factual",
+        "text": observation.data_claim,
+        "support_status": exported.support_status,
+        "publishability": exported.publishability,
+        "readiness_level": exported.readiness_level,
+        "facet_refs": [],
+        "obligation_refs": [],
+        "concept_spine_refs": [],
+        "authority_profile_refs": [],
+        "baseline_refs": [],
+        "alternative_refs": [],
+        "comparison_refs": [],
+        "method_need_preconditions": [],
+        "evidence_refs": [],
+        "counterevidence_refs": [],
+        "source_attribution": [],
+        "reviewer_refs": [],
+        "blocked_reasons": [],
+        "metadata": {},
+    }
+    return (
+        {
+            "schema_version": "polisyos.governed_public_document.v2",
+            "profile": PUBLICATION_PROFILE_V2,
+            "ledger": {
+                "schema_version": "2.0",
+                "run_id": mapping[run_id],
+                "base_ledger_ref": None,
+                "current_claims": [row],
+                "events": [],
+                "retention_policy": {},
+                "metadata": {},
+            },
+            "permitted_uses": list(_USES),
+            "denied_uses": list(_DENIED),
+            "limitations": [
+                "This isolated local test releases one checked observation.",
+                "Counts describe the selected cohort and time. Policy authority is empty.",
+                "Other claims, private fields and source identifiers are outside this view.",
+            ],
+            "local_data_only": {
+                "schema_version": "polisyos.local_data_only_publication_view.v1",
+                "scope": "isolated_local_test",
+                "audience": "public",
+                "authority": {"status": "empty", "authoritative_for": []},
+                "classification_rule": "fg-39.local-data-only.v1",
+                "valid_until": selection.valid_until.isoformat(),
+                "omitted_fields": [
+                    "unselected_claims",
+                    "source_identifiers",
+                    "protected_fields",
+                    "policy_authority",
+                ],
+                "source": {
+                    "status": "observed",
+                    "completed_cases": observation.completed_cases,
+                    "population_cases": observation.population_cases,
+                    "registered_cases": observation.registered_cases,
+                    "observed_through": observation.observed_through,
+                    "coordinates": {
+                        "district": observation.district,
+                        "group": observation.group,
+                        "channel": observation.channel,
+                    },
+                },
+            },
+        },
+        mapping,
+    )
+
+
 class GovernedPublicRecordOwner:
     """Single source intake and issuance emission boundary for governed PUBLIC."""
 
@@ -451,12 +576,25 @@ class GovernedPublicRecordOwner:
             Callable[[GovernedPublicCustodyBinding], GovernedPublicSignatureObservation | None]
             | None
         ) = None,
+        local_data_only_views: tuple[LocalDataOnlyPublication, ...] = (),
+        local_data_only_observer: (
+            Callable[[LocalDataOnlyPublication], LocalDataOnlyPublicationObservation] | None
+        ) = None,
     ) -> None:
         self.store = store
         self.claim_owner = claim_owner
         self.index_root = Path(index_root)
         self.slot = slot
         self._custody_observation_reader = custody_observation_reader
+        self._local_data_only_views = {
+            artifacts.artifact_ref_identity_key(view.decision_packet_ref): view
+            for view in local_data_only_views
+        }
+        if len(self._local_data_only_views) != len(local_data_only_views) or bool(
+            local_data_only_views
+        ) != (local_data_only_observer is not None):
+            raise ValueError("local_data_only_publication_configuration_invalid")
+        self._local_data_only_observer = local_data_only_observer
         self.last_boundary_reads: tuple[GovernedPublicRecordBoundaryRead, ...] = ()
         register_public_reader = getattr(
             store,
@@ -466,11 +604,44 @@ class GovernedPublicRecordOwner:
         self._public_read_owner_token = (
             register_public_reader() if callable(register_public_reader) else None
         )
+        self._local_read_root_identity = (
+            self._inspect_local_read_root() if self.local_data_only else None
+        )
         # Production stays unavailable until deployment-root custody is independently
         # established. Tests may set this private marker only for a synthetic temp CAS.
         self._synthetic_public_read_root_custody_for_tests = False
         self._publisher_verifier, self._publisher_keys = self._trust(slot.publisher_trusted_keys)
         self._mandate_verifier, self._mandate_keys = self._trust(slot.mandate_trusted_keys)
+
+    @property
+    def local_data_only(self) -> bool:
+        """Indicate that outward reads belong to the loopback test profile."""
+        return bool(self._local_data_only_views)
+
+    def _data_only_document(
+        self,
+        snapshot: PacketBoundClaimLedgerSnapshot,
+        selection: LocalDataOnlyPublication,
+        *,
+        mapping: dict[str, str] | None = None,
+    ) -> tuple[dict[str, JsonValue], dict[str, str]]:
+        observer = self._local_data_only_observer
+        if (
+            observer is None
+            or self._local_data_only_views.get(
+                artifacts.artifact_ref_identity_key(snapshot.decision_packet_ref)
+            )
+            != selection
+            or selection.run_id != snapshot.ledger.run_id
+        ):
+            raise GovernedPublicRecordError("local_data_only_publication_not_current")
+        try:
+            result = observer(selection)
+        except (OSError, ValueError, RuntimeError, KeyError) as exc:
+            raise GovernedPublicRecordError("local_data_only_eligibility_not_established") from exc
+        if type(result) is not LocalDataOnlyPublicationObservation:
+            raise GovernedPublicRecordError("local_data_only_eligibility_not_established")
+        return _project_local_data(snapshot, selection, result, mapping=mapping)
 
     @staticmethod
     def _trust(
@@ -781,9 +952,37 @@ class GovernedPublicRecordOwner:
             raise GovernedPublicRecordError("publication_refusal_storage_unavailable") from exc
         return tuple(sorted(rows, key=lambda row: (row.observed_at, row.event_id)))
 
+    def _inspect_local_read_root(self) -> tuple[int, int] | None:
+        """Identify the private filesystem root of the configured local stand."""
+        root = getattr(self.store, "root", None)
+        current_uid = getattr(os, "geteuid", None)
+        if not isinstance(root, Path) or not callable(current_uid):
+            return None
+        if not root.is_absolute() or self.index_root != root / "runtime/governed-public-record":
+            return None
+        try:
+            metadata = root.lstat()
+            if (
+                not stat.S_ISDIR(metadata.st_mode)
+                or metadata.st_uid != current_uid()
+                or stat.S_IMODE(metadata.st_mode) & 0o077
+                or root.resolve(strict=True) != root
+                or self.index_root.resolve() != self.index_root
+            ):
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return metadata.st_dev, metadata.st_ino
+
     def _require_public_read_root_custody(self) -> None:
-        """Fail closed until the deployment root's publication appointment exists."""
-        if not self._synthetic_public_read_root_custody_for_tests:
+        """Require fresh custody of the isolated root or the legacy test fixture."""
+        if self.local_data_only:
+            if (
+                self._local_read_root_identity is None
+                or self._inspect_local_read_root() != self._local_read_root_identity
+            ):
+                raise GovernedPublicRecordError("public_read_root_custody_not_established")
+        elif not self._synthetic_public_read_root_custody_for_tests:
             raise GovernedPublicRecordError("public_read_root_custody_not_established")
         if self._public_read_owner_token is None:
             raise GovernedPublicRecordError("public_read_closure_store_unsupported")
@@ -1236,6 +1435,17 @@ class GovernedPublicRecordOwner:
     ) -> GovernedPublicRecordDraft:
         if issued_at.tzinfo is None:
             raise GovernedPublicRecordError("publication_time_invalid")
+        local = self._local_data_only_views.get(
+            artifacts.artifact_ref_identity_key(decision_packet_ref)
+        )
+        if self.local_data_only and (
+            local is None
+            or local.run_id != decision_id
+            or local.tenant_id != get_current_tenant_id_or_none()
+            or local.cell_id != get_current_cell_id()
+            or issued_at >= local.valid_until
+        ):
+            raise GovernedPublicRecordError("local_data_only_publication_not_current")
         snapshot = self.claim_owner.resolve_current_for_packet(
             decision_packet_ref=decision_packet_ref
         )
@@ -1262,17 +1472,17 @@ class GovernedPublicRecordOwner:
             or snapshot.decision_packet_ref != decision_packet_ref
         ):
             raise GovernedPublicRecordError("source_scope_mismatch")
-        self._historical_source(snapshot)
-        self._eligible(snapshot)
-        key = _digest(
-            _bytes(
-                {
-                    "packet": str(decision_packet_ref.artifact_id),
-                    "head": str(snapshot.head.head_ref.artifact_id),
-                    "profile": PUBLICATION_PROFILE,
-                }
-            )
-        ).split(":")[1]
+        self._historical_source(snapshot, local=local)
+        cache_identity: dict[str, object] = {
+            "packet": str(decision_packet_ref.artifact_id),
+            "head": str(snapshot.head.head_ref.artifact_id),
+            "profile": PUBLICATION_PROFILE,
+        }
+        if local is None:
+            self._eligible(snapshot)
+        else:
+            cache_identity["local_data_only"] = local.model_dump(mode="json")
+        key = _digest(_bytes(cache_identity)).split(":")[1]
         cache_path = self.index_root / "drafts" / (key + ".json")
         ref = None
         retained_unprofiled = False
@@ -1289,10 +1499,14 @@ class GovernedPublicRecordOwner:
                 _PRIVATE_DRAFT_KIND,
                 allow_retained_private_draft=retained_unprofiled,
             )
-            if draft.snapshot != snapshot:
+            if draft.snapshot != snapshot or draft.local_data_only != local:
                 raise GovernedPublicRecordError("source_changed_since_preparation")
         else:
-            public_document, relocation = _project(snapshot.ledger)
+            public_document, relocation = (
+                _project(snapshot.ledger)
+                if local is None
+                else self._data_only_document(snapshot, local)
+            )
             draft = _PrivateDraft(
                 snapshot=snapshot,
                 prepared_at=issued_at,
@@ -1300,6 +1514,7 @@ class GovernedPublicRecordOwner:
                 relocation=relocation,
                 public_document=public_document,
                 public_document_digest=_digest(_bytes(public_document)),
+                local_data_only=local,
             )
         self._validate_draft(draft)
         if ref is None:
@@ -1339,8 +1554,19 @@ class GovernedPublicRecordOwner:
         ):
             raise GovernedPublicRecordError("source_not_wholly_public_eligible")
 
-    def _historical_source(self, snapshot: PacketBoundClaimLedgerSnapshot) -> AppendOnlyClaimLedger:
-        ledger = self.claim_owner.verify_historical_packet_snapshot(snapshot=snapshot)
+    def _historical_source(
+        self,
+        snapshot: PacketBoundClaimLedgerSnapshot,
+        *,
+        local: LocalDataOnlyPublication | None = None,
+    ) -> AppendOnlyClaimLedger:
+        ledger = (
+            self.claim_owner.verify_historical_packet_snapshot(snapshot=snapshot)
+            if local is None
+            else self.claim_owner.verify_historical_packet_snapshot(
+                snapshot=snapshot, selected_public_claim_ids=(local.claim_id,)
+            )
+        )
         if type(ledger) is not AppendOnlyClaimLedger:
             raise GovernedPublicRecordError(
                 "claim_historical_transition_profile_unsupported"
@@ -1358,7 +1584,7 @@ class GovernedPublicRecordOwner:
 
     def _validate_draft(self, draft: _PrivateDraft) -> None:
         snapshot = draft.snapshot
-        ledger = self._historical_source(snapshot)
+        ledger = self._historical_source(snapshot, local=draft.local_data_only)
         if ledger.run_id != draft.original_decision_id or any(
             not claim.text.strip() for claim in ledger.current_claims
         ):
@@ -1376,7 +1602,14 @@ class GovernedPublicRecordOwner:
         if ledger != snapshot.ledger or stored_ledger != ledger:
             raise GovernedPublicRecordError("source_ledger_binding_invalid")
         version = _document_version(draft.public_document)
-        public_document, _ = _project(ledger, mapping=draft.relocation, version=version)
+        if draft.local_data_only is None:
+            if self.local_data_only:
+                raise GovernedPublicRecordError("local_data_only_publication_not_current")
+            public_document, _ = _project(ledger, mapping=draft.relocation, version=version)
+        else:
+            public_document, _ = self._data_only_document(
+                snapshot, draft.local_data_only, mapping=draft.relocation
+            )
         if (
             public_document != draft.public_document
             or _digest(_bytes(public_document)) != draft.public_document_digest
@@ -1391,6 +1624,7 @@ class GovernedPublicRecordOwner:
     ) -> None:
         snapshot = draft.snapshot
         version = _document_version(draft.public_document)
+        local = draft.local_data_only
         if (
             mandate.public_document_digest != draft.public_document_digest
             or mandate.schema_version != f"polisyos.publication_mandate.{version}"
@@ -1406,6 +1640,8 @@ class GovernedPublicRecordOwner:
             or not mandate.valid_from <= record.issued_at < mandate.valid_until
             or mandate.issued_at > record.issued_at
             or draft.prepared_at > record.issued_at
+            or mandate.local_eligibility_ref != (None if local is None else local.eligibility_ref)
+            or (local is not None and mandate.valid_until != local.valid_until)
         ):
             raise GovernedPublicRecordError("publication_mandate_binding_invalid")
 
@@ -1546,6 +1782,13 @@ class GovernedPublicRecordOwner:
             historical=True,
         )
         draft = self._read(admission.draft_ref, _PrivateDraft, _PRIVATE_DRAFT_KIND)
+        if draft.local_data_only is not None and (
+            datetime.now(UTC) >= draft.local_data_only.valid_until
+            or key.revoked
+            or self._mandate_keys[mandate.authority_key_id].revoked
+            or admission.verifier_epoch != self.slot.verifier_epoch
+        ):
+            raise GovernedPublicRecordError("local_data_only_publication_not_current")
         self._validate_draft(draft)
         self._mandate_binding(mandate, draft, record)
         if (
@@ -1644,6 +1887,29 @@ class GovernedPublicRecordOwner:
             owner_token=self._public_read_owner_token,
         )
 
+    def withdraw_local_data_only_publication(
+        self,
+        record_id: str,
+        *,
+        public_document_digest: str,
+    ) -> bool:
+        """Withdraw the exact test record through its private scoped owner."""
+        if not self.local_data_only:
+            raise GovernedPublicRecordError("local_data_only_publication_not_current")
+        record, draft, _, _, _ = self._resolve_public_index(record_id)
+        selected = draft.local_data_only
+        if (
+            selected is None
+            or selected.tenant_id != get_current_tenant_id_or_none()
+            or selected.cell_id != get_current_cell_id()
+            or record.public_document_digest != public_document_digest
+        ):
+            raise GovernedPublicRecordError("local_data_only_publication_not_current")
+        return self.store._revoke_governed_public_read_closure(
+            record_id,
+            owner_token=self._public_read_owner_token,
+        )
+
     def verify(self, record_id: str) -> GovernedPublicRecordVerificationResponse:
         """Reverify exact historical admission; never promote it to current authority."""
         binding = None
@@ -1679,6 +1945,7 @@ class GovernedPublicRecordOwner:
                     "public_read_closure_not_established",
                     "public_read_closure_owner_readset_mismatch",
                     "public_read_closure_store_unsupported",
+                    "local_data_only_publication_not_current",
                 }
                 else "invalid",
                 reason_codes=(code,),
@@ -1801,14 +2068,31 @@ class GovernedPublicRecordOwner:
         return tuple(sorted(record_ids))
 
     def resolve_public_claim_handle(
-        self, record_id: str, *, claim_id: str, public_document_digest: str
+        self,
+        record_id: str,
+        *,
+        claim_id: str,
+        public_document_digest: str,
+        evidence_ref: artifacts.ArtifactRef | None = None,
     ) -> str:
-        """Resolve the opaque handle of a claim in one exact, readable edition."""
+        """Resolve an emitted claim and, when supplied, its exact private evidence edge."""
         record, draft, _, key, _ = self._resolve_public_index(record_id)
+        claim = next(
+            (row for row in draft.snapshot.ledger.current_claims if row.claim_id == claim_id),
+            None,
+        )
         if (
             key.revoked
             or record.public_document_digest != public_document_digest
-            or not any(claim.claim_id == claim_id for claim in draft.snapshot.ledger.current_claims)
+            or claim is None
+            or (draft.local_data_only is not None and draft.local_data_only.claim_id != claim_id)
+            or (
+                evidence_ref is not None
+                and (
+                    evidence_ref.manifest_profile_sha256 is None
+                    or evidence_ref not in claim.evidence_refs
+                )
+            )
         ):
             raise GovernedPublicRecordError("public_claim_handle_unavailable")
         return draft.relocation[claim_id]
@@ -1825,7 +2109,10 @@ class GovernedPublicRecordOwner:
             try:
                 record, _, mandate, key, admission = self._resolve_public_index(record_id)
             except GovernedPublicRecordError as exc:
-                if exc.code == "public_read_closure_not_established":
+                if exc.code in {
+                    "public_read_closure_not_established",
+                    "local_data_only_publication_not_current",
+                }:
                     continue
                 raise
             if (
@@ -1895,7 +2182,9 @@ class GovernedPublicRecordOwner:
             signature_ref=admission.publication.artifact_ref,
             decision_packet_ref=packet_ref,
             affected_claim_ids=tuple(
-                claim.claim_id for claim in draft.snapshot.ledger.current_claims
+                claim.claim_id
+                for claim in draft.snapshot.ledger.current_claims
+                if draft.local_data_only is None or claim.claim_id == draft.local_data_only.claim_id
             ),
             published_at=record.issued_at,
             staleness_after_seconds=mandate.staleness_after_seconds,

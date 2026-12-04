@@ -12,6 +12,7 @@ from polisyos.core.artifacts import (
     CoreJsonReadLimits,
     artifact_ref_identity_key,
     read_core_input_manifest_profile_bounded,
+    read_core_json_artifact,
     read_core_json_artifact_bounded,
     read_core_manifest_profile_bounded,
     validate_core_model_bounded_read,
@@ -26,7 +27,13 @@ from polisyos.scientist.policy_design import PolicyArtifactBundle, PolicyBrief
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.artifacts import (
+        ArtifactManifest,
+        ArtifactStore,
+        CoreJsonArtifactBoundedRead,
+        CoreJsonManifestBoundedRead,
+        InputRef,
+    )
     from polisyos.core.security import AccessScope
 
     from .run_index import IndexedRunRecord
@@ -112,6 +119,65 @@ def policy_bundle_audience(scope: AccessScope) -> PolicyBundleAudience:
     raise PolicyBundleViewRefusedError("policy_bundle_audience_unavailable")
 
 
+def read_policy_bundle_packet(
+    store: ArtifactStore, selected_packet: ArtifactRef
+) -> CoreJsonArtifactBoundedRead:
+    """Open the owner-selected bounded decision packet for a policy-bundle reader."""
+    return read_core_json_artifact_bounded(store, selected_packet, limits=_LIMITS)
+
+
+def _policy_bundle_edge(payload: object, manifest: ArtifactManifest) -> InputRef:
+    link = payload.get("policy_output_bundle") if isinstance(payload, dict) else None
+    edges = [edge for edge in manifest.inputs if edge.role == _BUNDLE_EDGE]
+    if (
+        not isinstance(link, dict)
+        or len(edges) != 1
+        or edges[0].manifest_profile_sha256 is None
+        or link.get("bundle_ref") != str(edges[0].artifact_id)
+    ):
+        raise PolicyBundleViewRefusedError("policy_bundle_packet_binding_invalid")
+    return edges[0]
+
+
+def require_local_policy_bundle_binding(
+    store: ArtifactStore,
+    *,
+    selected_packet: ArtifactRef,
+    selected_bundle: ArtifactRef,
+    run_id: str,
+) -> None:
+    """Reopen server-enrolled identities using the exact owner's replay operations."""
+    manifest = store.get_manifest(selected_packet)
+    if manifest.byte_size > _LIMITS.max_bytes:
+        raise PolicyBundleViewRefusedError("policy_bundle_packet_binding_invalid")
+    packet = read_core_json_artifact(store, selected_packet)
+    edge = _policy_bundle_edge(packet.value, manifest)
+    if (
+        not isinstance(packet.value, dict)
+        or packet.value.get("run_id") != run_id
+        or edge.artifact_id != selected_bundle.artifact_id
+        or edge.manifest_profile_sha256 != selected_bundle.manifest_profile_sha256
+    ):
+        raise PolicyBundleViewRefusedError("policy_bundle_packet_binding_invalid")
+
+
+def read_policy_bundle_manifest(
+    store: ArtifactStore, packet_read: CoreJsonArtifactBoundedRead
+) -> CoreJsonManifestBoundedRead:
+    """Resolve a packet's unique bundle edge and check its selected native kind."""
+    edge = _policy_bundle_edge(packet_read.value, packet_read.manifest)
+    selected = read_core_input_manifest_profile_bounded(
+        store, edge, max_manifest_bytes=_LIMITS.max_manifest_bytes
+    )
+    bundle_ref = selected.effective_ref
+    if (
+        bundle_ref.kind != "scientist.policy_artifact_bundle"
+        or bundle_ref.media_type != "application/json"
+    ):
+        raise PolicyBundleViewRefusedError("policy_bundle_packet_binding_invalid")
+    return selected
+
+
 def read_policy_bundle_view(
     store: ArtifactStore,
     selected_packet: ArtifactRef,
@@ -122,30 +188,14 @@ def read_policy_bundle_view(
 ) -> PolicyBundleView:
     """Read typed material from the unique exact bundle edge of a scoped run packet."""
     admit_source(selected_packet)
-    packet_read = read_core_json_artifact_bounded(store, selected_packet, limits=_LIMITS)
+    packet_read = read_policy_bundle_packet(store, selected_packet)
     payload = packet_read.value
     if not isinstance(payload, dict) or not isinstance(payload.get("run_id"), str):
         raise PolicyBundleViewRefusedError("policy_bundle_packet_binding_invalid")
     run = resolve_run(payload["run_id"], selected_packet)
-    link = payload.get("policy_output_bundle")
-    edges = [edge for edge in packet_read.manifest.inputs if edge.role == _BUNDLE_EDGE]
-    if (
-        not isinstance(link, dict)
-        or len(edges) != 1
-        or edges[0].manifest_profile_sha256 is None
-        or link.get("bundle_ref") != str(edges[0].artifact_id)
-    ):
-        raise PolicyBundleViewRefusedError("policy_bundle_packet_binding_invalid")
-
-    bundle_manifest = read_core_input_manifest_profile_bounded(
-        store, edges[0], max_manifest_bytes=_LIMITS.max_manifest_bytes
-    )
+    bundle_manifest = read_policy_bundle_manifest(store, packet_read)
+    link = payload["policy_output_bundle"]
     bundle_ref = bundle_manifest.effective_ref
-    if (
-        bundle_ref.kind != "scientist.policy_artifact_bundle"
-        or bundle_ref.media_type != "application/json"
-    ):
-        raise PolicyBundleViewRefusedError("policy_bundle_packet_binding_invalid")
     admit_source(bundle_ref)
     bundle = validate_core_model_bounded_read(
         PolicyArtifactBundle,

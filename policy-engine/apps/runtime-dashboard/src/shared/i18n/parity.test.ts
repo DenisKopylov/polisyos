@@ -795,7 +795,7 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "shell.header.reviewSampleUnknown",
   "shell.header.runsInReviewSample",
 ]);
-// PolicyOS v3.2 surfaces are additive to the last fully checked catalog.
+// PolicyOS local-plan surfaces are additive to the last fully checked catalog.
 const V32_ACTIVE_LOCALE_ROOTS = [
   "clerk.contextCandidate",
   "pages.artifacts.bureaucratic.csvDownload",
@@ -824,16 +824,17 @@ const V32_ACTIVE_LOCALE_ROOTS = [
   "phase32.disputes.targetDecision",
   "phase35.viewer.governed.downloadDocument",
   "phase35.viewer.governed.downloadUnavailable",
+  "phase35.viewer.governed.localDataOnly",
   "phase35.viewer.governed.machineVerification",
   "phase35.viewer.governed.signatureReview",
   "policyRevision",
 ] as const;
-const V32_ACTIVE_LOCALE_LEAF_COUNT = 266;
+const V32_ACTIVE_LOCALE_LEAF_COUNT = 292;
 const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
-  "5613817fff186871a8f7941bdb51c6e807092a76e23655e0899b3db11a458045";
-const V32_RU_LOCALE_LEAF_COUNT = 13;
+  "2f5469466de374330622247f30f254820167c42881bb51a81ede1a1255aac056";
+const V32_RU_LOCALE_LEAF_COUNT = 39;
 const V32_RU_LEAF_VALUE_SHA256 =
-  "21b672be6b1febe9640609f00825e3e1b2f11c1687dcd1f44b0724c585d5a5fe";
+  "2918f23cd416686bfc9c87575497d7fc82c8fdf1e39182de6d3a565aee350e49";
 
 function isV32ActiveLocalePath(path: string): boolean {
   return V32_ACTIVE_LOCALE_ROOTS.some(

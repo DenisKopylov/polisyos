@@ -194,6 +194,44 @@ function jsonResponse(body: unknown) {
   });
 }
 
+function localDataOnlyRecord() {
+  const record = governedRecord("v2");
+  return {
+    ...record,
+    public_document: {
+      ...record.public_document,
+      local_data_only: {
+        schema_version: "polisyos.local_data_only_publication_view.v1",
+        scope: "isolated_local_test",
+        audience: "public",
+        authority: { status: "empty", authoritative_for: [] as string[] },
+        classification_rule: "fg-39.local-data-only.v1",
+        valid_until: "2026-09-13T12:00:00Z",
+        omitted_fields: [
+          "unselected_claims",
+          "source_identifiers",
+          "protected_fields",
+          "policy_authority",
+        ],
+        source: {
+          status: "observed",
+          coordinates: {
+            district: "north",
+            group: "resident",
+            channel: "counter",
+          },
+          completed_cases: 180,
+          population_cases: 250,
+          registered_cases: 220,
+          observed_through: "2026-09-11",
+        },
+      },
+    },
+  };
+}
+
+type LocalDataOnlyRecord = ReturnType<typeof localDataOnlyRecord>;
+
 function renderPublicRoute(id = recordId) {
   const router = createMemoryRouter([publicDecisionViewerRoute], {
     initialEntries: [`/public/decisions/${id}`],
@@ -370,62 +408,68 @@ describe("governed public record viewer", () => {
     },
   );
 
-  it("negotiates the exact attachment anonymously and withholds changed bytes", async () => {
-    const record = governedRecord("v2");
-    const bytes = new TextEncoder().encode(
-      JSON.stringify(record.public_document),
-    );
-    const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-    const mediaType = "application/vnd.polisyos.public-decision+json";
-    const headers = { "Content-Type": mediaType };
-    const saveFile = vi
-      .spyOn(dataExport, "exportCapturedResponseBytes")
-      .mockImplementation(() => undefined);
-    vi.stubGlobal("crypto", webcrypto);
-    try {
-      fetchVerification
-        .mockResolvedValueOnce(
-          jsonResponse({
-            ...record,
-            public_document_digest: digest,
-            promoted_record: {
-              ...record.promoted_record,
+  it.each([
+    { kind: "governed", buildRecord: () => governedRecord("v2") },
+    { kind: "local data-only", buildRecord: localDataOnlyRecord },
+  ])(
+    "negotiates the exact $kind attachment and withholds changed bytes",
+    async ({ buildRecord }) => {
+      const record = buildRecord();
+      const bytes = new TextEncoder().encode(
+        JSON.stringify(record.public_document),
+      );
+      const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+      const mediaType = "application/vnd.polisyos.public-decision+json";
+      const headers = { "Content-Type": mediaType };
+      const saveFile = vi
+        .spyOn(dataExport, "exportCapturedResponseBytes")
+        .mockImplementation(() => undefined);
+      vi.stubGlobal("crypto", webcrypto);
+      try {
+        fetchVerification
+          .mockResolvedValueOnce(
+            jsonResponse({
+              ...record,
               public_document_digest: digest,
-            },
+              promoted_record: {
+                ...record.promoted_record,
+                public_document_digest: digest,
+              },
+            }),
+          )
+          .mockResolvedValueOnce(new Response(bytes, { headers }))
+          .mockResolvedValueOnce(new Response("changed document", { headers }));
+        renderPublicRoute();
+        const button = await screen.findByRole("button", {
+          name: "Download the verified public document",
+        });
+        fireEvent.click(button);
+        await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+        const [filename, savedBytes, mimeType] = saveFile.mock.calls[0]!;
+        expect(filename).toBe("public-decision.json");
+        expect(Array.from(savedBytes)).toEqual(Array.from(bytes));
+        expect(mimeType).toBe("application/json");
+        expect(fetchVerification).toHaveBeenNthCalledWith(
+          2,
+          expect.stringContaining(`record_id=${record.record_id}`),
+          expect.objectContaining({
+            cache: "no-store",
+            credentials: "omit",
+            redirect: "error",
+            headers: { Accept: mediaType },
           }),
-        )
-        .mockResolvedValueOnce(new Response(bytes, { headers }))
-        .mockResolvedValueOnce(new Response("changed document", { headers }));
-      renderPublicRoute();
-      const button = await screen.findByRole("button", {
-        name: "Download the verified public document",
-      });
-      fireEvent.click(button);
-      await waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
-      const [filename, savedBytes, mimeType] = saveFile.mock.calls[0]!;
-      expect(filename).toBe("public-decision.json");
-      expect(Array.from(savedBytes)).toEqual(Array.from(bytes));
-      expect(mimeType).toBe("application/json");
-      expect(fetchVerification).toHaveBeenNthCalledWith(
-        2,
-        expect.stringContaining(`record_id=${record.record_id}`),
-        expect.objectContaining({
-          cache: "no-store",
-          credentials: "omit",
-          redirect: "error",
-          headers: { Accept: mediaType },
-        }),
-      );
-      await waitFor(() => expect(button).toBeEnabled());
-      fireEvent.click(button);
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "The exact public document could not be downloaded.",
-      );
-      expect(saveFile).toHaveBeenCalledTimes(1);
-    } finally {
-      saveFile.mockRestore();
-    }
-  });
+        );
+        await waitFor(() => expect(button).toBeEnabled());
+        fireEvent.click(button);
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "The exact public document could not be downloaded.",
+        );
+        expect(saveFile).toHaveBeenCalledTimes(1);
+      } finally {
+        saveFile.mockRestore();
+      }
+    },
+  );
 
   it("renders the v2 governed record and preserves its complete public document", async () => {
     const record = governedRecord("v2");
@@ -466,6 +510,170 @@ describe("governed public record viewer", () => {
     expect(record.promoted_record.rule_version).toBe(
       "governed-public-record.v2",
     );
+  });
+
+  it.each([
+    ["north", "resident", "counter"],
+    ["south", "visitor", "online"],
+  ])(
+    "reads disclosure for %s/%s/%s with equal counts",
+    async (district, group, channel) => {
+      const record = localDataOnlyRecord();
+      record.public_document.local_data_only.source.coordinates = {
+        district,
+        group,
+        channel,
+      };
+      fetchVerification.mockResolvedValueOnce(jsonResponse(record));
+      renderPublicRoute();
+      expect(
+        await screen.findByRole("heading", {
+          name: "Local data-only public record",
+        }),
+      ).toBeVisible();
+      const scope = screen.getByRole("region", { name: "Disclosure scope" });
+      expect(
+        within(scope).getByText("Authority for policy decisions"),
+      ).toBeVisible();
+      expect(within(scope).getByText("Empty")).toBeVisible();
+      expect(within(scope).getByText("fg-39.local-data-only.v1")).toBeVisible();
+      expect(within(scope).getByText("Source identifiers")).toBeVisible();
+      expect(within(scope).getByText("Protected fields")).toBeVisible();
+      expect(within(scope).getByText("2026-09-13T12:00:00Z")).toHaveAttribute(
+        "datetime",
+        record.public_document.local_data_only.valid_until,
+      );
+      expect(
+        screen.getByRole("link", { name: "Inspect the source counts" }),
+      ).toHaveAttribute("href", "#local-data-only-source");
+      const source = within(screen.getByTestId("local-data-only-source"));
+      expect(
+        source.getAllByRole("term").map((node) => node.textContent),
+      ).toEqual([
+        "District",
+        "Group",
+        "Channel",
+        "Observed through",
+        "Cases in scope",
+        "Registered cases",
+        "Completed cases",
+      ]);
+      expect(
+        source.getAllByRole("definition").map((node) => node.textContent),
+      ).toEqual([district, group, channel, "2026-09-11", "250", "220", "180"]);
+      expect(
+        screen.getByText("/api/v1/public-decisions/counterexamples"),
+      ).toBeVisible();
+      expect(fetchVerification).toHaveBeenCalledTimes(1);
+      const documentText =
+        screen.getByTestId("governed-public-document").textContent ?? "";
+      expect(JSON.parse(documentText)).toEqual(record.public_document);
+      expect(
+        screen.getByTestId("verification-dimension-current_authority"),
+      ).toHaveTextContent("Not established");
+    },
+  );
+
+  it.each([
+    [
+      "nonempty authority",
+      (record) => {
+        record.public_document.local_data_only.authority.authoritative_for.push(
+          "deployment",
+        );
+      },
+    ],
+    [
+      "protected source data",
+      (record) => {
+        Object.assign(
+          record.public_document.local_data_only.source.coordinates,
+          {
+            protected_source_id: "private-source-canary",
+          },
+        );
+      },
+    ],
+    [
+      "missing source coordinates",
+      (record) => {
+        Reflect.deleteProperty(
+          record.public_document.local_data_only.source,
+          "coordinates",
+        );
+      },
+    ],
+    [
+      "impossible counts",
+      (record) => {
+        record.public_document.local_data_only.source.completed_cases = 221;
+      },
+    ],
+    [
+      "invalid validity period",
+      (record) => {
+        record.public_document.local_data_only.valid_until =
+          "2026-09-12T11:59:59Z";
+      },
+    ],
+    [
+      "revoked signing key",
+      (record) => {
+        record.report_key_status = "revoked";
+      },
+    ],
+    [
+      "an extra claim",
+      (record) => {
+        const claims = record.public_document.ledger.current_claims;
+        claims.push({ ...claims[0]!, claim_id: `gph_${"t".repeat(32)}` });
+      },
+    ],
+  ] satisfies [string, (record: LocalDataOnlyRecord) => void][])(
+    "withholds a local record carrying %s",
+    async (_defect, alter) => {
+      const record = localDataOnlyRecord();
+      alter(record);
+      fetchVerification.mockResolvedValueOnce(jsonResponse(record));
+      renderPublicRoute();
+      expect(
+        await screen.findByTestId("public-decision-unavailable"),
+      ).toBeVisible();
+      expect(
+        screen.queryByTestId("governed-public-document"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("local-data-only-source"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/private-source-canary/),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("withdraws the local source, counterexample path and download after verification is refused", async () => {
+    fetchVerification
+      .mockResolvedValueOnce(jsonResponse(localDataOnlyRecord()))
+      .mockResolvedValueOnce(jsonResponse(unavailableRecord()));
+    renderPublicRoute();
+    expect(await screen.findByTestId("local-data-only-source")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh verification" }),
+    );
+    expect(
+      await screen.findByTestId("public-decision-unavailable"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("local-data-only-source"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("/api/v1/public-decisions/counterexamples"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "Download the verified public document",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("renders every current claim's exact text and independent source states", async () => {

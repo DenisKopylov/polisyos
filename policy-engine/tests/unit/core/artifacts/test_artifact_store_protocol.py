@@ -689,7 +689,14 @@ class TestFileSystemCASRoundTrip:
                     )
                     == manifest_bytes
                 )
-                assert read_core_json_artifact_bytes(store, selected) == b'{"keep":true}'
+                assert (
+                    read_core_json_artifact_bytes(
+                        store,
+                        selected,
+                        manifest_profile_sha256=selected.manifest_profile_sha256,
+                    )
+                    == b'{"keep":true}'
+                )
             closure = store._record_governed_public_read_closure(
                 record_id, captured, owner_token=owner_token
             )
@@ -713,7 +720,14 @@ class TestFileSystemCASRoundTrip:
         reader_token = reader._register_governed_public_read_owner()
         with reader._authorize_governed_public_read(record_id, owner_token=reader_token):
             assert reader.get_raw_manifest_bytes(selected) == manifest_bytes
-            assert read_core_json_artifact_bytes(reader, selected) == b'{"keep":true}'
+            assert (
+                read_core_json_artifact_bytes(
+                    reader,
+                    selected,
+                    manifest_profile_sha256=selected.manifest_profile_sha256,
+                )
+                == b'{"keep":true}'
+            )
             wrong_kind = selected.model_copy(update={"kind": "test.other_kind"})
             default_view = selected.model_copy(update={"manifest_profile_sha256": None})
             for ref in (selected.artifact_id, sibling, wrong_kind, default_view):
@@ -738,6 +752,50 @@ class TestFileSystemCASRoundTrip:
             assert reader.get_raw_manifest_bytes(selected) == malformed
             with pytest.raises(CanonicalProfileRefusalError, match="canon_profile_incomplete"):
                 read_core_json_artifact_bytes(reader, selected)
+
+    def test_governed_signature_replay_requires_the_exact_signed_view(self, tmp_path: Path) -> None:
+        """A signed catalog can replay on its exact view and cannot use a default sidecar."""
+        from polisyos.core.artifacts import Ed25519Signer, Ed25519Verifier, KeyPair, SchemaInfo
+
+        root = tmp_path / "cas"
+        store = FileSystemCAS(root, ownership_enforced=True, ownership_requires_scope=False)
+        owner_token = store._register_governed_public_read_owner()
+        record_id = "gpr_" + "s" * 32
+        key_pair = KeyPair.generate()
+        signer = Ed25519Signer(key_pair.private_key)
+        verifier = Ed25519Verifier(strict_identity=True)
+        issuer = "local-test-catalog-owner"
+        verifier.add_trusted_key(key_pair.public_key, key_id=key_pair.key_id, identity=issuer)
+        with tenant_scope(None, tenant_id="tenant-a"):
+            refs = [
+                store.put_json(
+                    {"value": "same test body"},
+                    PutOptions(
+                        kind="test.local_catalog",
+                        media_type="application/json",
+                        schema=SchemaInfo(name="test.local_catalog", version=version),
+                    ),
+                    return_selected_profile=True,
+                )
+                for version in ("1", "2")
+            ]
+            selected, sibling = refs
+            store.sign_artifact(selected, signer, signer_identity=issuer)
+            store.sign_artifact(selected.artifact_id, signer, signer_identity=issuer)
+            with store._capture_public_read_set() as captured:
+                assert store.verify_signature(selected, verifier).ok
+            store._record_governed_public_read_closure(record_id, captured, owner_token=owner_token)
+        reader = FileSystemCAS(root, ownership_enforced=True, ownership_requires_scope=False)
+        reader_token = reader._register_governed_public_read_owner()
+        with reader._authorize_governed_public_read(record_id, owner_token=reader_token):
+            assert reader.verify_signature(selected, verifier).ok
+            assert not reader.verify_signature(selected.artifact_id, verifier).ok
+            assert not reader.verify_signature(sibling, verifier).ok
+            selected_signature = store._sig_path(
+                selected.artifact_id, selected.manifest_profile_sha256
+            )
+            selected_signature.unlink()
+            assert not reader.verify_signature(selected, verifier).ok
 
     def test_inventory_preserves_views_but_iter_returns_sorted_unique_blob_ids(
         self, tmp_path: Path

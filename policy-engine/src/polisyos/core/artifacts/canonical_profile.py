@@ -615,7 +615,10 @@ def _read_core_manifest_profile_with_bytes(
         raw_manifest_bytes, allow_profile_absent=allow_profile_absent
     )
     try:
-        if manifest_profile_sha256 is None:
+        if manifest_profile_sha256 is None or (
+            isinstance(selector, ArtifactRef)
+            and selector.manifest_profile_sha256 == manifest_profile_sha256
+        ):
             typed_manifest = ArtifactManifest.model_validate(manifest_reader(selector))
         else:
             resolver = getattr(store, "get_manifest_by_profile", None)

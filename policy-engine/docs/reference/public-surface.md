@@ -6994,7 +6994,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 93 |
-| `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 90 |
+| `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 92 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
 | `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 138 |
@@ -7245,7 +7245,7 @@ validate_state_claim_projection
 - Facade: `lazy_facade`
 - Summary: Continuous governance and reissue loop for Scientist decision artifacts.
 
-<details><summary>Entrypoint exports (90)</summary>
+<details><summary>Entrypoint exports (92)</summary>
 
 ```text
 GovernedPublicCustodyBinding
@@ -7257,6 +7257,8 @@ GovernedPublicRecordError
 GovernedPublicRecordOwner
 GovernedPublicRecordProjection
 GovernedPublicRecordVerificationResponse
+LocalDataOnlyPublication
+LocalDataOnlyPublicationObservation
 PublicationMandateStatement
 PublicationSigningSlot
 PublicationTrustedKey

@@ -17,6 +17,8 @@ from fastapi.testclient import TestClient
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
+    from fastapi import FastAPI
+
     from polisyos.runtime.quality.public_counterexample import PublicCounterexampleOwner
 
 from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, KeyPair, SchemaInfo
@@ -52,6 +54,7 @@ from polisyos.scientist.governance.continuous.governed_public_record import (
 )
 from polisyos.scientist.governance.continuous.governed_public_record_contracts import (
     GovernedPublicRecordBoundaryRead,
+    LocalDataOnlyPublication,
 )
 from polisyos.scientist.governance.continuous.lifecycle_bridge import load_lifecycle_bridge_result
 from polisyos.scientist.validation.decision_validity import DecisionValidityService
@@ -84,9 +87,9 @@ class _PublicationCase:
     config: dict[str, object]
     publisher: KeyPair
     institution: KeyPair
+    run_id: str = "packet-snapshot"
 
-    @contextmanager
-    def client(
+    def make_app(
         self,
         *,
         appointed: bool = True,
@@ -94,7 +97,8 @@ class _PublicationCase:
             Callable[[GovernedPublicRecordOwner], PublicCounterexampleOwner] | None
         ) = None,
         opa_client=None,
-    ) -> Iterator[TestClient]:
+        synthetic_root_custody: bool | None = None,
+    ) -> FastAPI:
         app = create_runtime_api_app(
             cas_root=self.context.cas_root,
             core_runs_root=self.context.cas_root / "runs",
@@ -117,9 +121,33 @@ class _PublicationCase:
             app.state.runtime_container.public_decision_verification_service.governed_owner
         )
         if synthetic_owner is not None:
-            synthetic_owner._synthetic_public_read_root_custody_for_tests = True
+            synthetic_owner._synthetic_public_read_root_custody_for_tests = (
+                not synthetic_owner.local_data_only
+                if synthetic_root_custody is None
+                else synthetic_root_custody
+            )
+        return app
+
+    @contextmanager
+    def client(
+        self,
+        *,
+        appointed: bool = True,
+        counterexample_factory: (
+            Callable[[GovernedPublicRecordOwner], PublicCounterexampleOwner] | None
+        ) = None,
+        opa_client=None,
+        client_host: str = "127.0.0.1",
+        synthetic_root_custody: bool | None = None,
+    ) -> Iterator[TestClient]:
+        app = self.make_app(
+            appointed=appointed,
+            counterexample_factory=counterexample_factory,
+            opa_client=opa_client,
+            synthetic_root_custody=synthetic_root_custody,
+        )
         try:
-            with TestClient(app) as client:
+            with TestClient(app, client=(client_host, 50100)) as client:
                 yield client
         finally:
             # Application shutdown closes the guarded CAS. Reopen the real
@@ -160,7 +188,7 @@ class _PublicationCase:
 
     def post(self, client: TestClient, publication_class: str, **kwargs):
         return client.post(
-            "/api/v1/runs/packet-snapshot/public-verification-record",
+            f"/api/v1/runs/{self.run_id}/public-verification-record",
             params={"publication_class": publication_class},
             headers={"Authorization": f"Bearer {self.bearer}"},
             **kwargs,
@@ -300,10 +328,14 @@ def publication_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Public
 
 
 def _prepare_and_authorize(
-    case: _PublicationCase, *, discoverable_alias: str | None = None
+    case: _PublicationCase,
+    *,
+    discoverable_alias: str | None = None,
+    local_view: LocalDataOnlyPublication | None = None,
+    opa_client=None,
 ) -> dict[str, object]:
     """Review the real HTTP draft, then sign it outside the publication owner."""
-    with case.client() as client:
+    with case.client(opa_client=opa_client) as client:
         container = client.app.state.runtime_container
         service = container.public_decision_verification_service
         assert service.issued_record_ids() == ()
@@ -334,6 +366,7 @@ def _prepare_and_authorize(
             signing_key_id=case.publisher.key_id,
             public_document_digest=draft["public_document_digest"],
             discoverable_alias=discoverable_alias,
+            local_eligibility_ref=None if local_view is None else local_view.eligibility_ref,
             decision_packet_ref=case.packet_ref,
             owner_scope_ref=snapshot.head.statement.owner_key.scope_ref,
             ledger_artifact_ref=snapshot.head.statement.ledger_artifact_ref,
@@ -342,7 +375,7 @@ def _prepare_and_authorize(
             ),
             issued_at=now,
             valid_from=now - timedelta(minutes=1),
-            valid_until=now + timedelta(days=1),
+            valid_until=now + timedelta(days=1) if local_view is None else local_view.valid_until,
             staleness_after_seconds=5,
             verifier_epoch=verifier_epoch,
         )

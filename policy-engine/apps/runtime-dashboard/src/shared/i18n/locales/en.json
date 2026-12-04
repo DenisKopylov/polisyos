@@ -4193,6 +4193,36 @@
     },
     "viewer": {
       "governed": {
+        "localDataOnly": {
+          "title": "Local data-only public record",
+          "recordAuthenticated": "Local data-only record authenticated",
+          "caveat": "This isolated test publishes observed counts for one edition.",
+          "scope": "Disclosure scope",
+          "audience": "Audience",
+          "publicAudience": "Public",
+          "authority": "Authority for policy decisions",
+          "emptyAuthority": "Empty",
+          "validUntil": "Valid until",
+          "classification": "Disclosure rule",
+          "omittedFields": "Fields withheld from this release",
+          "omissions": {
+            "unselected_claims": "Other claims",
+            "source_identifiers": "Source identifiers",
+            "protected_fields": "Protected fields",
+            "policy_authority": "Policy authority"
+          },
+          "source": "Observed source counts",
+          "district": "District",
+          "group": "Group",
+          "channel": "Channel",
+          "observedThrough": "Observed through",
+          "population": "Cases in scope",
+          "registered": "Registered cases",
+          "completed": "Completed cases",
+          "openSource": "Inspect the source counts",
+          "counterexampleTitle": "Counterexample for this edition",
+          "counterexampleBody": "An appointed test participant can read the available inputs with GET and submit a counterexample with POST. Use the record ID and document digest for this edition."
+        },
         "title": "Governed public record",
         "recordAuthenticated": "Public record issuance authenticated",
         "issuer": "Issuer",

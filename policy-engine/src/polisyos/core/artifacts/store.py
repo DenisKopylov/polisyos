@@ -7036,6 +7036,12 @@ class FileSystemCAS:
         except FileNotFoundError:
             if not isinstance(ref, ArtifactRef) or profile_sha256 is None:
                 return None
+            capture = _PUBLIC_READ_CAPTURE.get()
+            replay = _GOVERNED_PUBLIC_READ.get()
+            if (capture is not None and capture.store_token is self._public_read_store_token) or (
+                replay is not None and replay.store_token is self._public_read_store_token
+            ):
+                return None
             default_snapshot = self._load_verified_snapshot(aid)
             if default_snapshot.manifest_bytes != snapshot.manifest_bytes:
                 return None
@@ -7137,14 +7143,15 @@ class FileSystemCAS:
     ) -> _VerifiedArtifactSnapshot:
         """Load one owned, integrity-checked bytes/manifest snapshot."""
         aid, profile_sha256, ref = _artifact_reference(artifact_id)
-        self._require_blob_owner(aid, operation="verify")
+        self._require_blob_owner(aid, operation="verify", ref=ref)
         if profile_sha256 is None:
-            self._require_default_manifest_access(aid, operation="verify_manifest")
+            self._require_default_manifest_access(aid, operation="verify_manifest", ref=ref)
         else:
             self._require_manifest_view_owner(
                 aid,
                 profile_sha256,
                 operation="verify_manifest",
+                ref=ref,
             )
         blob, _default_manifest = self._paths(aid)
         manifest_path = self._manifest_path_for_ref(aid, profile_sha256)

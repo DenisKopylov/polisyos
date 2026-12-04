@@ -167,6 +167,9 @@ class PublicationMandateStatement(_StrictModel):
         pattern=r"^[a-z][a-z0-9-]{2,63}$",
         exclude_if=lambda value: value is None,
     )
+    local_eligibility_ref: artifacts.ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     decision_packet_ref: artifacts.ArtifactRef
     owner_scope_ref: str = Field(min_length=1)
     ledger_artifact_ref: artifacts.ArtifactRef
@@ -193,6 +196,10 @@ class PublicationMandateStatement(_StrictModel):
             f"governed-public-record.{version}"
         ):
             raise ValueError("publication_mandate_projection_version_mismatch")
+        if self.local_eligibility_ref is not None and (
+            version != "v2" or self.local_eligibility_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("publication_mandate_local_eligibility_not_exact")
         return self
 
 
@@ -202,6 +209,50 @@ class GovernedPublicRecordDraft(_StrictModel):
     candidate_ref: artifacts.ArtifactRef
     public_document: dict[str, GovernedPublicJsonValue]
     public_document_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class LocalDataOnlyPublication(_StrictModel):
+    """Deployment selection for one locally allowed view and eligibility receipt."""
+
+    decision_packet_ref: artifacts.ArtifactRef
+    bundle_ref: artifacts.ArtifactRef
+    eligibility_ref: artifacts.ArtifactRef
+    run_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    cell_id: str = Field(min_length=1)
+    claim_id: str = Field(min_length=1)
+    valid_until: AwareDatetime
+
+    @model_validator(mode="after")
+    def _exact_refs(self) -> Self:
+        if any(
+            ref.manifest_profile_sha256 is None
+            for ref in (self.decision_packet_ref, self.bundle_ref, self.eligibility_ref)
+        ):
+            raise ValueError("local_data_only_selection_requires_exact_refs")
+        return self
+
+
+class LocalDataOnlyPublicationObservation(_StrictModel):
+    """Locally reconciled source with fields available for public projection."""
+
+    comparison_ref: artifacts.ArtifactRef
+    data_claim: str = Field(min_length=1)
+    completed_cases: int = Field(ge=0)
+    population_cases: int = Field(gt=0)
+    registered_cases: int = Field(ge=0)
+    observed_through: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    district: str = Field(min_length=1)
+    group: str = Field(min_length=1)
+    channel: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _observation_bounds(self) -> Self:
+        if self.comparison_ref.manifest_profile_sha256 is None or not (
+            self.completed_cases <= self.registered_cases <= self.population_cases
+        ):
+            raise ValueError("local_data_only_observation_invalid")
+        return self
 
 
 class GovernedPublicRecord(_StrictModel):

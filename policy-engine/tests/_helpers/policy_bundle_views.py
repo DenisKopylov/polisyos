@@ -9,9 +9,12 @@ from typing import TYPE_CHECKING
 from polisyos.core.artifacts import (
     PutOptions,
     SchemaInfo,
+    artifact_ref_identity_key,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
+    read_core_json_artifact,
 )
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.fabric import DataSnapshot
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
@@ -20,6 +23,10 @@ from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
 from polisyos.scientist.evidence.claims import (
     CLAIM_LEDGER_V2_FLAG,
     build_default_claim_ledger_owner,
+)
+from polisyos.scientist.evidence.claims.head_index import (
+    ClaimLedgerHeadAdvanced,
+    PreparedClaimLedgerInitialization,
 )
 from polisyos.scientist.nodes.builtins.decide.build_decision_packet import BuildDecisionPacketNode
 from polisyos.scientist.nodes.builtins.state_keys import (
@@ -52,6 +59,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
     from polisyos.scientist.evidence.claims import ClaimLedgerOwnerPort
+    from polisyos.scientist.evidence.claims.models import ClaimLedger
 
 
 EXPERT_ASSUMPTION = "The structural elasticity assumption is restricted to expert review."
@@ -67,6 +75,67 @@ class PolicyEdition:
     bundle: ArtifactRef
 
 
+def _bind_observed_ledger(
+    store: FileSystemCAS, packet: ArtifactRef, owner: ClaimLedgerOwnerPort, ledger: ClaimLedger
+) -> ArtifactRef:
+    """Attach independently assembled observations through the native root owner."""
+    source_refs = tuple(
+        {
+            artifact_ref_identity_key(ref): ref
+            for claim in ledger.claims
+            for ref in claim.evidence_refs
+        }.values()
+    )
+    base_ref = owner.persist_candidate_ledger(
+        ledger=ledger,
+        inputs=tuple(
+            input_ref_from_artifact_ref(ref, role=f"claim_source[{index}]")
+            for index, ref in enumerate(source_refs)
+        ),
+    )
+    prepared = owner.prepare_initial_ledger(
+        base_claims_ref=base_ref, source_artifact_refs=source_refs
+    )
+    assert isinstance(prepared, PreparedClaimLedgerInitialization), prepared
+    packet_read = read_core_json_artifact(store, packet)
+    manifest = store.get_manifest(packet)
+    payload = packet_read.value
+    assert isinstance(payload, dict) and payload["run_id"] == ledger.run_id
+    attached = {
+        "claims_ref": str(base_ref.artifact_id),
+        "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+    }
+    payload.update(attached)
+    payload["artifacts"].update(attached)
+    edges = [
+        ref
+        for ref in manifest.inputs or ()
+        if ref.role not in {"artifact.claims_ref", "artifact.claim_ledger_v2_ref"}
+    ]
+    selected = store.put_json(
+        payload,
+        PutOptions(
+            kind=packet.kind,
+            media_type=packet.media_type,
+            schema=manifest.artifact_schema,
+            inputs=[
+                *edges,
+                input_ref_from_artifact_ref(base_ref, role="artifact.claims_ref"),
+                input_ref_from_artifact_ref(
+                    prepared.initial_ledger_ref, role="artifact.claim_ledger_v2_ref"
+                ),
+            ],
+        ),
+        CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    advanced = owner.finalize_initial_root(
+        preparation_ref=prepared.preparation_ref, decision_packet_ref=selected
+    )
+    assert isinstance(advanced, ClaimLedgerHeadAdvanced), advanced
+    return selected
+
+
 def issue_policy_edition(
     store: FileSystemCAS,
     *,
@@ -75,6 +144,8 @@ def issue_policy_edition(
     run_id: str,
     limited: bool,
     claim_owner_factory: Callable[[FileSystemCAS], ClaimLedgerOwnerPort] | None = None,
+    audit_refs: tuple[ArtifactRef, ...] = (),
+    observation_ledger: ClaimLedger | None = None,
 ) -> PolicyEdition:
     """Persist a native bundle, attached decision packet, validity basis, and run."""
     store = store.for_tenant(tenant_id, cell_id)
@@ -122,7 +193,11 @@ def issue_policy_edition(
                 INPUT_REGISTRY_BUNDLE_REF: registry,
                 INPUT_DATA_SNAPSHOT_REF: data,
             },
-            params={"random_seed": 1, CLAIM_LEDGER_V2_FLAG: claim_owner_factory is not None},
+            params={
+                "random_seed": 1,
+                CLAIM_LEDGER_V2_FLAG: claim_owner_factory is not None
+                and observation_ledger is None,
+            },
             artifacts_index={
                 ARTIFACT_WELFARE_BUNDLE_REF: welfare,
                 ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF: ambiguity,
@@ -141,6 +216,13 @@ def issue_policy_edition(
                 "hard_constraint_notes": [REVIEWER_CONSTRAINT] if limited else [],
             }
         )
+        if observation_ledger is not None:
+            brief = brief.model_copy(
+                update={
+                    "title": "District access local observations",
+                    "executive_summary": observation_ledger.claims[0].text,
+                }
+            )
         bundle = PolicyArtifactBuilder().build(
             store,
             PolicyArtifactBuildInput(
@@ -150,7 +232,7 @@ def issue_policy_edition(
                 evaluation_vector=_evaluation_vector(candidate),
                 phase3_gate=phase3,
                 policy_brief=brief,
-                audit_refs=[data],
+                audit_refs=[data, *audit_refs],
             ),
             claim_owner=owner,
         )
@@ -158,6 +240,9 @@ def issue_policy_edition(
         output = BuildDecisionPacketNode().execute(context, state)
         assert output.status == "ok", output.error
         packet = output.state.artifacts_index[ARTIFACT_DECISION_PACKET_REF]
+        if observation_ledger is not None:
+            assert claim_owner_factory is not None
+            packet = _bind_observed_ledger(store, packet, owner, observation_ledger)
         run.add_output(packet)
         run.add_output(bundle)
         run.add_output(load_policy_artifact_bundle(store, bundle).policy_brief_ref)

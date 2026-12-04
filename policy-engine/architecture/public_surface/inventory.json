@@ -15858,8 +15858,8 @@
         {
           "module": "polisyos.scientist.governance.continuous",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 90,
-          "known_export_count": 90,
+          "export_count": 92,
+          "known_export_count": 92,
           "exports": [
             "GovernedPublicCustodyBinding",
             "GovernedPublicIssuanceRefusal",
@@ -15870,6 +15870,8 @@
             "GovernedPublicRecordOwner",
             "GovernedPublicRecordProjection",
             "GovernedPublicRecordVerificationResponse",
+            "LocalDataOnlyPublication",
+            "LocalDataOnlyPublicationObservation",
             "PublicationMandateStatement",
             "PublicationSigningSlot",
             "PublicationTrustedKey",
@@ -15976,8 +15978,8 @@
                 "path": "src/polisyos/scientist/governance/continuous/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 17171,
-                "sha256": "e5fce2f8f60152421349c244ea4807fd4116f0f01de13c93e2187759f7346b61"
+                "bytes": 17592,
+                "sha256": "8c924144f2911b20bf22ee5e25b5f89d90031a9d87ecc6a0b14019c434e1d02e"
               },
               {
                 "path": "src/polisyos/scientist/governance/continuous",
@@ -21211,6 +21213,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/limited_research_outcome.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/local_data_only_test.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

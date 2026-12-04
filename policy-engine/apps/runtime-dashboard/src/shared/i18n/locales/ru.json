@@ -3365,6 +3365,38 @@
       "title": "Glossary lens"
     },
     "viewer": {
+      "governed": {
+        "localDataOnly": {
+          "title": "Публичная запись локального испытания данных",
+          "recordAuthenticated": "Подлинность записи локального испытания подтверждена",
+          "caveat": "В этом изолированном испытании опубликованы наблюдаемые итоги одной редакции.",
+          "scope": "Границы раскрытия",
+          "audience": "Аудитория",
+          "publicAudience": "Публичная",
+          "authority": "Полномочия по принятию решений в сфере политики",
+          "emptyAuthority": "Отсутствуют",
+          "validUntil": "Действует до",
+          "classification": "Правило раскрытия",
+          "omittedFields": "Поля, исключённые из этого выпуска",
+          "omissions": {
+            "unselected_claims": "Остальные утверждения",
+            "source_identifiers": "Идентификаторы источников",
+            "protected_fields": "Защищённые поля",
+            "policy_authority": "Полномочия в сфере политики"
+          },
+          "source": "Наблюдаемые итоги по источнику",
+          "district": "Район",
+          "group": "Группа",
+          "channel": "Канал",
+          "observedThrough": "Наблюдения по",
+          "population": "Дела в пределах выборки",
+          "registered": "Зарегистрированные дела",
+          "completed": "Завершённые дела",
+          "openSource": "Просмотреть итоги по источнику",
+          "counterexampleTitle": "Контрпример для этой редакции",
+          "counterexampleBody": "Назначенный участник испытания может прочитать доступные параметры запросом GET и подать контрпример запросом POST. Используйте идентификатор записи и дайджест документа этой редакции."
+        }
+      },
       "verified": "signature verified",
       "invalid": "signature invalid",
       "readOnly": "read-only",

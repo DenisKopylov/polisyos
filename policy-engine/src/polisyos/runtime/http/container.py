@@ -781,6 +781,7 @@ class RuntimeServiceContainer:
             cas_root=config.cas_root,
             store=runtime_api_context.store,
             claim_owner=claim_ledger_owner,
+            allow_local_data_only=deployment_policy.default_profile == "dev",
             custody_observation_reader=overrides.public_signature_currentness_reader,
         )
         public_counterexample_owner = None

@@ -81,6 +81,16 @@ def test_current_hatch_projection_matches_runtime_owned_inventory(package_contra
     validator.validate_manifest_resources(inventory, inventory["assets"], force_include)
 
 
+def test_g6_choice_policy_has_one_canonical_wheel_projection(package_contract):
+    _validator, inventory, force_include = package_contract
+    owner = inventory["owners"]["orchestration_choice_policies"]
+    assert owner["source"] == "architecture/production_quality/orchestration_choice_policies.toml"
+    assert (
+        owner["wheel"] == "polisyos/runtime/quality/_resources/orchestration_choice_policies.toml"
+    )
+    assert force_include[owner["source"]] == owner["wheel"]
+
+
 def test_owner_inventory_oracle_rejects_each_removed_or_corrupt_asset(package_contract):
     validator, inventory, force_include = package_contract
     assets = inventory["assets"]

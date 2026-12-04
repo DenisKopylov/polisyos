@@ -9,6 +9,7 @@ packages = ["src/polisyos", "tools"]
 "src/polisyos/runtime/http/_resources/confidence_ledger_risk_spend_openapi_example.json" = "polisyos/runtime/http/_resources/confidence_ledger_risk_spend_openapi_example.json"
 
 "architecture/production_quality/method_catalog_dependency_digest_domains.toml" = "polisyos/foundry/methods/catalog/_resources/method_catalog_dependency_digest_domains.toml"
+"architecture/production_quality/orchestration_choice_policies.toml" = "polisyos/runtime/quality/_resources/orchestration_choice_policies.toml"
 "architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json" = "polisyos/scientist/evidence/claims/_resources/layer3_gy_claim_dependency_field_registry.json"
 
 "workers/dowhy-014/worker.py" = "polisyos/foundry/methods/catalog/causal/_dowhy_profile/worker.py"
@@ -28,6 +29,7 @@ include = [
   "data/dataset_catalog/wvs_indicator_registry.yaml",
   "data/dataset_catalog/metrics_map.yaml",
   "architecture/production_quality/method_catalog_dependency_digest_domains.toml",
+  "architecture/production_quality/orchestration_choice_policies.toml",
   "architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json",
   "architecture/packaging/q2_build_tools.toml",
   "src/polisyos",

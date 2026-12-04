@@ -2,7 +2,8 @@
 """Derive and verify the package resources required by their runtime owners.
 
 The source inventory exercises the catalog resource profile, Foundry and Claim
-dependency registries, DoWhy worker assets, and runtime OpenAPI example resources. The isolated installed mode repeats those owner reads from a
+dependency registries, G6 choice policies, DoWhy worker assets, and runtime OpenAPI
+example resources. The isolated installed mode repeats those owner reads from a
 built wheel and proves that ``importlib.resources`` resolves the same bytes.
 """
 
@@ -272,6 +273,21 @@ def _owner_rows(
         ),
     }
 
+    g6_owner = importlib.import_module("polisyos.runtime.quality.prompt_tool_ledger")
+    _module_path(g6_owner, source_anchor=package_anchor, label="G6 choice policy owner")
+    try:
+        g6_owner.load_orchestration_choice_policies()
+    except ValueError as error:
+        raise ResourceContractError("G6 choice policy owner refused its resource") from error
+    g6_target = g6_owner._PACKAGED_ORCHESTRATION_CHOICE_POLICY_PATH
+    g6_policy_row = {
+        "name": g6_target.name,
+        "source_path": g6_owner._ORCHESTRATION_CHOICE_POLICY_PATH,
+        "wheel": _target_from_resource_path(
+            g6_target, package_anchor, label="packaged G6 choice policy target"
+        ),
+    }
+
     required_worker_assets = getattr(worker, "_WORKER_PROFILE_REQUIRED_ASSETS", None)
     if type(required_worker_assets) is not frozenset or not required_worker_assets:
         raise ResourceContractError("DoWhy runtime owner has no finite worker resource set")
@@ -293,7 +309,12 @@ def _owner_rows(
             }
         )
 
-    groups = [catalog_rows, [registry_row, claim_registry_row], worker_rows, openapi_rows]
+    groups = [
+        catalog_rows,
+        [registry_row, claim_registry_row, g6_policy_row],
+        worker_rows,
+        openapi_rows,
+    ]
     all_rows = [row for group in groups for row in group]
     wheels = [row["wheel"] for row in all_rows]
     if len(wheels) != len(set(wheels)):
@@ -322,12 +343,14 @@ def _owner_rows(
     catalog_inventory = [serialize_owner_row(row) for row in catalog_rows]
     registry_inventory = serialize_owner_row(registry_row)
     claim_registry_inventory = serialize_owner_row(claim_registry_row)
+    g6_policy_inventory = serialize_owner_row(g6_policy_row)
     worker_inventory = [serialize_owner_row(row) for row in worker_rows]
     openapi_inventory = [serialize_owner_row(row) for row in openapi_rows]
     owners = {
         "catalog_defaults": catalog_inventory,
         "digest_registry": registry_inventory,
         "claim_dependency_registry": claim_registry_inventory,
+        "orchestration_choice_policies": g6_policy_inventory,
         "worker_profile_assets": worker_inventory,
         "openapi_example_resources": openapi_inventory,
     }
@@ -338,6 +361,7 @@ def _owner_rows(
             *catalog_inventory,
             registry_inventory,
             claim_registry_inventory,
+            g6_policy_inventory,
             *worker_inventory,
             *openapi_inventory,
         )
@@ -621,6 +645,13 @@ def installed_resource_inventory(
         raise ResourceContractError("Claim dependency registry reader selected a non-packaged path")
     canonical_readers["claim-dependency:registry"] = str(
         expected_purelib.joinpath(*PurePosixPath(claim_registry["wheel"]).parts)
+    )
+
+    g6_policies = actual_owners["owners"]["orchestration_choice_policies"]
+    if g6_policies["source"] != g6_policies["wheel"]:
+        raise ResourceContractError("G6 choice policy reader selected a non-packaged path")
+    canonical_readers["g6:orchestration-choice-policies"] = str(
+        expected_purelib.joinpath(*PurePosixPath(g6_policies["wheel"]).parts)
     )
 
     runtime_http_root = Path(runtime_http.__file__).resolve(strict=True).parent

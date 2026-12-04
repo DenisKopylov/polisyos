@@ -43,11 +43,20 @@ ORCHESTRATION_CHOICE_POLICY_CATALOG_SCHEMA_VERSION = (
     "policyos.runtime.orchestration_choice_policy_catalog.v1"
 )
 ORCHESTRATION_AUTHORITY_DELTA_SCHEMA_VERSION = "policyos.runtime.orchestration_authority_delta.v1"
-_POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[4]
+_MODULE_PATH = Path(__file__).resolve()
+_POLICY_ENGINE_ROOT = _MODULE_PATH.parents[4]
 _ORCHESTRATION_CHOICE_POLICY_RELATIVE_PATH = Path(
     "architecture/production_quality/orchestration_choice_policies.toml"
 )
-_ORCHESTRATION_CHOICE_POLICY_PATH = _POLICY_ENGINE_ROOT / _ORCHESTRATION_CHOICE_POLICY_RELATIVE_PATH
+_PACKAGED_ORCHESTRATION_CHOICE_POLICY_PATH = (
+    _MODULE_PATH.with_name("_resources") / _ORCHESTRATION_CHOICE_POLICY_RELATIVE_PATH.name
+)
+# A source or editable install reads the canonical Git path. Wheels require their own copy.
+_ORCHESTRATION_CHOICE_POLICY_PATH = (
+    _POLICY_ENGINE_ROOT / _ORCHESTRATION_CHOICE_POLICY_RELATIVE_PATH
+    if _MODULE_PATH.parents[3].name == "src" and (_POLICY_ENGINE_ROOT / "pyproject.toml").is_file()
+    else _PACKAGED_ORCHESTRATION_CHOICE_POLICY_PATH
+)
 _ORCHESTRATION_CHOICE_POLICY_OWNER = "team-runtime-quality"
 _COMPRESSION_MAY_NOT_USE_FOR = (
     "claim_authority",

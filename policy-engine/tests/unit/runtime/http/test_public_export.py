@@ -399,7 +399,8 @@ def _prepare_and_authorize(
         )
         case.config["mandate_ref"] = mandate_ref.model_dump(mode="json")
         case.config_path.write_text(json.dumps(case.config))
-        case.own_artifacts()
+        if local_view is None:
+            case.own_artifacts()
     return draft
 
 

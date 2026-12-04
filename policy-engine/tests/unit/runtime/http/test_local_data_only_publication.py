@@ -73,6 +73,8 @@ def prepare_local_data_only_case(
     evidence_factory: Callable[[FileSystemCAS], ArtifactRef] | None = None,
 ) -> tuple[_PublicationCase, LocalDataOnlyPublication, ArtifactRef]:
     """Persist the exact native local observation, packet, ledger and test enrollment."""
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "5")
     case = _build_publication_case(tmp_path, monkeypatch)
     case.context.cas_root.chmod(0o700)
     with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):

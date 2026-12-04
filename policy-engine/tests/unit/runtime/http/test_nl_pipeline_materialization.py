@@ -623,6 +623,8 @@ def _outcome_coordinate_request() -> str:
 @pytest.mark.asyncio
 async def test_design_problem_front_door_materializes_explicit_outcome_coordinates() -> None:
     """Preserve NL-emitted covariate and unit through provider schema and parser."""
+    from jsonschema import Draft202012Validator
+
     request = _outcome_coordinate_request()
     legacy_gateway = _FakeDesignProblemGateway(
         models=["Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"],
@@ -636,6 +638,7 @@ async def test_design_problem_front_door_materializes_explicit_outcome_coordinat
         span_support_client=_DeterministicSpanSupportClient(),
     )
     legacy_outcome = legacy_problem.model_dump(mode="json")["outcome_of_interest"]
+    assert legacy_problem.outcome_of_interest.query_coordinate_status is None
     assert "conditioning_variables" not in legacy_outcome
     assert "measurement_unit" not in legacy_outcome
 
@@ -660,6 +663,7 @@ async def test_design_problem_front_door_materializes_explicit_outcome_coordinat
 
     assert problem.outcome_of_interest.conditioning_variables == ("baseline_firm_survival",)
     assert problem.outcome_of_interest.measurement_unit == "percent"
+    assert problem.outcome_of_interest.query_coordinate_status == "candidate_proposed_unverified"
     assert "baseline firm survival" in problem.nl_provenance.raw_request.casefold()
     assert "as a percentage" in problem.nl_provenance.raw_request.casefold()
 
@@ -667,10 +671,22 @@ async def test_design_problem_front_door_materializes_explicit_outcome_coordinat
     outcome_schema = provider_schema["properties"]["outcome_of_interest"]
     outcome_variants = outcome_schema.get("anyOf", [outcome_schema])
     outcome_objects = [variant for variant in outcome_variants if variant.get("type") == "object"]
-    assert outcome_objects
+    assert len(outcome_objects) == 2
+    assert all(variant.get("additionalProperties") is False for variant in outcome_objects)
+    assert all(
+        "query_coordinate_status" not in variant["properties"] for variant in outcome_objects
+    )
     outcome_properties = outcome_objects[0]["properties"]
     assert "conditioning_variables" in outcome_properties
     assert "measurement_unit" in outcome_properties
+
+    spurious_status = _design_problem_tool_args()
+    spurious_status["outcome_of_interest"][
+        "query_coordinate_status"
+    ] = "candidate_proposed_unverified"
+    assert not Draft202012Validator(provider_schema).is_valid(spurious_status)
+    with pytest.raises(ValueError, match="outcome_query_coordinate_status_without_coordinates"):
+        DesignProblem.model_validate(spurious_status)
 
 
 @pytest.mark.asyncio

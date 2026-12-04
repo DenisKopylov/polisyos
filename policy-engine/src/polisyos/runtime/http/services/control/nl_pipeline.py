@@ -776,10 +776,10 @@ def _inline_json_schema_refs(schema: Mapping[str, Any]) -> dict[str, Any]:
 def design_problem_provider_constraint_schema() -> dict[str, Any]:
     """Return the request-only schema projection used for constrained generation.
 
-    Pydantic does not express these custom validator invariants in its exported JSON
-    schema. The provider projection mirrors the existing TimeSemantics completeness
-    rule and non-empty objective invariant so generation can see them, while the
-    canonical model remains the sole admission authority and re-validates every
+    Pydantic does not fully express custom validator invariants in its exported JSON
+    schema. The provider projection adds the existing time and collection completeness
+    rules and excludes derived outcome status from the provider input grammar, while
+    the canonical model remains the sole admission authority and re-validates every
     emitted candidate.
     """
 
@@ -798,6 +798,24 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
             "need preserves its own scope; declarations grant no source permission."
         ),
     }
+    outcome_schema = schema_properties.get("outcome_of_interest")
+    if not isinstance(outcome_schema, dict):
+        raise ValueError("design_problem_provider_outcome_schema_missing")
+    outcome_branches = outcome_schema.get("anyOf")
+    if not isinstance(outcome_branches, list):
+        raise ValueError("design_problem_provider_outcome_union_invalid")
+    outcome_object_branches = [
+        branch
+        for branch in outcome_branches
+        if isinstance(branch, dict) and branch.get("type") == "object"
+    ]
+    if len(outcome_object_branches) != 2:
+        raise ValueError("design_problem_provider_outcome_union_drift")
+    for branch in outcome_object_branches:
+        properties = branch.get("properties")
+        if not isinstance(properties, dict) or "query_coordinate_status" not in properties:
+            raise ValueError("design_problem_provider_query_coordinate_status_missing")
+        properties.pop("query_coordinate_status")
     required_fields = schema.get("required")
     if not isinstance(required_fields, list):
         raise ValueError("design_problem_provider_required_fields_invalid")

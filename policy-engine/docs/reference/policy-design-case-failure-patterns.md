@@ -901,3 +901,17 @@ effects joined over actual control flow, or refuse unproven effects without reje
 source. A broad syntactic key-call refusal would also reject ordinary existing dictionary displays.
 Custom-key hashing and deferred generator consumption have separate controlled wrong-target
 examples on the pre-change collector; neither example establishes the full-source gate status.
+
+### P38 instance: provider JSON schema diverges from native design validation (2026-12-04)
+
+**Diagnostic question.** Does the emitted provider schema admit a missing or empty native-required
+collection, or expose a value that canonical materialization derives and the model must not set?
+
+**Divergent cases.** The provider projection left four nonempty arrays optional, then exposed
+`outcome_of_interest.query_coordinate_status` in both object variants although the native path
+derives it from coordinates and rejects it when coordinates are absent.
+
+**Closure.** Mark each of the four arrays as required and set its minimum length to one. Omit the
+derived status from both provider variants. Verify that the provider schema and native validation
+reject each absent or empty array and a supplied status without coordinates. Native validation
+continues to reject blank array members where required.

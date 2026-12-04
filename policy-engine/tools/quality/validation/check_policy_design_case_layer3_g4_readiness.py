@@ -81,6 +81,7 @@ EXPECTED_ARTIFACT_PATHS: tuple[Path, ...] = (
     READINESS_MANIFEST_PATH,
 )
 EXPECTED_MANIFEST_DRIFT_KEYS: tuple[str, ...] = (
+    "status",
     "schema_version",
     "rule_version",
     "g0_dependency_status",
@@ -109,6 +110,7 @@ EXPECTED_MANIFEST_DRIFT_KEYS: tuple[str, ...] = (
     "g4_high_stakes_human_decision_bypass_status",
     "g4_s7_manifest_only_blocker_count",
     "g4_weakest_boundary_status",
+    "promotion_state",
     "g4_promotion_record_count",
     "g4_governed_promoted_count",
     "g4_promotion_blocked_count",
@@ -146,7 +148,7 @@ def validate_layer3_g4_readiness(repo_root: Path, *, write: bool = False) -> dic
     registration_statuses = _registration_statuses(root)
     issues: list[dict[str, str]] = []
     issues.extend(_normalize_issues(runtime_report.get("issues", [])))
-    issues.extend(_validate_persisted_artifacts(root))
+    issues.extend(_validate_persisted_artifacts(root, runtime_bundle))
     issues.extend(_validate_written_artifact_set(written_artifact_paths) if write else [])
     issues.extend(_manifest_runtime_drift_issues(drift_keys))
     issues.extend(_validate_registration_and_docs(root, registration_statuses))
@@ -235,8 +237,10 @@ def _write_artifacts(repo_root: Path, bundle: g4.Layer3G4Bundle) -> list[str]:
     return written
 
 
-def _validate_persisted_artifacts(repo_root: Path) -> list[dict[str, str]]:
-    return [
+def _validate_persisted_artifacts(
+    repo_root: Path, bundle: g4.Layer3G4Bundle
+) -> list[dict[str, str]]:
+    issues = [
         _issue(
             "layer3_g4_persisted_artifact_missing",
             path.as_posix(),
@@ -245,6 +249,22 @@ def _validate_persisted_artifacts(repo_root: Path) -> list[dict[str, str]]:
         for path in EXPECTED_ARTIFACT_PATHS
         if not _resolve_repo_path(repo_root, path).exists()
     ]
+    path = _resolve_repo_path(repo_root, WEAKEST_BOUNDARY_COMPOSITION_PATH)
+    try:
+        stored = _read_json(path)
+    except FileNotFoundError:
+        return issues
+    except (OSError, ValueError):
+        stored = {}
+    if _json_dumps(stored) != _json_dumps(_dump(bundle.weakest_boundary_composition)):
+        issues.append(
+            _issue(
+                "layer3_g4_manifest_runtime_drift",
+                WEAKEST_BOUNDARY_COMPOSITION_PATH.as_posix(),
+                "Persisted weakest-boundary decision differs from the native producer.",
+            )
+        )
+    return issues
 
 
 def _validate_written_artifact_set(written_paths: Sequence[str]) -> list[dict[str, str]]:
@@ -288,11 +308,15 @@ def _manifest_runtime_drift_keys(
         **_mapping(runtime_manifest.get("summary")),
         "schema_version": runtime_manifest.get("schema_version"),
         "rule_version": runtime_manifest.get("rule_version"),
+        "status": runtime_manifest.get("status"),
     }
     persisted_summary = _mapping(persisted.get("summary"))
     drift_keys: list[str] = []
     for key in EXPECTED_MANIFEST_DRIFT_KEYS:
         runtime_value = runtime_summary.get(key)
+        if key in {"status", "promotion_state"} and key not in persisted:
+            drift_keys.append(key)
+            continue
         if key in persisted and persisted.get(key) != runtime_value:
             drift_keys.append(key)
             continue

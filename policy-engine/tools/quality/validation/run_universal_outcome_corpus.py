@@ -9573,6 +9573,7 @@ def _layer3_g5_w12d_bridge(
     repo_root: Path,
 ) -> dict[str, Any]:
     from polisyos.runtime.quality.proving_ground.proving_ground_conversion import (
+        G5_GROUNDED_LIMITED_CONVERSION,
         G5_MAY_NOT_USE_FOR,
         Layer3G5ConversionRecord,
         build_g5_conversion_eligibility_ledger,
@@ -9666,13 +9667,14 @@ def _layer3_g5_w12d_bridge(
     design_ref = _text(
         _nested(case, ("s2_design_search", "design_record", "record_ref"))
         or _nested(case, ("s2_design_search", "design_record", "ref"))
-        or "pdc://layer2/s2/ua-msme/design-record-v0"
     )
     replay_ref = _text(
         _nested(case, ("s2_design_search", "deterministic_replay_key"))
         or "replay://layer2/s2/ua-msme"
     )
     requested_scope = {
+        "case_id": case_id,
+        "source_design_record_ref": design_ref,
         "claim_families": ("causal_forecast", "proof"),
         "authority_posture": "governed",
         "envelope_ref": _text(
@@ -9739,38 +9741,9 @@ def _layer3_g5_w12d_bridge(
                 "gl_reference_resolution_status": "pass",
                 "gl_amendment_lineage_status": "pass",
             },
-            "g4": {"status": "pass", "g4_g5_promotion_handoff_status": "pass"},
         },
     )
-    handoff = resolve_g5_g4_handoff(
-        repo_root,
-        handoff_payload={
-            "status": "pass",
-            "authoritative_for": ["g5_first_proving_ground_promotion_state_input_refs"],
-            "limitation_refs": limitation_refs,
-            "may_not_use_for": may_not_use_for,
-        },
-        promotion_records_payload={
-            "promotion_records": [
-                {
-                    "promotion_record_id": (f"g4-promotion-record:w12d-g5-graded:{case_id}"),
-                    "case_id": case_id,
-                    "promotion_state": "governed_promoted",
-                    "promotion_scope": {
-                        "claim_families": ["causal_forecast", "proof"],
-                        "requested_boundary": "bounded",
-                        "authority_purpose": "layer3_g4_governed_promotion_state",
-                    },
-                    "source_design_record_ref": design_ref,
-                    "source_design_record_digest": source_hash,
-                    "limitation_refs": limitation_refs,
-                    "upstream_contract_refs": [source_contract_ref],
-                    "may_not_use_for": may_not_use_for,
-                }
-            ]
-        },
-        requested_scope=requested_scope,
-    )
+    handoff = resolve_g5_g4_handoff(repo_root, requested_scope=requested_scope)
     matrix = build_g5_upstream_scope_join_matrix(
         repo_root,
         case_id=case_id,
@@ -9840,8 +9813,31 @@ def _layer3_g5_w12d_bridge(
             "labels": [_text(_nested(case, ("expert_adjudication_delta", "expert_label")))],
         },
     )
+    eligibility = build_g5_conversion_eligibility_ledger(
+        pinned_case_input_bundle=pinned,
+        dependency_snapshot=snapshot,
+        g4_handoff_resolution=handoff,
+        upstream_scope_join_matrix=matrix,
+        grounded_result_evidence_set=evidence,
+        requested_scope=requested_scope,
+        requested_conversion_outcome=(
+            G5_GROUNDED_LIMITED_CONVERSION
+            if handoff.governed_promotion_input_count
+            else "unchanged_blocker"
+        ),
+        upstream_statuses=("partial", "limited"),
+        weakest_boundary={
+            "status": "limited",
+            "weakest_boundary_reason": "grounded_partial_admissible_terminal_cap",
+            "decision_grade": decision_grade,
+            "limitation_refs": limitation_refs,
+            "may_not_use_for": may_not_use_for,
+            "authority_posture": "governed",
+        },
+        useful_design_credit_requested=True,
+    )
     useful_join = build_g5_useful_design_metric_eligibility_join(
-        conversion_outcome="typed_blocker -> grounded_limited",
+        conversion_outcome=eligibility.conversion_outcome,
         useful_design_credit_requested=True,
         w11c_useful_design_gate={
             **w11c_gate,
@@ -9853,26 +9849,6 @@ def _layer3_g5_w12d_bridge(
                 _nested(case, ("expert_adjudication_delta", "expected_outcome"))
             ),
         },
-    )
-    eligibility = build_g5_conversion_eligibility_ledger(
-        pinned_case_input_bundle=pinned,
-        dependency_snapshot=snapshot,
-        g4_handoff_resolution=handoff,
-        upstream_scope_join_matrix=matrix,
-        grounded_result_evidence_set=evidence,
-        requested_scope=requested_scope,
-        requested_conversion_outcome="typed_blocker -> grounded_limited",
-        upstream_statuses=("partial", "limited"),
-        weakest_boundary={
-            "status": "limited",
-            "weakest_boundary_reason": "grounded_partial_admissible_terminal_cap",
-            "decision_grade": decision_grade,
-            "limitation_refs": limitation_refs,
-            "may_not_use_for": may_not_use_for,
-            "authority_posture": "governed",
-        },
-        useful_design_credit_requested=True,
-        useful_design_metric_eligibility_join=useful_join,
     )
     composition = build_g5_status_composition_ledger(
         conversion_eligibility_ledger=eligibility,
@@ -9897,6 +9873,7 @@ def _layer3_g5_w12d_bridge(
         "status_composition_ledger": composition,
         "useful_design_metric_eligibility_join": useful_join,
         "conversion_eligibility_ledger": eligibility,
+        "g4_handoff_resolution": handoff.model_dump(mode="json"),
         "genuine_partial_evidence_refs": [
             forecast_support_ref,
             proof_ref,
@@ -10054,6 +10031,8 @@ def _with_layer3_g5_conversion_gate(
             ],
         }
     )
+    if "g4_handoff_resolution" in bridge:
+        gate["g4_handoff_resolution"] = bridge["g4_handoff_resolution"]
     case["layer3_g5_conversion_gate"] = gate
     return case
 

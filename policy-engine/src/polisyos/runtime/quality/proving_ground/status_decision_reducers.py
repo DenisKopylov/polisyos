@@ -73,6 +73,26 @@ class Layer3ReducerDecision(_ReducerModel):
 
         return {self.status_field: self.status, "produced_by": dict(self.produced_by)}
 
+    def bind_persisted_record[RecordT: BaseModel](self, record: RecordT) -> RecordT:
+        """Bind the reducer's provenance to the complete JSON record it authors.
+
+        Args:
+            record: Final typed projection with a declared `produced_by` field.
+
+        Returns:
+            The same record type carrying its complete payload hash.
+        """
+
+        payload = record.model_dump(mode="json")
+        if "produced_by" not in payload:
+            raise ValueError("reducer_persisted_record_provenance_field_missing")
+        provenance = dict(self.produced_by)
+        provenance.pop("output_hash", None)
+        payload["produced_by"] = provenance
+        return record.model_copy(
+            update={"produced_by": {**provenance, "output_hash": _hash_payload(payload)}}
+        )
+
 
 class G1SourceGroundingClosureInputs(_ReducerModel):
     """Inputs for reducing G1 source-grounding closure."""

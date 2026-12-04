@@ -210,6 +210,33 @@ def test_layer3_g5_readiness_mirrors_g4_exact_artifact_and_drift_scaffold() -> N
     assert validation["summary"]["g5_manifest_runtime_drift_key_count"] == 0
 
 
+def test_layer3_g5_readback_refuses_changed_authority_projection(tmp_path: Path) -> None:
+    validator = _validator()
+    bundle = validator.g5.build_layer3_g5_bundle(REPO_ROOT)
+    manifest = bundle.readiness_manifest.model_dump(mode="json")
+    persisted = {**manifest["summary"], **manifest}
+    persisted["summary"]["status"] = "pass"
+    manifest_path = tmp_path / validator.READINESS_MANIFEST_PATH
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(json.dumps(persisted), encoding="utf-8")
+    assert validator._manifest_runtime_drift_keys(tmp_path, bundle) == ["status"]
+
+    path = validator.CONVERSION_ELIGIBILITY_LEDGER_PATH
+    ledger_path = tmp_path / path
+    ledger = bundle.conversion_eligibility_ledger.model_dump(mode="json")
+    ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+    assert not any(
+        issue["path"] == path.as_posix()
+        for issue in validator._validate_persisted_artifacts(tmp_path, bundle)
+    )
+    ledger["blocker_refs"] = []
+    ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+    assert any(
+        issue["code"] == "layer3_g5_manifest_runtime_drift" and issue["path"] == path.as_posix()
+        for issue in validator._validate_persisted_artifacts(tmp_path, bundle)
+    )
+
+
 def test_layer3_g5_write_path_must_include_every_expected_artifact(monkeypatch: Any) -> None:
     validator = _validator()
     expected_paths = tuple(Path(path) for path in sorted(EXPECTED_ARTIFACT_PATHS))

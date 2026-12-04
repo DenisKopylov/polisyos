@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import json
+from typing import TYPE_CHECKING
+
 import pytest
 from pydantic import ValidationError
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 REQUIRED_G7_CONFORMANCE_NEGATIVE_IDS = {
     "g5_unchanged_blocker_as_region_grounded",
@@ -76,11 +82,61 @@ def test_g7_dependency_snapshot_reports_current_g5_blocker() -> None:
     snapshot = g7.build_g7_dependency_readiness_snapshot(g7.DEFAULT_REPO_ROOT)
 
     assert snapshot.engineering_readiness_status == "pass"
+    assert snapshot.g5_readiness_status == "fail"
+    assert snapshot.g5_engineering_readiness_status == "pass"
     assert snapshot.g5_conversion_outcome == "unchanged_blocker"
     assert snapshot.g5_grounded_region_seed_count == 0
     assert snapshot.region_value_closure_status == ("blocked_by_current_g5_unchanged_blocker")
     assert "g7_region_widening" in snapshot.g5_may_not_use_for
     assert "g7_region_widening" in snapshot.g6_may_not_use_for
+    assert "layer3_g7_g5_readiness_missing" not in snapshot.issue_codes
+    report = g7.validate_layer3_g7_bundle(
+        g7.DEFAULT_REPO_ROOT, g7.build_layer3_g7_bundle(g7.DEFAULT_REPO_ROOT)
+    )
+    assert report.status == "pass"
+    assert report.summary["g7_region_grounded_case_count"] == 0
+
+
+def test_g7_distinguishes_failed_g5_engineering_from_a_missing_manifest(tmp_path: Path) -> None:
+    from polisyos.runtime.quality.proving_ground import region_widening as g7
+
+    manifest = json.loads((g7.DEFAULT_REPO_ROOT / g7.G5_READINESS_PATH).read_text())
+    path = tmp_path / g7.G5_READINESS_PATH
+    path.parent.mkdir(parents=True)
+    manifest["g5_engineering_readiness_status"] = "fail"
+    path.write_text(json.dumps(manifest))
+
+    present = g7.build_g7_dependency_readiness_snapshot(tmp_path)
+
+    assert present.g5_readiness_status == "fail"
+    assert present.engineering_readiness_status == "fail"
+    assert g7.G5_READINESS_PATH.as_posix() in present.loaded_artifact_paths
+    assert "layer3_g7_g5_dependency_not_ready" in present.issue_codes
+    assert "layer3_g7_g5_readiness_missing" not in present.issue_codes
+
+    manifest["status"] = "pass"
+    manifest["g5_engineering_readiness_status"] = "pass"
+    manifest["g5_conversion_outcome"] = "unknown-conversion"
+    path.write_text(json.dumps(manifest))
+    records_path = tmp_path / g7.G5_CONVERSION_RECORDS_PATH
+    records = json.loads((g7.DEFAULT_REPO_ROOT / g7.G5_CONVERSION_RECORDS_PATH).read_text())
+    records["conversion_records"][0]["conversion_outcome"] = "unknown-conversion"
+    records["conversion_records"][0]["grounding_disposition"] = "grounded_limited"
+    records_path.write_text(json.dumps(records))
+
+    unknown = g7.build_g7_dependency_readiness_snapshot(tmp_path)
+
+    assert "layer3_g7_g5_dependency_not_ready" in unknown.issue_codes
+    assert "layer3_g7_g5_readiness_missing" not in unknown.issue_codes
+    assert unknown.g5_grounded_region_seed_count == 0
+    assert unknown.region_value_closure_status == "blocked_by_no_real_grounded_region_breadth"
+
+    path.unlink()
+    missing = g7.build_g7_dependency_readiness_snapshot(tmp_path)
+
+    assert g7.G5_READINESS_PATH.as_posix() in missing.missing_artifact_paths
+    assert "layer3_g7_g5_readiness_missing" in missing.issue_codes
+    assert "layer3_g7_g5_dependency_not_ready" not in missing.issue_codes
 
 
 def test_g7_dependency_snapshot_preserves_control_plane_search_boundary() -> None:

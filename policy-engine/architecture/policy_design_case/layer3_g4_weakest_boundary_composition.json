@@ -1,6 +1,16 @@
 {
-  "blocker_refs": [],
-  "issue_codes": [],
+  "blocker_refs": [
+    "layer3_g4_upstream_may_not_use_for_ignored",
+    "layer3_g4_fixture_scoped_grounding_non_authoritative",
+    "canonical_n9_promotion_sequence_required",
+    "layer3_g4_dependency_not_ready:fail"
+  ],
+  "issue_codes": [
+    "layer3_g4_upstream_may_not_use_for_ignored",
+    "layer3_g4_fixture_scoped_grounding_non_authoritative",
+    "canonical_n9_promotion_sequence_required",
+    "layer3_g4_dependency_not_ready:fail"
+  ],
   "limitation_refs": [],
   "produced_by": {
     "input_hashes": {
@@ -8,14 +18,14 @@
       "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:79c5a3b9ac60c527ea9bf35d870a1130fd32908dca6b0d9e47a4a2913d25a025",
       "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:4c3c170f4ebbc8478925b4084e61331f1f0da4d5a9feac0c831883683d549156"
     },
-    "output_hash": "sha256:eb8f287c5217ce00ced9a284837098e6199603c414f611776d0b75da83fb28b3",
+    "output_hash": "sha256:cab1863cccf475c544e10cd0a09509df5fd1ec8a2b3898dc67bc2dfbc8a05c18",
     "reducer_id": "reduce_g4_promotion_state",
     "reducer_version": "v1",
     "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
-    "vocabulary_status_id": "governed_promoted"
+    "vocabulary_status_id": "promotion_blocked"
   },
   "promotion_scope": {},
-  "promotion_state": "governed_promoted",
-  "status": "pass",
-  "weakest_boundary_reason": "all_required_refs_pass"
+  "promotion_state": "promotion_blocked",
+  "status": "fail",
+  "weakest_boundary_reason": "layer3_g4_upstream_may_not_use_for_ignored;layer3_g4_fixture_scoped_grounding_non_authoritative;canonical_n9_promotion_sequence_required;layer3_g4_dependency_not_ready:fail"
 }

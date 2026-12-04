@@ -704,10 +704,18 @@ def test_layer3_g5_persisted_bundle_uses_compute_path_not_green_unchanged_blocke
     eligibility = payload["conversion_eligibility_ledger"]
 
     if eligibility["conversion_outcome"] == "unchanged_blocker":
-        assert eligibility["status"] == "pass"
+        assert eligibility["status"] == "fail"
         assert payload["g4_handoff_resolution"]["governed_promotion_input_count"] == 0
-        assert payload["readiness_manifest"]["status"] == "pass"
-        assert payload["readiness_manifest"]["summary"]["status"] == "pass"
+        assert payload["readiness_manifest"]["status"] == "fail"
+        assert payload["readiness_manifest"]["summary"]["status"] == "fail"
+        assert payload["readiness_manifest"]["g5_engineering_readiness_status"] == "pass"
+        assert "g7_region_widening" in payload["conversion_records"][0]["may_not_use_for"]
+        assert eligibility["produced_by"]["reducer_id"] == "reduce_g5_conversion_outcome"
+        assert eligibility["produced_by"]["input_hashes"]
+        assert g5.validate_layer3_g5_bundle(REPO_ROOT, bundle) == g5.validate_layer3_g5_bundle(
+            REPO_ROOT, payload
+        )
+        assert g5.validate_layer3_g5_bundle(REPO_ROOT, payload).status == "pass"
         assert (
             "layer3_g5_blocked_promotion_used_as_conversion"
             not in payload["readiness_manifest"]["issue_codes"]
@@ -2074,7 +2082,9 @@ def test_layer3_g5_mixed_upstream_statuses_narrow_or_block_conversion() -> None:
     assert "layer3_g5_mixed_status_composition_missing" in ledger.issue_codes
 
 
-def test_layer3_g5_genuine_partial_evidence_routes_to_grounded_limited_with_downgrade() -> None:
+def test_layer3_g5_genuine_partial_evidence_routes_to_grounded_limited_with_downgrade(
+    tmp_path: Path,
+) -> None:
     g5 = _g5()
     inputs = _valid_eligibility_kwargs(g5)
     inputs["g4_handoff_resolution"] = _g4_resolution(
@@ -2106,6 +2116,22 @@ def test_layer3_g5_genuine_partial_evidence_routes_to_grounded_limited_with_down
     assert "limited_to_observable_source_subset" in ledger.limitation_refs
     assert "production_authority" in ledger.may_not_use_for
     assert "layer3_g5_partial_status_flattened" not in ledger.issue_codes
+
+    gx = import_module("tools.quality.validation.check_policy_design_case_layer3_gx_hardening")
+    path = Path("layer3_g5_conversion_eligibility_ledger.json")
+    record = ledger.model_dump(mode="json")
+    (tmp_path / path).write_text(json.dumps(record), encoding="utf-8")
+    assert (
+        gx.build_persisted_status_recompute_drift(tmp_path, artifact_paths=(path,))["status"]
+        == "pass"
+    )
+
+    record["limitation_refs"] = []
+    (tmp_path / path).write_text(json.dumps(record), encoding="utf-8")
+    changed = gx.build_persisted_status_recompute_drift(tmp_path, artifact_paths=(path,))
+    assert {issue["code"] for issue in changed["issues"]} == {
+        "layer3_gx_recompute_output_hash_mismatch"
+    }
 
 
 def test_layer3_g5_omitted_partial_boundary_grade_fails_closed_to_descriptive_only() -> None:

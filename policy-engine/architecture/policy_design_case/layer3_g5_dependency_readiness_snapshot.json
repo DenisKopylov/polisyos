@@ -17,7 +17,7 @@
   "g3_public_projection_status": "pass",
   "g3_search_recall_status": "pass",
   "g3_w12d_consumer_gate_status": "fail",
-  "g4_dependency_status": "pass",
+  "g4_dependency_status": "fail",
   "g4_g5_promotion_handoff_status": "pass",
   "g4_governed_promoted_count": 0,
   "g4_promotion_blocked_count": 2,
@@ -29,6 +29,7 @@
   "gl_reference_resolution_status": "reissue_required",
   "gl_reissue_status": "reissue_required",
   "issue_codes": [
+    "layer3_g5_g4_dependency_not_ready",
     "layer3_g5_gl_pass_with_reissue_required"
   ],
   "loaded_artifact_paths": [
@@ -69,6 +70,6 @@
   "missing_artifact_paths": [],
   "rule_version": "policyos.layer3.g5.first_proving_ground_conversion.v1",
   "schema_version": "policyos.policy_design_case.layer3_g5_proving_ground_conversion.v1",
-  "status": "pass",
+  "status": "fail",
   "w12d_payload_freshness_status": "not_provided"
 }

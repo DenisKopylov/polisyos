@@ -1,5 +1,5 @@
 {
-  "engineering_readiness_status": "fail",
+  "engineering_readiness_status": "pass",
   "g1_index_freshness_status": "pass",
   "g1_readiness_status": "pass",
   "g1_search_recall_status": "fail",
@@ -18,13 +18,14 @@
   ],
   "g4_governance_throughput_status": "pass",
   "g4_governed_promoted_count": 0,
-  "g4_promotion_blocked_count": 0,
-  "g4_promotion_record_count": 0,
+  "g4_promotion_blocked_count": 2,
+  "g4_promotion_record_count": 2,
   "g4_readiness_status": "fail",
   "g5_conversion_outcome": "unchanged_blocker",
   "g5_conversion_record_count": 1,
   "g5_demand_pull_attempt_status": "pass",
   "g5_dependency_health_metric_snapshot_status": "fail",
+  "g5_engineering_readiness_status": "pass",
   "g5_envelope_expansion_status": "blocked",
   "g5_grounded_region_seed_count": 0,
   "g5_grounding_disposition": "ungrounded_blocked",
@@ -46,10 +47,15 @@
     "legal_authority_without_gl",
     "useful_design_rate_floor_relaxation",
     "g6_arbitrary_request_orchestration",
-    "g7_region_widening"
+    "g7_region_widening",
+    "closeout_verdict",
+    "claim_authority",
+    "source_data_truth_authority",
+    "useful_design_credit_before_g5",
+    "human_override_of_a_incompleteness"
   ],
   "g5_readiness_status": "fail",
-  "g5_status_composition_status": "fail",
+  "g5_status_composition_status": "pass",
   "g5_w12d_consumer_gate_status": "pass",
   "g6_agent_run_record_count": 1,
   "g6_demand_pull_vs_abstention_status": "pass",
@@ -83,7 +89,6 @@
   "g6_result_outcome": "g5_unchanged_blocker",
   "g6_search_ledger_status": "pass",
   "issue_codes": [
-    "layer3_g7_g5_readiness_missing",
     "layer3_g7_current_g5_unchanged_blocker"
   ],
   "loaded_artifact_paths": [

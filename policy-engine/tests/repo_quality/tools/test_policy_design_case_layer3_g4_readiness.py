@@ -262,13 +262,30 @@ def test_layer3_g4_manifest_drift_checks_summary_and_top_level(tmp_path: Path) -
     persisted["summary"]["g4_promotion_blocked_count"] = (
         int(persisted["summary"]["g4_promotion_blocked_count"]) + 1
     )
+    persisted["promotion_state"] = "governed_promoted"
     manifest_path = tmp_path / "architecture/policy_design_case/layer3_g4_readiness_manifest.json"
     manifest_path.parent.mkdir(parents=True)
     manifest_path.write_text(json.dumps(persisted), encoding="utf-8")
 
     assert validator._manifest_runtime_drift_keys(tmp_path, runtime_bundle) == [
-        "g4_promotion_blocked_count"
+        "promotion_state",
+        "g4_promotion_blocked_count",
     ]
+
+    path = validator.WEAKEST_BOUNDARY_COMPOSITION_PATH
+    boundary_path = tmp_path / path
+    record = runtime_bundle.weakest_boundary_composition.model_dump(mode="json")
+    boundary_path.write_text(json.dumps(record), encoding="utf-8")
+    assert not any(
+        issue["path"] == path.as_posix()
+        for issue in validator._validate_persisted_artifacts(tmp_path, runtime_bundle)
+    )
+    record["blocker_refs"] = []
+    boundary_path.write_text(json.dumps(record), encoding="utf-8")
+    assert any(
+        issue["code"] == "layer3_g4_manifest_runtime_drift" and issue["path"] == path.as_posix()
+        for issue in validator._validate_persisted_artifacts(tmp_path, runtime_bundle)
+    )
 
 
 def test_layer3_g4_readiness_persisted_conformance_covers_task7_negatives() -> None:

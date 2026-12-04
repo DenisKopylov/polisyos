@@ -2123,18 +2123,24 @@ def test_w12d_layer3_g5_current_committed_grounding_fails_validation(
     }
 
 
-def test_w12d_layer3_g5_grounding_gate_is_general_not_case_pinned(
-    w12d_s9_report: dict[str, object],
+def test_w12d_layer3_g5_grounding_cannot_replace_case_scoped_g4_promotion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P31/P33: committed grounding, not case id, controls graded conversion."""
+    """Committed G2/G3 grounding still requires the matching G4 promotion."""
 
-    case = next(
-        copy.deepcopy(case)
-        for case in w12d_s9_report["cases"]
-        if case["case_id"] == "ua-msme-affordable-loans-2022"
+    g5 = __import__(
+        "polisyos.runtime.quality.proving_ground.proving_ground_conversion",
+        fromlist=["_read_optional_json"],
     )
-    case.pop("layer3_g5_conversion_gate", None)
+    case = copy.deepcopy(g5._g5_readiness_w12d_payload()["cases"][0])
+    case["layer3_g5_terminal_cap"] = {
+        "terminal_state": "grounded_partial_admissible",
+        "conversion_outcome": "publish-with-limitation",
+        "floor_relaxation_used": False,
+        "decision_grade": "descriptive_only",
+        "limitation_refs": ["limitation://partial-observation"],
+        "may_not_use_for": ["production_authority"],
+    }
     case["case_id"] = "second-grounded-partial-probe"
     case["layer3_g2_forecast_gate"]["case_id"] = case["case_id"]
     case["layer3_g3_analytics_search_gate"]["case_id"] = case["case_id"]
@@ -2156,10 +2162,6 @@ def test_w12d_layer3_g5_grounding_gate_is_general_not_case_pinned(
     case["layer3_g3_analytics_search_gate"]["g3_proof_carrying_analytics_ref"] = proof_ref
     case["layer3_g3_analytics_search_gate"]["g3_ir_analytics_bridge_ref"] = proof_hash
 
-    g5 = __import__(
-        "polisyos.runtime.quality.proving_ground.proving_ground_conversion",
-        fromlist=["_read_optional_json"],
-    )
     original_read_optional_json = g5._read_optional_json
 
     def fake_read_optional_json(repo_root: Path, relative_path: Path) -> dict[str, Any] | None:
@@ -2303,8 +2305,13 @@ def test_w12d_layer3_g5_grounding_gate_is_general_not_case_pinned(
     grounded_gate = dict(grounded["layer3_g5_conversion_gate"])
 
     assert grounded_gate["case_id"] == "second-grounded-partial-probe"
-    assert grounded_gate["conversion_classification"] == "typed_blocker -> grounded_limited"
-    assert grounded_gate["counts_toward_useful_design"] is True
+    assert grounded_gate["conversion_classification"] == "unchanged_blocker"
+    assert grounded_gate["counts_toward_useful_design"] is False
+    assert grounded_gate["useful_design_credit_count"] == 0
+    handoff = grounded_gate["g4_handoff_resolution"]
+    assert handoff["governed_promotion_input_count"] == 0
+    assert "layer3_g5_promotion_record_missing" in handoff["issue_codes"]
+    assert "g7_region_widening" in grounded_gate["may_not_use_for"]
     assert grounded_gate["committed_grounding_resolution"]["status"] == "pass"
     assert grounded_gate["committed_grounding_resolution"]["g2_record_bound_to_case"] is True
     assert grounded_gate["committed_grounding_resolution"]["g3_record_bound_to_case"] is True

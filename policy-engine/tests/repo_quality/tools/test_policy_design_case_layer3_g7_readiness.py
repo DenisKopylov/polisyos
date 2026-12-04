@@ -130,6 +130,7 @@ REQUIRED_G7_CONFORMANCE_NEGATIVE_IDS = {
 
 TASK1_REQUIRED_ISSUE_CODES = {
     "layer3_g7_g5_readiness_missing",
+    "layer3_g7_g5_dependency_not_ready",
     "layer3_g7_g6_readiness_missing",
     "layer3_g7_current_g5_unchanged_blocker",
     "layer3_g7_no_real_grounded_region_breadth",
@@ -328,6 +329,42 @@ def test_layer3_g7_stale_persisted_manifest_fails_closed(monkeypatch: Any) -> No
     assert "layer3_g7_manifest_runtime_drift" in {issue["code"] for issue in validation["issues"]}
 
 
+def test_layer3_g7_registered_reader_rejects_forged_region_closure(tmp_path: Path) -> None:
+    manifest_path = validator.READINESS_MANIFEST_PATH
+    paths = (
+        *validator.EXPECTED_ARTIFACT_PATHS,
+        *g7.G7_DEPENDENCY_PATHS,
+        validator.GENERATED_ARTIFACTS_TOML_PATH,
+        validator.GENERATED_ARTIFACTS_DOC_PATH,
+        validator.INVENTORY_PATH,
+        validator.PUBLIC_SURFACE_DOC_PATH,
+        validator.DOCUMENTATION_INVENTORY_PATH,
+        validator.REFERENCE_INDEX_PATH,
+        validator.RUNTIME_QUALITY_README_PATH,
+    )
+    for path in dict.fromkeys(paths):
+        if path == manifest_path:
+            continue
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(REPO_ROOT / path)
+    manifest = validator._read_json(REPO_ROOT / manifest_path)
+    assert manifest["status"] == "pass"
+    assert manifest["region_closure_authority_status"] == "blocked"
+    manifest["region_closure_authority_status"] = "pass"
+    validator._write_json(tmp_path / manifest_path, manifest)
+
+    report = validator.validate_layer3_g7_readiness(tmp_path)
+
+    assert report["status"] == "fail"
+    assert report["summary"]["g7_region_grounded_case_count"] == 0
+    assert any(
+        issue["code"] == "layer3_g7_manifest_runtime_drift"
+        and "region_closure_authority_status" in issue["message"]
+        for issue in report["issues"]
+    )
+
+
 def test_layer3_g7_readiness_writes_complete_conformance_negative_matrix() -> None:
     validator = _validator()
 
@@ -371,7 +408,7 @@ def test_layer3_g7_readiness_fails_when_conformance_negative_is_missing(
 
     monkeypatch.setattr(g7, "build_g7_conformance_report", failing_conformance_report)
 
-    validation = validator.validate_layer3_g7_readiness(REPO_ROOT, write=True)
+    validation = validator.validate_layer3_g7_readiness(REPO_ROOT)
 
     assert validation["status"] == "fail"
     assert validation["summary"]["g7_conformance_status"] == "fail"

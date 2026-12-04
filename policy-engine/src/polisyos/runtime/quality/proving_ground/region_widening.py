@@ -187,6 +187,7 @@ G7_PUBLIC_PROJECTION_DENIED_USES: tuple[str, ...] = tuple(
 
 ALL_ISSUE_CODES: tuple[str, ...] = (
     "layer3_g7_g5_readiness_missing",
+    "layer3_g7_g5_dependency_not_ready",
     "layer3_g7_g6_readiness_missing",
     "layer3_g7_current_g5_unchanged_blocker",
     "layer3_g7_no_real_grounded_region_breadth",
@@ -426,6 +427,7 @@ class Layer3G7DependencyReadinessSnapshot(_G7Model):
     g4_promotion_blocked_count: int = Field(default=0, ge=0)
     g4_governance_throughput_status: str = "missing"
     g5_readiness_status: str = "missing"
+    g5_engineering_readiness_status: str = "missing"
     g5_conversion_outcome: str | None = None
     g5_grounding_disposition: str | None = None
     g5_grounded_region_seed_count: int = Field(default=0, ge=0)
@@ -2491,6 +2493,10 @@ def build_g7_dependency_readiness_snapshot(repo_root: Path) -> Layer3G7Dependenc
     g4_throughput = _as_mapping(payloads[G4_GOVERNANCE_THROUGHPUT_DELTA_PATH])
 
     g5_readiness = _as_mapping(payloads[G5_READINESS_PATH])
+    g5_readiness_status = (
+        str(g5_readiness.get("status") or "invalid") if g5_readiness else "missing"
+    )
+    g5_engineering_status = str(g5_readiness.get("g5_engineering_readiness_status") or "missing")
     g5_records = _as_mapping_rows(
         _as_mapping(payloads[G5_CONVERSION_RECORDS_PATH]).get("conversion_records")
     )
@@ -2500,12 +2506,20 @@ def build_g7_dependency_readiness_snapshot(repo_root: Path) -> Layer3G7Dependenc
         g5_record.get("conversion_outcome") or g5_readiness.get("g5_conversion_outcome")
     )
     g5_grounding_disposition = _optional_str(g5_record.get("grounding_disposition"))
+    g5_readiness_issue = _g5_dependency_issue_code(
+        authority_status=g5_readiness_status,
+        engineering_status=g5_engineering_status,
+        conversion_outcome=g5_conversion_outcome,
+    )
+    g5_dependency_ready = g5_readiness_issue is None and "g7_region_widening" in g5_may_not_use_for
     g5_grounded_seed_count = sum(
         1
         for row in g5_records
-        if row.get("case_id") == G7_PINNED_CASE_ID
+        if g5_dependency_ready
+        and row.get("case_id") == G7_PINNED_CASE_ID
         and row.get("grounding_disposition") in {"grounded_limited", "grounded_abstention"}
-        and row.get("conversion_outcome") != "unchanged_blocker"
+        and row.get("conversion_outcome") == g5_conversion_outcome
+        and g5_conversion_outcome != "unchanged_blocker"
     )
 
     g6_readiness = _as_mapping(payloads[G6_READINESS_PATH])
@@ -2524,7 +2538,7 @@ def build_g7_dependency_readiness_snapshot(repo_root: Path) -> Layer3G7Dependenc
         g5_grounded_region_seed_count=g5_grounded_seed_count,
     )
     issue_codes = _snapshot_issue_codes(
-        g5_readiness_status=_manifest_status(g5_readiness),
+        g5_readiness_issue=g5_readiness_issue,
         g6_readiness_status=_manifest_status(g6_readiness),
         region_value_closure_status=region_value_status,
         missing_paths=missing_paths,
@@ -2535,7 +2549,7 @@ def build_g7_dependency_readiness_snapshot(repo_root: Path) -> Layer3G7Dependenc
         g4_status=str(
             g4_readiness.get("g4_g5_promotion_handoff_status") or _manifest_status(g4_readiness)
         ),
-        g5_status=_manifest_status(g5_readiness),
+        g5_status="pass" if g5_dependency_ready else "fail",
         g6_status=_manifest_status(g6_readiness),
         s14_status=_readiness_presence_status(_as_mapping(payloads[S14_ASSURANCE_MANIFEST_PATH])),
         s14_helper_status=_s14_helper_availability_status(),
@@ -2560,7 +2574,8 @@ def build_g7_dependency_readiness_snapshot(repo_root: Path) -> Layer3G7Dependenc
             1 for row in g4_records if row.get("promotion_state") != "governed_promoted"
         ),
         g4_governance_throughput_status=_status_value(g4_throughput),
-        g5_readiness_status=_manifest_status(g5_readiness),
+        g5_readiness_status=g5_readiness_status,
+        g5_engineering_readiness_status=g5_engineering_status,
         g5_conversion_outcome=g5_conversion_outcome,
         g5_grounding_disposition=g5_grounding_disposition,
         g5_grounded_region_seed_count=g5_grounded_seed_count,
@@ -2658,12 +2673,17 @@ def validate_layer3_g7_bundle(
     )
     snapshot = bundle.dependency_readiness_snapshot
     issues: list[Layer3G7ValidationIssue] = []
-    if snapshot.g5_readiness_status != "pass":
+    g5_readiness_issue = _g5_dependency_issue_code(
+        authority_status=snapshot.g5_readiness_status,
+        engineering_status=snapshot.g5_engineering_readiness_status,
+        conversion_outcome=snapshot.g5_conversion_outcome,
+    )
+    if g5_readiness_issue is not None:
         issues.append(
             _issue(
-                "layer3_g7_g5_readiness_missing",
-                "$.dependency_readiness_snapshot.g5_readiness_status",
-                "G7 requires G5 readiness to exist and pass before dependency use.",
+                g5_readiness_issue,
+                "$.dependency_readiness_snapshot",
+                "G7 requires a G5 engineering result with a consistent conversion outcome.",
             )
         )
     if snapshot.g6_readiness_status != "pass":
@@ -4622,7 +4642,7 @@ def _engineering_readiness_status(
 
 def _snapshot_issue_codes(
     *,
-    g5_readiness_status: str,
+    g5_readiness_issue: str | None,
     g6_readiness_status: str,
     region_value_closure_status: str,
     missing_paths: tuple[str, ...],
@@ -4630,8 +4650,8 @@ def _snapshot_issue_codes(
     issues: list[str] = []
     if missing_paths:
         issues.append("layer3_g7_persisted_artifact_missing")
-    if g5_readiness_status != "pass":
-        issues.append("layer3_g7_g5_readiness_missing")
+    if g5_readiness_issue is not None:
+        issues.append(g5_readiness_issue)
     if g6_readiness_status != "pass":
         issues.append("layer3_g7_g6_readiness_missing")
     if region_value_closure_status == "blocked_by_current_g5_unchanged_blocker":
@@ -4639,6 +4659,25 @@ def _snapshot_issue_codes(
     elif region_value_closure_status == "blocked_by_no_real_grounded_region_breadth":
         issues.append("layer3_g7_no_real_grounded_region_breadth")
     return tuple(dict.fromkeys(issues))
+
+
+def _g5_dependency_issue_code(
+    *, authority_status: str, engineering_status: str, conversion_outcome: str | None
+) -> str | None:
+    from polisyos.runtime.quality.proving_ground.proving_ground_conversion import (
+        G5_CONVERSION_OUTCOMES,
+    )
+
+    if authority_status == "missing":
+        return "layer3_g7_g5_readiness_missing"
+    allowed_authority = "fail" if conversion_outcome == "unchanged_blocker" else "pass"
+    if (
+        conversion_outcome not in G5_CONVERSION_OUTCOMES
+        or engineering_status != "pass"
+        or authority_status != allowed_authority
+    ):
+        return "layer3_g7_g5_dependency_not_ready"
+    return None
 
 
 def _issue(code: str, path: str, message: str) -> Layer3G7ValidationIssue:

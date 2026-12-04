@@ -126,6 +126,7 @@ EXPECTED_MANIFEST_DRIFT_KEYS: tuple[str, ...] = (
     "g5_effective_evidence_independence_status",
     "g5_conversion_record_count",
     "g5_conversion_outcome",
+    "g5_engineering_readiness_status",
     "g5_grounded_conversion_count",
     "g5_w12d_consumer_gate_status",
     "g5_envelope_expansion_status",
@@ -154,7 +155,7 @@ def validate_layer3_g5_readiness(repo_root: Path, *, write: bool = False) -> dic
     registration_statuses = _registration_statuses(root)
     issues: list[dict[str, str]] = []
     issues.extend(_normalize_issues(runtime_report.get("issues", [])))
-    issues.extend(_validate_persisted_artifacts(root))
+    issues.extend(_validate_persisted_artifacts(root, runtime_bundle))
     issues.extend(_validate_written_artifact_set(written_artifact_paths) if write else [])
     issues.extend(_manifest_runtime_drift_issues(drift_keys))
     issues.extend(_validate_registration_and_docs(registration_statuses))
@@ -264,8 +265,10 @@ def _write_artifacts(repo_root: Path, bundle: g5.Layer3G5Bundle) -> list[str]:
     return written
 
 
-def _validate_persisted_artifacts(repo_root: Path) -> list[dict[str, str]]:
-    return [
+def _validate_persisted_artifacts(
+    repo_root: Path, bundle: g5.Layer3G5Bundle
+) -> list[dict[str, str]]:
+    issues = [
         _issue(
             "layer3_g5_persisted_artifact_missing",
             path.as_posix(),
@@ -274,6 +277,30 @@ def _validate_persisted_artifacts(repo_root: Path) -> list[dict[str, str]]:
         for path in EXPECTED_ARTIFACT_PATHS
         if not _resolve_repo_path(repo_root, path).exists()
     ]
+    expected_records = {
+        CONVERSION_ELIGIBILITY_LEDGER_PATH: _dump(bundle.conversion_eligibility_ledger),
+        CONVERSION_RECORDS_PATH: {
+            "schema_version": G5_SCHEMA_VERSION,
+            "rule_version": G5_RULE_VERSION,
+            "conversion_records": _dump(bundle.conversion_records),
+        },
+    }
+    for relative, expected in expected_records.items():
+        try:
+            stored = _read_json(_resolve_repo_path(repo_root, relative))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            stored = {}
+        if _json_dumps(stored) != _json_dumps(expected):
+            issues.append(
+                _issue(
+                    "layer3_g5_manifest_runtime_drift",
+                    relative.as_posix(),
+                    "Persisted conversion decisions differ from the native producer.",
+                )
+            )
+    return issues
 
 
 def _validate_written_artifact_set(written_paths: Sequence[str]) -> list[dict[str, str]]:
@@ -320,15 +347,22 @@ def _manifest_runtime_drift_keys(
         "status": runtime_manifest.get("status"),
         "issue_codes": runtime_manifest.get("issue_codes", []),
     }
-    persisted_summary = {
-        **_mapping(persisted.get("summary")),
-        **{key: persisted.get(key) for key in EXPECTED_MANIFEST_DRIFT_KEYS if key in persisted},
-    }
-    return [
-        key
-        for key in EXPECTED_MANIFEST_DRIFT_KEYS
-        if persisted_summary.get(key) != runtime_summary.get(key)
-    ]
+    persisted_summary = _mapping(persisted.get("summary"))
+    drift_keys: list[str] = []
+    for key in EXPECTED_MANIFEST_DRIFT_KEYS:
+        if key in {"status", "g5_conversion_outcome", "g5_engineering_readiness_status"} and (
+            key not in persisted or key not in persisted_summary
+        ):
+            drift_keys.append(key)
+            continue
+        expected = runtime_summary.get(key)
+        if (
+            (key in persisted and persisted[key] != expected)
+            or (key in persisted_summary and persisted_summary[key] != expected)
+            or (key not in persisted and key not in persisted_summary)
+        ):
+            drift_keys.append(key)
+    return drift_keys
 
 
 def _manifest_runtime_drift_issues(drift_keys: Sequence[str]) -> list[dict[str, str]]:

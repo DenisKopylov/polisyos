@@ -9,8 +9,24 @@
     "capability_reality_state": "implemented_but_not_orchestrated",
     "closeout_truth": {
       "blocker_codes": [
+        "canonical_n9_promotion_sequence_required",
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_upstream_may_not_use_for_ignored",
+        "layer3_g5_g4_dependency_not_ready",
+        "layer3_g5_gl_pass_with_reissue_required",
+        "layer3_g5_g1_source_contract_hash_missing",
+        "layer3_g5_g1_observed_time_missing",
+        "layer3_g5_g1_may_not_use_for_dropped",
+        "layer3_g5_g2_s2_replay_key_ref_missing",
+        "layer3_g5_missing_g2_calibration_ref",
+        "layer3_g5_g3_proof_status_overclaimed",
+        "layer3_g5_duplicate_source_lineage_ref_inflates_independence",
+        "layer3_g5_upstream_scope_join_missing",
+        "layer3_g5_grounded_limited_without_g2_g3_design_support",
+        "layer3_g5_grounded_contract_ref_missing",
+        "layer3_g5_cross_slice_checks_not_ready",
+        "layer3_g5_grounded_evidence_ref_missing",
+        "layer3_g5_requested_conversion_not_positive"
       ],
       "can_closeout": false,
       "status": "blocked",
@@ -79,8 +95,24 @@
     "capability_reality_state": "implemented_but_not_orchestrated",
     "closeout_truth": {
       "blocker_codes": [
+        "canonical_n9_promotion_sequence_required",
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_upstream_may_not_use_for_ignored",
+        "layer3_g5_g4_dependency_not_ready",
+        "layer3_g5_gl_pass_with_reissue_required",
+        "layer3_g5_g1_source_contract_hash_missing",
+        "layer3_g5_g1_observed_time_missing",
+        "layer3_g5_g1_may_not_use_for_dropped",
+        "layer3_g5_g2_s2_replay_key_ref_missing",
+        "layer3_g5_missing_g2_calibration_ref",
+        "layer3_g5_g3_proof_status_overclaimed",
+        "layer3_g5_duplicate_source_lineage_ref_inflates_independence",
+        "layer3_g5_upstream_scope_join_missing",
+        "layer3_g5_grounded_limited_without_g2_g3_design_support",
+        "layer3_g5_grounded_contract_ref_missing",
+        "layer3_g5_cross_slice_checks_not_ready",
+        "layer3_g5_grounded_evidence_ref_missing",
+        "layer3_g5_requested_conversion_not_positive"
       ],
       "can_closeout": false,
       "status": "blocked",
@@ -149,8 +181,24 @@
     "capability_reality_state": "implemented_but_not_orchestrated",
     "closeout_truth": {
       "blocker_codes": [
+        "canonical_n9_promotion_sequence_required",
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_upstream_may_not_use_for_ignored",
+        "layer3_g5_g4_dependency_not_ready",
+        "layer3_g5_gl_pass_with_reissue_required",
+        "layer3_g5_g1_source_contract_hash_missing",
+        "layer3_g5_g1_observed_time_missing",
+        "layer3_g5_g1_may_not_use_for_dropped",
+        "layer3_g5_g2_s2_replay_key_ref_missing",
+        "layer3_g5_missing_g2_calibration_ref",
+        "layer3_g5_g3_proof_status_overclaimed",
+        "layer3_g5_duplicate_source_lineage_ref_inflates_independence",
+        "layer3_g5_upstream_scope_join_missing",
+        "layer3_g5_grounded_limited_without_g2_g3_design_support",
+        "layer3_g5_grounded_contract_ref_missing",
+        "layer3_g5_cross_slice_checks_not_ready",
+        "layer3_g5_grounded_evidence_ref_missing",
+        "layer3_g5_requested_conversion_not_positive"
       ],
       "blockers": [],
       "can_closeout": false,
@@ -241,8 +289,24 @@
     "capability_reality_state": "implemented_but_not_orchestrated",
     "closeout_truth": {
       "blocker_codes": [
+        "canonical_n9_promotion_sequence_required",
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_upstream_may_not_use_for_ignored",
+        "layer3_g5_g4_dependency_not_ready",
+        "layer3_g5_gl_pass_with_reissue_required",
+        "layer3_g5_g1_source_contract_hash_missing",
+        "layer3_g5_g1_observed_time_missing",
+        "layer3_g5_g1_may_not_use_for_dropped",
+        "layer3_g5_g2_s2_replay_key_ref_missing",
+        "layer3_g5_missing_g2_calibration_ref",
+        "layer3_g5_g3_proof_status_overclaimed",
+        "layer3_g5_duplicate_source_lineage_ref_inflates_independence",
+        "layer3_g5_upstream_scope_join_missing",
+        "layer3_g5_grounded_limited_without_g2_g3_design_support",
+        "layer3_g5_grounded_contract_ref_missing",
+        "layer3_g5_cross_slice_checks_not_ready",
+        "layer3_g5_grounded_evidence_ref_missing",
+        "layer3_g5_requested_conversion_not_positive"
       ],
       "can_closeout": false,
       "status": "blocked",

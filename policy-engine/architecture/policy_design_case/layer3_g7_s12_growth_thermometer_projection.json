@@ -39,7 +39,13 @@
   "one_off_growth_refs": [],
   "reuse_rate": 0.0,
   "reused_primitive_refs": [
-    "layer3-g5-conversion-record:ua-msme-affordable-loans-2022:unchanged-blocker"
+    "layer3-g5-conversion-record:ua-msme-affordable-loans-2022:unchanged-blocker",
+    "g4-promotion-record:g4-request:ua-msme-source-only-valid",
+    "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json",
+    "repo://architecture/policy_design_case/layer3_g4_a_completeness_ledger.json",
+    "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json",
+    "repo://architecture/policy_design_case/layer3_g4_human_decision_integrity_gate.json",
+    "repo://architecture/policy_design_case/layer3_g4_g5_promotion_handoff.json"
   ],
   "rule_version": "policyos.layer3.g7.region_widening.v1",
   "s12_projection_contract_issue_codes": [],

@@ -54,12 +54,13 @@
   "g4_source_design_record_payload_status": "full_payload",
   "g4_source_design_record_resolution_status": "full_payload",
   "g4_w12d_payload_source_status": "not_required_for_source_only",
-  "g4_weakest_boundary_status": "pass",
+  "g4_weakest_boundary_status": "fail",
   "gl_context_status": "pass",
   "issue_codes": [],
+  "promotion_state": "promotion_blocked",
   "rule_version": "policyos.layer3.g4.shadow_to_governed_promotion.v1",
   "schema_version": "policyos.policy_design_case.layer3_g4_promotion_gate.v1",
-  "status": "pass",
+  "status": "fail",
   "summary": {
     "g0_dependency_status": "pass",
     "g1_dependency_status": "pass",
@@ -116,8 +117,9 @@
     "g4_source_design_record_payload_status": "full_payload",
     "g4_source_design_record_resolution_status": "full_payload",
     "g4_w12d_payload_source_status": "not_required_for_source_only",
-    "g4_weakest_boundary_status": "pass",
+    "g4_weakest_boundary_status": "fail",
     "gl_context_status": "pass",
+    "promotion_state": "promotion_blocked",
     "rule_version": "policyos.layer3.g4.shadow_to_governed_promotion.v1",
     "schema_version": "policyos.policy_design_case.layer3_g4_promotion_gate.v1"
   }

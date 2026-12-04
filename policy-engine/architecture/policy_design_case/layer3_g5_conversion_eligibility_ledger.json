@@ -1,7 +1,23 @@
 {
   "blocker_refs": [
+    "canonical_n9_promotion_sequence_required",
     "layer3_g4_fixture_scoped_grounding_non_authoritative",
-    "layer3_g4_upstream_may_not_use_for_ignored"
+    "layer3_g4_upstream_may_not_use_for_ignored",
+    "layer3_g5_g4_dependency_not_ready",
+    "layer3_g5_gl_pass_with_reissue_required",
+    "layer3_g5_g1_source_contract_hash_missing",
+    "layer3_g5_g1_observed_time_missing",
+    "layer3_g5_g1_may_not_use_for_dropped",
+    "layer3_g5_g2_s2_replay_key_ref_missing",
+    "layer3_g5_missing_g2_calibration_ref",
+    "layer3_g5_g3_proof_status_overclaimed",
+    "layer3_g5_duplicate_source_lineage_ref_inflates_independence",
+    "layer3_g5_upstream_scope_join_missing",
+    "layer3_g5_grounded_limited_without_g2_g3_design_support",
+    "layer3_g5_grounded_contract_ref_missing",
+    "layer3_g5_cross_slice_checks_not_ready",
+    "layer3_g5_grounded_evidence_ref_missing",
+    "layer3_g5_requested_conversion_not_positive"
   ],
   "conversion_outcome": "unchanged_blocker",
   "decision_grade": "unsupported",
@@ -11,15 +27,49 @@
   "limitation_refs": [
     "layer3_g5_no_governed_g4_input"
   ],
-  "may_not_use_for": [],
+  "may_not_use_for": [
+    "production_authority",
+    "production_claim_authority",
+    "rollout_authority",
+    "publication_authority",
+    "approval_authority",
+    "scorecard_authority",
+    "closeout_authority",
+    "runtime_closeout_authority",
+    "public_recommendation",
+    "policy_recommendation",
+    "legal_advice",
+    "claim_authority_without_upstream_grounding",
+    "causal_effect_authority_without_g2",
+    "proof_authority_without_g3",
+    "legal_authority_without_gl",
+    "useful_design_rate_floor_relaxation",
+    "g6_arbitrary_request_orchestration",
+    "g7_region_widening",
+    "closeout_verdict",
+    "claim_authority",
+    "source_data_truth_authority",
+    "useful_design_credit_before_g5",
+    "human_override_of_a_incompleteness"
+  ],
   "mixed_upstream_statuses": [],
   "produced_by": {
-    "reason": "no_governed_g4_promotion_input",
-    "reducer_id": "g5_no_governed_promotion_terminal",
-    "rule_version": "policyos.layer3.g5.first_proving_ground_conversion.v1"
+    "input_hashes": {
+      "repo://architecture/policy_design_case/layer3_g5_demand_pull_attempt_record.json": "sha256:e379912bbbe6c9853771b95a8cda4654af9f87191b456b6a8a38fa85a5cd843a",
+      "repo://architecture/policy_design_case/layer3_g5_dependency_readiness_snapshot.json": "sha256:159ead805fa5436b65b0e3aef22f5b93d2066bfebc3e814f36347924c49015b5",
+      "repo://architecture/policy_design_case/layer3_g5_g4_handoff_resolution.json": "sha256:134f5aa5e9b028910e24183f48e3902400c5c8c7108053daa8898e60b4abd4c6",
+      "repo://architecture/policy_design_case/layer3_g5_grounded_result_evidence_set.json": "sha256:40ac6b2258b4735f291185f2bcd9f794306e011a44544351a948e788a0bbe123",
+      "repo://architecture/policy_design_case/layer3_g5_pinned_case_input_bundle.json": "sha256:1054d3fa5386e6f93e9d1a4f7ee68e6ebf74a0bea6923165df1cd01cb0277094",
+      "repo://architecture/policy_design_case/layer3_g5_upstream_scope_join_matrix.json": "sha256:ffb22d1b6543d52a831c1a6ce428da590cd476fb4f3adb76b88319bc6f254ba7"
+    },
+    "output_hash": "sha256:048666aeec6e599e1e30d6555acf3d177935e64f490e894f39345f8af10f59bb",
+    "reducer_id": "reduce_g5_conversion_outcome",
+    "reducer_version": "v1",
+    "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
+    "vocabulary_status_id": "unchanged_blocker"
   },
   "requested_claim_families": [],
-  "status": "pass",
+  "status": "fail",
   "useful_design_credit_requested": false,
   "weakest_boundary_reason": "missing",
   "weakest_boundary_status": "missing"

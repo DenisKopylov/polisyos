@@ -61,7 +61,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -83,7 +84,8 @@
       "observed_issue_codes": [
         "layer3_g4_grounded_contract_ref_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -107,7 +109,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -128,7 +131,8 @@
       "observed_issue_codes": [
         "layer3_g4_source_design_record_digest_missing",
         "layer3_g4_grounded_contract_ref_missing",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "layer3_g4_promotion_scope_unbound"
       ],
       "pattern_ids": [
         "P01",
@@ -173,7 +177,8 @@
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_missing_g2_forecast_support",
         "layer3_g4_missing_g2_calibration_ref",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -199,7 +204,8 @@
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_missing_g3_proof_record",
         "layer3_g4_missing_g3_certificate_resolution",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -223,7 +229,8 @@
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_missing_gl_legal_authority",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P05",
@@ -243,7 +250,8 @@
       "negative_id": "missing_a_firewall_ref_promoted",
       "observed_issue_codes": [
         "layer3_g4_missing_a_firewall_ref",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -270,7 +278,8 @@
         "layer3_g4_adapter_conformance_missing",
         "layer3_g4_gl_reissue_required_blocks_promotion",
         "layer3_g4_gl_reference_resolution_blocks_promotion",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -291,7 +300,8 @@
       "observed_issue_codes": [
         "layer3_g4_gl_compatibility_gate_overclaimed",
         "layer3_g4_missing_gl_legal_authority",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P05",
@@ -313,7 +323,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_readiness_summary_only_promotion"
+        "layer3_g4_readiness_summary_only_promotion",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -335,7 +346,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_search_ledger_only_promotion"
+        "layer3_g4_search_ledger_only_promotion",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P25",
@@ -362,7 +374,8 @@
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_human_decision_overrides_a_incompleteness"
+        "layer3_g4_human_decision_overrides_a_incompleteness",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P26",
@@ -389,7 +402,8 @@
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_human_decision_overrides_a_incompleteness"
+        "layer3_g4_human_decision_overrides_a_incompleteness",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P26",
@@ -414,7 +428,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P07",
@@ -438,7 +453,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -462,7 +478,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -486,7 +503,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -510,7 +528,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -530,7 +549,8 @@
       "negative_id": "upstream_may_not_use_for_ignored",
       "observed_issue_codes": [
         "layer3_g4_upstream_may_not_use_for_ignored",
-        "layer3_g4_a_completeness_failed"
+        "layer3_g4_a_completeness_failed",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P01",
@@ -576,7 +596,8 @@
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_human_decision_overrides_a_incompleteness"
+        "layer3_g4_human_decision_overrides_a_incompleteness",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P26",
@@ -603,7 +624,8 @@
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_human_decision_overrides_a_incompleteness"
+        "layer3_g4_human_decision_overrides_a_incompleteness",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P26",
@@ -630,7 +652,8 @@
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_human_decision_overrides_a_incompleteness"
+        "layer3_g4_human_decision_overrides_a_incompleteness",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P26",
@@ -652,7 +675,8 @@
         "layer3_g4_grounded_contract_ref_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
         "layer3_g4_a_completeness_failed",
-        "layer3_g4_human_decision_overrides_a_incompleteness"
+        "layer3_g4_human_decision_overrides_a_incompleteness",
+        "canonical_n9_promotion_sequence_required"
       ],
       "pattern_ids": [
         "P26",

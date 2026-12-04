@@ -6,6 +6,7 @@
     "MACHINE"
   ],
   "blocker_refs": [
+    "canonical_n9_promotion_sequence_required",
     "layer3_g4_fixture_scoped_grounding_non_authoritative",
     "layer3_g4_upstream_may_not_use_for_ignored"
   ],

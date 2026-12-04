@@ -9,7 +9,8 @@
       ],
       "blocker_refs": [
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_upstream_may_not_use_for_ignored",
+        "canonical_n9_promotion_sequence_required"
       ],
       "candidate_ref": "s2-design-candidate:ua-msme-credit-support",
       "case_id": "ua-msme-affordable-loans-2022",
@@ -46,9 +47,9 @@
           "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:da3de15df7ad9da21159b9ccc7a9425104dc17f2dd495dada5fd915c9ec78162",
           "repo://architecture/policy_design_case/layer3_g4_human_decision_integrity_gate.json": "sha256:aa18515e1e5907b6a99c490df8efb0acddc155923b7d5889d2a0ac9261e81a53",
           "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:61b28210fd2722a9d08bd039780b22ab555955f864f15c45dd05ee050fc86f03",
-          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:61269157e776dc24f15b91c9614e5b3f892d4a7646dbaa79081da95c5c916caf"
+          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:4dfb6e483b197393f5df232e96f14f691476a47ea86074a7c0e2f5daeba571f8"
         },
-        "output_hash": "sha256:f48ed74e1c97c738371503ee3499e9a7a32a2bad04b913025a8cd84a9c525e12",
+        "output_hash": "sha256:f7a6080e8c2197d0686b603cae4446d6cd164bf85d5b3e02501689d1687b1262",
         "reducer_id": "reduce_g4_promotion_state",
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
@@ -85,7 +86,8 @@
       ],
       "blocker_refs": [
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_upstream_may_not_use_for_ignored",
+        "canonical_n9_promotion_sequence_required"
       ],
       "candidate_ref": "s2-design-candidate:blocked-upstream-boundary",
       "case_id": "ua-msme-affordable-loans-2022",
@@ -122,9 +124,9 @@
           "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:da3de15df7ad9da21159b9ccc7a9425104dc17f2dd495dada5fd915c9ec78162",
           "repo://architecture/policy_design_case/layer3_g4_human_decision_integrity_gate.json": "sha256:aa18515e1e5907b6a99c490df8efb0acddc155923b7d5889d2a0ac9261e81a53",
           "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:95543c745baef1d23a0deee45dafa014175fc9de3df72384b9cd73f92cd5901e",
-          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:05bef92352ece505ed66786541640b61786559e0529b38c3236591fad8d624fd"
+          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:0219b9806329bbb53661380b15fed65eda79c48efaefaef033b00c8c03e84b8d"
         },
-        "output_hash": "sha256:84e79c6f28cdbe5a119a01d14ca12bf07a16a6f9b592f7c56b5e6832e6f12cc6",
+        "output_hash": "sha256:505df56020db689ebb7600b2f88a51b3a574c7cd074c0942deea90de7a8936c8",
         "reducer_id": "reduce_g4_promotion_state",
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",

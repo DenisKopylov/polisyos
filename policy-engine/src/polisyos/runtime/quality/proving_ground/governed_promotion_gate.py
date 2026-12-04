@@ -361,6 +361,7 @@ ALL_ISSUE_CODES: tuple[str, ...] = (
     "layer3_g4_context_dependency_missing",
     "layer3_g4_dependency_readiness_snapshot_missing",
     "layer3_g4_promotion_input_missing",
+    "layer3_g4_promotion_scope_unbound",
     "layer3_g4_source_design_record_missing",
     "layer3_g4_source_design_record_unresolved",
     "layer3_g4_source_design_record_digest_missing",
@@ -2395,11 +2396,16 @@ def build_g4_weakest_boundary_composition(
             ):
                 blocker_refs.add("layer3_g4_upstream_may_not_use_for_ignored")
     blocker_refs.discard("layer3_g4_a_completeness_failed")
-    sorted_blockers = tuple(sorted(blocker_refs))
-    sorted_limitations = tuple(sorted(limitation_refs))
     promotion_scope = (
         dict(input_set.promotion_inputs[0].promotion_scope) if input_set.promotion_inputs else {}
     )
+    if not promotion_scope or any(
+        item.promotion_scope != promotion_scope for item in input_set.promotion_inputs
+    ):
+        blocker_refs.add("layer3_g4_promotion_scope_unbound")
+        promotion_scope = {}
+    sorted_blockers = tuple(sorted(blocker_refs))
+    sorted_limitations = tuple(sorted(limitation_refs))
     decision = reduce_g4_promotion_state(
         G4PromotionStateInputs(
             dependency_statuses=("pass",),
@@ -2413,17 +2419,18 @@ def build_g4_weakest_boundary_composition(
         )
     )
     status: Literal["pass", "fail"] = "pass" if decision.status == "governed_promoted" else "fail"
-    return Layer3G4WeakestBoundaryComposition(
-        status=status,
-        promotion_state=decision.status,  # type: ignore[arg-type]
-        promotion_scope=promotion_scope,
-        weakest_boundary_reason=(
-            ";".join(sorted_blockers) if sorted_blockers else "all_required_refs_pass"
-        ),
-        limitation_refs=sorted_limitations,
-        blocker_refs=sorted_blockers,
-        issue_codes=sorted_blockers,
-        produced_by=decision.produced_by,
+    return decision.bind_persisted_record(
+        Layer3G4WeakestBoundaryComposition(
+            status=status,
+            promotion_state=decision.status,  # type: ignore[arg-type]
+            promotion_scope=promotion_scope,
+            weakest_boundary_reason=(
+                ";".join(sorted_blockers) if sorted_blockers else "all_required_refs_pass"
+            ),
+            limitation_refs=sorted_limitations,
+            blocker_refs=sorted_blockers,
+            issue_codes=sorted_blockers,
+        )
     )
 
 
@@ -2616,11 +2623,9 @@ def build_g4_promotion_records(
     shared_limitations.update(contract_limitations)
     sorted_blockers = tuple(sorted(shared_blockers))
     sorted_limitations = tuple(sorted(shared_limitations))
-    reducer_blockers = (
-        (*sorted_blockers, "layer3_g4_weakest_boundary_blocked")
-        if weakest.promotion_state == "promotion_blocked" and not sorted_blockers
-        else sorted_blockers
-    )
+    reducer_blockers = [*sorted_blockers, CANONICAL_N9_PROMOTION_REQUIRED]
+    if weakest.promotion_state == "promotion_blocked" and not sorted_blockers:
+        reducer_blockers.append("layer3_g4_weakest_boundary_blocked")
     decision = reduce_g4_promotion_state(
         G4PromotionStateInputs(
             dependency_statuses=("pass",),
@@ -2639,38 +2644,41 @@ def build_g4_promotion_records(
     for index, promotion_input in enumerate(input_set.promotion_inputs):
         request_id = _request_id_for_input(input_set, index, promotion_input)
         records.append(
-            Layer3G4PromotionRecord(
-                promotion_record_id=f"g4-promotion-record:{request_id}",
-                promotion_state="promotion_blocked",
-                promotion_scope=dict(promotion_input.promotion_scope),
-                case_id=promotion_input.case_id,
-                candidate_ref=promotion_input.candidate_ref,
-                source_design_record_ref=promotion_input.source_design_record_ref,
-                source_design_record_digest=promotion_input.source_design_record_digest,
-                grounded_contract_set_ref=_g4_artifact_ref("layer3_g4_grounded_contract_set.json"),
-                a_completeness_ledger_ref=_g4_artifact_ref("layer3_g4_a_completeness_ledger.json"),
-                weakest_boundary_composition_ref=_g4_artifact_ref(
-                    "layer3_g4_weakest_boundary_composition.json"
-                ),
-                human_decision_integrity_gate_ref=_g4_artifact_ref(
-                    "layer3_g4_human_decision_integrity_gate.json"
-                ),
-                blocker_refs=tuple(
-                    dict.fromkeys((*sorted_blockers, CANONICAL_N9_PROMOTION_REQUIRED))
-                ),
-                limitation_refs=sorted_limitations,
-                upstream_contract_refs=upstream_refs,
-                closeout_consumer_gate_ref=_g4_artifact_ref(
-                    "layer3_g4_closeout_consumer_gate.json"
-                ),
-                pdc_compiler_consumer_gate_ref=_g4_artifact_ref(
-                    "layer3_g4_pdc_compiler_consumer_gate.json"
-                ),
-                g5_handoff_ref=_g4_artifact_ref("layer3_g4_g5_promotion_handoff.json"),
-                registry_ratchet_delta_ref=_g4_artifact_ref(
-                    "layer3_g4_registry_ratchet_delta.json"
-                ),
-                produced_by=decision.produced_by,
+            decision.bind_persisted_record(
+                Layer3G4PromotionRecord(
+                    promotion_record_id=f"g4-promotion-record:{request_id}",
+                    promotion_state="promotion_blocked",
+                    promotion_scope=dict(promotion_input.promotion_scope),
+                    case_id=promotion_input.case_id,
+                    candidate_ref=promotion_input.candidate_ref,
+                    source_design_record_ref=promotion_input.source_design_record_ref,
+                    source_design_record_digest=promotion_input.source_design_record_digest,
+                    grounded_contract_set_ref=_g4_artifact_ref(
+                        "layer3_g4_grounded_contract_set.json"
+                    ),
+                    a_completeness_ledger_ref=_g4_artifact_ref(
+                        "layer3_g4_a_completeness_ledger.json"
+                    ),
+                    weakest_boundary_composition_ref=_g4_artifact_ref(
+                        "layer3_g4_weakest_boundary_composition.json"
+                    ),
+                    human_decision_integrity_gate_ref=_g4_artifact_ref(
+                        "layer3_g4_human_decision_integrity_gate.json"
+                    ),
+                    blocker_refs=decision.blocker_refs,
+                    limitation_refs=sorted_limitations,
+                    upstream_contract_refs=upstream_refs,
+                    closeout_consumer_gate_ref=_g4_artifact_ref(
+                        "layer3_g4_closeout_consumer_gate.json"
+                    ),
+                    pdc_compiler_consumer_gate_ref=_g4_artifact_ref(
+                        "layer3_g4_pdc_compiler_consumer_gate.json"
+                    ),
+                    g5_handoff_ref=_g4_artifact_ref("layer3_g4_g5_promotion_handoff.json"),
+                    registry_ratchet_delta_ref=_g4_artifact_ref(
+                        "layer3_g4_registry_ratchet_delta.json"
+                    ),
+                )
             )
         )
     return tuple(records)
@@ -3597,6 +3605,8 @@ def _build_g4_promotion_chain(
 def _build_g4_promotion_chains_from_requests(
     repo_root: Path,
     requests: Sequence[Mapping[str, Any]],
+    *,
+    dependency_statuses: Sequence[str] = (),
 ) -> tuple[
     Layer3G4PromotionInputSet,
     Layer3G4GroundedContractSet,
@@ -3632,15 +3642,16 @@ def _build_g4_promotion_chains_from_requests(
             input_set,
             contract_set,
             ledger,
-            Layer3G4WeakestBoundaryComposition(
-                status="fail",
-                promotion_state="promotion_blocked"
-                if decision.status != "governed_promoted"
-                else "governed_promoted",
-                weakest_boundary_reason="layer3_g4_promotion_input_missing",
-                blocker_refs=issue_codes,
-                issue_codes=issue_codes,
-                produced_by=decision.produced_by,
+            decision.bind_persisted_record(
+                Layer3G4WeakestBoundaryComposition(
+                    status="fail",
+                    promotion_state="promotion_blocked"
+                    if decision.status != "governed_promoted"
+                    else "governed_promoted",
+                    weakest_boundary_reason="layer3_g4_promotion_input_missing",
+                    blocker_refs=issue_codes,
+                    issue_codes=issue_codes,
+                )
             ),
             Layer3G4HumanDecisionIntegrityGate(status="not_required"),
             (),
@@ -3725,14 +3736,31 @@ def _build_g4_promotion_chains_from_requests(
         blocker_refs=aggregate_blocker_refs,
         issue_codes=aggregate_issue_codes,
     )
+    promotion_scope = records[0].promotion_scope if records else {}
+    scoped_authority = bool(promotion_scope) and all(
+        record.promotion_state == "governed_promoted"
+        and record.case_id == records[0].case_id
+        and record.promotion_scope == promotion_scope
+        for record in records
+    )
+    promotion_blockers = tuple(
+        dict.fromkeys(
+            (
+                *blocker_refs,
+                *preserved_issue_codes,
+                *(ref for record in records for ref in record.blocker_refs),
+            )
+        )
+    )
+    if not scoped_authority and not promotion_blockers:
+        promotion_blockers = ("layer3_g4_promotion_scope_unbound",)
     combined_decision = reduce_g4_promotion_state(
         G4PromotionStateInputs(
             dependency_statuses=(
-                ("pass",)
-                if blocked_lanes_preserved
-                else tuple(boundary.status for boundary in weakest_boundaries)
+                *dependency_statuses,
+                *(boundary.status for boundary in weakest_boundaries),
             ),
-            blocker_refs=tuple(dict.fromkeys((*aggregate_blocker_refs, *aggregate_issue_codes))),
+            blocker_refs=promotion_blockers,
             limitation_refs=limitations,
             input_refs=_g4_reducer_input_refs(
                 promotion_input_set=combined_input_set,
@@ -3753,18 +3781,20 @@ def _build_g4_promotion_chains_from_requests(
         combined_input_set,
         combined_contract_set,
         combined_ledger,
-        Layer3G4WeakestBoundaryComposition(
-            status=combined_status,
-            promotion_state=combined_promotion_state,
-            weakest_boundary_reason=(
-                ";".join((*aggregate_blocker_refs, *aggregate_issue_codes))
-                if aggregate_blocker_refs or aggregate_issue_codes
-                else "all_required_refs_pass"
-            ),
-            limitation_refs=limitations,
-            blocker_refs=aggregate_blocker_refs,
-            issue_codes=aggregate_issue_codes,
-            produced_by=combined_decision.produced_by,
+        combined_decision.bind_persisted_record(
+            Layer3G4WeakestBoundaryComposition(
+                status=combined_status,
+                promotion_state=combined_promotion_state,
+                promotion_scope=dict(promotion_scope) if combined_status == "pass" else {},
+                weakest_boundary_reason=(
+                    ";".join(combined_decision.blocker_refs)
+                    if combined_decision.blocker_refs
+                    else "all_required_refs_pass"
+                ),
+                limitation_refs=limitations,
+                blocker_refs=combined_decision.blocker_refs,
+                issue_codes=combined_decision.issue_codes,
+            )
         ),
         Layer3G4HumanDecisionIntegrityGate(
             status=human_status,
@@ -4636,7 +4666,9 @@ def build_layer3_g4_bundle(repo_root: Path) -> Layer3G4Bundle:
         weakest_boundary,
         human_gate,
         promotion_records,
-    ) = _build_g4_promotion_chains_from_requests(root, request_payloads)
+    ) = _build_g4_promotion_chains_from_requests(
+        root, request_payloads, dependency_statuses=(snapshot.status,)
+    )
     closeout_gate = build_g4_closeout_consumer_gate(promotion_records)
     pdc_gate = build_g4_pdc_compiler_consumer_gate(promotion_records)
     g5_handoff = build_g4_g5_promotion_handoff(promotion_records)
@@ -4658,7 +4690,7 @@ def build_layer3_g4_bundle(repo_root: Path) -> Layer3G4Bundle:
         )
     )
     bundle_status: Literal["pass", "fail"] = (
-        "pass" if snapshot.status == "pass" and not issue_codes else "fail"
+        "pass" if weakest_boundary.status == "pass" and not issue_codes else "fail"
     )
     placeholder_manifest = Layer3G4ReadinessManifest(
         status=bundle_status,
@@ -4690,7 +4722,10 @@ def build_layer3_g4_bundle(repo_root: Path) -> Layer3G4Bundle:
     )
     readiness_manifest = Layer3G4ReadinessManifest(
         status=bundle_status,
-        summary=_g4_bundle_summary(bundle, repo_root=root),
+        summary={
+            **_g4_bundle_summary(bundle, repo_root=root),
+            "promotion_state": weakest_boundary.promotion_state,
+        },
         issue_codes=issue_codes,
     )
     return bundle.model_copy(update={"readiness_manifest": readiness_manifest})

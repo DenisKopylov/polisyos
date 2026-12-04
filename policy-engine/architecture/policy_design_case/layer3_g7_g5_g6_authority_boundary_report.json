@@ -17,7 +17,12 @@
     "legal_authority_without_gl",
     "useful_design_rate_floor_relaxation",
     "g6_arbitrary_request_orchestration",
-    "g7_region_widening"
+    "g7_region_widening",
+    "closeout_verdict",
+    "claim_authority",
+    "source_data_truth_authority",
+    "useful_design_credit_before_g5",
+    "human_override_of_a_incompleteness"
   ],
   "g6_may_not_use_for": [
     "production_authority",

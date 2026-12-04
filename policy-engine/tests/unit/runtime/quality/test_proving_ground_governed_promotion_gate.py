@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from importlib import import_module
 from pathlib import Path
@@ -603,7 +604,10 @@ def test_g4_runtime_bundle_uses_resolved_source_design_record_digest() -> None:
         == "sha256:1111111111111111111111111111111111111111111111111111111111111111"
         for record in promoted
     )
-    assert payload["readiness_manifest"]["status"] == "pass"
+    assert payload["weakest_boundary_composition"]["status"] == "fail"
+    assert payload["weakest_boundary_composition"]["promotion_state"] == "promotion_blocked"
+    assert payload["readiness_manifest"]["status"] == "fail"
+    assert payload["readiness_manifest"]["summary"]["promotion_state"] == "promotion_blocked"
     assert payload["readiness_manifest"]["issue_codes"] == []
     assert payload["readiness_manifest"]["summary"]["g4_grounded_contract_binding_scope"] == (
         "fixture_scoped"
@@ -920,7 +924,7 @@ def test_g4_runtime_bundle_does_not_promote_placeholder_design_record_digest() -
         record.get("source_design_record_digest", "").endswith("1111111111111111")
         for record in promoted
     )
-    assert payload["readiness_manifest"]["status"] == "pass"
+    assert payload["readiness_manifest"]["status"] == "fail"
     assert payload["readiness_manifest"]["issue_codes"] == []
     assert payload["readiness_manifest"]["summary"]["g4_grounded_contract_binding_scope"] == (
         "fixture_scoped"
@@ -1598,6 +1602,29 @@ def test_weakest_boundary_promotes_only_declared_scope_when_a_complete(
     assert _dump(weakest)["blocker_refs"] == []
     assert _dump(weakest)["promotion_scope"]["claim_families"] == ["source_data"]
 
+    admitted_scope = g4._build_g4_promotion_chains_from_requests(repo_root, [request])
+    assert admitted_scope[3].promotion_state == "promotion_blocked"
+    assert admitted_scope[3].promotion_scope == {}
+    assert admitted_scope[5][0].promotion_scope == weakest.promotion_scope
+    assert admitted_scope[5][0].blocker_refs == (g4.CANONICAL_N9_PROMOTION_REQUIRED,)
+
+    denied = json.loads(json.dumps(request))
+    denied["request_id"] = "g4-request:missing-forecast"
+    denied["candidate_ref"] = "s2-design-candidate:missing-forecast"
+    denied["promotion_scope"]["claim_families"] = ["causal_forecast"]
+    denied["promotion_scope"]["requires_causal_or_forecast_authority"] = True
+    denied["required_contract_families"] = ["g1_source_contract", "g2_forecast_support"]
+    mixed = g4._build_g4_promotion_chains_from_requests(repo_root, [request, denied])
+    mixed_boundary, mixed_records = mixed[3], mixed[5]
+    assert mixed_boundary.promotion_state == "promotion_blocked"
+    assert mixed_boundary.promotion_scope == {}
+    assert tuple(record.promotion_state for record in mixed_records) == (
+        "promotion_blocked",
+        "promotion_blocked",
+    )
+    assert mixed_records[0].blocker_refs == (g4.CANONICAL_N9_PROMOTION_REQUIRED,)
+    assert "layer3_g4_missing_g2_forecast_support" in mixed_records[1].blocker_refs
+
 
 def test_high_stakes_human_decision_not_required_bypass_blocks() -> None:
     g4 = _g4()
@@ -1948,11 +1975,32 @@ def test_task9_g4_promotion_records_are_reducer_authored_waist_court(
     )
     record = _dump(records[0])
 
-    assert record["promotion_state"] == "governed_promoted"
+    assert record["promotion_state"] == "promotion_blocked"
+    assert record["blocker_refs"] == [g4.CANONICAL_N9_PROMOTION_REQUIRED]
+    assert record["produced_by"]["vocabulary_status_id"] == record["promotion_state"]
     assert record["produced_by"]["reducer_id"] == "reduce_g4_promotion_state"
     assert record["produced_by"]["rule_version"] == ("policyos.layer3.gx.reducer_only_status.v1")
     assert record["produced_by"]["output_hash"].startswith("sha256:")
     assert record["produced_by"]["input_hashes"]
+    output_hash = record["produced_by"].pop("output_hash")
+    encoded = (json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
+    assert output_hash == f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+
+    gx = import_module("tools.quality.validation.check_policy_design_case_layer3_gx_hardening")
+    path = Path("layer3_g4_weakest_boundary_composition.json")
+    boundary_record = weakest.model_dump(mode="json")
+    (tmp_path / path).write_text(json.dumps(boundary_record), encoding="utf-8")
+    valid = gx.build_persisted_status_recompute_drift(tmp_path, artifact_paths=(path,))
+    assert valid["status"] == "pass"
+    assert valid["records"]
+
+    boundary_record["promotion_scope"] = {}
+    (tmp_path / path).write_text(json.dumps(boundary_record), encoding="utf-8")
+    changed = gx.build_persisted_status_recompute_drift(tmp_path, artifact_paths=(path,))
+    assert changed["status"] == "fail"
+    assert {issue["code"] for issue in changed["issues"]} == {
+        "layer3_gx_recompute_output_hash_mismatch"
+    }
 
 
 def test_consumer_gates_and_g5_handoff_are_reference_only_and_preserve_boundaries(

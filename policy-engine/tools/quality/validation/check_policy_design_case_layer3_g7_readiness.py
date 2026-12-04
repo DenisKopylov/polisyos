@@ -187,6 +187,7 @@ def validate_layer3_g7_readiness(repo_root: Path, *, write: bool = False) -> dic
     issues.extend(_validate_written_artifact_set(written_artifact_paths) if write else [])
     issues.extend(_manifest_runtime_drift_issues(drift_keys))
     issues.extend(_validate_registration_and_docs(registration_statuses))
+    issues.extend(_dump(bundle["runtime_validation"].issues))
     issues.extend(_validate_runtime_surfaces(bundle))
     normalized_issues = _deduplicate_issues(issues)
     return {
@@ -230,7 +231,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
     region_ref = "region://ua/msme-adjacent"
-    dependency_snapshot = g7.build_g7_dependency_readiness_snapshot(repo_root)
+    g7_bundle = g7.build_layer3_g7_bundle(repo_root)
+    dependency_snapshot = g7_bundle.dependency_readiness_snapshot
     candidate_set = g7.build_g7_region_candidate_set(
         region_ref=region_ref,
         case_rows=g7.default_readiness_candidate_rows(),
@@ -241,7 +243,6 @@ def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
         search_discovery_refs=search_discovery_refs,
         repo_root=repo_root,
     )
-    g7_bundle = g7.build_layer3_g7_bundle(repo_root)
     conversion_records = g7_bundle.region_conversion_status_matrix.records
     conversion_status_matrix = g7_bundle.region_conversion_status_matrix
     governed_promotion_join = _governed_promotion_join_projection(conversion_records)
@@ -348,6 +349,7 @@ def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
     route_registry = _region_route_contract_registry(scorecard)
     registry_ratchet = _registry_ratchet_delta(conformance_report)
     bundle: dict[str, Any] = {
+        "runtime_validation": g7.validate_layer3_g7_bundle(repo_root, g7_bundle),
         "dependency_readiness_snapshot": dependency_snapshot,
         "region_candidate_set": candidate_set,
         "region_grounding_matrix": grounding_matrix,
@@ -506,16 +508,21 @@ def _manifest_runtime_drift_keys(
         persisted = _read_json(path)
     except (OSError, json.JSONDecodeError):
         return ["readiness_manifest_unreadable"]
-    runtime_summary = _summary(bundle, (), _registration_statuses(repo_root))
-    persisted_summary = {
-        **_mapping(persisted.get("summary")),
-        **{key: persisted.get(key) for key in EXPECTED_MANIFEST_DRIFT_KEYS if key in persisted},
-    }
-    return [
+    runtime_manifest = _mapping(bundle["readiness_manifest"])
+    runtime_summary = _mapping(runtime_manifest.get("summary"))
+    persisted_summary = _mapping(persisted.get("summary"))
+    drift_keys = [
         key
         for key in EXPECTED_MANIFEST_DRIFT_KEYS
-        if persisted_summary.get(key) != runtime_summary.get(key)
+        if persisted.get(key) != runtime_summary[key]
+        or persisted_summary.get(key) != runtime_summary[key]
     ]
+    drift_keys.extend(
+        key
+        for key in ("status_authority_boundary", "region_closure_authority_status")
+        if persisted.get(key) != runtime_manifest[key]
+    )
+    return drift_keys
 
 
 def _manifest_runtime_drift_issues(drift_keys: Sequence[str]) -> list[dict[str, str]]:
@@ -814,7 +821,11 @@ def _readiness_manifest(
 ) -> dict[str, Any]:
     summary = _summary(bundle, drift_keys, registration_statuses)
     region_closure_authority_status = (
-        "pass" if summary["g7_region_value_closure_status"] == "pass" else "blocked"
+        "pass"
+        if summary["g7_region_value_closure_status"] == "pass"
+        and bundle["region_scorecard"].g7_region_value_closure_status == "pass"
+        and bundle["runtime_validation"].status == "pass"
+        else "blocked"
     )
     return {
         "schema_version": G7_SCHEMA_VERSION,

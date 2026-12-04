@@ -1,14 +1,664 @@
 {
+  "authoritative_for": [
+    "layer3_g7_region_widening_audit"
+  ],
   "capability_reality_label": "semantic_test_missing",
-  "failing_negative_ids": [],
+  "failing_negative_ids": [
+    "sublinear_cost_without_cost_ledger",
+    "s12_growth_thermometer_missing",
+    "s13_certified_delta_missing",
+    "pending_delta_as_region_expansion"
+  ],
   "issue_codes": [
-    "public_projection_authority_leak"
+    "layer3_g7_marginal_cost_without_cost_ledger",
+    "layer3_g7_s12_growth_thermometer_missing",
+    "layer3_g7_s13_certified_delta_missing",
+    "layer3_g7_pending_delta_counted_as_expansion"
   ],
-  "missing_negative_ids": [
-    "public_projection_authority_leak"
+  "may_not_use_for": [
+    "production_authority",
+    "production_claim_authority",
+    "rollout_authority",
+    "publication_authority",
+    "approval_authority",
+    "scorecard_authority",
+    "closeout_authority",
+    "runtime_closeout_authority",
+    "public_recommendation",
+    "policy_recommendation",
+    "legal_advice",
+    "claim_authority",
+    "obligation_authority",
+    "causal_effect_authority",
+    "proof_authority",
+    "legal_authority",
+    "recommendation_authority",
+    "universal_claim_authority",
+    "universal_claim_authority_without_s14",
+    "s14_universality_claim_without_s14_gate",
+    "g8_metric_governance_authority"
   ],
-  "negative_results": [],
+  "missing_negative_ids": [],
+  "negative_results": [
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_g5_unchanged_blocker_counted_as_grounded"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "g5_unchanged_blocker_as_region_grounded",
+      "observed_issue_codes": [
+        "layer3_g7_g5_unchanged_blocker_counted_as_grounded"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/g5_unchanged_blocker_as_region_grounded",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_g6_candidate_counted_as_grounded"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "g6_candidate_as_region_grounded",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_g6_candidate_counted_as_grounded"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/g6_candidate_as_region_grounded",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_fixture_breadth_counted_as_grounded"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "fixture_breadth_as_grounded",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_fixture_breadth_counted_as_grounded"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/fixture_breadth_as_grounded",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_candidate_set_hardcoded_as_coverage"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "hardcoded_candidate_set_as_region_coverage",
+      "observed_issue_codes": [
+        "layer3_g7_current_g5_unchanged_blocker",
+        "layer3_g7_region_case_without_grounding_matrix",
+        "layer3_g7_accountable_principal_missing",
+        "layer3_g7_candidate_set_hardcoded_as_coverage"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/hardcoded_candidate_set_as_region_coverage",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_search_hit_counted_as_coverage"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "search_hit_as_region_coverage",
+      "observed_issue_codes": [
+        "layer3_g7_region_case_without_grounding_matrix",
+        "layer3_g7_search_hit_counted_as_coverage"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/search_hit_as_region_coverage",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "grounded_case_without_governed_promotion",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/grounded_case_without_governed_promotion",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_g4_seed_promotion_projected_to_region"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "g4_seed_promotion_as_region_governance",
+      "observed_issue_codes": [
+        "layer3_g7_g4_seed_promotion_projected_to_region"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/g4_seed_promotion_as_region_governance",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_g4_promotion_gate_shape_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "g4_promotion_without_full_gate_shape",
+      "observed_issue_codes": [
+        "layer3_g7_g4_promotion_gate_shape_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/g4_promotion_without_full_gate_shape",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_g4_mapping_fallback_counted_as_governed"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "g4_mapping_fallback_as_region_governance",
+      "observed_issue_codes": [
+        "layer3_g7_g4_mapping_fallback_counted_as_governed"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/g4_mapping_fallback_as_region_governance",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_bespoke_patch_counted_as_reuse"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "bespoke_patch_as_mechanism_reuse",
+      "observed_issue_codes": [
+        "layer3_g7_bespoke_patch_counted_as_reuse"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/bespoke_patch_as_mechanism_reuse",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "semantic_test_missing",
+      "expected_issue_codes": [
+        "layer3_g7_marginal_cost_without_cost_ledger"
+      ],
+      "missing_issue_codes": [
+        "layer3_g7_marginal_cost_without_cost_ledger"
+      ],
+      "negative_id": "sublinear_cost_without_cost_ledger",
+      "observed_issue_codes": [
+        "layer3_g7_sublinear_claim_without_grounded_cases"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/sublinear_cost_without_cost_ledger",
+      "status": "fail"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_sublinear_claim_without_grounded_cases"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "sublinear_cost_without_grounded_cases",
+      "observed_issue_codes": [
+        "layer3_g7_sublinear_claim_without_grounded_cases"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/sublinear_cost_without_grounded_cases",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "semantic_test_missing",
+      "expected_issue_codes": [
+        "layer3_g7_s12_growth_thermometer_missing"
+      ],
+      "missing_issue_codes": [
+        "layer3_g7_s12_growth_thermometer_missing"
+      ],
+      "negative_id": "s12_growth_thermometer_missing",
+      "observed_issue_codes": [
+        "layer3_g7_sublinear_claim_without_grounded_cases"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s12_growth_thermometer_missing",
+      "status": "fail"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s12_projection_bypasses_resource_economics_shape"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s12_projection_bypasses_resource_economics_shape",
+      "observed_issue_codes": [
+        "layer3_g7_s12_deny_list_omitted",
+        "layer3_g7_s12_projection_bypasses_resource_economics_shape"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s12_projection_bypasses_resource_economics_shape",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s12_growth_without_certified_delta"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s12_growth_without_certified_delta",
+      "observed_issue_codes": [
+        "layer3_g7_s12_growth_without_certified_delta",
+        "layer3_g7_s12_projection_bypasses_resource_economics_shape"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s12_growth_without_certified_delta",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s12_held_out_status_overclaimed"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s12_held_out_status_overclaimed",
+      "observed_issue_codes": [
+        "layer3_g7_s12_held_out_status_overclaimed"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s12_held_out_status_overclaimed",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s12_deny_list_omitted"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s12_deny_list_omitted",
+      "observed_issue_codes": [
+        "layer3_g7_s12_deny_list_omitted",
+        "layer3_g7_s12_projection_bypasses_resource_economics_shape"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s12_deny_list_omitted",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "semantic_test_missing",
+      "expected_issue_codes": [
+        "layer3_g7_s13_certified_delta_missing"
+      ],
+      "missing_issue_codes": [
+        "layer3_g7_s13_certified_delta_missing"
+      ],
+      "negative_id": "s13_certified_delta_missing",
+      "observed_issue_codes": [],
+      "probe_ref": "layer3-g7://conformance/negative/s13_certified_delta_missing",
+      "status": "fail"
+    },
+    {
+      "capability_reality_label": "semantic_test_missing",
+      "expected_issue_codes": [
+        "layer3_g7_pending_delta_counted_as_expansion"
+      ],
+      "missing_issue_codes": [
+        "layer3_g7_pending_delta_counted_as_expansion"
+      ],
+      "negative_id": "pending_delta_as_region_expansion",
+      "observed_issue_codes": [],
+      "probe_ref": "layer3-g7://conformance/negative/pending_delta_as_region_expansion",
+      "status": "fail"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_semantic_loss_hidden_by_region_score"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "semantic_loss_hidden_by_region_score",
+      "observed_issue_codes": [
+        "layer3_g7_semantic_loss_hidden_by_region_score"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/semantic_loss_hidden_by_region_score",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_effective_independence_inflated"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "effective_independence_inflated",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_effective_independence_inflated"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/effective_independence_inflated",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_g5_may_not_use_for_ignored"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "g5_may_not_use_for_ignored",
+      "observed_issue_codes": [
+        "layer3_g7_g5_may_not_use_for_ignored"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/g5_may_not_use_for_ignored",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_g6_may_not_use_for_ignored"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "g6_may_not_use_for_ignored",
+      "observed_issue_codes": [
+        "layer3_g7_g6_may_not_use_for_ignored"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/g6_may_not_use_for_ignored",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s14_feed_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s14_feed_missing",
+      "observed_issue_codes": [
+        "layer3_g7_s14_feed_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s14_feed_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s14_battery_input_manifest_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s14_battery_input_manifest_missing",
+      "observed_issue_codes": [
+        "layer3_g7_s14_battery_input_manifest_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s14_battery_input_manifest_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s14_feed_uses_fixtures"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s14_feed_uses_fixtures",
+      "observed_issue_codes": [
+        "layer3_g7_s14_feed_uses_fixtures",
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_s14_feed_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s14_feed_uses_fixtures",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_s14_manifest_runner_output_conflated"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "s14_manifest_as_runner_output",
+      "observed_issue_codes": [
+        "layer3_g7_s14_manifest_runner_output_conflated"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/s14_manifest_as_runner_output",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_universal_claim_without_s14_gate"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "universal_claim_without_s14_gate",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_s14_feed_missing",
+        "layer3_g7_universal_claim_without_s14_gate"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/universal_claim_without_s14_gate",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_public_projection_authority_leak"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "public_projection_authority_leak",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_no_real_grounded_region_breadth",
+        "layer3_g7_sublinear_claim_without_grounded_cases",
+        "layer3_g7_s14_feed_missing",
+        "layer3_g7_status_composition_missing",
+        "layer3_g7_public_projection_contract_failed",
+        "layer3_g7_public_projection_authority_leak"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/public_projection_authority_leak",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_public_raw_payload_leak"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "public_projection_raw_payload_leak",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_no_real_grounded_region_breadth",
+        "layer3_g7_sublinear_claim_without_grounded_cases",
+        "layer3_g7_s14_feed_missing",
+        "layer3_g7_status_composition_missing",
+        "layer3_g7_public_raw_payload_leak",
+        "layer3_g7_public_projection_contract_failed"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/public_projection_raw_payload_leak",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_projection_omits_required_deny_list"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "public_projection_required_deny_list_missing",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_no_real_grounded_region_breadth",
+        "layer3_g7_sublinear_claim_without_grounded_cases",
+        "layer3_g7_s14_feed_missing",
+        "layer3_g7_status_composition_missing",
+        "layer3_g7_public_projection_contract_failed",
+        "layer3_g7_projection_omits_required_deny_list"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/public_projection_required_deny_list_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_public_projection_contract_failed"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "public_projection_contract_missing_or_failed",
+      "observed_issue_codes": [
+        "layer3_g7_grounded_case_without_governed_promotion",
+        "layer3_g7_no_real_grounded_region_breadth",
+        "layer3_g7_sublinear_claim_without_grounded_cases",
+        "layer3_g7_s14_feed_missing",
+        "layer3_g7_status_composition_missing",
+        "layer3_g7_public_projection_contract_failed"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/public_projection_contract_missing_or_failed",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_generated_artifacts_family_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "generated_artifacts_family_missing",
+      "observed_issue_codes": [
+        "layer3_g7_generated_artifacts_family_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/generated_artifacts_family_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_inventory_surface_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "inventory_surface_missing",
+      "observed_issue_codes": [
+        "layer3_g7_inventory_surface_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/inventory_surface_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_reference_index_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "reference_index_missing",
+      "observed_issue_codes": [
+        "layer3_g7_reference_index_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/reference_index_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_route_contract_registry_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "route_contract_registry_missing",
+      "observed_issue_codes": [
+        "layer3_g7_route_contract_registry_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/route_contract_registry_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_manifest_runtime_drift"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "manifest_runtime_drift",
+      "observed_issue_codes": [
+        "layer3_g7_manifest_runtime_drift"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/manifest_runtime_drift",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_replay_manifest_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "replay_manifest_missing",
+      "observed_issue_codes": [
+        "layer3_g7_replay_manifest_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/replay_manifest_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_orchestration_continuity_missing"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "orchestration_continuity_missing",
+      "observed_issue_codes": [
+        "layer3_g7_orchestration_continuity_missing"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/orchestration_continuity_missing",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_replay_helper_bypassed"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "replay_helper_bypassed",
+      "observed_issue_codes": [
+        "layer3_g7_replay_helper_bypassed"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/replay_helper_bypassed",
+      "status": "pass"
+    },
+    {
+      "capability_reality_label": "implemented",
+      "expected_issue_codes": [
+        "layer3_g7_closed_case_replay_mutated"
+      ],
+      "missing_issue_codes": [],
+      "negative_id": "closed_case_replay_mutated",
+      "observed_issue_codes": [
+        "layer3_g7_closed_case_replay_mutated"
+      ],
+      "probe_ref": "layer3-g7://conformance/negative/closed_case_replay_mutated",
+      "status": "pass"
+    }
+  ],
   "report_id": "layer3-g7://conformance/report",
+  "required_negative_ids": [
+    "g5_unchanged_blocker_as_region_grounded",
+    "g6_candidate_as_region_grounded",
+    "fixture_breadth_as_grounded",
+    "hardcoded_candidate_set_as_region_coverage",
+    "search_hit_as_region_coverage",
+    "grounded_case_without_governed_promotion",
+    "g4_seed_promotion_as_region_governance",
+    "g4_promotion_without_full_gate_shape",
+    "g4_mapping_fallback_as_region_governance",
+    "bespoke_patch_as_mechanism_reuse",
+    "sublinear_cost_without_cost_ledger",
+    "sublinear_cost_without_grounded_cases",
+    "s12_growth_thermometer_missing",
+    "s12_projection_bypasses_resource_economics_shape",
+    "s12_growth_without_certified_delta",
+    "s12_held_out_status_overclaimed",
+    "s12_deny_list_omitted",
+    "s13_certified_delta_missing",
+    "pending_delta_as_region_expansion",
+    "semantic_loss_hidden_by_region_score",
+    "effective_independence_inflated",
+    "g5_may_not_use_for_ignored",
+    "g6_may_not_use_for_ignored",
+    "s14_feed_missing",
+    "s14_battery_input_manifest_missing",
+    "s14_feed_uses_fixtures",
+    "s14_manifest_as_runner_output",
+    "universal_claim_without_s14_gate",
+    "public_projection_authority_leak",
+    "public_projection_raw_payload_leak",
+    "public_projection_required_deny_list_missing",
+    "public_projection_contract_missing_or_failed",
+    "generated_artifacts_family_missing",
+    "inventory_surface_missing",
+    "reference_index_missing",
+    "route_contract_registry_missing",
+    "manifest_runtime_drift",
+    "replay_manifest_missing",
+    "orchestration_continuity_missing",
+    "replay_helper_bypassed",
+    "closed_case_replay_mutated"
+  ],
   "rule_version": "policyos.layer3.g7.region_widening.v1",
   "schema_version": "policyos.policy_design_case.layer3_g7_region_widening.v1",
   "status": "fail"

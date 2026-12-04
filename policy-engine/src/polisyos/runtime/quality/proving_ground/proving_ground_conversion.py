@@ -113,8 +113,11 @@ Layer3G5GroundingDisposition = Literal[
     "grounded_abstention",
     "ungrounded_blocked",
 ]
+G5_GROUNDED_LIMITED_CONVERSION: Literal["typed_blocker -> grounded_limited"] = (
+    "typed_blocker -> grounded_limited"
+)
 G5_CONVERSION_OUTCOMES: tuple[str, ...] = (
-    "typed_blocker -> grounded_limited",
+    G5_GROUNDED_LIMITED_CONVERSION,
     "typed_blocker -> grounded_abstention",
     "unchanged_blocker",
 )
@@ -924,11 +927,12 @@ class Layer3G5RegistryRatchetDelta(_G5Model):
 
 
 class Layer3G5ReadinessManifest(_G5Model):
-    """G5 readiness manifest placeholder."""
+    """G5 conversion authority and independent engineering readiness."""
 
     schema_version: str = G5_SCHEMA_VERSION
     rule_version: str = G5_RULE_VERSION
     status: Literal["pass", "fail"]
+    g5_engineering_readiness_status: Literal["pass", "fail"] = "fail"
     g5_conversion_outcome: Layer3G5ConversionOutcome = "unchanged_blocker"
     g5_grounded_abstention_count: int = Field(default=0, ge=0)
     g5_grounded_conversion_count: int = Field(default=0, ge=0)
@@ -988,7 +992,7 @@ def build_layer3_g5_bundle(repo_root: Path) -> Layer3G5Bundle:
         ),
         source_context="g5_readiness_writer",
     )
-    handoff = resolve_g5_g4_handoff(root)
+    handoff = resolve_g5_g4_handoff(root, requested_scope={"case_id": pinned.case_id})
     matrix = build_g5_upstream_scope_join_matrix(root)
     evidence = build_g5_grounded_result_evidence_set(
         _g5_readiness_grounded_evidence_rows(matrix=matrix, handoff=handoff),
@@ -1112,20 +1116,25 @@ def build_layer3_g5_bundle(repo_root: Path) -> Layer3G5Bundle:
         )
     )
     if _g5_no_governed_terminal_active(eligibility, handoff):
-        readiness_issue_codes = _dedupe(
-            (
-                *eligibility.issue_codes,
-                *status_composition.issue_codes,
-            )
+        scoped_blockers = {"layer3_g5_gl_pass_with_reissue_required"}
+        if snapshot.g4_dependency_status == "fail":
+            scoped_blockers.add("layer3_g5_g4_dependency_not_ready")
+        readiness_issue_codes = tuple(
+            code for code in readiness_issue_codes if code not in scoped_blockers
         )
-    readiness_status: Literal["pass", "fail"] = "pass" if not readiness_issue_codes else "fail"
+    engineering_status: Literal["pass", "fail"] = "fail" if readiness_issue_codes else "pass"
+    readiness_status: Literal["pass", "fail"] = (
+        "pass" if eligibility.status == "pass" and engineering_status == "pass" else "fail"
+    )
     summary = {
         **summary,
         "status": readiness_status,
+        "g5_engineering_readiness_status": engineering_status,
         "issue_codes": readiness_issue_codes,
     }
     readiness = Layer3G5ReadinessManifest(
         status=readiness_status,
+        g5_engineering_readiness_status=engineering_status,
         g5_conversion_outcome=str(summary.get("g5_conversion_outcome", "unchanged_blocker")),  # type: ignore[arg-type]
         g5_grounded_abstention_count=int(summary.get("g5_grounded_abstention_count") or 0),
         g5_grounded_conversion_count=int(summary.get("g5_grounded_conversion_count") or 0),
@@ -2209,23 +2218,10 @@ def validate_layer3_g5_bundle(
         for code in bundle.readiness_manifest.issue_codes
     ]
     issues.extend(preflight_issues)
-    eligibility = bundle.conversion_eligibility_ledger
-    if (
-        eligibility.status == "pass"
-        and eligibility.conversion_outcome == "unchanged_blocker"
-        and bundle.g4_handoff_resolution.governed_promotion_input_count != 0
-    ):
-        issues.append(
-            Layer3G5ValidationIssue(
-                code="layer3_g5_unchanged_blocker_green_status",
-                path="$.conversion_eligibility_ledger",
-                message="unchanged_blocker is a failed conversion attempt, not a green conversion.",
-            )
-        )
     return Layer3G5ValidationReport(
         status="fail" if issues else "pass",
         issues=tuple(issues),
-        summary=dict(bundle.readiness_manifest.summary),
+        summary=bundle.readiness_manifest.model_dump(mode="json", include={"summary"})["summary"],
     )
 
 
@@ -2234,22 +2230,13 @@ def _g5_green_unchanged_blocker_issues(
 ) -> tuple[Layer3G5ValidationIssue, ...]:
     if isinstance(persisted, Layer3G5Bundle):
         eligibility = persisted.conversion_eligibility_ledger.model_dump(mode="json")
-        governed_count = persisted.g4_handoff_resolution.governed_promotion_input_count
     elif isinstance(persisted, Mapping):
         eligibility = _mapping(persisted.get("conversion_eligibility_ledger"))
-        governed_count = int(
-            _mapping(persisted.get("g4_handoff_resolution")).get(
-                "governed_promotion_input_count",
-                -1,
-            )
-            or -1
-        )
     else:
         return ()
     if (
         eligibility.get("status") == "pass"
         and eligibility.get("conversion_outcome") == "unchanged_blocker"
-        and governed_count != 0
     ):
         return (
             Layer3G5ValidationIssue(
@@ -2865,51 +2852,18 @@ def build_g5_conversion_eligibility_ledger(
         if genuine_partial_evidence
         else _dedupe(limitation_refs)
     )
-    partial_may_not_use_for = (
-        _dedupe((*G5_MAY_NOT_USE_FOR, *handoff.may_not_use_for, *weakest_may_not_use_for))
-        if genuine_partial_evidence
-        else ()
+    may_not_use_for = _dedupe(
+        (*G5_MAY_NOT_USE_FOR, *handoff.may_not_use_for, *weakest_may_not_use_for)
     )
     partial_decision_grade = (
         _cap_partial_decision_grade(weakest_decision_grade)
         if genuine_partial_evidence
         else "unsupported"
     )
-    if (
+    no_governed_terminal = (
         requested_conversion_outcome == "unchanged_blocker"
         and handoff.governed_promotion_input_count == 0
-    ):
-        terminal_issue_codes = [
-            code
-            for code in issue_codes
-            if code
-            in {
-                "layer3_g5_pinned_case_missing",
-                "layer3_g5_g4_handoff_missing",
-                "layer3_g5_g4_handoff_authority_leak",
-                "layer3_g5_promotion_record_missing",
-            }
-        ]
-        return Layer3G5ConversionEligibilityLedger(
-            status="fail" if terminal_issue_codes else "pass",
-            conversion_outcome="unchanged_blocker",
-            grounding_disposition="ungrounded_blocked",
-            g4_design_scope_status=g4_design_scope_status,
-            requested_claim_families=requested_families,
-            blocker_refs=_dedupe(blocker_refs),
-            limitation_refs=_dedupe((*limitation_refs, "layer3_g5_no_governed_g4_input")),
-            may_not_use_for=(),
-            weakest_boundary_status=weakest_status,
-            weakest_boundary_reason=weakest_reason,
-            mixed_upstream_statuses=_mixed_upstream_statuses(upstream_statuses),
-            useful_design_credit_requested=useful_design_credit_requested,
-            issue_codes=tuple(terminal_issue_codes),
-            produced_by={
-                "reducer_id": "g5_no_governed_promotion_terminal",
-                "rule_version": G5_RULE_VERSION,
-                "reason": "no_governed_g4_promotion_input",
-            },
-        )
+    )
     # Evidence-less limited requests stay blockers here; abstention has its own
     # explicit recall/freshness/evidence ceiling and never counts as useful credit.
     limited_blocked = _has_grounded_limited_blocking_issue(issue_codes)
@@ -2957,26 +2911,58 @@ def build_g5_conversion_eligibility_ledger(
     readiness_status: Literal["pass", "fail"] = (
         "pass" if reducer_decision.readiness_status == "pass" else "fail"
     )
-    return Layer3G5ConversionEligibilityLedger(
-        status=readiness_status,
-        conversion_outcome=conversion_outcome,
-        grounding_disposition=grounding_disposition,
-        g4_design_scope_status=g4_design_scope_status,
-        requested_claim_families=requested_families,
-        blocker_refs=_dedupe((*blocker_refs, *reducer_decision.blocker_refs)),
-        limitation_refs=_dedupe((*partial_limitation_refs, *reducer_decision.limitation_refs)),
-        may_not_use_for=partial_may_not_use_for,
-        weakest_boundary_status=weakest_status,
-        weakest_boundary_reason=weakest_reason,
-        mixed_upstream_statuses=mixed_statuses,
-        decision_grade=(
-            partial_decision_grade
-            if conversion_outcome == "typed_blocker -> grounded_limited"
-            else "unsupported"
-        ),
-        useful_design_credit_requested=useful_design_credit_requested,
-        issue_codes=_dedupe((*issue_codes, *reducer_decision.issue_codes)),
-        produced_by=reducer_decision.produced_by,
+    if no_governed_terminal:
+        # Positive prerequisites still explain the scoped refusal. Only actual
+        # input failures invalidate the integrity of this non-conversion record.
+        terminal_issue_codes = tuple(
+            code
+            for code in issue_codes
+            if code
+            in {
+                "layer3_g5_pinned_case_missing",
+                "layer3_g5_g4_handoff_missing",
+                "layer3_g5_g4_handoff_authority_leak",
+                "layer3_g5_promotion_record_missing",
+            }
+        )
+        return reducer_decision.bind_persisted_record(
+            Layer3G5ConversionEligibilityLedger(
+                status=readiness_status,
+                conversion_outcome=conversion_outcome,
+                grounding_disposition=grounding_disposition,
+                g4_design_scope_status=g4_design_scope_status,
+                requested_claim_families=requested_families,
+                blocker_refs=_dedupe((*blocker_refs, *issue_codes, *reducer_decision.blocker_refs)),
+                limitation_refs=_dedupe((*limitation_refs, "layer3_g5_no_governed_g4_input")),
+                may_not_use_for=may_not_use_for,
+                weakest_boundary_status=weakest_status,
+                weakest_boundary_reason=weakest_reason,
+                mixed_upstream_statuses=mixed_statuses,
+                useful_design_credit_requested=useful_design_credit_requested,
+                issue_codes=terminal_issue_codes,
+            )
+        )
+    return reducer_decision.bind_persisted_record(
+        Layer3G5ConversionEligibilityLedger(
+            status=readiness_status,
+            conversion_outcome=conversion_outcome,
+            grounding_disposition=grounding_disposition,
+            g4_design_scope_status=g4_design_scope_status,
+            requested_claim_families=requested_families,
+            blocker_refs=_dedupe((*blocker_refs, *reducer_decision.blocker_refs)),
+            limitation_refs=_dedupe((*partial_limitation_refs, *reducer_decision.limitation_refs)),
+            may_not_use_for=may_not_use_for,
+            weakest_boundary_status=weakest_status,
+            weakest_boundary_reason=weakest_reason,
+            mixed_upstream_statuses=mixed_statuses,
+            decision_grade=(
+                partial_decision_grade
+                if conversion_outcome == "typed_blocker -> grounded_limited"
+                else "unsupported"
+            ),
+            useful_design_credit_requested=useful_design_credit_requested,
+            issue_codes=_dedupe((*issue_codes, *reducer_decision.issue_codes)),
+        )
     )
 
 
@@ -3506,6 +3492,7 @@ def resolve_g5_g4_handoff(
         issue_codes.append("layer3_g5_g4_handoff_authority_leak")
     blocker_refs = _as_str_tuple(handoff.get("blocker_refs", ()))
     limitation_refs = _as_str_tuple(handoff.get("limitation_refs", ()))
+    requested_case_id = _optional_str(_mapping(requested_scope).get("case_id"))
     records = tuple(
         _resolve_g4_promotion_record(
             record,
@@ -3513,6 +3500,7 @@ def resolve_g5_g4_handoff(
             requested_scope=requested_scope,
         )
         for record in _sequence_of_mappings(records_payload.get("promotion_records"))
+        if requested_case_id is None or record.get("case_id") == requested_case_id
     )
     governed_count = sum(
         1
@@ -4596,7 +4584,7 @@ def _g5_local_conversion_from_reducer(
     reducer_status: str,
 ) -> tuple[Layer3G5ConversionOutcome, Layer3G5GroundingDisposition]:
     if reducer_status == "grounded_limited":
-        return "typed_blocker -> grounded_limited", "grounded_limited"
+        return G5_GROUNDED_LIMITED_CONVERSION, "grounded_limited"
     if reducer_status == "grounded_abstention":
         return "typed_blocker -> grounded_abstention", "grounded_abstention"
     return "unchanged_blocker", "ungrounded_blocked"
@@ -4731,6 +4719,13 @@ def _resolve_g4_promotion_record(
             issues.extend(source_resolution.issue_codes)
     if not may_not_use_for:
         issues.append("layer3_g5_g4_handoff_authority_leak")
+    scope_request = _mapping(requested_scope)
+    if state == "governed_promoted" and "source_design_record_ref" in scope_request:
+        requested_design_ref = _first_text(scope_request.get("source_design_record_ref"))
+        if not requested_design_ref or _normalize_s2_design_ref(
+            source_design_record_ref or ""
+        ) != _normalize_s2_design_ref(requested_design_ref):
+            issues.append("layer3_g5_source_design_record_unresolved")
     if (
         state == "governed_promoted"
         and _scope_mentions(requested_scope, "causal_forecast")

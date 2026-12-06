@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
 
 FRAMING_CONTEXT_KEY = "policy_problem_framing"
+CAPACITY_CANDIDATE_CONTEXT_KEY = "policy_capacity_candidate"
 FRAMING_SOURCE_SURFACE = "runtime.control.nl_problem_framing"
 FRAMING_REVISION_KIND = "runtime.quality.problem_framing_revision"
 FRAMING_SELECTION_KIND = "runtime.quality.problem_framing_selection"
@@ -45,6 +47,7 @@ _QUESTION = Annotated[str, Field(min_length=1, max_length=10_000, pattern=r"\S")
 _DESCRIPTION = Annotated[str, Field(min_length=1, max_length=2000, pattern=r"\S")]
 _LANGUAGE = Annotated[str, Field(pattern=r"^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$")]
 _HASH = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+_CapacityParameter = Annotated[Decimal, Field(allow_inf_nan=False, max_digits=15)]
 
 
 class _Model(BaseModel):
@@ -76,6 +79,17 @@ class FramingPopulation(_Model):
     eligibility: _DESCRIPTION
 
 
+class CapacityFramingProfile(_Model):
+    """Declare the bounded model assumptions selected with a capacity frame."""
+
+    model_artifact_id: _HASH
+    world_scope: _DESCRIPTION
+    known_at: AwareDatetime
+    protected_minimum: _CapacityParameter
+    evidence: dict[_ID, _CapacityParameter]
+    outcome_path: tuple[tuple[int, _ID, _ID], ...] = Field(min_length=1)
+
+
 class ProblemFramingDraft(_Model):
     """One candidate interpretation authored against a literal question span."""
 
@@ -93,9 +107,17 @@ class ProblemFramingDraft(_Model):
     unknowns: tuple[FramingUnknown, ...] = Field(min_length=1, max_length=20)
     evidence_leads: tuple[FramingEvidenceLead, ...] = Field(default=(), max_length=30)
     admission_state: Literal["candidate_unverified"] = "candidate_unverified"
+    capacity_parameters: dict[_ID, _CapacityParameter] | None = Field(
+        default=None, min_length=1, max_length=24, exclude_if=lambda value: value is None
+    )
+    capacity_profile: CapacityFramingProfile | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _candidate_basis(self) -> Self:
+        if (self.capacity_parameters is None) != (self.capacity_profile is None):
+            raise ValueError("pdc_framing_capacity_profile_incomplete")
         if any(need.status != "required" or need.artifact_ref for need in self.evidence_needs):
             raise ValueError("pdc_framing_evidence_needs_are_candidate_only")
         for ids in (
@@ -134,6 +156,11 @@ class ProblemFramingDraft(_Model):
                 (need.need_id, need.required_for, need.question) for need in self.evidence_needs
             ),
         }
+        if self.capacity_parameters is not None and self.capacity_profile is not None:
+            scope["capacity_parameters"] = {
+                name: str(value.normalize()) for name, value in self.capacity_parameters.items()
+            }
+            scope["capacity_profile"] = self.capacity_profile.model_dump(mode="json")
         return canon.content_hash(canon.to_canonical_bytes(scope), prefix=True)
 
 

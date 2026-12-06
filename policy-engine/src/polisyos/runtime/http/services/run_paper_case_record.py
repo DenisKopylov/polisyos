@@ -61,13 +61,15 @@ class RunBoundDesignRecordResolver:
                 core_runs_root=self._core_runs_root,
                 run_id=run_id,
             )
-            return self._resolve_source(source)
+            return self.resolve_source(source)
         except (RunPaperSourceError, CanonicalProfileRefusalError):
             raise
         except Exception as exc:
             raise RunPaperSourceError(str(exc)) from exc
 
-    def _resolve_source(self, source: TerminalCoreRunSource) -> ResolvedRunBoundDesignRecord:
+    def resolve_source(self, source: TerminalCoreRunSource) -> ResolvedRunBoundDesignRecord:
+        """Verify the S2 binding and its outputs for an already resolved terminal source."""
+
         binding_refs = [ref for ref in source.manifest.outputs if ref.kind == _BINDING_KIND]
         if len(binding_refs) != 1:
             raise RunPaperSourceError(

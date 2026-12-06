@@ -15699,7 +15699,18 @@ class ControlPlaneService(
             if terminal.manifest.execution_profile != record.effective_execution_profile:
                 raise ValueError("producer_cost_core_execution_profile_mismatch")
             locator = N4CandidateProposalLocator.model_validate(progress["candidate_proposal_ref"])
-            if terminal.manifest.outputs != [locator.artifact_ref]:
+            capacity_ref = progress.get("capacity_candidate_handoff_ref")
+            if capacity_ref is not None:
+                from polisyos.runtime.quality.capacity_candidate_handoff import (
+                    read_capacity_candidate_binding,
+                )
+
+                capacity = read_capacity_candidate_binding(
+                    self._artifact_store, terminal, ArtifactRef.model_validate(capacity_ref)
+                )
+                if capacity.proposal_ref != locator.artifact_ref:
+                    raise ValueError("producer_cost_proposal_not_terminal_output")
+            elif terminal.manifest.outputs != [locator.artifact_ref]:
                 raise ValueError("producer_cost_proposal_not_terminal_output")
             proposal = GenerationSourceRepository(
                 self._artifact_store

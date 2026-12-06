@@ -173,6 +173,7 @@ def test_openapi_exposes_case_inspection_through_the_frozen_strict_union(
     expected_case_arms = {
         "available": "#/components/schemas/AvailableRunPaperCase",
         "record_available_authority_abstaining": "#/components/schemas/AuthorityAbstainingRunPaperCase",
+        "candidate_capacity": "#/components/schemas/CapacityCandidateRunPaperCase",
         "artifact_missing": "#/components/schemas/UnavailableRunPaperCase",
     }
     assert case_schema["discriminator"] == {

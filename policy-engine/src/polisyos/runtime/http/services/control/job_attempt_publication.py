@@ -1153,6 +1153,7 @@ class ControlJobAttemptPublicationMixin:
         normative_disposition_ref: ArtifactRef | None = None,
         proposal_ref: ArtifactRef | None = None,
         candidate_output_refs: tuple[ArtifactRef, ...] = (),
+        capacity_handoff_ref: ArtifactRef | None = None,
     ) -> ArtifactRef:
         """Finalize a pre-started Core attempt or read back its owned terminal."""
         del payload  # Identity and ownership come from the admitted job record.
@@ -1178,6 +1179,18 @@ class ControlJobAttemptPublicationMixin:
         ):
             raise ValueError("control_job_candidate_outputs_require_simulation_compiled_run")
         exact_outputs = [*outputs, *candidate_output_refs]
+        if capacity_handoff_ref is not None:
+            from polisyos.runtime.quality.capacity_candidate_handoff import (
+                CAPACITY_CANDIDATE_HANDOFF_KIND,
+            )
+
+            if (
+                proposal_ref is None
+                or capacity_handoff_ref.kind != CAPACITY_CANDIDATE_HANDOFF_KIND
+                or capacity_handoff_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("control_job_candidate_capacity_output_invalid")
+            exact_outputs.append(capacity_handoff_ref)
         if any(not isinstance(ref, ArtifactRef) for ref in exact_outputs):
             raise ValueError("control_job_core_run_exact_outputs_not_established")
         if run_context is not None:

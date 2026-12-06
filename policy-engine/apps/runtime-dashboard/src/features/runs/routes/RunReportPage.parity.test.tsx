@@ -10,6 +10,7 @@ import {
   availableRunPaperCaseFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
+import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 
 const { locale, useAuthzDecisionMock, useRunDetailsMock, useRunPaperMock } =
   vi.hoisted(() => ({
@@ -97,6 +98,10 @@ describe("RunReportPage MACHINE/rendered-DOM parity", () => {
     {
       name: "typed unavailable case",
       packet: runPaperPacketFixture(),
+    },
+    {
+      name: "candidate capacity case",
+      packet: candidateCapacityPacketFixture(),
     },
     {
       name: "available case with every issue kind",

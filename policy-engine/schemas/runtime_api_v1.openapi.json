@@ -8944,6 +8944,277 @@
         "title": "CapabilityTimeSemantics",
         "type": "object"
       },
+      "CapacityCandidateComparison": {
+        "additionalProperties": false,
+        "description": "Reconciled finite trajectories under the assumptions of the selected search.",
+        "properties": {
+          "alternatives": {
+            "items": {
+              "$ref": "#/components/schemas/ScaleTrajectory"
+            },
+            "title": "Alternatives",
+            "type": "array"
+          },
+          "known_at": {
+            "format": "date-time",
+            "title": "Known At",
+            "type": "string"
+          },
+          "limits": {
+            "default": [
+              "conditional_model_capacity",
+              "no_completion_forecast",
+              "no_causal_effect",
+              "no_implementation_cost",
+              "no_decision_or_publication_authority"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
+          "outcome_path": {
+            "items": {
+              "$ref": "#/components/schemas/ScaleOutcomePoint"
+            },
+            "title": "Outcome Path",
+            "type": "array"
+          },
+          "protected_minimum": {
+            "title": "Protected Minimum",
+            "type": "number"
+          },
+          "selected": {
+            "$ref": "#/components/schemas/ScaleTrajectory"
+          },
+          "world_scope": {
+            "minLength": 1,
+            "title": "World Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "selected",
+          "alternatives",
+          "outcome_path",
+          "known_at",
+          "world_scope",
+          "protected_minimum"
+        ],
+        "title": "CapacityCandidateComparison",
+        "type": "object"
+      },
+      "CapacityCandidateRunPaperCase": {
+        "additionalProperties": false,
+        "description": "Bounded capacity comparison from the selected candidate-only run output.",
+        "properties": {
+          "authority_purpose": {
+            "const": "candidate_only",
+            "default": "candidate_only",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "availability": {
+            "const": "candidate_capacity",
+            "default": "candidate_capacity",
+            "title": "Availability",
+            "type": "string"
+          },
+          "capacity_handoff_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/CapacityCandidateComparison"
+          },
+          "data_snapshot_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "frame_scope_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Frame Scope Ref",
+            "type": "string"
+          },
+          "framing_revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "search_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "selected_program_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Selected Program Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capacity_handoff_ref",
+          "framing_revision_ref",
+          "frame_scope_ref",
+          "data_snapshot_ref",
+          "search_ref",
+          "selected_program_id",
+          "comparison"
+        ],
+        "title": "CapacityCandidateRunPaperCase",
+        "type": "object"
+      },
+      "CapacityFramingProfile-Input": {
+        "additionalProperties": false,
+        "description": "Declare the bounded model assumptions selected with a capacity frame.",
+        "properties": {
+          "evidence": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,127}$": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,16}0*$)\\d*\\.\\d*0*$)",
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "title": "Evidence",
+            "type": "object"
+          },
+          "known_at": {
+            "format": "date-time",
+            "title": "Known At",
+            "type": "string"
+          },
+          "model_artifact_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Model Artifact Id",
+            "type": "string"
+          },
+          "outcome_path": {
+            "items": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "pattern": "^[a-z][a-z0-9_]{0,127}$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^[a-z][a-z0-9_]{0,127}$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "minItems": 1,
+            "title": "Outcome Path",
+            "type": "array"
+          },
+          "protected_minimum": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,16}0*$)\\d*\\.\\d*0*$)",
+                "type": "string"
+              }
+            ],
+            "title": "Protected Minimum"
+          },
+          "world_scope": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "World Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_artifact_id",
+          "world_scope",
+          "known_at",
+          "protected_minimum",
+          "evidence",
+          "outcome_path"
+        ],
+        "title": "CapacityFramingProfile",
+        "type": "object"
+      },
+      "CapacityFramingProfile-Output": {
+        "additionalProperties": false,
+        "description": "Declare the bounded model assumptions selected with a capacity frame.",
+        "properties": {
+          "evidence": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,127}$": {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,16}0*$)\\d*\\.\\d*0*$)",
+                "type": "string"
+              }
+            },
+            "title": "Evidence",
+            "type": "object"
+          },
+          "known_at": {
+            "format": "date-time",
+            "title": "Known At",
+            "type": "string"
+          },
+          "model_artifact_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Model Artifact Id",
+            "type": "string"
+          },
+          "outcome_path": {
+            "items": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "pattern": "^[a-z][a-z0-9_]{0,127}$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^[a-z][a-z0-9_]{0,127}$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "minItems": 1,
+            "title": "Outcome Path",
+            "type": "array"
+          },
+          "protected_minimum": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,16}0*$)\\d*\\.\\d*0*$)",
+            "title": "Protected Minimum",
+            "type": "string"
+          },
+          "world_scope": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "World Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_artifact_id",
+          "world_scope",
+          "known_at",
+          "protected_minimum",
+          "evidence",
+          "outcome_path"
+        ],
+        "title": "CapacityFramingProfile",
+        "type": "object"
+      },
       "CausalEstimate": {
         "additionalProperties": false,
         "description": "Study estimate for one intervention, contrast and follow-up horizon.",
@@ -42964,6 +43235,42 @@
           "candidate_lever_space": {
             "$ref": "#/components/schemas/CandidateLeverSpace"
           },
+          "capacity_parameters": {
+            "anyOf": [
+              {
+                "maxProperties": 24,
+                "minProperties": 1,
+                "patternProperties": {
+                  "^[a-z][a-z0-9_]{0,127}$": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,16}0*$)\\d*\\.\\d*0*$)",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity Parameters"
+          },
+          "capacity_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityFramingProfile-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "domain": {
             "pattern": "^[a-z][a-z0-9_]{0,127}$",
             "title": "Domain",
@@ -43076,6 +43383,35 @@
           },
           "candidate_lever_space": {
             "$ref": "#/components/schemas/CandidateLeverSpace"
+          },
+          "capacity_parameters": {
+            "anyOf": [
+              {
+                "maxProperties": 24,
+                "minProperties": 1,
+                "patternProperties": {
+                  "^[a-z][a-z0-9_]{0,127}$": {
+                    "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,15}|(?=[\\d.]{1,16}0*$)\\d*\\.\\d*0*$)",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity Parameters"
+          },
+          "capacity_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityFramingProfile-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "domain": {
             "pattern": "^[a-z][a-z0-9_]{0,127}$",
@@ -57024,6 +57360,7 @@
               "mapping": {
                 "artifact_missing": "#/components/schemas/UnavailableRunPaperCase",
                 "available": "#/components/schemas/AvailableRunPaperCase",
+                "candidate_capacity": "#/components/schemas/CapacityCandidateRunPaperCase",
                 "record_available_authority_abstaining": "#/components/schemas/AuthorityAbstainingRunPaperCase"
               },
               "propertyName": "availability"
@@ -57034,6 +57371,9 @@
               },
               {
                 "$ref": "#/components/schemas/AuthorityAbstainingRunPaperCase"
+              },
+              {
+                "$ref": "#/components/schemas/CapacityCandidateRunPaperCase"
               },
               {
                 "$ref": "#/components/schemas/UnavailableRunPaperCase"
@@ -58902,6 +59242,107 @@
         ],
         "title": "RuntimePermission",
         "type": "string"
+      },
+      "ScaleOutcomePoint": {
+        "additionalProperties": false,
+        "description": "Map a declared period to selected numerical outcomes in the model.",
+        "properties": {
+          "overall": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Overall",
+            "type": "string"
+          },
+          "period": {
+            "exclusiveMinimum": 0.0,
+            "title": "Period",
+            "type": "integer"
+          },
+          "protected": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Protected",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "overall",
+          "protected"
+        ],
+        "title": "ScaleOutcomePoint",
+        "type": "object"
+      },
+      "ScaleTrajectory": {
+        "additionalProperties": false,
+        "description": "Retain one exact world realization emitted by the Foundry engine.",
+        "properties": {
+          "actual_draws": {
+            "const": 1,
+            "title": "Actual Draws",
+            "type": "integer"
+          },
+          "actual_worlds": {
+            "const": 1,
+            "title": "Actual Worlds",
+            "type": "integer"
+          },
+          "candidate_id": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "do": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "propertyNames": {
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "title": "Do",
+            "type": "object"
+          },
+          "engine": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Engine",
+            "type": "string"
+          },
+          "request_key": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Request Key",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "request_key",
+          "candidate_id",
+          "do",
+          "values",
+          "engine",
+          "actual_worlds",
+          "actual_draws"
+        ],
+        "title": "ScaleTrajectory",
+        "type": "object"
       },
       "ScenarioAssumption-Input": {
         "additionalProperties": false,

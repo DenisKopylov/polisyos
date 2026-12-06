@@ -9,6 +9,7 @@ import {
   availableRunPaperCaseFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
+import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 
 const {
   useAcquisitionRoutesMock,
@@ -22,6 +23,7 @@ const {
 
 vi.mock("@/app/authz/AuthzProvider", () => ({
   useAuthzDecision: () => useAuthzDecisionMock(),
+  useMaybeAuthz: () => null,
 }));
 
 vi.mock("@/features/runs/api/useCaseInspection", () => ({
@@ -97,6 +99,10 @@ describe("CaseWorkspacePage MACHINE/rendered-DOM parity", () => {
 
   it.each([
     { name: "typed unavailable case", packet: runPaperPacketFixture() },
+    {
+      name: "candidate capacity case",
+      packet: candidateCapacityPacketFixture(),
+    },
     {
       name: "available structural witness",
       packet: runPaperPacketFixture({

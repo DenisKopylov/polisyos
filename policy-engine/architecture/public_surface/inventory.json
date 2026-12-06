@@ -132,7 +132,7 @@
       "regenerate": "uv run python -m tools.quality.validation.check_grounding_bind_contract --repo-root . --write --output-format json",
       "stale_output_behavior": "fail",
       "outputs": [
-        "architecture/policy_design_case/grounding_bind_contract.json"
+        "architecture/policy_design_case/grounding_bind_contract.v4.json"
       ]
     },
     {
@@ -20373,7 +20373,19 @@
                 "result": false
               },
               {
+                "path": "src/polisyos/runtime/quality/_duckdb_fts.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/_generation_cycle_history_schema.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/_grounding_refusal_schema.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -20638,6 +20650,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/capability_white_space.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/capacity_candidate_handoff.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -21135,6 +21153,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/grounding_bind_contract_fixture.json",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
                 "path": "src/polisyos/runtime/quality/grounding_calibration.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21178,6 +21202,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/hypothesis_ledger.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/installed_depth_owner.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

@@ -12,6 +12,7 @@ from typing import Any
 
 from tools.lib.fs import (
     SecureOutputRoot,
+    atomic_write_text,
     measure_file_reads,
     measured_read_bytes,
     resolve_admitted_path,
@@ -22,7 +23,9 @@ from tools.quality.validation.check_grounding_relation_contract import (
     _run_instrumented_inspection,
 )
 
-OUTPUT_PATH = "architecture/policy_design_case/grounding_bind_contract.json"
+OUTPUT_PATH = "architecture/policy_design_case/grounding_bind_contract.v4.json"
+HISTORICAL_OUTPUT_PATH = "architecture/policy_design_case/grounding_bind_contract.json"
+PROOF_WORLD_INPUT_PATH = "architecture/policy_design_case/corr/grounding_proof_world_input.v2.json"
 SCHEMA_VERSION = "policyos.policy_design_case.grounding_bind_contract.v4"
 _FALSE_ANALOG_MUTATION_ID = "false_analog_hard_abstain_removed"
 _FALSE_ANALOG_INDEPENDENT_VETO = "bind_certificate_requires_robust_singleton"
@@ -69,12 +72,6 @@ _CG2_SOURCE_MODULES = (
     "tools/quality/validation/check_grounding_relation_contract.py",
     "tools/quality/validation/check_layer3_gy_design_generation_contract.py",
 )
-_CG2_DIRECT_ARTIFACT_INPUTS = (
-    "architecture/policy_design_case/corr/grounding_proof_world_input.json",
-    "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
-    "architecture/policy_design_case/grounding_bind_contract.json (read in --check; write target in --write)",
-    "production_data L1-L7 artifacts through existing CG0/credal-reference owners",
-)
 _CG2_UNRESOLVED_BY_CONSTRUCTION = (
     *_GROUNDING_CHECK_UNRESOLVED_BY_CONSTRUCTION,
     "The explicit file receipt excludes the CoreCAS manifest and blob graph "
@@ -113,15 +110,13 @@ def build_live_payload(
     """Recompute the CG2 contract from live CG0/CG1 data and stress probes."""
 
     repo_root = (repo_root or _default_repo_root()).resolve()
-    read_binding = measured_read_bytes
-    if proof_world_input is not None:
-        proof_world_input = resolve_admitted_path(repo_root / proof_world_input, repo_root)
-        selected_binding = measured_read_bytes(proof_world_input)
+    proof_world_input = resolve_admitted_path(
+        repo_root / (proof_world_input or PROOF_WORLD_INPUT_PATH), repo_root
+    )
+    selected_binding = measured_read_bytes(proof_world_input)
 
-        def read_selected_binding(_path: Path) -> bytes:
-            return selected_binding
-
-        read_binding = read_selected_binding
+    def read_selected_binding(_path: Path) -> bytes:
+        return selected_binding
 
     _configure_validation_jax_platform()
     from polisyos.runtime.quality.credal_reference import build_credal_reference
@@ -135,7 +130,6 @@ def build_live_payload(
     )
     from tools.quality.validation.check_grounding_relation_contract import (
         _fake_atom_probe,
-        _false_analog_probe,
         _pure_synonym_probe,
         _specialization_probe,
         _unknown_unproven_probe,
@@ -154,7 +148,7 @@ def build_live_payload(
     proof_world_evidence, world = grounding_proof_world_input_evidence(
         repo_root,
         binding_path=proof_world_input,
-        read_binding=read_binding,
+        read_binding=read_selected_binding,
     )
     try:
         canonical = build_credal_reference(repo_root)
@@ -186,11 +180,7 @@ def build_live_payload(
         specialization_probe,
         proposal_id="cg2-real-certified-specialization",
     )
-    if current_output is None:
-        false_probe = _false_analog_probe("sign_swap")
-        false_probe["signature"]["admissibility"] = "passed"
-    else:
-        false_probe = _opposite_sign_probe(exact_probe)
+    false_probe = _opposite_sign_probe(exact_probe)
     false_cert = engine.certificate_for(false_probe, proposal_id="cg2-real-false-analog")
     unknown_cert = engine.certificate_for(
         _unknown_unproven_probe(),
@@ -317,7 +307,7 @@ def build_live_payload(
             reference,
             exact_cert,
             false_cert,
-            verify_current_false_analog=current_output is not None,
+            verify_current_false_analog=True,
         ),
         "fast_replay_never_more_permissive_grid": _fast_replay_grid(
             reference,
@@ -414,11 +404,7 @@ def validate(
                     "error": "Expected a JSON object.",
                 }
             )
-        elif (
-            stored != _render_live_payload(live)
-            if current_output is not None
-            else json.dumps(committed, sort_keys=True) != json.dumps(live, sort_keys=True)
-        ):
+        elif stored != _render_live_payload(live):
             issues.append({"code": "grounding_bind_contract_drift", "path": output})
     return {
         "status": "pass" if not issues else "fail",
@@ -438,13 +424,21 @@ def validate(
     }
 
 
-def write(repo_root: Path, *, payload: dict[str, Any] | None = None) -> None:
-    """Write the live CG2 contract artifact."""
+def write(repo_root: Path, *, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Validate and atomically replace the registered current contract."""
 
+    repo_root = repo_root.resolve()
     path = repo_root / OUTPUT_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    live = payload or build_live_payload(repo_root)
-    path.write_text(_render_live_payload(live), encoding="utf-8")
+    if path.resolve() != path:
+        raise ValueError("registered_cg2_output_cannot_be_a_symlink")
+    live = payload or build_live_payload(
+        repo_root, proof_world_input=repo_root / PROOF_WORLD_INPUT_PATH, current_output=path
+    )
+    result = validate_payload(live)
+    if result["status"] != "pass":
+        return {**result, "outputs": []}
+    atomic_write_text(path, _render_live_payload(live))
+    return {**result, "outputs": [str(path)]}
 
 
 def _render_live_payload(live: dict[str, Any]) -> str:
@@ -1717,10 +1711,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--proof-world-input", type=Path, help="Explicit proof world declaration.")
     parser.add_argument("--output-format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
-    current = args.current_output is not None
-    if current != (args.proof_world_input is not None):
+    explicit_selection = args.current_output is not None
+    if explicit_selection != (args.proof_world_input is not None):
         parser.error("--current-output and --proof-world-input must be used together")
-    if current and (args.write == args.check or args.corrupt_field_drift_check):
+    if explicit_selection and (args.write == args.check or args.corrupt_field_drift_check):
         parser.error("Current mode requires exactly one of --write and --check")
     operation = (
         "corrupt-field-drift-check"
@@ -1736,35 +1730,39 @@ def main(argv: list[str] | None = None) -> int:
         for item in reversed(inserted):
             if item not in sys.path:
                 sys.path.insert(0, item)
-        if current:
-            output = resolve_admitted_path(repo_root / args.current_output, repo_root)
-            proof = resolve_admitted_path(repo_root / args.proof_world_input, repo_root)
-            if output in {(repo_root / OUTPUT_PATH).resolve(), proof}:
-                raise ValueError("current_output_aliases_historical_artifact_or_proof_input")
-            if args.check:
-                return validate(repo_root, current_output=output, proof_world_input=proof)
-            with SecureOutputRoot(repo_root) as publication:
-                live = build_live_payload(repo_root, proof_world_input=proof, current_output=output)
-                result = validate_payload(live)
-                if result["status"] == "pass":
-                    publication.write_text(output, _render_live_payload(live))
-            return {**result, "outputs": [str(output)] if result["status"] == "pass" else []}
+        registered_output = repo_root / OUTPUT_PATH
+        registered_proof = repo_root / PROOF_WORLD_INPUT_PATH
+        output = resolve_admitted_path(repo_root / (args.current_output or OUTPUT_PATH), repo_root)
+        proof = resolve_admitted_path(
+            repo_root / (args.proof_world_input or PROOF_WORLD_INPUT_PATH), repo_root
+        )
+        if output in {(repo_root / HISTORICAL_OUTPUT_PATH).resolve(), proof}:
+            raise ValueError("current_output_aliases_historical_artifact_or_proof_input")
+        if explicit_selection and output == registered_output.resolve():
+            raise ValueError("explicit_output_aliases_registered_cg2_artifact")
+        if not explicit_selection and (output != registered_output or proof != registered_proof):
+            raise ValueError("registered_cg2_artifact_or_proof_cannot_be_a_symlink")
         if args.corrupt_field_drift_check:
             return corrupt_field_drift_check(repo_root)
-        live_payload = build_live_payload(repo_root) if args.write else None
-        if args.write:
-            write(repo_root, payload=live_payload)
-            return validate_payload(live_payload)
-        return validate(repo_root)
+        if not args.write:
+            return validate(repo_root, current_output=output, proof_world_input=proof)
+        if not explicit_selection:
+            return write(repo_root)
+        live = build_live_payload(repo_root, proof_world_input=proof, current_output=output)
+        result = validate_payload(live)
+        if result["status"] != "pass":
+            return {**result, "outputs": []}
+        with SecureOutputRoot(repo_root) as publication:
+            publication.write_text(output, _render_live_payload(live))
+        return {**result, "outputs": [str(output)]}
 
-    direct_inputs = _CG2_DIRECT_ARTIFACT_INPUTS
-    if current:
-        direct_inputs = (
-            str(args.proof_world_input),
-            _CG2_DIRECT_ARTIFACT_INPUTS[1],
-            str(args.current_output),
-            _CG2_DIRECT_ARTIFACT_INPUTS[3],
-        )
+    direct_inputs = (
+        str(args.proof_world_input or PROOF_WORLD_INPUT_PATH),
+        "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+        str(args.current_output or OUTPUT_PATH),
+        "production_data L1-L7 artifacts through existing CG0/credal-reference owners",
+    )
+    if explicit_selection:
         operation = f"{operation}-current"
     with measure_file_reads(args.repo_root) as reads:
         report, exit_code = _run_instrumented_inspection(

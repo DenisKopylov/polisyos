@@ -5,9 +5,12 @@ from __future__ import annotations
 import hmac
 from typing import TYPE_CHECKING, Any, cast
 
+from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts
+from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.services.adapters.core_run import (
     BOUND_RUN_MANIFEST_SCHEMA_VERSION,
+    load_terminal_core_run_source,
 )
 from polisyos.runtime.http.services.export_replay import (
     build_export_replay_address,
@@ -21,6 +24,7 @@ from polisyos.runtime.http.services.run_paper_contracts import (
     RUN_PAPER_PROJECTION_RULE_VERSION,
     AuthorityAbstainingRunPaperCase,
     AvailableRunPaperStageTrace,
+    CapacityCandidateRunPaperCase,
     RunPaperArtifactLink,
     RunPaperAuthorityNonReceipt,
     RunPaperPacket,
@@ -36,10 +40,18 @@ from polisyos.runtime.http.services.run_paper_contracts import (
     run_paper_artifact_href,
 )
 from polisyos.runtime.quality.authority import authority_surface_decision
+from polisyos.runtime.quality.capacity_candidate_handoff import (
+    CAPACITY_CANDIDATE_HANDOFF_KIND,
+    read_capacity_candidate_handoff,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from datetime import datetime
     from pathlib import Path
+
+    from polisyos.runtime.http.services.adapters.core_run import TerminalCoreRunSource
+    from polisyos.runtime.http.services.run_paper_contracts import RunPaperCaseRecord
 
 
 class RunPaperProjectionService:
@@ -51,10 +63,13 @@ class RunPaperProjectionService:
         store: artifacts.ArtifactStore,
         core_runs_root: Path,
         tenant_id: str,
+        admit_capacity_source: Callable[[artifacts.ArtifactRef, str | None], None] | None = None,
     ) -> None:
         self._store = store
+        self._core_runs_root = core_runs_root
         self._resolver = RunBoundDesignRecordResolver(store, core_runs_root)
         self._tenant_id = tenant_id
+        self._admit_capacity_source = admit_capacity_source
 
     def get(
         self,
@@ -65,10 +80,22 @@ class RunPaperProjectionService:
         """Return the current packet or the exact packet named by complete pins."""
 
         try:
-            resolved = self._resolver.resolve(run_id)
-            packet = self._project(resolved)
+            terminal = load_terminal_core_run_source(
+                store=self._store,
+                core_runs_root=self._core_runs_root,
+                run_id=run_id,
+            )
+            if terminal.tenant_id != self._tenant_id:
+                raise RunPaperSourceError("run paper tenant binding mismatch")
+            case_record = self._resolve_case_record(terminal)
+        except (CanonicalProfileRefusalError, RunPaperSourceError, RuntimeHTTPError):
+            raise
+        except Exception as exc:
+            raise RunPaperSourceError(str(exc)) from exc
+        try:
+            packet = self._project(terminal, case_record)
         except (TypeError, ValueError) as exc:
-            if isinstance(exc, RunPaperReplayConflictError | RunPaperSourceError):
+            if isinstance(exc, CanonicalProfileRefusalError | RunPaperSourceError):
                 raise
             raise RunPaperSourceError(str(exc)) from exc
         self._check_replay_query(replay_query or RunPaperReplayQuery(), packet.replay_pins)
@@ -92,11 +119,36 @@ class RunPaperProjectionService:
             paper_projection_hash=pins.paper_projection_hash,
         )
 
-    def _project(self, resolved: ResolvedRunBoundDesignRecord) -> RunPaperPacket:
-        terminal = resolved.terminal_source
+    def _resolve_case_record(self, terminal: TerminalCoreRunSource) -> RunPaperCaseRecord:
+        capacity_refs = [
+            ref for ref in terminal.manifest.outputs if ref.kind == CAPACITY_CANDIDATE_HANDOFF_KIND
+        ]
+        if not capacity_refs:
+            return self._project_s2_case(self._resolver.resolve_source(terminal))
+        if len(capacity_refs) != 1:
+            raise RunPaperSourceError("terminal run must name one candidate capacity handoff")
+        if self._admit_capacity_source is None:
+            raise RunPaperSourceError(
+                "candidate capacity requires current source delivery admission"
+            )
+        (ref,) = capacity_refs
+        self._admit_capacity_source(ref, terminal.cell_id)
+        handoff = read_capacity_candidate_handoff(self._store, terminal, ref)
+        return CapacityCandidateRunPaperCase(
+            authority_purpose=handoff.authority_purpose,
+            capacity_handoff_ref=ref,
+            framing_revision_ref=handoff.framing_revision_ref,
+            frame_scope_ref=handoff.frame_scope_ref,
+            data_snapshot_ref=handoff.data_snapshot_ref,
+            search_ref=handoff.search_ref,
+            selected_program_id=handoff.selected_program_id,
+            comparison=handoff.comparison,
+        )
+
+    def _project(
+        self, terminal: TerminalCoreRunSource, case_record: RunPaperCaseRecord
+    ) -> RunPaperPacket:
         manifest = terminal.manifest
-        if terminal.tenant_id != self._tenant_id:
-            raise RunPaperSourceError("run paper tenant binding mismatch")
         if manifest.tenant_id is None:
             raise RunPaperSourceError("verified run manifest is not tenant-bound")
 
@@ -133,7 +185,43 @@ class RunPaperProjectionService:
             environment=manifest.env,
             registry_bundle=manifest.registry_bundle,
         )
-        case_record = AuthorityAbstainingRunPaperCase(
+        semantic_projection = build_run_paper_semantic_projection(
+            run=paper_run,
+            case_record=case_record,
+            stage_trace=stage_trace,
+            artifact_links=artifact_links,
+            source=source,
+        )
+        projection_hash = hash_export_projection(semantic_projection)
+        pins = RunPaperReplayPins(
+            manifest_artifact_id=str(terminal.manifest_ref.artifact_id),
+            manifest_schema_version=BOUND_RUN_MANIFEST_SCHEMA_VERSION,
+            paper_projection_rule_version=RUN_PAPER_PROJECTION_RULE_VERSION,
+            paper_projection_hash=projection_hash,
+        )
+        stable_address = f"/api/v1/runs/{manifest.run_id}/paper"
+        pin_values = pins.model_dump(mode="json")
+        replay_address = build_export_replay_address(stable_address, pin_values)
+        report_stable_address = f"/runs/{manifest.run_id}/report"
+        report_href = (
+            f"{build_export_replay_address(report_stable_address, pin_values)}#stage-trace"
+        )
+        return RunPaperPacket(
+            run=paper_run,
+            case_record=case_record,
+            stage_trace=stage_trace,
+            artifact_links=artifact_links,
+            source=source,
+            replay_pins=pins,
+            projection_hash=projection_hash,
+            stable_address=stable_address,
+            replay_address=replay_address,
+            report_href=report_href,
+        )
+
+    @staticmethod
+    def _project_s2_case(resolved: ResolvedRunBoundDesignRecord) -> AuthorityAbstainingRunPaperCase:
+        return AuthorityAbstainingRunPaperCase(
             case_id=resolved.binding.case_id,
             design_record_binding=resolved.binding,
             design_record=resolved.design_record,
@@ -167,39 +255,6 @@ class RunPaperProjectionService:
                     "available_run_paper_case",
                 ),
             ),
-        )
-        semantic_projection = build_run_paper_semantic_projection(
-            run=paper_run,
-            case_record=case_record,
-            stage_trace=stage_trace,
-            artifact_links=artifact_links,
-            source=source,
-        )
-        projection_hash = hash_export_projection(semantic_projection)
-        pins = RunPaperReplayPins(
-            manifest_artifact_id=str(terminal.manifest_ref.artifact_id),
-            manifest_schema_version=BOUND_RUN_MANIFEST_SCHEMA_VERSION,
-            paper_projection_rule_version=RUN_PAPER_PROJECTION_RULE_VERSION,
-            paper_projection_hash=projection_hash,
-        )
-        stable_address = f"/api/v1/runs/{manifest.run_id}/paper"
-        pin_values = pins.model_dump(mode="json")
-        replay_address = build_export_replay_address(stable_address, pin_values)
-        report_stable_address = f"/runs/{manifest.run_id}/report"
-        report_href = (
-            f"{build_export_replay_address(report_stable_address, pin_values)}#stage-trace"
-        )
-        return RunPaperPacket(
-            run=paper_run,
-            case_record=case_record,
-            stage_trace=stage_trace,
-            artifact_links=artifact_links,
-            source=source,
-            replay_pins=pins,
-            projection_hash=projection_hash,
-            stable_address=stable_address,
-            replay_address=replay_address,
-            report_href=report_href,
         )
 
     @staticmethod

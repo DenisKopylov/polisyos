@@ -67,6 +67,7 @@ from polisyos.runtime.http.services.run_paper_contracts import (
 )
 from polisyos.runtime.http.services.run_paper_projection import RunPaperProjectionService
 from polisyos.runtime.quality.authority import GovernanceMetadata, SameInputClosure
+from polisyos.runtime.quality.capacity_candidate_handoff import CAPACITY_CANDIDATE_HANDOFF_KIND
 from polisyos.runtime.quality.evaluation_safety import (
     evaluation_safety_metrics_projection_identity,
 )
@@ -626,6 +627,35 @@ def test_run_paper_rejects_terminal_run_without_exact_case_binding(
     assert response.status_code == 409
     assert response.json()["code"] == "run_paper_source_invalid"
     assert "exactly one run-bound DesignRecord binding" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("handoff_count", [1, 2])
+def test_run_paper_rejects_capacity_outputs_on_a_legacy_terminal(
+    tmp_path: Path, handoff_count: int
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    handoffs = tuple(
+        store.put_json(
+            {"choice": choice},
+            PutOptions(kind=CAPACITY_CANDIDATE_HANDOFF_KIND, media_type="application/json"),
+            return_selected_profile=True,
+        )
+        for choice in range(handoff_count)
+    )
+    _, core_runs_root, _, _ = _build_bound_case_run(
+        tmp_path,
+        store=store,
+        additional_outputs=handoffs,
+    )
+    service = RunPaperProjectionService(
+        store=store,
+        core_runs_root=core_runs_root,
+        tenant_id="tenant-bound",
+        admit_capacity_source=lambda _ref, _cell: None,
+    )
+
+    with pytest.raises(RunPaperSourceError):
+        service.get("R_bound-case")
 
 
 def test_run_paper_omits_eval_safety_projection_without_authority_surface_packet(
@@ -1357,7 +1387,15 @@ def test_openapi_exposes_strict_run_paper_union(runtime_api_env) -> None:
     packet_name = response_schema["$ref"].rsplit("/", 1)[-1]
     case_schema = schema["components"]["schemas"][packet_name]["properties"]["case_record"]
     assert case_schema["discriminator"]["propertyName"] == "availability"
-    assert len(case_schema["oneOf"]) == 3
+    assert case_schema["discriminator"]["mapping"] == {
+        "available": "#/components/schemas/AvailableRunPaperCase",
+        "record_available_authority_abstaining": "#/components/schemas/AuthorityAbstainingRunPaperCase",
+        "candidate_capacity": "#/components/schemas/CapacityCandidateRunPaperCase",
+        "artifact_missing": "#/components/schemas/UnavailableRunPaperCase",
+    }
+    assert {arm["$ref"] for arm in case_schema["oneOf"]} == set(
+        case_schema["discriminator"]["mapping"].values()
+    )
     for arm in case_schema["oneOf"]:
         arm_name = arm["$ref"].rsplit("/", 1)[-1]
         assert schema["components"]["schemas"][arm_name]["additionalProperties"] is False

@@ -8,6 +8,7 @@ import {
   useRunPaper,
 } from "@/features/runs/api/useRunPaper";
 import { epochSemanticsFromProjection } from "@/features/runs/components/EpochStalenessView";
+import { CandidateCapacity } from "@/features/runs/components/CandidateCapacity";
 import { downloadRunPaperPacket } from "@/features/runs/components/runPaperExport";
 import {
   buildRunPaperSemanticRoster,
@@ -109,6 +110,8 @@ function CaseRecordSection({
 }) {
   const { t } = useI18n();
   switch (caseRecord.availability) {
+    case "candidate_capacity":
+      return <CandidateCapacity caseRecord={caseRecord} />;
     case "artifact_missing":
       return (
         <section className="space-y-3" data-run-paper-case="artifact_missing">

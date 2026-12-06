@@ -4,6 +4,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 
 import type { components } from "@/api/types";
 import { queryKeys } from "@/api/queryKeys";
+import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 import {
   authorityAbstainingRunPaperPacketFixture,
   runPaperPacketFixture,
@@ -19,6 +20,62 @@ import {
 import type { RunPaperDesignRecordBinding } from "./useRunPaper";
 
 describe("run paper governed adapter", () => {
+  it("accepts the linked candidate capacity and refuses malformed or unbound variants", () => {
+    const packet = candidateCapacityPacketFixture();
+    const bytes = new Uint8Array([1]);
+    expect(
+      narrowCapturedRunPaper("run-1", packet, bytes).packet.case_record
+        .availability,
+    ).toBe("candidate_capacity");
+    const caseRecord = packet.case_record;
+    if (caseRecord.availability !== "candidate_capacity") {
+      throw new Error("Fixture must carry the candidate capacity case arm");
+    }
+    const invalidCases = [
+      { ...caseRecord, authority_purpose: "governed" },
+      { ...caseRecord, selected_program_id: `sha256:${"a".repeat(64)}` },
+      { ...caseRecord, frame_scope_ref: "unbound" },
+      {
+        ...caseRecord,
+        search_ref: { ...caseRecord.search_ref, artifact_id: "not-a-digest" },
+      },
+      {
+        ...caseRecord,
+        framing_revision_ref: {
+          ...caseRecord.framing_revision_ref,
+          manifest_profile_sha256: null,
+        },
+      },
+      {
+        ...caseRecord,
+        comparison: {
+          ...caseRecord.comparison,
+          selected: { ...caseRecord.comparison.selected, values: [[66, 30]] },
+        },
+      },
+      {
+        ...caseRecord,
+        comparison: {
+          ...caseRecord.comparison,
+          limits: ["no_completion_forecast"],
+        },
+      },
+      { ...caseRecord, unintended_authority: true },
+    ];
+    for (const invalid of invalidCases) {
+      expect(() =>
+        narrowCapturedRunPaper(
+          "run-1",
+          { ...packet, case_record: invalid },
+          bytes,
+        ),
+      ).toThrow(/contract_error.*capacity candidate/iu);
+    }
+    expect(() =>
+      narrowCapturedRunPaper("run-1", { ...packet, artifact_links: [] }, bytes),
+    ).toThrow(/bound artifact requirements are invalid/iu);
+  });
+
   // expectTypeOf is compile-only and is not counted by vitest/expect-expect.
   // eslint-disable-next-line vitest/expect-expect
   it("exposes the run paper DesignRecord binding as the exact owner alias", () => {

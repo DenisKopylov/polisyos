@@ -9,6 +9,7 @@ import {
   authorityAbstainingRunPaperPacketFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
+import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import { server } from "@/test/msw/server";
 import {
@@ -67,10 +68,14 @@ vi.mock("@/shared/i18n/LocaleProvider", async (importOriginal) => ({
 
 import CaseWorkspacePage from "./CaseWorkspacePage";
 
-function RunSwitcher() {
+function RunSwitcher({
+  destination = "/runs/run-2/case",
+}: {
+  destination?: string;
+}) {
   const navigate = useNavigate();
   return (
-    <button onClick={() => navigate("/runs/run-2/case")} type="button">
+    <button onClick={() => navigate(destination)} type="button">
       Open run two
     </button>
   );
@@ -79,6 +84,7 @@ function RunSwitcher() {
 function renderCase(
   entry = "/runs/run-1/case?paper_projection_hash=pin",
   switchRuns = false,
+  switchDestination?: string,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -90,7 +96,9 @@ function renderCase(
           <Route
             element={
               <>
-                {switchRuns ? <RunSwitcher /> : null}
+                {switchRuns ? (
+                  <RunSwitcher destination={switchDestination} />
+                ) : null}
                 <CaseWorkspacePage />
               </>
             }
@@ -127,6 +135,105 @@ describe("CaseWorkspacePage", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("shows the same candidate comparison in the authorized case view", async () => {
+    const packet = candidateCapacityPacketFixture();
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+
+    renderCase();
+
+    const candidate = await screen.findByTestId("candidate-capacity");
+    expect(candidate).toHaveTextContent(
+      "pages.runs.report.paper.capacity.candidateOnly",
+    );
+    expect(candidate).toHaveTextContent("linden-quay-week");
+    expect(within(candidate).getAllByText("36")).toHaveLength(2);
+    expect(within(candidate).getByText("34")).toBeVisible();
+    expect(candidate).toHaveTextContent(
+      "pages.runs.report.paper.capacity.limitCodes.no_completion_forecast",
+    );
+    expect(candidate).toHaveTextContent(
+      "pages.runs.report.paper.capacity.limitCodes.no_causal_effect",
+    );
+  });
+
+  it("reads the selected historical run with its own replay pins", async () => {
+    const current = candidateCapacityPacketFixture();
+    const historical = candidateCapacityPacketFixture();
+    if (historical.case_record.availability !== "candidate_capacity") {
+      throw new Error("Fixture must carry the candidate capacity case arm");
+    }
+    historical.run.run_id = "run-2";
+    historical.stable_address = "/api/v1/runs/run-2/paper";
+    historical.case_record.framing_revision_ref.artifact_id = `sha256:${"b".repeat(64)}`;
+    historical.case_record.frame_scope_ref = `sha256:${"c".repeat(64)}`;
+    historical.case_record.search_ref.artifact_id = `sha256:${"d".repeat(64)}`;
+    historical.case_record.selected_program_id = `sha256:${"e".repeat(64)}`;
+    historical.case_record.comparison.selected.candidate_id = `sha256:${"e".repeat(64)}`;
+    historical.case_record.comparison.selected.do.staffed_hours = 49;
+    historical.case_record.comparison.selected.values[1] = [66, 32];
+    const historicalSearch =
+      "?manifest_artifact_id=old&manifest_schema_version=1&paper_projection_rule_version=old&paper_projection_hash=old";
+    useCaseInspectionMock.mockImplementation((runId: string) => {
+      const packet = runId === "run-2" ? historical : current;
+      return {
+        data: {
+          packet,
+          rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+        },
+        isError: false,
+        isLoading: false,
+      };
+    });
+
+    renderCase(
+      "/runs/run-1/case?paper_projection_hash=current",
+      true,
+      `/runs/run-2/case${historicalSearch}`,
+    );
+    expect(
+      within(screen.getByTestId("candidate-capacity")).getByText("51"),
+    ).toBeVisible();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Open run two" }));
+
+    const previous = await screen.findByTestId("candidate-capacity");
+    expect(within(previous).getByText("49")).toBeVisible();
+    expect(within(previous).getByText("32")).toBeVisible();
+    expect(within(previous).queryByText("51")).not.toBeInTheDocument();
+    expect(previous).toHaveTextContent(
+      historical.case_record.framing_revision_ref.artifact_id,
+    );
+    expect(useCaseInspectionMock).toHaveBeenLastCalledWith(
+      "run-2",
+      historicalSearch,
+    );
+  });
+
+  it("withholds a cached candidate when its selected paper cannot be read", () => {
+    const packet = candidateCapacityPacketFixture();
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: true,
+      isLoading: false,
+    });
+
+    renderCase();
+
+    expect(screen.queryByTestId("candidate-capacity")).not.toBeInTheDocument();
+    expect(screen.getByText("pages.runs.report.unavailableBody")).toBeVisible();
   });
 
   it.each([

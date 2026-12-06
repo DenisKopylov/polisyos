@@ -18,6 +18,7 @@ from polisyos.runtime.http.services.export_replay import (
     build_export_replay_address,
     hash_export_projection,
 )
+from polisyos.runtime.quality.capacity_candidate_handoff import CapacityCandidateComparison
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -430,8 +431,31 @@ class UnavailableRunPaperCase(_StrictModel):
         return self
 
 
+class CapacityCandidateRunPaperCase(_StrictModel):
+    """Bounded capacity comparison from the selected candidate-only run output."""
+
+    availability: Literal["candidate_capacity"] = "candidate_capacity"
+    authority_purpose: Literal["candidate_only"] = "candidate_only"
+    capacity_handoff_ref: artifacts.ArtifactRef
+    framing_revision_ref: artifacts.ArtifactRef
+    frame_scope_ref: str = Field(pattern=_SHA256_PATTERN)
+    data_snapshot_ref: artifacts.ArtifactRef
+    search_ref: artifacts.ArtifactRef
+    selected_program_id: str = Field(pattern=_SHA256_PATTERN)
+    comparison: CapacityCandidateComparison
+
+    @model_validator(mode="after")
+    def _bind_selected_comparison(self) -> CapacityCandidateRunPaperCase:
+        if self.selected_program_id != self.comparison.selected.candidate_id:
+            raise ValueError("candidate capacity program must match the selected result")
+        return self
+
+
 RunPaperCaseRecord = Annotated[
-    AvailableRunPaperCase | AuthorityAbstainingRunPaperCase | UnavailableRunPaperCase,
+    AvailableRunPaperCase
+    | AuthorityAbstainingRunPaperCase
+    | CapacityCandidateRunPaperCase
+    | UnavailableRunPaperCase,
     Field(discriminator="availability"),
 ]
 
@@ -559,6 +583,15 @@ class RunPaperPacket(_StrictModel):
                 raise ValueError("case binding tenant_id must equal packet tenant_id")
             if binding.cell_id != self.run.cell_id:
                 raise ValueError("case binding cell_id must equal packet cell_id")
+        if (
+            isinstance(self.case_record, CapacityCandidateRunPaperCase)
+            and sum(
+                link.artifact_ref == self.case_record.capacity_handoff_ref
+                for link in self.artifact_links
+            )
+            != 1
+        ):
+            raise ValueError("candidate capacity case must name one linked run output")
         if self.replay_pins.manifest_artifact_id != str(self.source.manifest_ref.artifact_id):
             raise ValueError("replay manifest pin must equal source manifest artifact id")
         if self.replay_pins.manifest_schema_version != self.source.manifest_schema_version:
@@ -627,6 +660,7 @@ __all__ = [
     "RUN_PAPER_PROJECTION_RULE_VERSION",
     "AuthorityAbstainingRunPaperCase",
     "AvailableRunPaperCase",
+    "CapacityCandidateRunPaperCase",
     "RunPaperAuthorityNonReceipt",
     "RunPaperCaseRecord",
     "RunPaperDesignRecordBinding",

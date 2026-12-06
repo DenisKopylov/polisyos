@@ -402,6 +402,18 @@ export type CapabilityRealityPayload =
 export type CapabilityTimeSemantics =
   RuntimeApiComponents["schemas"]["CapabilityTimeSemantics"];
 
+export type CapacityCandidateComparison =
+  RuntimeApiComponents["schemas"]["CapacityCandidateComparison"];
+
+export type CapacityCandidateRunPaperCase =
+  RuntimeApiComponents["schemas"]["CapacityCandidateRunPaperCase"];
+
+export type CapacityFramingProfileInput =
+  RuntimeApiComponents["schemas"]["CapacityFramingProfile-Input"];
+
+export type CapacityFramingProfileOutput =
+  RuntimeApiComponents["schemas"]["CapacityFramingProfile-Output"];
+
 export type CausalEstimate = RuntimeApiComponents["schemas"]["CausalEstimate"];
 
 export type CausalFrontierAreaRecord =
@@ -2307,6 +2319,12 @@ export type RuntimeApiProblemContext =
 
 export type RuntimePermission =
   RuntimeApiComponents["schemas"]["RuntimePermission"];
+
+export type ScaleOutcomePoint =
+  RuntimeApiComponents["schemas"]["ScaleOutcomePoint"];
+
+export type ScaleTrajectory =
+  RuntimeApiComponents["schemas"]["ScaleTrajectory"];
 
 export type ScenarioAssumptionInput =
   RuntimeApiComponents["schemas"]["ScenarioAssumption-Input"];

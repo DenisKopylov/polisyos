@@ -446,7 +446,7 @@ id = "policy-design-case-cg2-admission-mechanism"
 owner = "team-runtime-quality"
 regenerate = "uv run python -m tools.quality.validation.check_grounding_bind_contract --repo-root . --write --output-format json"
 stale_output_behavior = "fail"
-outputs = ["architecture/policy_design_case/grounding_bind_contract.json"]
+outputs = ["architecture/policy_design_case/grounding_bind_contract.v4.json"]
 
 [[generated_artifact_family]]
 id = "policy-design-case-grounding-refusal-sensitivity"

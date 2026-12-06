@@ -29,7 +29,7 @@ class GroundingContractVerdictTests(unittest.TestCase):
             with self.subTest(checker=checker.__name__):
                 output = io.StringIO()
 
-                def unreadable_input(_repo_root):
+                def unreadable_input(_repo_root, **_selection):
                     raise OSError("synthetic read secret must not be rendered")
 
                 with (
@@ -138,22 +138,21 @@ class GroundingContractVerdictTests(unittest.TestCase):
     def test_cg2_writes_and_checks_only_the_selected_current_artifact(self) -> None:
         with TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
-            historical = root / cg2.OUTPUT_PATH
+            historical = root / "architecture/policy_design_case/grounding_bind_contract.json"
             historical.parent.mkdir(parents=True)
             historical.write_text('{"schema_version":"v3"}\n', encoding="utf-8")
             original = historical.read_bytes()
-            proof = root / "declared-world.json"
+            proof_name = "architecture/policy_design_case/corr/grounding_proof_world_input.v2.json"
+            proof = root / proof_name
+            proof.parent.mkdir()
             proof.write_text('{"fixture":"selected"}\n', encoding="utf-8")
             elsewhere = root / "outside-selector.json"
             elsewhere.write_bytes(proof.read_bytes())
-            output = root / "grounding-bind.v4.json"
+            output_name = "architecture/policy_design_case/grounding_bind_contract.v4.json"
+            output = root / output_name
             flags = [
                 "--repo-root",
                 str(root),
-                "--proof-world-input",
-                proof.name,
-                "--current-output",
-                output.name,
                 "--output-format",
                 "json",
             ]
@@ -183,7 +182,7 @@ class GroundingContractVerdictTests(unittest.TestCase):
                     json.loads(written.getvalue())["measurement"]["actual_reads"]["inputs"][0][
                         "path"
                     ]
-                    == proof.name
+                    == proof_name
                 )
 
                 checked = io.StringIO()
@@ -191,15 +190,15 @@ class GroundingContractVerdictTests(unittest.TestCase):
                     assert cg2.main([*flags, "--check"]) == 0
                 receipt = json.loads(checked.getvalue())["measurement"]
                 assert {row["path"] for row in receipt["actual_reads"]["inputs"]} == {
-                    proof.name,
-                    output.name,
+                    proof_name,
+                    output_name,
                 }
                 assert receipt["unresolved_by_construction"]
 
                 rejected = io.StringIO()
                 with redirect_stdout(rejected):
-                    assert cg2.main([*flags, "--write"]) == 2
-                assert json.loads(rejected.getvalue())["status"] == "UNRUN"
+                    assert cg2.main([*flags, "--write"]) == 0
+                assert json.loads(rejected.getvalue())["status"] == "pass"
                 assert output.read_bytes() == payload
 
                 changed = json.loads(payload)
@@ -233,7 +232,7 @@ class GroundingContractVerdictTests(unittest.TestCase):
                 assert actual["complete_verdict"] is False
                 assert actual["inputs"] == [
                     {
-                        "path": proof.name,
+                        "path": proof_name,
                         "operation": "read_bytes",
                         "status": "unreadable",
                         "error": "FileNotFoundError",
@@ -244,7 +243,7 @@ class GroundingContractVerdictTests(unittest.TestCase):
     def test_cg2_refuses_historical_alias_and_withholds_a_failed_current_write(self) -> None:
         with TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
-            historical = root / cg2.OUTPUT_PATH
+            historical = root / cg2.HISTORICAL_OUTPUT_PATH
             historical.parent.mkdir(parents=True)
             historical.write_text('{"schema_version":"v3"}\n', encoding="utf-8")
             original = historical.read_bytes()
@@ -261,7 +260,7 @@ class GroundingContractVerdictTests(unittest.TestCase):
                 patch.object(cg2, "build_live_payload") as build,
                 patch.object(cg2, "validate") as validate,
             ):
-                for path in (cg2.OUTPUT_PATH, alias.name, proof.name):
+                for path in (cg2.HISTORICAL_OUTPUT_PATH, cg2.OUTPUT_PATH, alias.name, proof.name):
                     for operation in ("--write", "--check"):
                         with self.subTest(path=path, operation=operation):
                             rendered = io.StringIO()

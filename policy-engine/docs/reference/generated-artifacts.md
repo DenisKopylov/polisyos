@@ -92,7 +92,7 @@ Every committed generated artifact family must have a source of truth, a regener
 | `policy design case grounding active controller contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_active_controller_contract.json` |
 | `policy design case grounding admission contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_admission_contract.json` |
 | `policy design case grounding benchmark contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_benchmark_scoreboard.json` |
-| `policy design case grounding bind contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_bind_contract.json` |
+| `CG2 proof declarations and historical report` | `source_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_bind_contract.json`<br/>`architecture/policy_design_case/corr/grounding_proof_world_input.json`<br/>`architecture/policy_design_case/corr/grounding_proof_world_input.v2.json` |
 | `policy design case grounding credal reference contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_credal_reference_contract.json` |
 | `policy design case grounding phrasing defense contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_phrasing_defense_contract.json` |
 | `policy design case grounding relation contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_relation_contract.json` |
@@ -115,7 +115,7 @@ Every committed generated artifact family must have a source of truth, a regener
 | `policy design case wave12g rollout decision manifest` | `generated_committed` | `committed` | `automated` | `team-release-governance` | `architecture/policy_design_case/wave12g_rollout_decision_manifest.json` |
 | `policy design case wave6 local validation ladder manifest` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/wave6_local_validation_ladder_manifest.json` |
 | `GY control-plane inventory source custody` | `source_committed` | `committed` | `automated` | `team-architecture` | `architecture/policy_design_case/inventory.json` |
-| `CG2 admission mechanism with explicit canonical-input position` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_bind_contract.json` |
+| `CG2 v4 admission mechanism with an explicitly selected structural proof` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_bind_contract.v4.json` |
 | `CG3 admission with preserved synthetic input limitations` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_admission_contract.json` |
 | `N6 generation cycle and immutable source preservation` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_generation_cycle_contract.json` |
 | `Pre-declared constructed-mismatch refusal sensitivity` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/corr/grounding_refusal_sensitivity.json` |
@@ -2647,28 +2647,30 @@ Canonical regeneration commands:
 .venv/bin/python -m tools.quality.validation.check_grounding_benchmark_contract --write
 ```
 
-## `policy design case grounding bind contract`
+## `CG2 proof declarations and historical report`
 
 - Family id: `policy-design-case-grounding-bind-contract`
-- Lifecycle: `generated_committed`
-- Source of truth: Curated owner-level provenance (not a transitive import census): production_data L1-L7 inputs through canonical CG0/credal-reference owners; architecture/policy_design_case/corr/grounding_proof_world_input.json; architecture/policy_design_case/layer3_gy_design_generation_contract.json; src/polisyos/common/config/__init__.py; src/polisyos/core/artifacts/backends/config.py; src/polisyos/core/artifacts/store.py; src/polisyos/data_forge/read_api/academic.py; src/polisyos/pdc/__init__.py; src/polisyos/runtime/quality/credal_reference.py; src/polisyos/runtime/quality/grounding_bind.py; src/polisyos/runtime/quality/grounding_calibration.py; src/polisyos/runtime/quality/grounding_relation.py; src/polisyos/runtime/quality/grounding_risk.py; src/polisyos/runtime/quality/intervention_atom_binding.py; src/polisyos/runtime/quality/intervention_substrate.py; src/polisyos/runtime/quality/substrate_registry.py; src/polisyos/runtime/quality/world_model_record.py; tools/quality/validation/check_grounding_bind_contract.py; tools/quality/validation/check_grounding_relation_contract.py; tools/quality/validation/check_layer3_gy_design_generation_contract.py
-- Generator: Existing canonical producer tools.quality.validation.check_grounding_bind_contract
-- Verifier: Existing semantic owner and generated artifact lifecycle accounting
-- Promotion target: Custody and audit projection only; registration grants no task completion or evidence authority
+- Lifecycle: `source_committed`
+- Source of truth: The retained historical CG2 report and the exact declarations used by the historical and selected native CG2 producers.
+- Generator: Historical CG2 report owner and the proof-world declaration producers
+- Verifier: Exact source digests and the separate current CG2 recomputation
+- Promotion target: Historical and selected-input custody only. Admitting a declaration grants no production authority.
 - Commit policy: `committed`
-- Freshness rule: Recompute using the existing producer after its governed inputs or output semantics change.
+- Freshness rule: Preserve the original evidence dates and digests. Report any unavailable historical WMR as unresolved.
 - Stale output behavior: `fail`
 - Drift gate: `automated`
 - Owner: `team-runtime-quality`
 - Approval owner: `team-runtime-quality`
-- Related workflow/config: `tools/quality/validation/check_grounding_bind_contract.py`
+- Related workflow/config: `tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py`
 - Outputs:
   - `architecture/policy_design_case/grounding_bind_contract.json`
+  - `architecture/policy_design_case/corr/grounding_proof_world_input.json`
+  - `architecture/policy_design_case/corr/grounding_proof_world_input.v2.json`
 
 Canonical regeneration commands:
 
 ```bash
-.venv/bin/python -m tools.quality.validation.check_grounding_bind_contract --write
+Keep these recorded bytes under source custody. Recompute current CG2 with policy-design-case-cg2-admission-mechanism.
 ```
 
 ## `policy design case grounding credal reference contract`
@@ -3372,23 +3374,23 @@ Canonical regeneration commands:
 Review inventory membership against real owners, then rebind its source integrity; python -m tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit --check --json
 ```
 
-## `CG2 admission mechanism with explicit canonical-input position`
+## `CG2 v4 admission mechanism with an explicitly selected structural proof`
 
 - Family id: `policy-design-case-cg2-admission-mechanism`
 - Lifecycle: `generated_committed`
-- Source of truth: architecture/policy_design_case/corr/grounding_proof_world_input.json, src/polisyos/runtime/quality/grounding_bind.py, src/polisyos/runtime/quality/grounding_risk.py, src/polisyos/runtime/quality/grounding_calibration.py, src/polisyos/runtime/quality/grounding_relation.py, src/polisyos/runtime/quality/credal_reference.py, src/polisyos/runtime/quality/world_model_record.py, src/polisyos/runtime/quality/intervention_substrate.py, src/polisyos/runtime/quality/substrate_registry.py, and tools/quality/validation/check_grounding_bind_contract.py
+- Source of truth: The bound WMR v2 CAS closure at the locator declared in architecture/policy_design_case/corr/grounding_proof_world_input.v2.json, architecture/policy_design_case/layer3_gy_design_generation_contract.json, production_data L1-L7 through the CG0/credal-reference owners, src/polisyos/runtime/quality/grounding_bind.py, src/polisyos/runtime/quality/grounding_risk.py, src/polisyos/runtime/quality/grounding_calibration.py, src/polisyos/runtime/quality/grounding_relation.py, src/polisyos/runtime/quality/credal_reference.py, src/polisyos/runtime/quality/world_model_record.py, src/polisyos/runtime/quality/intervention_substrate.py, src/polisyos/runtime/quality/substrate_registry.py, and tools/quality/validation/check_grounding_bind_contract.py
 - Generator: Existing CG2 contract owner: complete original relation and mutation controls plus durable admission replay
 - Verifier: CG2 contract recomputation, corrupt-field drift, and decisive admission/refusal removal probes
 - Promotion target: mechanism proof only; canonical reference withholding remains separately visible and grants no authority
 - Commit policy: `committed`
-- Freshness rule: Regenerate when CG2 relation admission, durable run accounting, synthetic ancestry, governing resolution, epoch, original mutation controls, or the complete declared proof-world input changes. Report v3 binds exact source bytes and creation time; an equal logical WMR hash cannot substitute for an unavailable source artifact. Retain canonical attempt and synthetic control scope separately.
+- Freshness rule: Regenerate from the selected WMR v2 declaration and complete CAS closure when the inputs or admission behavior change. Validate the exact WMR bytes and original creation time. Report canonical CG0 and synthetic mechanism status separately. Retain historical v3 custody and its unresolved original WMR v1 separately.
 - Stale output behavior: `fail`
 - Drift gate: `automated`
 - Owner: `team-runtime-quality`
 - Approval owner: `team-runtime-quality`
 - Related workflow/config: `tools/quality/validation/check_grounding_bind_contract.py`
 - Outputs:
-  - `architecture/policy_design_case/grounding_bind_contract.json`
+  - `architecture/policy_design_case/grounding_bind_contract.v4.json`
 
 Canonical regeneration commands:
 

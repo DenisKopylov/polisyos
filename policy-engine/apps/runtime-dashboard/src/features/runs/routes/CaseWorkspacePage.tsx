@@ -14,6 +14,7 @@ import {
   useHumanDecisionReviewEffectiveness,
 } from "@/features/runs/api/useHumanDecisions";
 import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
+import { CandidateCapacity } from "@/features/runs/components/CandidateCapacity";
 import { AcquisitionApprovalFlow } from "@/features/runs/components/AcquisitionApprovalFlow";
 import { CaseExecutorWorkspace } from "@/features/runs/components/CaseExecutorWorkspace";
 import { CaseRolloutWorkspace } from "@/features/runs/components/CaseRolloutWorkspace";
@@ -69,6 +70,8 @@ function CaseRecordSummary({
 }) {
   const { t } = useI18n();
   switch (caseRecord.availability) {
+    case "candidate_capacity":
+      return <CandidateCapacity caseRecord={caseRecord} />;
     case "artifact_missing":
       return (
         <section

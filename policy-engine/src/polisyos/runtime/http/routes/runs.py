@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast
 
@@ -226,6 +227,7 @@ from polisyos.runtime.http.services.run_paper_contracts import (
 from polisyos.runtime.http.services.run_paper_projection import (
     RunPaperProjectionService,
 )
+from polisyos.runtime.http.services.source_retirement import prepare_source_delivery
 from polisyos.runtime.http.step_up import (
     StepUpAssertionVerification,
     StepUpClass,
@@ -8660,6 +8662,18 @@ def _resolve_replay_bound_paper_packet(
         ) from exc
 
 
+def _admit_run_paper_capacity_source(
+    request: Request, handoff_ref: ArtifactRef, cell_id: str | None
+) -> None:
+    scope = require_access_scope(request)
+    if scope.cell_id is None or scope.cell_id != cell_id:
+        raise forbidden(
+            "The current recipient cannot read this source in the selected cell",
+            code="artifact_source_delivery_refused",
+        )
+    prepare_source_delivery(request, handoff_ref, recheck_recipient=True)
+
+
 def _filter_temporal_lineage_roots(
     root_refs: list[ArtifactID | ArtifactRef], events: list[Any]
 ) -> tuple[list[ArtifactID | ArtifactRef], bool]:
@@ -9106,6 +9120,7 @@ if router is not None:
             store=ctx.store,
             core_runs_root=ctx.core_runs_root,
             tenant_id=scope.tenant_id,
+            admit_capacity_source=partial(_admit_run_paper_capacity_source, request),
         )
         packet = _resolve_replay_bound_paper_packet(
             request,
@@ -9163,6 +9178,7 @@ if router is not None:
                 store=ctx.store,
                 core_runs_root=ctx.core_runs_root,
                 tenant_id=scope.tenant_id,
+                admit_capacity_source=partial(_admit_run_paper_capacity_source, request),
             )
         )
         packet = _resolve_replay_bound_paper_packet(

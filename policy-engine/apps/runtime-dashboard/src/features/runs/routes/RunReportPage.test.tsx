@@ -7,6 +7,7 @@ import {
   authorityAbstainingRunPaperPacketFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
+import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 import { formatDate } from "@/shared/i18n/formatters/date";
 import { formatNumber } from "@/shared/i18n/formatters/number";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
@@ -124,6 +125,43 @@ describe("RunReportPage", () => {
       isError: false,
       isLoading: false,
     });
+  });
+
+  it("shows the calculated candidates and their exact source revision", () => {
+    const packet = candidateCapacityPacketFixture();
+    useRunPaperMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+
+    renderReport();
+
+    const candidate = screen.getByTestId("candidate-capacity");
+    expect(
+      within(candidate).getByText(
+        "pages.runs.report.paper.capacity.candidateOnly",
+      ),
+    ).toBeVisible();
+    expect(within(candidate).getByText("51")).toBeVisible();
+    expect(within(candidate).getByText("50")).toBeVisible();
+    expect(within(candidate).getAllByText("36")).toHaveLength(2);
+    expect(within(candidate).getByText("34")).toBeVisible();
+    expect(candidate).toHaveTextContent(
+      "pages.runs.report.paper.capacity.limitCodes.no_completion_forecast",
+    );
+    expect(candidate).toHaveTextContent(
+      "pages.runs.report.paper.capacity.limitCodes.no_causal_effect",
+    );
+    if (packet.case_record.availability !== "candidate_capacity") {
+      throw new Error("Fixture must carry the candidate capacity case arm");
+    }
+    expect(candidate).toHaveTextContent(
+      packet.case_record.framing_revision_ref.artifact_id,
+    );
   });
 
   it("does not mount the paper query before verified review authorization", () => {

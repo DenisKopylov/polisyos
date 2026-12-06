@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         GenericModelInputInitialReconciliationOutcome,
     )
     from polisyos.runtime.quality.candidate_simulation import CandidateSimulationExecutionV5
+    from polisyos.runtime.quality.capacity_candidate_handoff import CapacityCandidateSelection
     from polisyos.runtime.quality.design_generation import _N4FirstDraftAdvisory
     from polisyos.runtime.quality.generation_cycle import (
         _CandidateN5Cut,
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
         _CandidateSimulationV5NumericalRead,
     )
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationRequest
+    from polisyos.runtime.quality.problem_framing import ProblemFramingSelectionRequest
 
     from .job_nl_context import _ControlNLJobContext
 
@@ -76,6 +78,15 @@ class _GenericInitialCompletion:
 
     frontier: GenericModelInputInitialFrontierCAS
     request: JointSimulationRequest
+
+
+@dataclass(frozen=True, slots=True)
+class _CapacityCandidateInput:
+    """Hold the worker's verified candidate selection across model execution."""
+
+    selection: CapacityCandidateSelection
+    framing: ProblemFramingSelectionRequest
+    snapshot_ref: ArtifactRef
 
 
 class _NLCandidateN5Checkpoint(BaseModel):
@@ -439,7 +450,11 @@ class ControlNLJobExecutionMixin:
 
     @contextmanager
     def _guard_nl_source_use(
-        self, context: _ControlNLJobContext, *, for_model: bool
+        self,
+        context: _ControlNLJobContext,
+        *,
+        for_model: bool,
+        selected_dependency_refs: tuple[ArtifactRef, ...] = (),
     ) -> Iterator[ArtifactRef | None]:
         """Fence one native producer effect using its admitted source selection."""
         from polisyos.core.contracts import DataSourceBinding
@@ -463,8 +478,10 @@ class ControlNLJobExecutionMixin:
                 selected = service.worker_selected_ref(requested, scope=scope)
                 if selected is not None:
                     stack.enter_context(
-                        service.hold_current_delivery(
-                            selected, scope=scope, effect="model" if for_model else "derive"
+                        service.hold_current_deliveries(
+                            (selected, *selected_dependency_refs),
+                            scope=scope,
+                            effect="model" if for_model else "derive",
                         )
                     )
             except SourceDeliveryRefusedError as exc:
@@ -589,10 +606,92 @@ class ControlNLJobExecutionMixin:
                 "nl_source_use_refused", "The reviewed factual input is unavailable."
             ) from exc
 
+    def _select_nl_capacity_candidate(
+        self, context: _ControlNLJobContext
+    ) -> _CapacityCandidateInput | None:
+        from polisyos.core.contracts.control import DataSourceBinding
+        from polisyos.runtime.quality.problem_framing import (
+            CAPACITY_CANDIDATE_CONTEXT_KEY,
+            FRAMING_CONTEXT_KEY,
+            ProblemFramingRepository,
+            ProblemFramingSelectionRequest,
+        )
+
+        from .nl_pipeline import NaturalLanguagePipelineRefusalError
+
+        raw_context = context.payload.get("context")
+        if not isinstance(raw_context, dict) or CAPACITY_CANDIDATE_CONTEXT_KEY not in raw_context:
+            return None
+        from polisyos.runtime.quality.capacity_candidate_handoff import (
+            CapacityCandidateSelection,
+            resolve_capacity_candidate_comparison,
+        )
+
+        scope = context.execution_scope
+        try:
+            if (
+                context.intent_band is not ExecutionIntentBand.CANDIDATE_ONLY
+                or context.job.effective_execution_profile != "dev"
+                or scope.status != "established"
+                or not scope.actor_authenticated
+                or not scope.tenant_id
+                or not scope.cell_id
+            ):
+                raise ValueError("capacity_candidate_scope_not_established")
+            selection = CapacityCandidateSelection.model_validate(
+                raw_context[CAPACITY_CANDIDATE_CONTEXT_KEY]
+            )
+            framing = ProblemFramingSelectionRequest.model_validate(
+                raw_context[FRAMING_CONTEXT_KEY]
+            )
+            snapshot_ref = DataSourceBinding.model_validate(
+                context.payload.get("data_source")
+            ).data_snapshot_ref
+            if not isinstance(snapshot_ref, ArtifactRef):
+                raise ValueError("capacity_candidate_snapshot_required")
+            with self._guard_nl_source_use(
+                context,
+                for_model=False,
+                selected_dependency_refs=(selection.search_ref,),
+            ):
+                revision = (
+                    ProblemFramingRepository(self._artifact_store)
+                    .read(
+                        framing.revision_ref,
+                        tenant_id=scope.tenant_id,
+                        cell_id=scope.cell_id,
+                    )
+                    .revision
+                )
+                if (
+                    revision.actor_subject != scope.actor_subject
+                    or revision.submission.question != context.payload.get("request")
+                ):
+                    raise ValueError("capacity_candidate_framing_actor_or_question_changed")
+                resolve_capacity_candidate_comparison(
+                    self._artifact_store,
+                    selection=selection,
+                    framing=framing,
+                    snapshot_ref=snapshot_ref,
+                    tenant_id=scope.tenant_id,
+                    cell_id=scope.cell_id,
+                )
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            raise NaturalLanguagePipelineRefusalError(
+                "nl_capacity_candidate_not_admitted",
+                "The selected capacity search does not reconcile with this question and source.",
+            ) from exc
+        context.compiler_context.pop(CAPACITY_CANDIDATE_CONTEXT_KEY, None)
+        candidate_context = context.compiler_context.get("candidate_context")
+        if isinstance(candidate_context, dict):
+            candidate_context.pop(CAPACITY_CANDIDATE_CONTEXT_KEY, None)
+        return _CapacityCandidateInput(selection, framing, snapshot_ref)
+
     def _execute_control_nl_job(
         self, context: _ControlNLJobContext
     ) -> CompiledRecursiveGenerationCycleRun | None:
         """Compile one admitted NL job and persist any terminal candidate lane."""
+        capacity_candidate = self._select_nl_capacity_candidate(context)
         reviewed_factual_measure = self._selected_nl_reviewed_factual_measure(context)
         resume = None
         if context.job.attempt > 1:
@@ -709,12 +808,20 @@ class ControlNLJobExecutionMixin:
                 self._attach_nl_reviewed_factual_measure(
                     context, reviewed_factual_measure, compiled
                 )
-        with self._guard_nl_source_use(context, for_model=False):
+        with self._guard_nl_source_use(
+            context,
+            for_model=False,
+            selected_dependency_refs=(capacity_candidate.selection.search_ref,)
+            if capacity_candidate is not None
+            else (),
+        ):
             if isinstance(compiled, N4CandidateScenarioProposalOnlyExecution):
                 self._complete_nl_scenario_proposal_only(context, compiled)
                 return None
             if isinstance(compiled, N4CandidateProposalExecution):
-                self._complete_nl_candidate_proposal(context, compiled)
+                self._complete_nl_candidate_proposal(
+                    context, compiled, capacity_candidate=capacity_candidate
+                )
                 return None
             if context.intent_band in {
                 ExecutionIntentBand.CANDIDATE_ONLY,
@@ -1977,6 +2084,8 @@ class ControlNLJobExecutionMixin:
         self,
         context: _ControlNLJobContext,
         compiled: N4CandidateProposalExecution,
+        *,
+        capacity_candidate: _CapacityCandidateInput | None = None,
     ) -> None:
         """Persist and complete an N4 candidate proposal outcome."""
         job = context.job
@@ -2214,7 +2323,31 @@ class ControlNLJobExecutionMixin:
         ):
             raise RuntimeError("non_simulation_job_received_simulation_disposition")
         core_progress = {}
+        capacity_handoff_ref = None
         if core_run_context is not None and core_run_id is not None:
+            if capacity_candidate is not None:
+                from polisyos.runtime.quality.capacity_candidate_handoff import (
+                    CapacityCandidateHandoffScope,
+                    persist_capacity_candidate_handoff,
+                )
+
+                self._require_current_generation_job_attempt(job)
+                capacity_handoff_ref = persist_capacity_candidate_handoff(
+                    self._artifact_store,
+                    selection=capacity_candidate.selection,
+                    framing=capacity_candidate.framing,
+                    snapshot_ref=capacity_candidate.snapshot_ref,
+                    owner=CapacityCandidateHandoffScope(
+                        run_id=core_run_id,
+                        control_run_id=run_id,
+                        control_job_id=job.job_id,
+                        control_job_attempt=job.attempt,
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                    ),
+                    proposal_ref=proposal_ref,
+                )
+                core_run_context.add_input(capacity_candidate.selection.search_ref)
             core_manifest_ref = self._publish_generation_run(
                 job=job,
                 payload=payload,
@@ -2222,6 +2355,7 @@ class ControlNLJobExecutionMixin:
                 core_run_id=core_run_id,
                 run_context=core_run_context,
                 proposal_ref=proposal_ref,
+                capacity_handoff_ref=capacity_handoff_ref,
             )
             core_progress = self._core_run_progress_fields(
                 job=job,
@@ -2256,6 +2390,10 @@ class ControlNLJobExecutionMixin:
         if simulation_disposition_record is not None:
             progress["simulation_status"] = simulation_disposition_record.status
             progress["simulation_limitation_code"] = simulation_disposition_record.reason_code
+        if capacity_handoff_ref is not None:
+            progress["capacity_candidate_handoff_ref"] = capacity_handoff_ref.model_dump(
+                mode="json"
+            )
         progress = _n4_proposal_progress_with_budget(
             progress,
             recursive_budget_resolution.model_dump(mode="json"),

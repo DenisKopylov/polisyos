@@ -11,6 +11,9 @@ import { authAwareRuntimeFetch } from "@/app/auth/authSession";
 import { API_BASE_URL } from "@/shared/lib/constants";
 
 export type RunPaperPacket = components["schemas"]["RunPaperPacket"];
+export type CandidateCapacityCase =
+  components["schemas"]["CapacityCandidateRunPaperCase"];
+export type CapacityTrajectory = components["schemas"]["ScaleTrajectory"];
 export type RunPaperDesignRecordBinding =
   components["schemas"]["RunPaperDesignRecordBinding"];
 
@@ -35,6 +38,14 @@ const RUN_PAPER_CASE_DENIED_USES = [
   "limitations",
   "objections",
   "abstentions",
+] as const;
+
+const CAPACITY_CANDIDATE_LIMITS = [
+  "conditional_model_capacity",
+  "no_completion_forecast",
+  "no_causal_effect",
+  "no_implementation_cost",
+  "no_decision_or_publication_authority",
 ] as const;
 
 const RUN_PAPER_AUTHORITY_NONRECEIPT_REQUIREMENTS = [
@@ -106,6 +117,138 @@ function hasExactStringMembers(
     value.length === expected.length &&
     value.every((member, index) => member === expected[index])
   );
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isCapacityTrajectory(value: unknown, periodCount: number): boolean {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "request_key",
+      "candidate_id",
+      "do",
+      "values",
+      "engine",
+      "actual_worlds",
+      "actual_draws",
+    ]) &&
+    typeof value.request_key === "string" &&
+    MANIFEST_PROFILE_SHA256.test(value.request_key) &&
+    typeof value.candidate_id === "string" &&
+    MANIFEST_PROFILE_SHA256.test(value.candidate_id) &&
+    isRecord(value.do) &&
+    Object.keys(value.do).length > 0 &&
+    Object.entries(value.do).every(
+      ([key, item]) => isNonEmptyString(key) && isFiniteNumber(item),
+    ) &&
+    Array.isArray(value.values) &&
+    value.values.length === periodCount &&
+    value.values.every(
+      (pair) =>
+        Array.isArray(pair) && pair.length === 2 && pair.every(isFiniteNumber),
+    ) &&
+    isNonEmptyString(value.engine) &&
+    value.actual_worlds === 1 &&
+    value.actual_draws === 1
+  );
+}
+
+function requireCandidateCapacityArtifactRefs(
+  value: Record<string, unknown>,
+): readonly ObservedArtifactRef[] {
+  const handoff = observedArtifactRef(
+    value.capacity_handoff_ref,
+    "runtime.quality.capacity_candidate_handoff",
+  );
+  const framing = observedArtifactRef(
+    value.framing_revision_ref,
+    "runtime.quality.problem_framing_revision",
+  );
+  const snapshot = observedArtifactRef(
+    value.data_snapshot_ref,
+    "fabric.data_snapshot",
+  );
+  const search = observedArtifactRef(
+    value.search_ref,
+    "runtime.quality.search_scale.selection",
+  );
+  const comparison = value.comparison;
+  const outcomePath =
+    isRecord(comparison) && Array.isArray(comparison.outcome_path)
+      ? comparison.outcome_path
+      : [];
+  if (
+    !hasExactKeys(value, [
+      "availability",
+      "authority_purpose",
+      "capacity_handoff_ref",
+      "framing_revision_ref",
+      "frame_scope_ref",
+      "data_snapshot_ref",
+      "search_ref",
+      "selected_program_id",
+      "comparison",
+    ]) ||
+    value.authority_purpose !== "candidate_only" ||
+    !handoff ||
+    !framing ||
+    !snapshot ||
+    !search ||
+    [handoff, framing, snapshot, search].some(
+      (ref) =>
+        ref.media_type !== "application/json" ||
+        !MANIFEST_PROFILE_SHA256.test(ref.artifact_id) ||
+        ref.manifest_profile_sha256 == null,
+    ) ||
+    typeof value.frame_scope_ref !== "string" ||
+    !MANIFEST_PROFILE_SHA256.test(value.frame_scope_ref) ||
+    typeof value.selected_program_id !== "string" ||
+    !MANIFEST_PROFILE_SHA256.test(value.selected_program_id) ||
+    !isRecord(comparison) ||
+    !hasExactKeys(comparison, [
+      "selected",
+      "alternatives",
+      "outcome_path",
+      "known_at",
+      "world_scope",
+      "protected_minimum",
+      "limits",
+    ]) ||
+    !isNonEmptyString(comparison.known_at) ||
+    !isNonEmptyString(comparison.world_scope) ||
+    !isFiniteNumber(comparison.protected_minimum) ||
+    !hasExactStringMembers(comparison.limits, CAPACITY_CANDIDATE_LIMITS) ||
+    outcomePath.length === 0 ||
+    !outcomePath.every(
+      (point) =>
+        isRecord(point) &&
+        hasExactKeys(point, ["period", "overall", "protected"]) &&
+        typeof point.period === "number" &&
+        Number.isSafeInteger(point.period) &&
+        point.period > 0 &&
+        isNonEmptyString(point.overall) &&
+        isNonEmptyString(point.protected),
+    ) ||
+    !isRecord(comparison.selected) ||
+    !isCapacityTrajectory(comparison.selected, outcomePath.length) ||
+    comparison.selected.candidate_id !== value.selected_program_id ||
+    !Array.isArray(comparison.alternatives) ||
+    !comparison.alternatives.every((trajectory) =>
+      isCapacityTrajectory(trajectory, outcomePath.length),
+    )
+  ) {
+    throw new TypeError(
+      "contract_error: run paper capacity candidate is invalid",
+    );
+  }
+  return [handoff];
 }
 
 function observedArtifactRef(
@@ -325,6 +468,8 @@ function assertFrozenPaperPacket(
         "contract_error: run paper unavailable case is invalid",
       );
     }
+  } else if (caseRecord.availability === "candidate_capacity") {
+    boundCaseArtifactRefs = requireCandidateCapacityArtifactRefs(caseRecord);
   } else if (caseRecord.availability === "available") {
     if (
       !hasExactKeys(caseRecord, [

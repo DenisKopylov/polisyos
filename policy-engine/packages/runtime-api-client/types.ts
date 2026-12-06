@@ -6507,6 +6507,117 @@ export interface components {
             valid_until: string | null;
         };
         /**
+         * CapacityCandidateComparison
+         * @description Reconciled finite trajectories under the assumptions of the selected search.
+         */
+        CapacityCandidateComparison: {
+            /** Alternatives */
+            alternatives: components["schemas"]["ScaleTrajectory"][];
+            /**
+             * Known At
+             * Format: date-time
+             */
+            known_at: string;
+            /**
+             * Limits
+             * @default [
+             *       "conditional_model_capacity",
+             *       "no_completion_forecast",
+             *       "no_causal_effect",
+             *       "no_implementation_cost",
+             *       "no_decision_or_publication_authority"
+             *     ]
+             */
+            limits: string[];
+            /** Outcome Path */
+            outcome_path: components["schemas"]["ScaleOutcomePoint"][];
+            /** Protected Minimum */
+            protected_minimum: number;
+            selected: components["schemas"]["ScaleTrajectory"];
+            /** World Scope */
+            world_scope: string;
+        };
+        /**
+         * CapacityCandidateRunPaperCase
+         * @description Bounded capacity comparison from the selected candidate-only run output.
+         */
+        CapacityCandidateRunPaperCase: {
+            /**
+             * Authority Purpose
+             * @default candidate_only
+             * @constant
+             */
+            authority_purpose: "candidate_only";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            availability: "candidate_capacity";
+            capacity_handoff_ref: components["schemas"]["ArtifactRef-Output"];
+            comparison: components["schemas"]["CapacityCandidateComparison"];
+            data_snapshot_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Frame Scope Ref */
+            frame_scope_ref: string;
+            framing_revision_ref: components["schemas"]["ArtifactRef-Output"];
+            search_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Selected Program Id */
+            selected_program_id: string;
+        };
+        /**
+         * CapacityFramingProfile
+         * @description Declare the bounded model assumptions selected with a capacity frame.
+         */
+        "CapacityFramingProfile-Input": {
+            /** Evidence */
+            evidence: {
+                [key: string]: number | string;
+            };
+            /**
+             * Known At
+             * Format: date-time
+             */
+            known_at: string;
+            /** Model Artifact Id */
+            model_artifact_id: string;
+            /** Outcome Path */
+            outcome_path: [
+                number,
+                string,
+                string
+            ][];
+            /** Protected Minimum */
+            protected_minimum: number | string;
+            /** World Scope */
+            world_scope: string;
+        };
+        /**
+         * CapacityFramingProfile
+         * @description Declare the bounded model assumptions selected with a capacity frame.
+         */
+        "CapacityFramingProfile-Output": {
+            /** Evidence */
+            evidence: {
+                [key: string]: string;
+            };
+            /**
+             * Known At
+             * Format: date-time
+             */
+            known_at: string;
+            /** Model Artifact Id */
+            model_artifact_id: string;
+            /** Outcome Path */
+            outcome_path: [
+                number,
+                string,
+                string
+            ][];
+            /** Protected Minimum */
+            protected_minimum: string;
+            /** World Scope */
+            world_scope: string;
+        };
+        /**
          * CausalEstimate
          * @description Study estimate for one intervention, contrast and follow-up horizon.
          */
@@ -20103,6 +20214,11 @@ export interface components {
              */
             admission_state?: "candidate_unverified";
             candidate_lever_space: _RuntimeApiRequestView_43_61_6e_64_69_64_61_74_65_4c_65_76_65_72_53_70_61_63_65;
+            /** Capacity Parameters */
+            capacity_parameters?: {
+                [key: string]: number | string;
+            } | null;
+            capacity_profile?: components["schemas"]["CapacityFramingProfile-Input"] | null;
             /** Domain */
             domain: string;
             /**
@@ -20141,6 +20257,11 @@ export interface components {
              */
             admission_state: "candidate_unverified";
             candidate_lever_space: components["schemas"]["CandidateLeverSpace"];
+            /** Capacity Parameters */
+            capacity_parameters?: {
+                [key: string]: string;
+            } | null;
+            capacity_profile?: components["schemas"]["CapacityFramingProfile-Output"] | null;
             /** Domain */
             domain: string;
             /**
@@ -25379,7 +25500,7 @@ export interface components {
             /** Artifact Links */
             artifact_links: components["schemas"]["RunPaperArtifactLink"][];
             /** Case Record */
-            case_record: components["schemas"]["AvailableRunPaperCase"] | components["schemas"]["AuthorityAbstainingRunPaperCase"] | components["schemas"]["UnavailableRunPaperCase"];
+            case_record: components["schemas"]["AvailableRunPaperCase"] | components["schemas"]["AuthorityAbstainingRunPaperCase"] | components["schemas"]["CapacityCandidateRunPaperCase"] | components["schemas"]["UnavailableRunPaperCase"];
             /**
              * Intended Audiences
              * @default [
@@ -26161,6 +26282,49 @@ export interface components {
          * @enum {string}
          */
         RuntimePermission: "analysis.execute" | "artifacts.batch.read" | "artifacts.render" | "artifacts.temporary_read" | "control.support_status.view" | "dashboard.view" | "decisions.validity.publish" | "evidence.acquire" | "evidence.discover" | "evidence.preview" | "evidence.promotions.approve" | "evidence.promotions.reject" | "evidence.resolve" | "evidence.review" | "evidence.sae.analyze" | "evidence.view" | "fabric.impact.analyze" | "fabric.quality.read" | "fabric.trust.read" | "knowledge.search" | "knowledge.trigger" | "knowledge.view" | "lineage.batch.read" | "mobility.analyze" | "mode.analyst" | "organization.emergency_revoke" | "organization.onboard" | "organization.operator_trial" | "organization.transfer" | "platform.admin" | "platform.view" | "public_counterexamples.participate" | "runs.batch.read" | "runs.feedback.evaluate" | "runs.human_decisions.create" | "jobs.cancel" | "runs.launch" | "runs.production_approval.create" | "runs.reissue" | "runs.review" | "runs.view" | "scenarios.create" | "sources.registered_sql.admit" | "sources.registered_sql.register" | "sources.registered_sql.withdraw";
+        /**
+         * ScaleOutcomePoint
+         * @description Map a declared period to selected numerical outcomes in the model.
+         */
+        ScaleOutcomePoint: {
+            /** Overall */
+            overall: string;
+            /** Period */
+            period: number;
+            /** Protected */
+            protected: string;
+        };
+        /**
+         * ScaleTrajectory
+         * @description Retain one exact world realization emitted by the Foundry engine.
+         */
+        ScaleTrajectory: {
+            /**
+             * Actual Draws
+             * @constant
+             */
+            actual_draws: 1;
+            /**
+             * Actual Worlds
+             * @constant
+             */
+            actual_worlds: 1;
+            /** Candidate Id */
+            candidate_id: string;
+            /** Do */
+            do: {
+                [key: string]: number;
+            };
+            /** Engine */
+            engine: string;
+            /** Request Key */
+            request_key: string;
+            /** Values */
+            values: [
+                number,
+                number
+            ][];
+        };
         /**
          * ScenarioAssumption
          * @description Named scenario assumption with provenance.

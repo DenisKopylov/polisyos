@@ -556,6 +556,20 @@ def _opening(request: SearchScaleRequest) -> dict[str, ArtifactRef]:
     return base
 
 
+def _read_request(store: ArtifactStore, ref: ArtifactRef) -> SearchScaleRequest:
+    request = _read(store, "request", ref, SearchScaleRequest)
+    _refuse(
+        store.get_manifest(ref).inputs == _edges(_opening(request)),
+        "scale_request_lineage_changed",
+    )
+    return request
+
+
+def read_search_scale_request(store: ArtifactStore, ref: ArtifactRef) -> SearchScaleRequest:
+    """Verify a search's exact request and dependency selectors before reading its results."""
+    return _read_request(store, _bundle(store, ref).request)
+
+
 def _select_plan(basis: _Basis, profile: ScaleProfile) -> _ScalePlan:
     cheap, scheduled = finite_program_schedule(basis.candidates, profile.budget, _STRATEGY)
     return _ScalePlan(cheap_order=cheap, scheduled=scheduled)
@@ -790,11 +804,7 @@ def _verify(
     *,
     trace: frozenset[str],
 ) -> _Verified:
-    request = _read(store, "request", selected.request, SearchScaleRequest)
-    _refuse(
-        store.get_manifest(selected.request).inputs == _edges(_opening(request)),
-        "scale_request_lineage_changed",
-    )
+    request = _read_request(store, selected.request)
     key = str(selected.request.artifact_id)
     _refuse(key not in trace and len(trace) < 12, "scale_cache_lineage_unresolved")
     basis = _basis(store, request)

@@ -3129,31 +3129,39 @@ check_command = [
 
 [[family]]
 id = "policy-design-case-grounding-bind-contract"
-label = "policy design case grounding bind contract"
+label = "CG2 proof declarations and historical report"
 owner = "team-runtime-quality"
 approval_owner = "team-runtime-quality"
-lifecycle = "generated_committed"
-generator = "Existing canonical producer tools.quality.validation.check_grounding_bind_contract"
-verifier = "Existing semantic owner and generated artifact lifecycle accounting"
-promotion_target = "Custody and audit projection only; registration grants no task completion or evidence authority"
+lifecycle = "source_committed"
+gy_lifecycle_family = true
+generator = "Historical CG2 report owner and the proof-world declaration producers"
+verifier = "Exact source digests and the separate current CG2 recomputation"
+promotion_target = "Historical and selected-input custody only. Admitting a declaration grants no production authority."
+source_committed_rationale = "Retain the historical v3 report and its pre-outcome WMR v1 declaration as recorded. Original WMR v1 bytes are unavailable. Preserve the separate WMR v2 declaration byte-for-byte for the registered current v4 producer."
 stale_output_behavior = "fail"
-source_of_truth = "Curated owner-level provenance (not a transitive import census): production_data L1-L7 inputs through canonical CG0/credal-reference owners; architecture/policy_design_case/corr/grounding_proof_world_input.json; architecture/policy_design_case/layer3_gy_design_generation_contract.json; src/polisyos/common/config/__init__.py; src/polisyos/core/artifacts/backends/config.py; src/polisyos/core/artifacts/store.py; src/polisyos/data_forge/read_api/academic.py; src/polisyos/pdc/__init__.py; src/polisyos/runtime/quality/credal_reference.py; src/polisyos/runtime/quality/grounding_bind.py; src/polisyos/runtime/quality/grounding_calibration.py; src/polisyos/runtime/quality/grounding_relation.py; src/polisyos/runtime/quality/grounding_risk.py; src/polisyos/runtime/quality/intervention_atom_binding.py; src/polisyos/runtime/quality/intervention_substrate.py; src/polisyos/runtime/quality/substrate_registry.py; src/polisyos/runtime/quality/world_model_record.py; tools/quality/validation/check_grounding_bind_contract.py; tools/quality/validation/check_grounding_relation_contract.py; tools/quality/validation/check_layer3_gy_design_generation_contract.py"
+source_of_truth = "The retained historical CG2 report and the exact declarations used by the historical and selected native CG2 producers."
 outputs = [
   "architecture/policy_design_case/grounding_bind_contract.json",
+  "architecture/policy_design_case/corr/grounding_proof_world_input.json",
+  "architecture/policy_design_case/corr/grounding_proof_world_input.v2.json",
 ]
+source_integrity_sha256."architecture/policy_design_case/grounding_bind_contract.json" = "sha256:12c7257cda08ff457acf7c60d04e497c7db346ed9d750b32928189b87c504f89"
+source_integrity_sha256."architecture/policy_design_case/corr/grounding_proof_world_input.json" = "sha256:23bd39bbcee909c499ec64c9f0d40f598f17a0581686403196da9891dbfbf9ea"
+source_integrity_sha256."architecture/policy_design_case/corr/grounding_proof_world_input.v2.json" = "sha256:a1530452879f44d5434ffd418e41507f11d200ee14f0a7755ed5901e023f587d"
 regenerate_commands = [
-  ".venv/bin/python -m tools.quality.validation.check_grounding_bind_contract --write",
+  "Keep these recorded bytes under source custody. Recompute current CG2 with policy-design-case-cg2-admission-mechanism.",
 ]
 commit_policy = "committed"
-freshness_rule = "Recompute using the existing producer after its governed inputs or output semantics change."
+freshness_rule = "Preserve the original evidence dates and digests. Report any unavailable historical WMR as unresolved."
 drift_gate = "automated"
-workflow = "tools/quality/validation/check_grounding_bind_contract.py"
+workflow = "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py"
 check_cwd = "."
 check_command = [
   ".venv/bin/python",
   "-m",
-  "tools.quality.validation.check_grounding_bind_contract",
+  "tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit",
   "--check",
+  "--json",
 ]
 
 [[family]]
@@ -4158,7 +4166,7 @@ check_command = [".venv/bin/python", "-m", "tools.quality.validation.check_layer
 
 [[family]]
 id = "policy-design-case-cg2-admission-mechanism"
-label = "CG2 admission mechanism with explicit canonical-input position"
+label = "CG2 v4 admission mechanism with an explicitly selected structural proof"
 owner = "team-runtime-quality"
 approval_owner = "team-runtime-quality"
 lifecycle = "generated_committed"
@@ -4167,11 +4175,11 @@ generator = "Existing CG2 contract owner: complete original relation and mutatio
 verifier = "CG2 contract recomputation, corrupt-field drift, and decisive admission/refusal removal probes"
 promotion_target = "mechanism proof only; canonical reference withholding remains separately visible and grants no authority"
 stale_output_behavior = "fail"
-source_of_truth = "architecture/policy_design_case/corr/grounding_proof_world_input.json, src/polisyos/runtime/quality/grounding_bind.py, src/polisyos/runtime/quality/grounding_risk.py, src/polisyos/runtime/quality/grounding_calibration.py, src/polisyos/runtime/quality/grounding_relation.py, src/polisyos/runtime/quality/credal_reference.py, src/polisyos/runtime/quality/world_model_record.py, src/polisyos/runtime/quality/intervention_substrate.py, src/polisyos/runtime/quality/substrate_registry.py, and tools/quality/validation/check_grounding_bind_contract.py"
-outputs = ["architecture/policy_design_case/grounding_bind_contract.json"]
+source_of_truth = "The bound WMR v2 CAS closure at the locator declared in architecture/policy_design_case/corr/grounding_proof_world_input.v2.json, architecture/policy_design_case/layer3_gy_design_generation_contract.json, production_data L1-L7 through the CG0/credal-reference owners, src/polisyos/runtime/quality/grounding_bind.py, src/polisyos/runtime/quality/grounding_risk.py, src/polisyos/runtime/quality/grounding_calibration.py, src/polisyos/runtime/quality/grounding_relation.py, src/polisyos/runtime/quality/credal_reference.py, src/polisyos/runtime/quality/world_model_record.py, src/polisyos/runtime/quality/intervention_substrate.py, src/polisyos/runtime/quality/substrate_registry.py, and tools/quality/validation/check_grounding_bind_contract.py"
+outputs = ["architecture/policy_design_case/grounding_bind_contract.v4.json"]
 regenerate_commands = ["uv run python -m tools.quality.validation.check_grounding_bind_contract --repo-root . --write --output-format json"]
 commit_policy = "committed"
-freshness_rule = "Regenerate when CG2 relation admission, durable run accounting, synthetic ancestry, governing resolution, epoch, original mutation controls, or the complete declared proof-world input changes. Report v3 binds exact source bytes and creation time; an equal logical WMR hash cannot substitute for an unavailable source artifact. Retain canonical attempt and synthetic control scope separately."
+freshness_rule = "Regenerate from the selected WMR v2 declaration and complete CAS closure when the inputs or admission behavior change. Validate the exact WMR bytes and original creation time. Report canonical CG0 and synthetic mechanism status separately. Retain historical v3 custody and its unresolved original WMR v1 separately."
 drift_gate = "automated"
 workflow = "tools/quality/validation/check_grounding_bind_contract.py"
 check_cwd = "."

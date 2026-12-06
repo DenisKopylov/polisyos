@@ -20,16 +20,18 @@ import pytest
 
 if TYPE_CHECKING:
     from polisyos.runtime.http.access_audit import RuntimeAuthorizationAuditEvent
+    from polisyos.runtime.http.route_contexts import RuntimeAPIRoute
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 
 
 try:  # pragma: no cover - optional dependency guard
     from fastapi import Depends, FastAPI, Request
-    from fastapi.routing import APIRoute
     from fastapi.testclient import TestClient
     from starlette.websockets import WebSocketDisconnect
 except ModuleNotFoundError:  # pragma: no cover
     pytest.skip("fastapi is not installed", allow_module_level=True)
+
+from _helpers.runtime_http import iter_framework_routes
 
 from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
@@ -649,21 +651,16 @@ def _live_mutating_operations(app) -> tuple[tuple[str, str], ...]:
     return tuple(
         sorted(
             (method, route.path)
-            for route in app.routes
-            if isinstance(route, APIRoute)
+            for route in iter_framework_routes(app)
             for method in route.methods & _UNSAFE_METHODS
         )
     )
 
 
-def _live_mutating_routes(app) -> tuple[APIRoute, ...]:
+def _live_mutating_routes(app) -> tuple[RuntimeAPIRoute, ...]:
     return tuple(
         sorted(
-            (
-                route
-                for route in app.routes
-                if isinstance(route, APIRoute) and route.methods & _UNSAFE_METHODS
-            ),
+            (route for route in iter_framework_routes(app) if route.methods & _UNSAFE_METHODS),
             key=lambda route: route.path,
         )
     )
@@ -685,7 +682,7 @@ def _is_executable_action_permission_dependency(
     )
 
 
-def _action_permission_dependencies(route: APIRoute) -> tuple[Callable[..., object], ...]:
+def _action_permission_dependencies(route: RuntimeAPIRoute) -> tuple[Callable[..., object], ...]:
     return tuple(
         dependency
         for dependency in _walk_dependency_calls(route.dependant)
@@ -1651,8 +1648,8 @@ def _observe_actual_route_handler(
     """Wrap one real endpoint with a pass-through invocation witness."""
     matches = [
         route
-        for route in client.app.routes
-        if isinstance(route, APIRoute) and route_path == route.path and method in route.methods
+        for route in iter_framework_routes(client.app)
+        if route_path == route.path and method in route.methods
     ]
     assert len(matches) == 1, (method, route_path, [route.path for route in matches])
     route = matches[0]
@@ -2939,9 +2936,7 @@ def test_owned_existing_path_resolver_coverage_is_complete(runtime_api_env) -> N
 
     app = cast("FastAPI", runtime_api_env["app"])
     declarations: dict[tuple[str, str], set[str]] = {}
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for route in iter_framework_routes(app):
         for dependency in (
             *route_action_permission_dependencies(route),
             *route_optional_action_permission_dependencies(route),
@@ -3006,10 +3001,8 @@ def test_method_metrics_owned_path_binding_is_tenant_resolved_and_load_bearing(
     app = cast("FastAPI", client.app)
     route = next(
         item
-        for item in app.routes
-        if isinstance(item, APIRoute)
-        and item.path == "/api/v1/runs/{run_id}/method-metrics"
-        and "GET" in (item.methods or set())
+        for item in iter_framework_routes(app)
+        if item.path == "/api/v1/runs/{run_id}/method-metrics" and "GET" in (item.methods or set())
     )
     dependencies = _action_permission_dependencies(route)
     assert len(dependencies) == 1
@@ -4549,8 +4542,8 @@ def test_all_human_decision_gets_declare_exact_owned_run_bindings(
     }
     routes = {
         route.path: route
-        for route in runtime_api_env["app"].routes
-        if isinstance(route, APIRoute) and route.methods == {"GET"}
+        for route in iter_framework_routes(runtime_api_env["app"])
+        if route.methods == {"GET"}
     }
 
     for path, (resource_kind, path_selectors, query_selectors) in expected.items():

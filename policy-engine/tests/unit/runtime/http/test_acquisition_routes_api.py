@@ -4,12 +4,11 @@ import hashlib
 import json
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from _helpers.runtime_http import _runtime_api_request
+from _helpers.runtime_http import _runtime_api_request, iter_framework_routes
 from fastapi import Request
-from fastapi.routing import APIRoute
 
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.security.identity import PolicyOSRole
@@ -218,13 +217,11 @@ def test_native_draft_approval_binds_body_and_bearer_but_keeps_draft_out_of_opa(
     assert policy_resource["artifact_id"] == middleware_projection["artifact_id"]
 
 
-def _route(app: object, method: str, path: str) -> APIRoute:
+def _route(app: object, method: str, path: str) -> Any:
     matches = [
         candidate
-        for candidate in getattr(app, "routes", ())
-        if isinstance(candidate, APIRoute)
-        and candidate.path == path
-        and method in candidate.methods
+        for candidate in iter_framework_routes(app)
+        if candidate.path == path and method in candidate.methods
     ]
     assert len(matches) == 1
     return matches[0]

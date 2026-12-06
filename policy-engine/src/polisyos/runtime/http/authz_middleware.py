@@ -64,6 +64,7 @@ from polisyos.runtime.http.resource_binding import (
     _reconcile_bound_policy_targets,
     bind_authorization_resource,
 )
+from polisyos.runtime.http.route_contexts import iter_runtime_route_contexts
 from polisyos.runtime.http.security import (
     AUTHORIZATION_STATE_FIELDS,
     PUBLIC_DECISION_INDEX_PATH,
@@ -127,7 +128,7 @@ def _recheck_optional_run_owner(
 def _is_current_completed_nl_run_details_alias(
     request: Request,
     matched_request: Request,
-    route: APIRoute,
+    route: RuntimeAPIRoute,
     requirement: RouteAuthorizationRequirement,
 ) -> bool:
     """Allow only an exact owned NL alias to keep the base run read available."""
@@ -370,20 +371,18 @@ class RuntimeActionAuthzInput(RuntimePrincipalAuthzInput):
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from fastapi.routing import APIRoute
     from starlette.requests import Request
     from starlette.responses import Response
     from starlette.routing import Match
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
     from polisyos.core.security import DelegationTokenManager
+    from polisyos.runtime.http.route_contexts import RuntimeAPIRoute
 else:
     try:  # pragma: no cover - optional runtime dependency
-        from fastapi.routing import APIRoute
         from starlette.requests import Request
         from starlette.routing import Match
     except ModuleNotFoundError:  # pragma: no cover
-        APIRoute = cast("Any", object)
         Match = cast("Any", None)
         Request = cast("Any", object)
 
@@ -713,7 +712,7 @@ class AuthzMiddleware:
         if not unsafe and path in self._public_paths:
             await self._app(scope, receive, send)
             return
-        matched: tuple[APIRoute, dict[str, Any]] | None = None
+        matched: tuple[RuntimeAPIRoute, Scope] | None = None
         action_guarded = unsafe
         optional_action_dependency: OptionalActionPermissionDependency | None = None
         if not unsafe:
@@ -1191,18 +1190,13 @@ class AuthzMiddleware:
         scope: Scope,
         *,
         method: str,
-    ) -> tuple[APIRoute, dict[str, Any]] | None:
+    ) -> tuple[RuntimeAPIRoute, Scope] | None:
         del method
-        routes = tuple(getattr(getattr(self._runtime_app, "router", None), "routes", ()))
-        for route in routes:
-            match, child_scope = cast(
-                "tuple[Match, dict[str, Any]]",
-                cast("Any", route).matches(scope),
-            )
+        routes = getattr(getattr(self._runtime_app, "router", None), "routes", ())
+        for matcher, route in iter_runtime_route_contexts(routes):
+            match, child_scope = matcher.matches(scope)
             if match is Match.FULL:
-                if not isinstance(route, APIRoute):
-                    return None
-                return route, child_scope
+                return (route, child_scope) if route is not None else None
         return None
 
     def _path_has_unsafe_route(self, scope: Scope) -> bool:
@@ -1219,7 +1213,7 @@ class AuthzMiddleware:
     def _preflight_action_dependency(
         self,
         request: Request,
-        route: APIRoute,
+        route: RuntimeAPIRoute,
     ) -> _AuthorizationFailure | None:
         from polisyos.runtime.http.step_up import get_route_step_up_dependency
 
@@ -1670,7 +1664,7 @@ class AuthzMiddleware:
         request: Request,
         binding: BoundAuthorizationResource,
         *,
-        matched: tuple[APIRoute, dict[str, Any]] | None,
+        matched: tuple[RuntimeAPIRoute, Scope] | None,
         scope: AccessScope,
         peer_spiffe_id: str,
         base_input: AuthzInput | None,
@@ -1694,7 +1688,7 @@ class AuthzMiddleware:
         request: Request,
         binding: BoundAuthorizationResource,
         *,
-        matched: tuple[APIRoute, dict[str, Any]] | None,
+        matched: tuple[RuntimeAPIRoute, Scope] | None,
         scope: AccessScope,
         peer_spiffe_id: str,
         base_input: AuthzInput | None,
@@ -1835,7 +1829,7 @@ class AuthzMiddleware:
     async def _evaluate_optional_action(
         self,
         request: Request,
-        matched: tuple[APIRoute, dict[str, Any]],
+        matched: tuple[RuntimeAPIRoute, Scope],
         dependency: OptionalActionPermissionDependency,
         *,
         peer_spiffe_id: str,
@@ -2080,8 +2074,8 @@ class AuthzMiddleware:
         self,
         request: Request,
         *,
-        route: APIRoute,
-        child_scope: dict[str, Any],
+        route: RuntimeAPIRoute,
+        child_scope: Scope,
         requirement: RouteAuthorizationRequirement,
         bound_resource: BoundAuthorizationResource | None,
         outcome: RuntimeAuthorizationOutcome,

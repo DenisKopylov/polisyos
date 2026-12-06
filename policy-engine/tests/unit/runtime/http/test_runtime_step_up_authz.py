@@ -18,6 +18,7 @@ try:  # pragma: no cover - optional dependency guard
 except ModuleNotFoundError:  # pragma: no cover
     pytest.skip("fastapi is not installed", allow_module_level=True)
 
+from _helpers.runtime_http import iter_framework_routes
 
 _HIGH_STAKES_OPERATIONS = {
     ("POST", "/api/v1/control/data/ingest"): "acquisition_approval",
@@ -423,9 +424,7 @@ def _jwt_step_up_verifier(*, now: int):
 def _router_high_stakes_operations(app: FastAPI) -> dict[tuple[str, str], str]:
     actual: dict[tuple[str, str], str] = {}
 
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for route in iter_framework_routes(app):
         step_up_calls = [
             call
             for call in _dependency_calls(route.dependant)

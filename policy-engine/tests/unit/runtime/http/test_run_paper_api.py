@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
-from fastapi.routing import APIRoute
+from _helpers.runtime_http import iter_framework_routes
 from polisyos_tests_runtime_http_conftest import (
     build_runtime_api_env,
     close_runtime_api_env,
@@ -925,7 +925,7 @@ def test_run_paper_is_review_guarded_before_projection(
         role=PolicyOSRole.VIEWER,
         suffix="run-paper-viewer",
     )
-    routes = [route for route in viewer.app.routes if isinstance(route, APIRoute)]
+    routes = tuple(iter_framework_routes(viewer.app))
     paper_routes = [
         route
         for route in routes

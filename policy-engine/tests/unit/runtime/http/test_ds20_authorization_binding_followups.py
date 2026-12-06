@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from _helpers.runtime_http import iter_framework_routes
 from fastapi import Request
 
 from polisyos.core.contracts.runtime import ScenarioCreateRequest
@@ -160,7 +161,6 @@ def test_model_input_result_owned_path_binds_control_alias_core_run_and_exact_jo
     from types import SimpleNamespace
 
     from fastapi import Depends
-    from fastapi.routing import APIRoute
 
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
@@ -291,9 +291,8 @@ def test_model_input_result_owned_path_binds_control_alias_core_run_and_exact_jo
 
     route = next(
         item
-        for item in client.app.routes
-        if isinstance(item, APIRoute)
-        and item.path == "/api/v1/runs/{run_id}/model-input-use/{job_id}/n5-result"
+        for item in iter_framework_routes(client.app)
+        if item.path == "/api/v1/runs/{run_id}/model-input-use/{job_id}/n5-result"
         and "GET" in (item.methods or set())
     )
     (dependency,) = _action_permission_dependencies(route)

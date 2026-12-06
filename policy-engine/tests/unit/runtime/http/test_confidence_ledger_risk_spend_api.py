@@ -8,10 +8,9 @@ from pathlib import Path
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-try:  # pragma: no cover - optional dependency guard
-    from fastapi.routing import APIRoute
-except ModuleNotFoundError:  # pragma: no cover
-    pytest.skip("fastapi is not installed", allow_module_level=True)
+pytest.importorskip("fastapi")
+
+from _helpers.runtime_http import iter_framework_routes
 
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.runtime.http.authorization import (
@@ -93,7 +92,7 @@ def test_confidence_ledger_risk_spend_operation_is_typed_and_protected(
         f"operation is absent at {_PATH}; received HTTP {response.status_code}: {response.text}"
     )
 
-    routes = [route for route in analyst.app.routes if isinstance(route, APIRoute)]
+    routes = tuple(iter_framework_routes(analyst.app))
     static_index, static_route = next(
         (index, route)
         for index, route in enumerate(routes)

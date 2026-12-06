@@ -27,6 +27,7 @@ from polisyos.runtime.http.errors import (
     unauthorized,
 )
 from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
+from polisyos.runtime.http.route_contexts import iter_runtime_api_routes
 from polisyos.runtime.http.security import PolicyOSRole, UserIdentityClaims
 
 if TYPE_CHECKING:
@@ -34,7 +35,6 @@ if TYPE_CHECKING:
     from threading import Event
 
     from fastapi import Request
-    from fastapi.routing import APIRoute as _ImportedAPIRoute
 
     from polisyos.core.artifacts import (
         ArtifactID,
@@ -42,39 +42,20 @@ if TYPE_CHECKING:
         Ed25519Verifier,
         FileSystemCAS,
     )
-
-    _APIRoute: type[_ImportedAPIRoute] | None
-
-    class _DependencyNode(Protocol):
-        """Minimal FastAPI dependency-tree shape used by route inspection."""
-
-        call: object
-        dependencies: Sequence[_DependencyNode]
-
-    class _Route(Protocol):
-        """Minimal APIRoute shape used by the structural authorization gate."""
-
-        dependant: _DependencyNode
-        methods: set[str]
-        path: str
+    from polisyos.runtime.http.route_contexts import RouteDependencyNode, RuntimeAPIRoute
 
     class _Application(Protocol):
         """Minimal FastAPI application shape used by the structural gate."""
 
-        routes: Sequence[object]
+        @property
+        def routes(self) -> Sequence[object]: ...
 
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import Request
-        from fastapi.routing import APIRoute as _ImportedAPIRoute
     except ModuleNotFoundError:  # pragma: no cover
         Request = cast("Any", object)
-        _APIRoute: Any | None = None
-    else:  # pragma: no cover - import wiring only
-        _APIRoute = _ImportedAPIRoute
 
-    _DependencyNode = Any
-    _Route = Any
     _Application = Any
 
 
@@ -926,10 +907,10 @@ def require_optional_action_permission(
     )
 
 
-def iter_route_dependency_calls(route: _Route) -> Iterator[object]:
+def iter_route_dependency_calls(route: RuntimeAPIRoute) -> Iterator[object]:
     """Yield every dependency call in ``route`` recursively and in tree order."""
 
-    def _walk(node: _DependencyNode, active_nodes: frozenset[int]) -> Iterator[object]:
+    def _walk(node: RouteDependencyNode, active_nodes: frozenset[int]) -> Iterator[object]:
         node_id = id(node)
         if node_id in active_nodes:
             raise RuntimeError("FastAPI dependency graph contains a cycle")
@@ -942,7 +923,7 @@ def iter_route_dependency_calls(route: _Route) -> Iterator[object]:
 
 
 def route_action_permission_dependencies(
-    route: _Route,
+    route: RuntimeAPIRoute,
 ) -> tuple[ActionPermissionDependency, ...]:
     """Return only genuine executable action dependencies declared by ``route``."""
     return tuple(
@@ -953,7 +934,7 @@ def route_action_permission_dependencies(
 
 
 def route_optional_action_permission_dependencies(
-    route: _Route,
+    route: RuntimeAPIRoute,
 ) -> tuple[OptionalActionPermissionDependency, ...]:
     """Return exact optional projection gates declared by one route."""
     return tuple(
@@ -964,7 +945,7 @@ def route_optional_action_permission_dependencies(
 
 
 def get_route_optional_action_permission_dependency(
-    route: _Route,
+    route: RuntimeAPIRoute,
 ) -> OptionalActionPermissionDependency:
     """Return one direct optional gate or reject an ambiguous route declaration."""
     label = _route_label(route)
@@ -1004,13 +985,13 @@ def get_route_optional_action_permission_dependency(
     return dependency
 
 
-def _route_label(route: _Route) -> str:
+def _route_label(route: RuntimeAPIRoute) -> str:
     unsafe_methods = sorted(set(route.methods) & _UNSAFE_HTTP_METHODS)
     method_label = ",".join(unsafe_methods) if unsafe_methods else "<safe>"
     return f"{method_label} {route.path}"
 
 
-def get_route_action_permission_dependency(route: _Route) -> ActionPermissionDependency:
+def get_route_action_permission_dependency(route: RuntimeAPIRoute) -> ActionPermissionDependency:
     """Return the route's sole genuine dependency or reject an unsafe declaration."""
     label = _route_label(route)
     try:
@@ -1051,22 +1032,15 @@ def get_route_action_permission_dependency(route: _Route) -> ActionPermissionDep
     return dependency
 
 
-def get_route_authorization_requirement(route: _Route) -> RouteAuthorizationRequirement:
+def get_route_authorization_requirement(route: RuntimeAPIRoute) -> RouteAuthorizationRequirement:
     """Return the route's exact, structurally validated authorization requirement."""
     return get_route_action_permission_dependency(route).requirement
 
 
 def assert_mutating_route_authorization_contract(app: _Application) -> None:
     """Reject an app containing any unsafe route without one real dependency."""
-    api_route = _APIRoute
-    if api_route is None:
-        raise RuntimeError("route authorization inspection requires FastAPI")
-
     violations: list[str] = []
-    for candidate in app.routes:
-        if not isinstance(candidate, api_route):
-            continue
-        route = cast("_Route", cast("object", candidate))
+    for route in iter_runtime_api_routes(app.routes):
         if not (set(route.methods) & _UNSAFE_HTTP_METHODS):
             continue
         try:
@@ -1083,12 +1057,9 @@ def install_route_authorization_openapi_contract(app: object) -> None:
     """Project every guarded route's typed requirement into OpenAPI."""
     application = cast("Any", app)
     safe_body_violations: list[str] = []
-    for candidate in application.routes:
-        if _APIRoute is None or not isinstance(candidate, _APIRoute):
-            continue
-        candidate_methods = set(candidate.methods)
+    for route in iter_runtime_api_routes(application.routes):
+        candidate_methods = set(route.methods)
         guarded_safe_methods = candidate_methods - _UNSAFE_HTTP_METHODS
-        route = cast("_Route", cast("object", candidate))
         optional_dependencies = route_optional_action_permission_dependencies(route)
         if not guarded_safe_methods or not (
             route_action_permission_dependencies(route) or optional_dependencies
@@ -1101,7 +1072,7 @@ def install_route_authorization_openapi_contract(app: object) -> None:
         for requirement in requirements:
             if not requirement.resource_binding.allow_empty_body:
                 safe_body_violations.extend(
-                    f"{method} {candidate.path} ({requirement.permission.value})"
+                    f"{method} {route.path} ({requirement.permission.value})"
                     for method in sorted(guarded_safe_methods)
                 )
     if safe_body_violations:
@@ -1116,12 +1087,11 @@ def install_route_authorization_openapi_contract(app: object) -> None:
         if cached is not None:
             return cached
         schema = deepcopy(original_openapi())
-        for candidate in application.routes:
-            if _APIRoute is None or not isinstance(candidate, _APIRoute):
+        for route in iter_runtime_api_routes(application.routes):
+            if not route.include_in_schema:
                 continue
-            candidate_methods = set(candidate.methods)
+            candidate_methods = set(route.methods)
             unsafe_methods = candidate_methods & _UNSAFE_HTTP_METHODS
-            route = cast("_Route", cast("object", candidate))
             optional_dependencies = route_optional_action_permission_dependencies(route)
             guarded_safe_methods = (
                 candidate_methods - _UNSAFE_HTTP_METHODS
@@ -1196,7 +1166,7 @@ def install_route_authorization_openapi_contract(app: object) -> None:
                 }
 
             for method in protected_methods:
-                operation = schema["paths"][candidate.path][method.lower()]
+                operation = schema["paths"][route.path_format][method.lower()]
                 if requirements:
                     requirement = requirements[0]
                     operation["x-polisyos-action-permission"] = requirement.permission.value

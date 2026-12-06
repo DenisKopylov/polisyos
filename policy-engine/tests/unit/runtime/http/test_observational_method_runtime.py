@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from _helpers.runtime_http import iter_framework_routes
 from pydantic import JsonValue
 
 from polisyos.core.artifacts.canonical_profile import (
@@ -1854,8 +1855,6 @@ def _assert_method_metric_context_negatives(
     unrelated_ref: ArtifactRef,
 ) -> None:
     """Exercise the complete registered metric family without enqueueing or executing work."""
-    from fastapi.routing import APIRoute
-
     from polisyos.runtime.http import dev_identity_middleware, resource_binding
     from polisyos.runtime.http.authorization import route_action_permission_dependencies
 
@@ -1864,9 +1863,8 @@ def _assert_method_metric_context_negatives(
     # Derive the family from the real installed typed route contracts, not URL spelling.
     paths = sorted(
         route.path
-        for route in reader["app"].routes
-        if isinstance(route, APIRoute)
-        and "GET" in route.methods
+        for route in iter_framework_routes(reader["app"])
+        if "GET" in route.methods
         and any(
             dependency.requirement.resource_binding.resource_kind == "runtime.run.method_metrics"
             for dependency in route_action_permission_dependencies(route)

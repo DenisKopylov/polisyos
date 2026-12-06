@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.routing import APIRoute
+from _helpers.runtime_http import iter_framework_routes
 
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.runtime.http.authorization import (
@@ -132,7 +132,7 @@ def test_case_inspection_authorizes_before_resolving(
         role=PolicyOSRole.VIEWER,
         suffix="case-inspection-viewer",
     )
-    routes = [route for route in viewer.app.routes if isinstance(route, APIRoute)]
+    routes = tuple(iter_framework_routes(viewer.app))
     matches = [
         route
         for route in routes

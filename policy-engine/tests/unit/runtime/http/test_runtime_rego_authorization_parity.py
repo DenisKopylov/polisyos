@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from fastapi.routing import APIRoute
+from _helpers.runtime_http import iter_framework_routes
 
 from polisyos.core.contracts.control import RunLaunchResponse
 from polisyos.core.contracts.runtime import ApiMeta
@@ -53,6 +53,8 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from polisyos.runtime.http.route_contexts import RuntimeAPIRoute
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -127,12 +129,10 @@ def _authorities_for_binding(spec: ResourceBindingSpec) -> frozenset[BindingAuth
 
 def _live_action_contracts(app: object) -> dict[str, dict[str, set[str]]]:
     contracts: dict[str, dict[str, set[str]]] = {}
-    for candidate in cast("Any", app).routes:
-        if not isinstance(candidate, APIRoute):
+    for candidate in iter_framework_routes(app):
+        if not route_action_permission_dependencies(candidate):
             continue
-        if not route_action_permission_dependencies(cast("Any", candidate)):
-            continue
-        requirement = get_route_authorization_requirement(cast("Any", candidate))
+        requirement = get_route_authorization_requirement(candidate)
         resource_class = requirement.resource_binding.resource_kind
         authorities = {
             authority.value for authority in _authorities_for_binding(requirement.resource_binding)
@@ -251,8 +251,8 @@ def test_rego_action_resource_contracts_match_live_guarded_router(
 
     protected_paths = _opa_eval("data.polisyos.authz.action_permission.protected_resource_paths")
     actual_paths: dict[str, set[tuple[str, str]]] = {}
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not route_action_permission_dependencies(route):
+    for route in iter_framework_routes(app):
+        if not route_action_permission_dependencies(route):
             continue
         requirement = get_route_authorization_requirement(route)
         resource = requirement.resource_binding.resource_kind
@@ -721,13 +721,11 @@ _DECISION_PARITY_CASES = (
 )
 
 
-def _live_route(app: object, *, method: str, path: str) -> APIRoute:
+def _live_route(app: object, *, method: str, path: str) -> RuntimeAPIRoute:
     matches = [
         candidate
-        for candidate in cast("Any", app).routes
-        if isinstance(candidate, APIRoute)
-        and candidate.path == path
-        and method in candidate.methods
+        for candidate in iter_framework_routes(app)
+        if candidate.path == path and method in candidate.methods
     ]
     assert len(matches) == 1, (method, path, matches)
     return matches[0]
@@ -895,14 +893,12 @@ class _HandlerProbeControlService:
         )
 
 
-def _live_route_for_permission(app: object, permission: RuntimePermission) -> APIRoute:
-    matches: list[APIRoute] = []
-    for candidate in cast("Any", app).routes:
-        if not isinstance(candidate, APIRoute):
-            continue
+def _live_route_for_permission(app: object, permission: RuntimePermission) -> RuntimeAPIRoute:
+    matches: list[RuntimeAPIRoute] = []
+    for candidate in iter_framework_routes(app):
         if "POST" not in candidate.methods or "{" in candidate.path:
             continue
-        requirement = get_route_authorization_requirement(cast("Any", candidate))
+        requirement = get_route_authorization_requirement(candidate)
         if requirement.permission is permission:
             matches.append(candidate)
     assert matches, permission.value

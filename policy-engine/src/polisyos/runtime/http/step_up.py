@@ -34,37 +34,22 @@ from polisyos.runtime.http.permissions import (
     RuntimePermission,
 )
 from polisyos.runtime.http.resource_binding import BoundAuthorizationResource
+from polisyos.runtime.http.route_contexts import iter_runtime_api_routes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Mapping
 
     from fastapi import Request
-    from fastapi.routing import APIRoute as _ImportedAPIRoute
 
     from polisyos.runtime.http.authorization import RouteAuthorizationRequirement
-
-    _APIRoute: type[_ImportedAPIRoute] | None
-
-    class _DependencyNode(Protocol):
-        call: object
-        dependencies: Sequence[_DependencyNode]
-
-    class _Route(Protocol):
-        dependant: _DependencyNode
-        methods: set[str]
-        path: str
+    from polisyos.runtime.http.route_contexts import RuntimeAPIRoute
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import Request
-        from fastapi.routing import APIRoute as _ImportedAPIRoute
     except ModuleNotFoundError:  # pragma: no cover
         Request = cast("Any", object)
-        _APIRoute: Any | None = None
-    else:  # pragma: no cover - import wiring only
-        _APIRoute = _ImportedAPIRoute
 
     Mapping = Any
-    _Route = Any
 
 
 class StepUpClass(StrEnum):
@@ -836,7 +821,7 @@ def require_step_up(step_up_class: StepUpClass) -> StepUpDependency:
 
 
 def get_route_step_up_dependency(
-    route: _Route,
+    route: RuntimeAPIRoute,
     *,
     action_dependency: ActionPermissionDependency | None = None,
 ) -> StepUpDependency | None:
@@ -892,23 +877,19 @@ def get_route_step_up_dependency(
 
 def assert_high_stakes_step_up_contract(app: object) -> None:
     """Validate the high-stakes step-up declarations installed on ``app``."""
-    if _APIRoute is None:
-        raise RuntimeError("step-up route inspection requires FastAPI")
-    routes = tuple(getattr(getattr(app, "router", app), "routes", ()))
+    routes = getattr(getattr(app, "router", app), "routes", ())
     violations: list[str] = []
-    for candidate in routes:
-        if not isinstance(candidate, _APIRoute):
-            continue
-        methods = set(candidate.methods) & {"POST", "PUT", "PATCH", "DELETE"}
+    for route in iter_runtime_api_routes(routes):
+        methods = set(route.methods) & {"POST", "PUT", "PATCH", "DELETE"}
         if not methods:
             continue
         try:
-            action = get_route_action_permission_dependency(cast("Any", candidate))
+            action = get_route_action_permission_dependency(route)
         except RuntimeError:
             continue
         try:
             get_route_step_up_dependency(
-                cast("Any", candidate),
+                route,
                 action_dependency=action,
             )
         except RuntimeError as exc:
@@ -930,17 +911,17 @@ def install_step_up_openapi_contract(app: object) -> None:
         if cached is not None:
             return cached
         schema = deepcopy(original_openapi())
-        for candidate in application.routes:
-            if _APIRoute is None or not isinstance(candidate, _APIRoute):
+        for route in iter_runtime_api_routes(application.routes):
+            if not route.include_in_schema:
                 continue
-            methods = set(candidate.methods) & {"POST", "PUT", "PATCH", "DELETE"}
+            methods = set(route.methods) & {"POST", "PUT", "PATCH", "DELETE"}
             if not methods:
                 continue
-            dependency = get_route_step_up_dependency(cast("Any", candidate))
+            dependency = get_route_step_up_dependency(route)
             if dependency is None:
                 continue
             for method in methods:
-                operation = schema["paths"][candidate.path][method.lower()]
+                operation = schema["paths"][route.path_format][method.lower()]
                 operation["x-polisyos-step-up-class"] = dependency.requirement.step_up_class.value
         cached = schema
         return schema

@@ -80,7 +80,7 @@ from tests._helpers.candidate_holdout_resource import (
     SOURCE_RESPONSE_BYTES,
     observed_annual_change_usd,
 )
-from tests._helpers.runtime_http import _finalize_fixture_run
+from tests._helpers.runtime_http import _finalize_fixture_run, iter_framework_routes
 from tests.unit.runtime.http.test_artifact_surface_safety import _authority_payload
 from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
 
@@ -256,9 +256,7 @@ def _write_egress_profile_before(
         "download": "download_artifact_content",
         "schema": "get_artifact_schema",
     }
-    mounted = {
-        route.operation_id: route.path for route in app.routes if hasattr(route, "operation_id")
-    }
+    mounted = {route.operation_id: route.path for route in iter_framework_routes(app)}
     routes = {surface: mounted[operation] for surface, operation in selected.items()}
     for surface, endpoint in routes.items():
         assert endpoint == f"/api/v1/artifacts/{{artifact_id}}/{surface}"

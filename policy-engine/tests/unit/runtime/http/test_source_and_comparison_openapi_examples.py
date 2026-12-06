@@ -6,6 +6,7 @@ import json
 from copy import deepcopy
 
 import pytest
+from _helpers.runtime_http import iter_framework_routes
 from pydantic import ValidationError
 
 from polisyos.runtime.http.app import export_runtime_openapi_schema
@@ -68,7 +69,7 @@ def test_source_and_comparison_examples_are_typed_limited_and_validator_bound(
     adapters = _success_example_response_adapters()
     route_models = {
         route.operation_id: route.response_model
-        for route in app.routes
+        for route in iter_framework_routes(app)
         if isinstance(getattr(route, "operation_id", None), str)
         and getattr(route, "response_model", None) is not None
     }

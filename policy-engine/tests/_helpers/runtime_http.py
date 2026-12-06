@@ -13,7 +13,7 @@ from importlib import import_module
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import pytest
 from jwt.algorithms import RSAAlgorithm
@@ -63,6 +63,9 @@ from polisyos.runtime.http.services.control_registry_providers import (
 from polisyos.runtime.quality.evaluation_modes import resolve_evaluation_mode
 from polisyos.runtime.quality.evaluation_safety import EvaluationAttemptIntake
 
+if TYPE_CHECKING:
+    from starlette.routing import BaseRoute
+
 _put_json_raw = put_json_artifact
 _RUNTIME_API_ENVS: list[dict[str, object]] = []
 _RUN_PAPER_BOUND_ARTIFACT_KINDS = (
@@ -84,6 +87,27 @@ class _RunPaperBindingFactory(Protocol):
         cell_id: str,
         fixture_role: str,
     ) -> tuple[ArtifactRef, ArtifactRef, ArtifactRef]: ...
+
+
+def iter_framework_routes(
+    app: object, *, route_type: type[BaseRoute] | None = None
+) -> Iterator[Any]:
+    """Yield FastAPI's effective registrations, using HTTP API routes by default.
+
+    Derive test denominators directly from the framework, independently of the
+    runtime's authorization route adapter.
+    """
+    from fastapi import routing
+
+    registered_routes = getattr(app, "routes", ())
+    iter_contexts = getattr(routing, "iter_route_contexts", None)
+    effective_routes = (
+        registered_routes if iter_contexts is None else iter_contexts(registered_routes)
+    )
+    expected_type = route_type or routing.APIRoute
+    for route in effective_routes:
+        if isinstance(getattr(route, "original_route", route), expected_type):
+            yield route
 
 
 @pytest.fixture(autouse=True)

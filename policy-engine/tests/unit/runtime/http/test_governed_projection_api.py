@@ -17,7 +17,8 @@ from pydantic import ValidationError
 if find_spec("fastapi") is None:  # pragma: no cover - optional dependency guard
     pytest.skip("fastapi is not installed", allow_module_level=True)
 
-from fastapi.routing import APIRoute
+from _helpers.runtime_http import iter_framework_routes
+from fastapi.routing import APIWebSocketRoute
 
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.runtime.http.authorization import (
@@ -688,7 +689,7 @@ def test_cycle_board_static_export_is_review_guarded_and_shadows_raw_dynamic(
         role=PolicyOSRole.VIEWER,
         suffix="cycle-board-viewer",
     )
-    routes = [route for route in analyst.app.routes if isinstance(route, APIRoute)]
+    routes = tuple(iter_framework_routes(analyst.app))
     static_routes = [
         (index, route)
         for index, route in enumerate(routes)
@@ -843,13 +844,13 @@ def test_channel_registry_covers_every_active_hidden_runtime_channel(
     app = runtime_api_env["app"]
     hidden_http_paths = {
         route.path
-        for route in app.routes
-        if getattr(route, "include_in_schema", True) is False and route.path.startswith("/api/v1/")
+        for route in iter_framework_routes(app)
+        if not route.include_in_schema and route.path.startswith("/api/v1/")
     }
     websocket_paths = {
         route.path
-        for route in app.routes
-        if type(route).__name__ == "APIWebSocketRoute" and route.path.startswith("/api/v1/")
+        for route in iter_framework_routes(app, route_type=APIWebSocketRoute)
+        if route.path.startswith("/api/v1/")
     }
     response = runtime_api_env["client"].get("/api/v1/exports/channel-registry")
 

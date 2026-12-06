@@ -232,7 +232,7 @@ dev = [
 ]
 # Give uv modern wheel-bearing Pillow/regex resolutions while retaining Marker's
 # older branch. Keep this group non-default so `--all-extras --dev` stays compatible.
-ci = ["pillow>=12", "regex>=2026.9.3"]
+ci = ["pillow>=13", "regex>=2026.9.3"]
 
 [tool.policyos.q2_build_tools]
 profile_path = "architecture/packaging/q2_build_tools.toml"

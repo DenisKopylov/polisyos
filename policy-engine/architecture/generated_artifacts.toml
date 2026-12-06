@@ -1919,6 +1919,33 @@ check_command = [
 ]
 
 [[family]]
+id = "policy-design-case-legal-subject-annotation-inputs"
+label = "Separate synthetic lever and norm annotation declarations"
+owner = "team-runtime-quality"
+approval_owner = "team-runtime-quality"
+lifecycle = "source_committed"
+gy_lifecycle_family = true
+generator = "Legal subject source authors, with independent lever and norm declarations"
+verifier = "Exact source digests and the intervention-substrate owner's typed legal subject readers"
+promotion_target = "Synthetic annotation custody only. Institutional legal authority requires separate source evidence."
+stale_output_behavior = "fail"
+source_committed_rationale = "The dated annotations are authored inputs used to bind synthetic subjects to current entity hashes. Preserve both declarations independently of the generated intervention-substrate proof."
+source_of_truth = "The dated lever and norm declarations consumed by produce_intervention_legal_subject_spine."
+outputs = [
+  "architecture/policy_design_case/legal_subject_lever_annotations.synthetic.json",
+  "architecture/policy_design_case/legal_subject_norm_annotations.synthetic.json",
+]
+source_integrity_sha256."architecture/policy_design_case/legal_subject_lever_annotations.synthetic.json" = "sha256:873ed1e4e4555844ab46e60107ad932cf7700c8ffc3f06560b16390d19dcca52"
+source_integrity_sha256."architecture/policy_design_case/legal_subject_norm_annotations.synthetic.json" = "sha256:25daa106302454b10b0c1c9af6a0ff385d0c0a11dda3a244b6c97d5e42e44ff4"
+regenerate_commands = ["Review changes to the typed declarations and independently rebind their source digests."]
+commit_policy = "committed"
+freshness_rule = "Review source contents and dates independently of any generated mapping. Run the intervention-substrate owner for current binding claims."
+drift_gate = "automated"
+workflow = "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py"
+check_cwd = "."
+check_command = [".venv/bin/python", "-m", "tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit", "--check", "--json"]
+
+[[family]]
 id = "policy-design-case-layer3-gy-value-outer-set-strangle-receipt"
 label = "Policy Design Case Layer 3 GY ValueOuterSet household bounds strangle receipt"
 owner = "team-runtime-quality"
@@ -3318,7 +3345,7 @@ source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/l
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_engine_census_findings.md" = "sha256:5854948a136a59e40fc662cb358f1ed9575366de1c33ecfc52daab67191f7d50"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_foundry_breadth_audit.json" = "sha256:bb8778202eaa76e2e6aa8e14df614a3f8dadf5b832d3a95a4ed7ae7c59141e3b"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_foundry_breadth_findings.md" = "sha256:f9bae6d4c9bfe5eed418d472be7ba357ec75dc569c2e2e391d0b56257c841ec7"
-source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_generated_public_lifecycle_audit.json" = "sha256:f65c2afacf3cc511421cf3e6694b13d78d626f2d3033d65d7257d0c7765ccf00"
+source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_generated_public_lifecycle_audit.json" = "sha256:b4c6a32757fd075ada861707bead2d7fb12ba0c79d99620d5eaab9f3cd0473ba"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_generated_public_lifecycle_findings.md" = "sha256:4b9c73cf13d64b7d44df549307f230f43df728a236cb1f5bb1c0177a8b9a4cce"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_lex_frontier_root_cause_audit.json" = "sha256:ce3ac8f8902e768e814d31994c74ab4017be5620c365fc7e6cfcb67a86620377"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_task0_audit/layer3_gy_lex_frontier_root_cause_findings.md" = "sha256:dde5a6e4a3691eb9fb8048289ed17036b54e42afd43bf9c02b0c07fc531491c0"
@@ -4226,6 +4253,33 @@ drift_gate = "automated"
 workflow = "tools/quality/validation/check_layer3_gy_generation_cycle_contract.py"
 check_cwd = "."
 check_command = ["uv", "run", "python", "-m", "tools.quality.validation.check_layer3_gy_generation_cycle_contract", "--repo-root", ".", "--check", "--output-format", "json"]
+
+[[family]]
+id = "policy-design-case-grounding-refusal-historical-declarations"
+label = "Dated CORR frame and constructed-mismatch suite declarations"
+owner = "team-runtime-quality"
+approval_owner = "team-runtime-quality"
+lifecycle = "source_committed"
+gy_lifecycle_family = true
+generator = "Historical grounding-refusal owner's pre-outcome declaration run"
+verifier = "Exact historical declaration digests and typed CORR input readers"
+promotion_target = "Pre-outcome source custody only. Refusal observations and calibration require separate owner evidence."
+stale_output_behavior = "fail"
+source_committed_rationale = "The dated frame and mismatch suite are immutable inputs to the separately registered refusal producer. Preserve their recorded bytes and timestamp while access to the original WMR remains unresolved."
+source_of_truth = "The 2026-09-08 owner-declared frame and suite, retained before the refusal run."
+outputs = [
+  "architecture/policy_design_case/corr/grounding-2026-09-08/frame.json",
+  "architecture/policy_design_case/corr/grounding-2026-09-08/suite.json",
+]
+source_integrity_sha256."architecture/policy_design_case/corr/grounding-2026-09-08/frame.json" = "sha256:252e0a45fdaa4f060f603b0e126ef9313e8b26f6f670b31124817c8f54df2fbd"
+source_integrity_sha256."architecture/policy_design_case/corr/grounding-2026-09-08/suite.json" = "sha256:7d60f553b8859e470d9c845220b261dfeba25af45c9a9a09b14c2566b9fa5379"
+regenerate_commands = ["Preserve the frozen declarations. A different admitted world or date requires a separate declaration from the CORR owner."]
+commit_policy = "committed"
+freshness_rule = "Preserve the original source hashes, timestamp, and unlabelled frame. Verify execution separately against the declared original WMR."
+drift_gate = "automated"
+workflow = "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py"
+check_cwd = "."
+check_command = [".venv/bin/python", "-m", "tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit", "--check", "--json"]
 
 [[family]]
 id = "policy-design-case-grounding-refusal-sensitivity"

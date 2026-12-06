@@ -59,6 +59,7 @@ Every committed generated artifact family must have a source of truth, a regener
 | `Policy Design Case Layer 3 GY data-state substrate contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_data_state_substrate_contract.json` |
 | `Policy Design Case Layer 3 GY knowledge substrate contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_knowledge_substrate_contract.json` |
 | `Policy Design Case Layer 3 GY intervention substrate contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json` |
+| `Separate synthetic lever and norm annotation declarations` | `source_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/legal_subject_lever_annotations.synthetic.json`<br/>`architecture/policy_design_case/legal_subject_norm_annotations.synthetic.json` |
 | `Policy Design Case Layer 3 GY ValueOuterSet household bounds strangle receipt` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_value_outer_set_strangle_receipt.json` |
 | `Policy Design Case Layer 3 GY-N9 canonical promotion contract` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_promotion_contract.json` |
 | `Policy Design Case Layer 3 GY-N10a owner-derived second-domain pack` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_second_domain_census.json`<br/>`architecture/policy_design_case/layer3_gy_second_domain_pack.json`<br/>`architecture/policy_design_case/layer3_gy_second_domain_smoke_design_problem.json`<br/>`architecture/policy_design_case/layer3_gy_second_domain_cycle_entry_trace.json`<br/>`architecture/policy_design_case/layer3_gy_second_domain_free_grow_gaps.json` |
@@ -118,6 +119,7 @@ Every committed generated artifact family must have a source of truth, a regener
 | `CG2 v4 admission mechanism with an explicitly selected structural proof` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_bind_contract.v4.json` |
 | `CG3 admission with preserved synthetic input limitations` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/grounding_admission_contract.json` |
 | `N6 generation cycle and immutable source preservation` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/layer3_gy_generation_cycle_contract.json` |
+| `Dated CORR frame and constructed-mismatch suite declarations` | `source_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/corr/grounding-2026-09-08/frame.json`<br/>`architecture/policy_design_case/corr/grounding-2026-09-08/suite.json` |
 | `Pre-declared constructed-mismatch refusal sensitivity` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `architecture/policy_design_case/corr/grounding_refusal_sensitivity.json` |
 | `Foundry method ABI type stubs` | `generated_committed` | `committed` | `automated` | `team-policyos-foundry` | `src/polisyos/foundry/methods/base.pyi`<br/>`src/polisyos/foundry/methods/registry.pyi`<br/>`src/polisyos/foundry/methods/composer.pyi`<br/>`src/polisyos/foundry/methods/components/composer.pyi`<br/>`src/polisyos/foundry/methods/selection/registry.pyi` |
 | `Runtime-quality active authority envelope v2 schema` | `generated_committed` | `committed` | `automated` | `team-runtime-quality` | `schemas/runtime_quality/evidence_authority_envelope_v2.schema.json` |
@@ -1774,6 +1776,31 @@ Canonical regeneration commands:
 
 ```bash
 uv run python -m tools.quality.validation.check_layer3_gy_intervention_substrate_contract --repo-root . --write --output-format json
+```
+
+## `Separate synthetic lever and norm annotation declarations`
+
+- Family id: `policy-design-case-legal-subject-annotation-inputs`
+- Lifecycle: `source_committed`
+- Source of truth: The dated lever and norm declarations consumed by produce_intervention_legal_subject_spine.
+- Generator: Legal subject source authors, with independent lever and norm declarations
+- Verifier: Exact source digests and the intervention-substrate owner's typed legal subject readers
+- Promotion target: Synthetic annotation custody only. Institutional legal authority requires separate source evidence.
+- Commit policy: `committed`
+- Freshness rule: Review source contents and dates independently of any generated mapping. Run the intervention-substrate owner for current binding claims.
+- Stale output behavior: `fail`
+- Drift gate: `automated`
+- Owner: `team-runtime-quality`
+- Approval owner: `team-runtime-quality`
+- Related workflow/config: `tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py`
+- Outputs:
+  - `architecture/policy_design_case/legal_subject_lever_annotations.synthetic.json`
+  - `architecture/policy_design_case/legal_subject_norm_annotations.synthetic.json`
+
+Canonical regeneration commands:
+
+```bash
+Review changes to the typed declarations and independently rebind their source digests.
 ```
 
 ## `Policy Design Case Layer 3 GY ValueOuterSet household bounds strangle receipt`
@@ -3444,6 +3471,31 @@ Canonical regeneration commands:
 
 ```bash
 uv run python -m tools.quality.validation.check_layer3_gy_generation_cycle_contract --repo-root . --write --output-format json
+```
+
+## `Dated CORR frame and constructed-mismatch suite declarations`
+
+- Family id: `policy-design-case-grounding-refusal-historical-declarations`
+- Lifecycle: `source_committed`
+- Source of truth: The 2026-09-08 owner-declared frame and suite, retained before the refusal run.
+- Generator: Historical grounding-refusal owner's pre-outcome declaration run
+- Verifier: Exact historical declaration digests and typed CORR input readers
+- Promotion target: Pre-outcome source custody only. Refusal observations and calibration require separate owner evidence.
+- Commit policy: `committed`
+- Freshness rule: Preserve the original source hashes, timestamp, and unlabelled frame. Verify execution separately against the declared original WMR.
+- Stale output behavior: `fail`
+- Drift gate: `automated`
+- Owner: `team-runtime-quality`
+- Approval owner: `team-runtime-quality`
+- Related workflow/config: `tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py`
+- Outputs:
+  - `architecture/policy_design_case/corr/grounding-2026-09-08/frame.json`
+  - `architecture/policy_design_case/corr/grounding-2026-09-08/suite.json`
+
+Canonical regeneration commands:
+
+```bash
+Preserve the frozen declarations. A different admitted world or date requires a separate declaration from the CORR owner.
 ```
 
 ## `Pre-declared constructed-mismatch refusal sensitivity`

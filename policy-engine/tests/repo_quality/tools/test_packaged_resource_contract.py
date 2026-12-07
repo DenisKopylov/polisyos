@@ -107,6 +107,17 @@ def test_trust_boundary_registry_has_one_canonical_wheel_projection(package_cont
     assert force_include[owner["source"]] == owner["wheel"]
 
 
+def test_source_truth_lattice_has_one_canonical_wheel_projection(package_contract):
+    _validator, inventory, force_include = package_contract
+    owner = inventory["owners"]["source_truth_lattice"]
+    assert owner["source"] == "architecture/production_quality/source_truth_lattice.toml"
+    assert owner["wheel"] == "polisyos/runtime/quality/_resources/source_truth_lattice.toml"
+    assert force_include[owner["source"]] == owner["wheel"]
+    data = (PRODUCT / owner["source"]).read_bytes()
+    record = next(row for row in inventory["assets"] if row["wheel"] == owner["wheel"])
+    assert record["sha256"] == hashlib.sha256(data).hexdigest()
+
+
 def test_owner_inventory_oracle_rejects_each_removed_or_corrupt_asset(package_contract):
     validator, inventory, force_include = package_contract
     assets = inventory["assets"]

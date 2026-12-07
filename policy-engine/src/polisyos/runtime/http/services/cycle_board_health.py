@@ -6,7 +6,7 @@ import json
 import re
 from hashlib import sha256
 from pathlib import Path
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -20,11 +20,17 @@ from polisyos.runtime.quality.proving_ground.health_metric_governance import (
     build_g8_health_metric_registry,
 )
 
+if TYPE_CHECKING:
+    from polisyos.runtime.http.services.cycle_board_local_history import CycleBoardLocalObservation
+
 _G1_REPORT = Path("architecture/policy_design_case/layer3_g1_search_recall_freshness.json")
 _G1_SCHEMA = "policyos.policy_design_case.layer3_g1_substrate_grounding.v1"
 _G1_RULE = "policyos.layer3.g1.substrate_grounding_search.v1"
 _RECALL_METRIC = "search-recall@known-seeds+index-staleness"
 _RULE_VERSION: Final = "policyos.runtime.cycle_board_health.v1"
+_LOCAL_RULE_VERSION: Final = "policyos.runtime.cycle_board_health.v2"
+_LOCAL_SCOPE: Final = "operator_internal_frozen_rehearsal"
+_LOCAL_AUTHORITY: Final = ("local_owner_history_readout",)
 _STABLE_ADDRESS = "/api/v1/exports/governed-projections/cycle-board-health"
 _AUTHORITATIVE_FOR: Final = ("stored_g1_report_readout",)
 _MAY_NOT_USE_FOR: Final = (
@@ -43,6 +49,29 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+DemandReadingId = Literal[
+    "routed",
+    "grounded_result",
+    "grounded_abstention",
+    "unchanged_blocker",
+    "out_of_envelope_abstention",
+]
+
+
+class CycleBoardDemandReading(_Strict):
+    """One separately counted G6 outcome or routing observation."""
+
+    reading: DemandReadingId
+    numerator: int = Field(ge=0)
+    denominator: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _count_within_window(self) -> CycleBoardDemandReading:
+        if self.numerator > self.denominator:
+            raise ValueError("a demand count cannot exceed its observed request population")
+        return self
+
+
 class CycleBoardHealthSignal(_Strict):
     """One descriptive owner signal with explicit missingness and source."""
 
@@ -57,43 +86,64 @@ class CycleBoardHealthSignal(_Strict):
     source_refs: tuple[str, ...] = ()
     uncertainty: str = "not_established"
     reason: str | None = None
+    owner_readings: tuple[CycleBoardDemandReading, ...] | None = Field(
+        default=None, exclude_if=lambda reading: reading is None
+    )
 
     @model_validator(mode="after")
     def _measurement_is_consistent(self) -> CycleBoardHealthSignal:
+        scalar = (self.value, self.numerator, self.denominator)
         if self.status == "not_established":
-            if any(value is not None for value in (self.value, self.numerator, self.denominator)):
+            if any(value is not None for value in (*scalar, self.owner_readings)):
                 raise ValueError("unestablished signal cannot contain a measurement")
+        elif self.metric_id == "demand-pull-vs-abstention":
+            if (
+                not self.source_refs
+                or any(value is not None for value in scalar)
+                or not self.owner_readings
+                or len(self.owner_readings) != 5
+                or len({row.reading for row in self.owner_readings}) != 5
+                or len({row.denominator for row in self.owner_readings}) != 1
+                or sum(row.numerator for row in self.owner_readings if row.reading != "routed")
+                != self.owner_readings[0].denominator
+            ):
+                raise ValueError(
+                    "G6 requires five separate readings of the same observed population"
+                )
         elif (
-            self.value is None
+            self.owner_readings is not None
+            or self.value is None
             or self.numerator is None
             or self.denominator is None
-            or self.numerator > self.denominator
+            or (self.metric_id != "envelope-expansion-rate" and self.numerator > self.denominator)
             or not self.source_refs
         ):
             raise ValueError("reported signal requires source-bound numerator and denominator")
-        elif self.metric_id != _RECALL_METRIC:
-            raise ValueError("only known-seed recall can carry a reported measurement")
         elif self.value != self.numerator / self.denominator:
-            raise ValueError("recall value must match its known-seed counts")
+            raise ValueError("a reported value must match its owner counts")
         return self
 
 
 class CycleBoardHealthProjection(_Strict):
     """Descriptive G8 health signals, without a campaign qualification claim."""
 
-    schema_version: Literal["policyos.runtime.cycle_board_health.v1"] = _RULE_VERSION
-    projection_rule_version: Literal["policyos.runtime.cycle_board_health.v1"] = _RULE_VERSION
+    schema_version: Literal[
+        "policyos.runtime.cycle_board_health.v1", "policyos.runtime.cycle_board_health.v2"
+    ] = _RULE_VERSION
+    projection_rule_version: Literal[
+        "policyos.runtime.cycle_board_health.v1", "policyos.runtime.cycle_board_health.v2"
+    ] = _RULE_VERSION
     source_dependency_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     projection_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     replay_address: str
     status: Literal["not_established"] = "not_established"
     campaign: None = None
-    observation_scope: Literal["operator_global_stored_g1_probe"] = (
-        "operator_global_stored_g1_probe"
-    )
+    observation_scope: Literal[
+        "operator_global_stored_g1_probe", "operator_internal_frozen_rehearsal"
+    ] = "operator_global_stored_g1_probe"
     source_verification: Literal["not_established"] = "not_established"
     current_index_freshness: Literal["not_established"] = "not_established"
-    authoritative_for: tuple[Literal["stored_g1_report_readout"]]
+    authoritative_for: tuple[Literal["stored_g1_report_readout", "local_owner_history_readout"]]
     may_not_use_for: tuple[
         Literal["campaign_qualification"],
         Literal["source_verification"],
@@ -112,6 +162,23 @@ class CycleBoardHealthProjection(_Strict):
     def _includes_all_governed_metrics(self) -> CycleBoardHealthProjection:
         if sorted(signal.metric_id for signal in self.signals) != sorted(G8_CANONICAL_METRIC_IDS):
             raise ValueError("projection must include each canonical G8 metric once")
+        if self.observation_scope == _LOCAL_SCOPE:
+            rule_version = _LOCAL_RULE_VERSION
+            authority = _LOCAL_AUTHORITY
+        else:
+            rule_version = _RULE_VERSION
+            authority = _AUTHORITATIVE_FOR
+            if any(
+                signal.metric_id != _RECALL_METRIC and signal.status == "reported"
+                for signal in self.signals
+            ):
+                raise ValueError("only known-seed recall can carry a reported measurement")
+        if (
+            self.schema_version != rule_version
+            or self.projection_rule_version != rule_version
+            or self.authoritative_for != authority
+        ):
+            raise ValueError("Cycle Board observations must preserve their scope and authority")
         return self
 
 
@@ -133,6 +200,15 @@ def _stored_g1_recall(
         payload = json.loads(source_bytes)
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None, "g1_probe_invalid", source_hash
+    return _g1_recall(payload, owner, f"repo://{_G1_REPORT.as_posix()}", source_hash)
+
+
+def _g1_recall(
+    payload: object,
+    owner: str,
+    source_ref: str,
+    source_hash: str,
+) -> tuple[CycleBoardHealthSignal | None, str | None, str | None]:
     if not isinstance(payload, dict):
         return None, "g1_probe_invalid", source_hash
     if payload.get("schema_version") != _G1_SCHEMA or payload.get("rule_version") != _G1_RULE:
@@ -198,7 +274,7 @@ def _stored_g1_recall(
         numerator=numerator,
         denominator=denominator,
         source_refs=(
-            f"repo://{_G1_REPORT.as_posix()}",
+            source_ref,
             source_hash,
             report.corpus_snapshot_hash,
             *query_refs,
@@ -209,9 +285,66 @@ def _stored_g1_recall(
     return signal, None, source_hash
 
 
-def build_cycle_board_health(root: Path | None) -> CycleBoardHealthProjection:
+def _local_signal(
+    local: CycleBoardLocalObservation,
+    metric_id: str,
+    owner: str,
+    selection_digest: str,
+) -> CycleBoardHealthSignal:
+    sources = (selection_digest, *local.source_refs)
+    window = {
+        "window_start": local.window_start,
+        "window_end": local.window_end,
+    }
+    if metric_id == "demand-pull-vs-abstention" and local.demand_counts:
+        return CycleBoardHealthSignal(
+            metric_id=metric_id,
+            owner=owner,
+            status="reported",
+            source_refs=sources,
+            owner_readings=tuple(
+                CycleBoardDemandReading(reading=reading, numerator=counts[0], denominator=counts[1])
+                for reading, counts in local.demand_counts.items()
+            ),
+            uncertainty="frozen_local_rehearsal",
+            **window,
+        )
+    counts = {
+        "governance-throughput": local.promotion_counts,
+        "adapter-semantic-loss": local.adapter_counts,
+    }.get(metric_id)
+    if counts is None:
+        return CycleBoardHealthSignal(
+            metric_id=metric_id,
+            owner=owner,
+            status="not_established",
+            source_refs=sources,
+            reason="local_owner_history_unavailable",
+            **window,
+        )
+    numerator, denominator = counts
+    return CycleBoardHealthSignal(
+        metric_id=metric_id,
+        owner=owner,
+        status="reported",
+        value=numerator / denominator,
+        numerator=numerator,
+        denominator=denominator,
+        source_refs=sources,
+        uncertainty="frozen_local_rehearsal",
+        **window,
+    )
+
+
+def build_cycle_board_health(
+    root: Path | None,
+    *,
+    local_selection_digest: str | None = None,
+    local: CycleBoardLocalObservation | None = None,
+) -> CycleBoardHealthProjection:
     """Expose G8 definitions and any bounded stored G1 recall observation.
 
+    An explicitly selected local rehearsal exposes its available native readings.
     Campaign-level V2/V3 binding and current index freshness remain unestablished.
     """
     registry = build_g8_health_metric_registry()
@@ -219,56 +352,75 @@ def build_cycle_board_health(root: Path | None) -> CycleBoardHealthProjection:
         entry.owner for entry in registry.entries if entry.metric_id == _RECALL_METRIC
     )
     recall, invalid_reason, source_hash = (
-        _stored_g1_recall(root, recall_owner) if root is not None else (None, None, None)
+        _stored_g1_recall(root, recall_owner)
+        if root is not None and local is None
+        else (None, None, None)
     )
-    signals = tuple(
-        recall
-        if entry.metric_id == _RECALL_METRIC and recall is not None
-        else CycleBoardHealthSignal(
-            metric_id=entry.metric_id,
-            owner=entry.owner,
-            status="not_established",
-            source_refs=(
-                (entry.source_ledger_ref, source_hash)
-                if entry.metric_id == _RECALL_METRIC and source_hash
-                else (entry.source_ledger_ref,)
-            ),
-            reason=(
-                invalid_reason
-                if entry.metric_id == _RECALL_METRIC and invalid_reason
-                else "campaign_measurement_not_established"
-            ),
+    if local is not None and local_selection_digest is not None:
+        signals = tuple(
+            _local_signal(local, entry.metric_id, entry.owner, local_selection_digest)
+            for entry in registry.entries
         )
-        for entry in registry.entries
-    )
+    else:
+        signals = tuple(
+            recall
+            if entry.metric_id == _RECALL_METRIC and recall is not None
+            else CycleBoardHealthSignal(
+                metric_id=entry.metric_id,
+                owner=entry.owner,
+                status="not_established",
+                source_refs=(
+                    (entry.source_ledger_ref, source_hash)
+                    if entry.metric_id == _RECALL_METRIC and source_hash
+                    else (entry.source_ledger_ref,)
+                ),
+                reason=(
+                    invalid_reason
+                    if entry.metric_id == _RECALL_METRIC and invalid_reason
+                    else "campaign_measurement_not_established"
+                ),
+            )
+            for entry in registry.entries
+        )
+    rule_version = _LOCAL_RULE_VERSION if local is not None else _RULE_VERSION
+    authority = _LOCAL_AUTHORITY if local is not None else _AUTHORITATIVE_FOR
+    scope = _LOCAL_SCOPE if local is not None else "operator_global_stored_g1_probe"
     ceiling: Literal["not_established"] = "not_established"
     source_dependency_hash = hash_export_projection(
         {
             "registry": registry,
             "signals": tuple(
-                {"metric_id": signal.metric_id, "sources": signal.source_refs} for signal in signals
+                {
+                    "metric_id": signal.metric_id,
+                    "sources": signal.source_refs,
+                    **({"local_read_status": signal.status} if local is not None else {}),
+                }
+                for signal in signals
             ),
         }
     )
     projection_hash = hash_export_projection(
         {
-            "schema_version": _RULE_VERSION,
-            "projection_rule_version": _RULE_VERSION,
+            "schema_version": rule_version,
+            "projection_rule_version": rule_version,
             "source_dependency_hash": source_dependency_hash,
             "status": "not_established",
             "signals": signals,
             "search_ceiling": ceiling,
             "campaign": None,
-            "observation_scope": "operator_global_stored_g1_probe",
+            "observation_scope": scope,
             "source_verification": "not_established",
             "current_index_freshness": "not_established",
-            "authoritative_for": _AUTHORITATIVE_FOR,
+            "authoritative_for": authority,
             "may_not_use_for": _MAY_NOT_USE_FOR,
             "causal_interpretation": "not_established",
         }
     )
     return CycleBoardHealthProjection(
-        authoritative_for=_AUTHORITATIVE_FOR,
+        schema_version=rule_version,
+        projection_rule_version=rule_version,
+        observation_scope=scope,
+        authoritative_for=authority,
         may_not_use_for=_MAY_NOT_USE_FOR,
         signals=signals,
         search_ceiling=ceiling,

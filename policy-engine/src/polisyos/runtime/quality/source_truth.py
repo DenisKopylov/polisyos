@@ -10,9 +10,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+_MODULE_PATH = Path(__file__).resolve()
+_POLICY_ENGINE_ROOT = _MODULE_PATH.parents[4]
+_SOURCE_TRUTH_LATTICE_RELATIVE_PATH = Path(
+    "architecture/production_quality/source_truth_lattice.toml"
+)
+_PACKAGED_SOURCE_TRUTH_LATTICE_PATH = (
+    _MODULE_PATH.with_name("_resources") / _SOURCE_TRUTH_LATTICE_RELATIVE_PATH.name
+)
+# Editable installs preserve the governed source while wheels select the same bytes.
 DEFAULT_SOURCE_TRUTH_LATTICE_PATH = (
-    Path(__file__).resolve().parents[4]
-    / "architecture/production_quality/source_truth_lattice.toml"
+    _POLICY_ENGINE_ROOT / _SOURCE_TRUTH_LATTICE_RELATIVE_PATH
+    if _MODULE_PATH.parents[3].name == "src" and (_POLICY_ENGINE_ROOT / "pyproject.toml").is_file()
+    else _PACKAGED_SOURCE_TRUTH_LATTICE_PATH
 )
 
 MINIMUM_AUTHORITY_FIELD_FAMILIES = frozenset(

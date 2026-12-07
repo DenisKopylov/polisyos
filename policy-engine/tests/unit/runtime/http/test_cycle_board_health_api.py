@@ -202,3 +202,212 @@ def test_cycle_board_health_preserves_scope_missingness_and_access(
         s for s in wrong_corpus.json()["signals"] if s["metric_id"].startswith("search-recall@")
     )
     assert wrong_corpus_recall["status"] == "not_established"
+
+
+def _select_local_core_run(root: Path, selection: dict) -> str:
+    raw = json.dumps(selection, sort_keys=True).encode()
+    digest = sha256(raw).hexdigest()
+    path = root / "cycle-board-local-history" / f"{digest}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(raw)
+    return f"sha256:{digest}"
+
+
+def _capture_native_g4(
+    context,
+    *,
+    tenant_id: str,
+    cell_id: str,
+    run_id: str,
+    source_commit: str,
+    remove_outcome: bool = False,
+):
+    from polisyos.core.artifacts import ArtifactWriteOptions
+    from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo, GitInfo, ProducerInfo
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.run.context import RunContext
+    from polisyos.core.security import tenant_scope
+    from polisyos.runtime.quality.proving_ground import governed_promotion_gate as g4
+
+    request_source = (
+        PRODUCT_ROOT / "architecture/policy_design_case/layer3_g4_promotion_input_set.json"
+    )
+    requests = json.loads(request_source.read_bytes())["promotion_requests"]
+    producer = ProducerInfo(
+        component="g4",
+        version=g4.LAYER3_G4_RULE_VERSION,
+        git=GitInfo(commit=source_commit),
+    )
+    artifact_scope = ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        store = context.store
+        registry = build_default_registry_bundle(store, return_selected_profile=True)
+        run = RunContext.start(
+            store=store,
+            registry_bundle=registry.bundle_ref,
+            producer=producer,
+            run_dir=context.core_runs_root / run_id,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        inputs = g4.build_g4_promotion_input_set(PRODUCT_ROOT, requests)
+        run.add_input(
+            store.put_json(
+                inputs.model_dump(mode="json"),
+                ArtifactWriteOptions(
+                    kind="quality.g4.promotion_input_set",
+                    media_type="application/json",
+                    producer=producer,
+                    tenant_context=artifact_scope,
+                ),
+                return_selected_profile=True,
+            )
+        )
+        bundle = g4.build_layer3_g4_bundle(PRODUCT_ROOT)
+        outcomes = bundle.promotion_records
+        if remove_outcome:
+            outcomes = outcomes[:-1]
+        run.add_output(
+            store.put_json(
+                {
+                    "rule_version": g4.LAYER3_G4_RULE_VERSION,
+                    "schema_version": g4.LAYER3_G4_SCHEMA_VERSION,
+                    "promotion_records": [item.model_dump(mode="json") for item in outcomes],
+                },
+                ArtifactWriteOptions(
+                    kind="quality.g4.promotion_records",
+                    media_type="application/json",
+                    producer=producer,
+                    tenant_context=artifact_scope,
+                ),
+                return_selected_profile=True,
+            )
+        )
+        return run.finalize(status="ok")
+
+
+def test_cycle_board_protected_native_window_refuses_unbound_rows_and_readers(
+    runtime_api_env, monkeypatch, tmp_path
+):
+    """A fresh review uses the exact terminal run and the owner's full input roster."""
+    from tests.unit.runtime.http.test_runtime_api_authz import (
+        _AllowOPA,
+        _build_secure_client,
+        _claims,
+    )
+
+    tenant = runtime_api_env["tenant_a"]
+    foreign_tenant = runtime_api_env["tenant_b"]
+    root = tmp_path / "governed"
+    root.mkdir()
+    client, cell, provider = _build_secure_client(
+        runtime_api_env,
+        opa_client=_AllowOPA(),
+        claims_by_token={},
+        raise_server_exceptions=False,
+    )
+    assigned = _claims(tenant_id=tenant, cell_id=cell.cell_id, jti="jwt-local-exact")
+    provider.put_claim("local-exact", assigned)
+    provider.put_claim(
+        "local-other-tenant",
+        _claims(tenant_id=foreign_tenant, cell_id=cell.cell_id, jti="jwt-local-foreign"),
+    )
+    provider.put_claim(
+        "local-other-reviewer", assigned.model_copy(update={"sub": "unassigned-reviewer"})
+    )
+    provider.put_claim(
+        "local-other-issuer",
+        assigned.model_copy(
+            update={"iss": "https://other-idp.example/realms/polisyos", "jti": "jwt-local-other"}
+        ),
+    )
+
+    context = client.app.state.runtime_container.runtime_api_context
+    # The two owner modules and source requests are unchanged from this baseline.
+    commit = "a92bb88113b541bb79a23a377257c2d12aa2d261"
+    run_id = "cycle-board-native-owner"
+    current_ref = _capture_native_g4(
+        context, tenant_id=tenant, cell_id=cell.cell_id, run_id=run_id, source_commit=commit
+    )
+    selection = {
+        "version": "policyos.cycle_board.local_history.v2",
+        "tenant_id": tenant,
+        "cell_id": cell.cell_id,
+        "reviewer_issuer": assigned.iss,
+        "reviewer_sub": assigned.sub,
+        "run_id": run_id,
+        "source_commit": commit,
+        "terminal_ref": current_ref.model_dump(mode="json"),
+    }
+    pin = _select_local_core_run(root, selection)
+    monkeypatch.setenv("POLISYOS_GOVERNED_ARTIFACT_ROOT", str(root))
+    monkeypatch.setenv("POLISYOS_CYCLE_BOARD_LOCAL_HISTORY_SHA256", pin)
+    headers = {"Authorization": "Bearer local-exact", "X-Tenant-ID": tenant}
+    response = client.get(HEALTH_PATH, headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["schema_version"] == "policyos.runtime.cycle_board_health.v2"
+    assert payload["authoritative_for"] == ["local_owner_history_readout"]
+    assert payload["status"] == payload["search_ceiling"] == "not_established"
+    assert payload["campaign"] is None
+    observed = {signal["metric_id"]: signal for signal in payload["signals"]}
+    promotion = observed["governance-throughput"]
+    assert (promotion["status"], promotion["numerator"], promotion["denominator"]) == (
+        "reported",
+        0,
+        2,
+    ), promotion
+    assert promotion["window_start"] is not None
+    assert promotion["window_end"] is not None
+    assert str(current_ref.artifact_id) in promotion["source_refs"]
+    assert all(
+        signal["status"] == "not_established"
+        for metric, signal in observed.items()
+        if metric != "governance-throughput"
+    )
+    assert client.get(payload["replay_address"], headers=headers).status_code == 200
+
+    for token, org in (
+        ("local-other-tenant", foreign_tenant),
+        ("local-other-reviewer", tenant),
+        ("local-other-issuer", tenant),
+    ):
+        denied = client.get(
+            HEALTH_PATH, headers={"Authorization": f"Bearer {token}", "X-Tenant-ID": org}
+        )
+        assert denied.status_code == 200, denied.text
+        assert denied.json()["authoritative_for"] == ["stored_g1_report_readout"]
+        assert str(current_ref.artifact_id) not in denied.text
+
+    wrong_edition = {**selection, "source_commit": "b" * 40}
+    monkeypatch.setenv(
+        "POLISYOS_CYCLE_BOARD_LOCAL_HISTORY_SHA256", _select_local_core_run(root, wrong_edition)
+    )
+    refused = client.get(HEALTH_PATH, headers=headers)
+    assert refused.status_code == 200, refused.text
+    assert refused.json()["observation_scope"] == "operator_internal_frozen_rehearsal"
+    assert all(row["status"] == "not_established" for row in refused.json()["signals"])
+    assert client.get(payload["replay_address"], headers=headers).status_code == 409
+
+    shortened_run_id = "cycle-board-owner-dropped-outcome"
+    shortened_ref = _capture_native_g4(
+        context,
+        tenant_id=tenant,
+        cell_id=cell.cell_id,
+        run_id=shortened_run_id,
+        source_commit=commit,
+        remove_outcome=True,
+    )
+    shortened = {
+        **selection,
+        "run_id": shortened_run_id,
+        "terminal_ref": shortened_ref.model_dump(mode="json"),
+    }
+    monkeypatch.setenv(
+        "POLISYOS_CYCLE_BOARD_LOCAL_HISTORY_SHA256", _select_local_core_run(root, shortened)
+    )
+    incomplete = client.get(HEALTH_PATH, headers=headers)
+    assert incomplete.status_code == 200, incomplete.text
+    assert str(shortened_ref.artifact_id) in incomplete.text
+    assert all(row["denominator"] is None for row in incomplete.json()["signals"])

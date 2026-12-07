@@ -2,9 +2,10 @@
 """Derive and verify the package resources required by their runtime owners.
 
 The source inventory exercises the catalog resource profile, Foundry and Claim
-dependency registries, G6 choice policies, diagnostic event types, DoWhy worker
-assets, and runtime OpenAPI example resources. The isolated installed mode repeats
-those owner reads from a built wheel and proves that ``importlib.resources``
+dependency registries, G6 choice policies, diagnostic event types, the
+source-truth lattice, DoWhy worker assets, and runtime OpenAPI examples. The
+isolated installed mode repeats those owner reads from a wheel and proves that
+``importlib.resources``
 resolves the same bytes.
 """
 
@@ -325,6 +326,21 @@ def _owner_rows(
         ),
     }
 
+    lattice_owner = importlib.import_module("polisyos.runtime.quality.source_truth")
+    _module_path(lattice_owner, source_anchor=package_anchor, label="source-truth lattice owner")
+    try:
+        lattice_owner.load_source_truth_lattice()
+    except (OSError, ValueError) as error:
+        raise ResourceContractError("source-truth lattice owner refused its registry") from error
+    lattice_target = lattice_owner._PACKAGED_SOURCE_TRUTH_LATTICE_PATH
+    lattice_row = {
+        "name": lattice_target.name,
+        "source_path": lattice_owner.DEFAULT_SOURCE_TRUTH_LATTICE_PATH,
+        "wheel": _target_from_resource_path(
+            lattice_target, package_anchor, label="packaged source-truth lattice target"
+        ),
+    }
+
     required_worker_assets = getattr(worker, "_WORKER_PROFILE_REQUIRED_ASSETS", None)
     if type(required_worker_assets) is not frozenset or not required_worker_assets:
         raise ResourceContractError("DoWhy runtime owner has no finite worker resource set")
@@ -354,6 +370,7 @@ def _owner_rows(
             g6_policy_row,
             diagnostic_event_row,
             trust_boundary_row,
+            lattice_row,
         ],
         worker_rows,
         openapi_rows,
@@ -389,6 +406,7 @@ def _owner_rows(
     g6_policy_inventory = serialize_owner_row(g6_policy_row)
     diagnostic_event_inventory = serialize_owner_row(diagnostic_event_row)
     trust_boundary_inventory = serialize_owner_row(trust_boundary_row)
+    lattice_inventory = serialize_owner_row(lattice_row)
     worker_inventory = [serialize_owner_row(row) for row in worker_rows]
     openapi_inventory = [serialize_owner_row(row) for row in openapi_rows]
     owners = {
@@ -398,6 +416,7 @@ def _owner_rows(
         "orchestration_choice_policies": g6_policy_inventory,
         "diagnostic_event_type_registry": diagnostic_event_inventory,
         "trust_boundary_registry": trust_boundary_inventory,
+        "source_truth_lattice": lattice_inventory,
         "worker_profile_assets": worker_inventory,
         "openapi_example_resources": openapi_inventory,
     }
@@ -411,6 +430,7 @@ def _owner_rows(
             g6_policy_inventory,
             diagnostic_event_inventory,
             trust_boundary_inventory,
+            lattice_inventory,
             *worker_inventory,
             *openapi_inventory,
         )
@@ -715,6 +735,13 @@ def installed_resource_inventory(
         raise ResourceContractError("trust boundary reader selected a non-packaged path")
     canonical_readers["runtime-quality:trust-boundaries"] = str(
         expected_purelib.joinpath(*PurePosixPath(trust_boundaries["wheel"]).parts)
+    )
+
+    lattice = actual_owners["owners"]["source_truth_lattice"]
+    if lattice["source"] != lattice["wheel"]:
+        raise ResourceContractError("source-truth lattice reader selected a non-packaged path")
+    canonical_readers["runtime-quality:source-truth-lattice"] = str(
+        expected_purelib.joinpath(*PurePosixPath(lattice["wheel"]).parts)
     )
 
     runtime_http_root = Path(runtime_http.__file__).resolve(strict=True).parent

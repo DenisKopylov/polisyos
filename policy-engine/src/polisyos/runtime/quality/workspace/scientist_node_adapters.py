@@ -530,7 +530,7 @@ def validate_adapter_semantic_preservation(
             ref = store.put_json(
                 deepcopy(payload),
                 _write_options(
-                    adapter,
+                    adapter.node_id,
                     "gy.adapter_conformance",
                     "policyos.gy.phase2.adapters",
                     inputs
@@ -602,7 +602,7 @@ def validate_adapter_semantic_preservation(
         applicability_ref = store.put_json(
             deepcopy(applicability_payload),
             _write_options(
-                adapter,
+                adapter.node_id,
                 "gy.adapter_applicability",
                 "policyos.gy.phase2.adapter_applicability",
                 inputs,
@@ -666,35 +666,19 @@ def validate_adapter_semantic_preservation(
         )
         lineage = inputs + bound_output
         opts = _write_options(
-            adapter, "gy.legacy_node_candidate", "policyos.gy.phase2.legacy_node_candidate", lineage
+            adapter.node_id,
+            "gy.legacy_node_candidate",
+            "policyos.gy.phase2.legacy_node_candidate",
+            lineage,
         )
-        before = _preservation_surface(
-            "runtime",
-            payload,
-            producer=opts.producer.model_dump(mode="json"),
-            schema=opts.schema.model_dump(mode="json"),
-            lineage=[item.model_dump(mode="json") for item in opts.inputs],
-        )
+        before = _candidate_runtime_surface(payload, opts)
         try:
             core_ref = store.put_json(deepcopy(payload), opts, canon_spec=_CANON)
             binding, raw, manifest = _read_binding(
                 store, core_ref, output_key, require_profiled_json=True
             )
             outputs.append(binding)
-            after = _preservation_surface(
-                "runtime.cas",
-                core_canon.from_canonical_bytes(raw),
-                producer=manifest.producer.model_dump(mode="json") if manifest.producer else None,
-                schema=manifest.artifact_schema.model_dump(mode="json")
-                if manifest.artifact_schema
-                else None,
-                lineage=[item.model_dump(mode="json") for item in manifest.inputs],
-            )
-            report = adapter_contracts.validate_adapter_preservation(
-                adapter_path="runtime_to_cas",
-                before=before,
-                after=after,
-            )
+            report = _compare_candidate_output(before, raw, manifest)
             if report.status != "pass" or "runtime_refs" not in report.checked_field_families:
                 failures.append(f"adapter_preservation_failed:{output_key}")
                 preservation_failures.extend(
@@ -820,6 +804,54 @@ def _read_binding(
     )
 
 
+def verify_adapter_artifact_binding(
+    store: core_artifacts.ArtifactStore,
+    binding: AdapterArtifactByteBinding,
+    selected_ref: core_artifacts.ArtifactRef,
+) -> tuple[bytes, core_artifacts.ArtifactManifest]:
+    """Reopen the exact selected artifact and match the native adapter byte binding.
+
+    The caller selects the trusted run-scoped view. Older adapter reports may
+    omit the selector while preserving the exact canonical manifest hash.
+    """
+    original = binding.artifact_ref
+    if (
+        selected_ref.manifest_profile_sha256 is None
+        or selected_ref.artifact_id != original.artifact_id
+        or selected_ref.kind != original.kind
+        or selected_ref.media_type != original.media_type
+        or (
+            original.manifest_profile_sha256 is not None
+            and original.manifest_profile_sha256 != selected_ref.manifest_profile_sha256
+        )
+    ):
+        raise ValueError("adapter_binding_selected_profile_mismatch")
+    actual, raw, manifest = _read_binding(store, selected_ref, binding.path)
+    if (actual.content_hash, actual.manifest_hash) != (binding.content_hash, binding.manifest_hash):
+        raise ValueError("adapter_binding_content_changed")
+    return raw, manifest
+
+
+def recompute_adapter_candidate_preservation(
+    *,
+    node_id: str,
+    expected_runtime_payload: dict[str, object],
+    lineage: list[AdapterArtifactByteBinding],
+    raw: bytes,
+    manifest: core_artifacts.ArtifactManifest,
+) -> adapter_contracts.AdapterPreservationReport:
+    """Apply the producer's verifier to reconstructed runtime semantics and exact CAS bytes."""
+    payload = {
+        **expected_runtime_payload,
+        "authority_disposition": "candidate_only",
+        "schema_version": _CANDIDATE_SCHEMA,
+    }
+    opts = _write_options(
+        node_id, "gy.legacy_node_candidate", "policyos.gy.phase2.legacy_node_candidate", lineage
+    )
+    return _compare_candidate_output(_candidate_runtime_surface(payload, opts), raw, manifest)
+
+
 def _reference_closure(
     store: core_artifacts.ArtifactStore, value: object, path: str
 ) -> list[AdapterArtifactByteBinding]:
@@ -872,7 +904,7 @@ def _reference_closure(
 
 
 def _write_options(
-    adapter: ScientistNodeAdapter,
+    node_id: str,
     kind: str,
     schema: str,
     bindings: list[AdapterArtifactByteBinding],
@@ -882,12 +914,43 @@ def _write_options(
         media_type="application/json",
         schema=core_artifacts.SchemaInfo(name=schema, version="3.0"),
         producer=core_artifacts.ProducerInfo(
-            component=adapter.node_id, version=SCIENTIST_NODE_ADAPTER_RULE_VERSION
+            component=node_id, version=SCIENTIST_NODE_ADAPTER_RULE_VERSION
         ),
         inputs=[
             core_artifacts.InputRef(artifact_id=item.artifact_ref.artifact_id, role=item.path)
             for item in bindings
         ],
+    )
+
+
+def _candidate_runtime_surface(
+    payload: object, opts: core_artifacts.PutOptions
+) -> adapter_contracts.AdapterSurfacePayload:
+    return _preservation_surface(
+        "runtime",
+        payload,
+        producer=opts.producer.model_dump(mode="json"),
+        schema=opts.schema.model_dump(mode="json"),
+        lineage=[item.model_dump(mode="json") for item in opts.inputs],
+    )
+
+
+def _compare_candidate_output(
+    before: adapter_contracts.AdapterSurfacePayload,
+    raw: bytes,
+    manifest: core_artifacts.ArtifactManifest,
+) -> adapter_contracts.AdapterPreservationReport:
+    after = _preservation_surface(
+        "runtime.cas",
+        core_canon.from_canonical_bytes(raw),
+        producer=manifest.producer.model_dump(mode="json") if manifest.producer else None,
+        schema=manifest.artifact_schema.model_dump(mode="json")
+        if manifest.artifact_schema
+        else None,
+        lineage=[item.model_dump(mode="json") for item in manifest.inputs],
+    )
+    return adapter_contracts.validate_adapter_preservation(
+        adapter_path="runtime_to_cas", before=before, after=after
     )
 
 

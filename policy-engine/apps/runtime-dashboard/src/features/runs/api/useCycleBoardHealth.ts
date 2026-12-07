@@ -10,7 +10,9 @@ import { API_BASE_URL } from "@/shared/lib/constants";
 
 const healthEndpoint =
   "/api/v1/exports/governed-projections/cycle-board-health";
-const healthVersion = "policyos.runtime.cycle_board_health.v1";
+const historyVersion = "policyos.runtime.cycle_board_health.v1";
+const localRehearsalVersion = "policyos.runtime.cycle_board_health.v2";
+const localRehearsalScope = "operator_internal_frozen_rehearsal";
 const knownSeedRecallMetric = "search-recall@known-seeds+index-staleness";
 const contentHash = z.string().regex(/^sha256:[0-9a-f]{64}$/u);
 const metricId = z.enum([
@@ -31,11 +33,24 @@ const signalFields = {
   reason: z.string().nullable(),
 };
 
-const signalSchema = z.discriminatedUnion("status", [
+const oneOwnerReading = z
+  .strictObject({
+    reading: z.enum([
+      "routed",
+      "grounded_result",
+      "grounded_abstention",
+      "unchanged_blocker",
+      "out_of_envelope_abstention",
+    ]),
+    numerator: z.number().int().nonnegative(),
+    denominator: z.number().int().positive(),
+  })
+  .refine(({ numerator, denominator }) => numerator <= denominator);
+
+const signalSchema = z.union([
   z
     .strictObject({
       ...signalFields,
-      metric_id: z.literal(knownSeedRecallMetric),
       status: z.literal("reported"),
       value: z.number(),
       numerator: z.number().int().nonnegative(),
@@ -43,10 +58,28 @@ const signalSchema = z.discriminatedUnion("status", [
       source_refs: signalFields.source_refs.min(1),
     })
     .refine(
-      ({ value, numerator, denominator }) =>
-        numerator <= denominator && value === numerator / denominator,
-      { message: "Known-seed recall must match the reported counts" },
+      ({ metric_id, value, numerator, denominator }) =>
+        metric_id !== "demand-pull-vs-abstention" &&
+        (metric_id === "envelope-expansion-rate" || numerator <= denominator) &&
+        value === numerator / denominator,
     ),
+  z.strictObject({
+    ...signalFields,
+    metric_id: z.literal("demand-pull-vs-abstention"),
+    status: z.literal("reported"),
+    value: z.null(),
+    numerator: z.null(),
+    denominator: z.null(),
+    source_refs: signalFields.source_refs.min(1),
+    owner_readings: z
+      .array(oneOwnerReading)
+      .length(5)
+      .refine(
+        (rows) =>
+          new Set(rows.map(({ reading }) => reading)).size === rows.length &&
+          new Set(rows.map(({ denominator }) => denominator)).size === 1,
+      ),
+  }),
   z.strictObject({
     ...signalFields,
     status: z.literal("not_established"),
@@ -56,17 +89,13 @@ const signalSchema = z.discriminatedUnion("status", [
   }),
 ]);
 
-const healthProjectionSchema = z.strictObject({
-  schema_version: z.literal(healthVersion),
-  projection_rule_version: z.literal(healthVersion),
+const healthProjectionFields = {
   source_dependency_hash: contentHash,
   projection_hash: contentHash,
   replay_address: z.string().startsWith(`${healthEndpoint}?`),
   status: z.literal("not_established"),
-  observation_scope: z.literal("operator_global_stored_g1_probe"),
   source_verification: z.literal("not_established"),
   current_index_freshness: z.literal("not_established"),
-  authoritative_for: z.tuple([z.literal("stored_g1_report_readout")]),
   may_not_use_for: z.tuple([
     z.literal("campaign_qualification"),
     z.literal("source_verification"),
@@ -88,7 +117,29 @@ const healthProjectionSchema = z.strictObject({
     ),
   search_ceiling: z.literal("not_established"),
   causal_interpretation: z.literal("not_established"),
-});
+};
+const healthProjectionSchema = z.discriminatedUnion("schema_version", [
+  z.strictObject({
+    ...healthProjectionFields,
+    schema_version: z.literal(historyVersion),
+    projection_rule_version: z.literal(historyVersion),
+    observation_scope: z.literal("operator_global_stored_g1_probe"),
+    authoritative_for: z.tuple([z.literal("stored_g1_report_readout")]),
+    signals: healthProjectionFields.signals.refine((signals) =>
+      signals.every(
+        ({ status, metric_id }) =>
+          status !== "reported" || metric_id === knownSeedRecallMetric,
+      ),
+    ),
+  }),
+  z.strictObject({
+    ...healthProjectionFields,
+    schema_version: z.literal(localRehearsalVersion),
+    projection_rule_version: z.literal(localRehearsalVersion),
+    observation_scope: z.literal(localRehearsalScope),
+    authoritative_for: z.tuple([z.literal("local_owner_history_readout")]),
+  }),
+]);
 
 export type CycleBoardHealthProjection = z.infer<typeof healthProjectionSchema>;
 

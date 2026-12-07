@@ -760,6 +760,14 @@
         "loadErrorBody": "The latest diagnostic measurements could not be read.",
         "notEstablished": "Not established",
         "reported": "Stored report. Source verification not established.",
+        "ownerReadings": {
+          "routed": "Routed to G5",
+          "grounded_result": "Grounded result",
+          "grounded_abstention": "Grounded abstention",
+          "unchanged_blocker": "Unchanged blocker",
+          "out_of_envelope_abstention": "Out-of-envelope abstention"
+        },
+        "localScope": "Local rehearsal on fixed inputs. The campaign and its authority have not been established.",
         "scope": "This readout covers the deployment. Independent source verification and current index freshness are not established.",
         "campaign": "Campaign",
         "diagnosis": "Diagnosis",
@@ -777,6 +785,7 @@
         },
         "reasons": {
           "campaign_measurement_not_established": "Measurement is unavailable for the bound campaign.",
+          "local_owner_history_unavailable": "The pinned native input is unavailable or incompatible.",
           "g1_probe_scope_only": "Recall is computed from known and missed seeds recorded in the saved G1 report. The link to the current campaign is unknown. Independent verification of the source is unconfirmed.",
           "g1_probe_miss": "The saved G1 report records a missed known seed. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
           "g1_probe_stale": "The saved G1 report records an index freshness failure. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
@@ -784,6 +793,7 @@
           "g1_probe_invalid": "The saved G1 search probe could not be verified."
         },
         "uncertaintyMessages": {
+          "frozen_local_rehearsal": "Limited to this frozen rehearsal.",
           "bounded_seed_probe_not_campaign": "Limited known-seed set. Campaign uncertainty has not been established."
         },
         "ceiling": {

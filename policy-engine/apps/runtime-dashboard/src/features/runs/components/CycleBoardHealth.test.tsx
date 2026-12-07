@@ -336,3 +336,48 @@ it("hides the preceding measurement during a refresh and after a failed response
   expect(await screen.findByText("System health unavailable")).toBeVisible();
   expect(screen.queryByText("1 / 1")).not.toBeInTheDocument();
 });
+
+it.each([
+  ["en", /Local rehearsal on fixed inputs/, "Grounded abstention"],
+  ["uk", /Локальна репетиція на зафіксованих входах/, "Обґрунтоване утримання"],
+])(
+  "reads separate native demand outcomes without qualifying the campaign (%s)",
+  async (locale, scope, abstention) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    const demand = {
+      ...measuredSearch,
+      metric_id: "demand-pull-vs-abstention",
+      value: null,
+      numerator: null,
+      denominator: null,
+      uncertainty: "frozen_local_rehearsal",
+      reason: null,
+      owner_readings: [
+        { reading: "routed", numerator: 2, denominator: 3 },
+        { reading: "grounded_result", numerator: 1, denominator: 3 },
+        { reading: "grounded_abstention", numerator: 1, denominator: 3 },
+        { reading: "unchanged_blocker", numerator: 1, denominator: 3 },
+        { reading: "out_of_envelope_abstention", numerator: 0, denominator: 3 },
+      ],
+    };
+    server.use(
+      http.get(endpoint, () =>
+        HttpResponse.json({
+          ...healthPacket,
+          schema_version: "policyos.runtime.cycle_board_health.v2",
+          projection_rule_version: "policyos.runtime.cycle_board_health.v2",
+          observation_scope: "operator_internal_frozen_rehearsal",
+          authoritative_for: ["local_owner_history_readout"],
+          signals: healthPacket.signals.map((signal) =>
+            signal.metric_id === demand.metric_id ? demand : signal,
+          ),
+        }),
+      ),
+    );
+
+    renderReviewerPage();
+    expect(await screen.findByText(scope)).toBeVisible();
+    expect(screen.getByRole("table")).toHaveTextContent("2 / 3");
+    expect(screen.getByRole("table")).toHaveTextContent(abstention);
+  },
+);

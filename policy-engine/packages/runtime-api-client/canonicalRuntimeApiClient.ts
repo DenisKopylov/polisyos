@@ -677,6 +677,9 @@ export type CycleBoardCompositionSource =
 export type CycleBoardCoverageGap =
   RuntimeApiComponents["schemas"]["CycleBoardCoverageGap"];
 
+export type CycleBoardDemandReading =
+  RuntimeApiComponents["schemas"]["CycleBoardDemandReading"];
+
 export type CycleBoardHealthProjection =
   RuntimeApiComponents["schemas"]["CycleBoardHealthProjection"];
 

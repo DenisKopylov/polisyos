@@ -15170,6 +15170,40 @@
         "title": "CycleBoardCoverageGap",
         "type": "object"
       },
+      "CycleBoardDemandReading": {
+        "additionalProperties": false,
+        "description": "One separately counted G6 outcome or routing observation.",
+        "properties": {
+          "denominator": {
+            "exclusiveMinimum": 0.0,
+            "title": "Denominator",
+            "type": "integer"
+          },
+          "numerator": {
+            "minimum": 0.0,
+            "title": "Numerator",
+            "type": "integer"
+          },
+          "reading": {
+            "enum": [
+              "routed",
+              "grounded_result",
+              "grounded_abstention",
+              "unchanged_blocker",
+              "out_of_envelope_abstention"
+            ],
+            "title": "Reading",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reading",
+          "numerator",
+          "denominator"
+        ],
+        "title": "CycleBoardDemandReading",
+        "type": "object"
+      },
       "CycleBoardHealthProjection": {
         "additionalProperties": false,
         "description": "Descriptive G8 health signals, without a campaign qualification claim.",
@@ -15179,7 +15213,10 @@
             "minItems": 1,
             "prefixItems": [
               {
-                "const": "stored_g1_report_readout",
+                "enum": [
+                  "stored_g1_report_readout",
+                  "local_owner_history_readout"
+                ],
                 "type": "string"
               }
             ],
@@ -15243,8 +15280,11 @@
             "type": "array"
           },
           "observation_scope": {
-            "const": "operator_global_stored_g1_probe",
             "default": "operator_global_stored_g1_probe",
+            "enum": [
+              "operator_global_stored_g1_probe",
+              "operator_internal_frozen_rehearsal"
+            ],
             "title": "Observation Scope",
             "type": "string"
           },
@@ -15254,8 +15294,11 @@
             "type": "string"
           },
           "projection_rule_version": {
-            "const": "policyos.runtime.cycle_board_health.v1",
             "default": "policyos.runtime.cycle_board_health.v1",
+            "enum": [
+              "policyos.runtime.cycle_board_health.v1",
+              "policyos.runtime.cycle_board_health.v2"
+            ],
             "title": "Projection Rule Version",
             "type": "string"
           },
@@ -15264,8 +15307,11 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "policyos.runtime.cycle_board_health.v1",
             "default": "policyos.runtime.cycle_board_health.v1",
+            "enum": [
+              "policyos.runtime.cycle_board_health.v1",
+              "policyos.runtime.cycle_board_health.v2"
+            ],
             "title": "Schema Version",
             "type": "string"
           },
@@ -15346,6 +15392,20 @@
           "owner": {
             "title": "Owner",
             "type": "string"
+          },
+          "owner_readings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CycleBoardDemandReading"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Readings"
           },
           "reason": {
             "anyOf": [

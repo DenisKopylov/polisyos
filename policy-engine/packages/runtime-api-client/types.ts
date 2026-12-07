@@ -8864,13 +8864,28 @@ export interface components {
             unknown_scope: "future production recursive-cycle DesignProblems";
         };
         /**
+         * CycleBoardDemandReading
+         * @description One separately counted G6 outcome or routing observation.
+         */
+        CycleBoardDemandReading: {
+            /** Denominator */
+            denominator: number;
+            /** Numerator */
+            numerator: number;
+            /**
+             * Reading
+             * @enum {string}
+             */
+            reading: "routed" | "grounded_result" | "grounded_abstention" | "unchanged_blocker" | "out_of_envelope_abstention";
+        };
+        /**
          * CycleBoardHealthProjection
          * @description Descriptive G8 health signals, without a campaign qualification claim.
          */
         CycleBoardHealthProjection: {
             /** Authoritative For */
             authoritative_for: [
-                "stored_g1_report_readout"
+                "stored_g1_report_readout" | "local_owner_history_readout"
             ];
             /** Campaign */
             campaign?: null;
@@ -8900,25 +8915,25 @@ export interface components {
             /**
              * Observation Scope
              * @default operator_global_stored_g1_probe
-             * @constant
+             * @enum {string}
              */
-            observation_scope: "operator_global_stored_g1_probe";
+            observation_scope: "operator_global_stored_g1_probe" | "operator_internal_frozen_rehearsal";
             /** Projection Hash */
             projection_hash: string;
             /**
              * Projection Rule Version
              * @default policyos.runtime.cycle_board_health.v1
-             * @constant
+             * @enum {string}
              */
-            projection_rule_version: "policyos.runtime.cycle_board_health.v1";
+            projection_rule_version: "policyos.runtime.cycle_board_health.v1" | "policyos.runtime.cycle_board_health.v2";
             /** Replay Address */
             replay_address: string;
             /**
              * Schema Version
              * @default policyos.runtime.cycle_board_health.v1
-             * @constant
+             * @enum {string}
              */
-            schema_version: "policyos.runtime.cycle_board_health.v1";
+            schema_version: "policyos.runtime.cycle_board_health.v1" | "policyos.runtime.cycle_board_health.v2";
             /**
              * Search Ceiling
              * @default not_established
@@ -8955,6 +8970,8 @@ export interface components {
             numerator?: number | null;
             /** Owner */
             owner: string;
+            /** Owner Readings */
+            owner_readings?: components["schemas"]["CycleBoardDemandReading"][] | null;
             /** Reason */
             reason?: string | null;
             /**

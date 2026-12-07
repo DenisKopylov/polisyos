@@ -9,6 +9,7 @@ from hmac import compare_digest
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
+from polisyos.core.security import UserIdentityClaims
 from polisyos.runtime.http._openapi_contract_helpers import runtime_problem_example
 from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
@@ -17,12 +18,14 @@ from polisyos.runtime.http.authorization import (
 )
 from polisyos.runtime.http.container import get_runtime_container
 from polisyos.runtime.http.dependencies import (
+    get_access_scope,
     get_runtime_api_context,
     require_access_scope,
     set_authz_resource,
 )
 from polisyos.runtime.http.errors import RuntimeHTTPError, bad_request, conflict
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.security import is_fixture_identity_claims
 from polisyos.runtime.http.services.confidence_ledger_risk_spend_contracts import (
     ConfidenceLedgerRiskSpendPacket,
 )
@@ -299,10 +302,37 @@ if router is not None:
         dependencies=[Depends(_CYCLE_BOARD_EXPORT_AUTHZ)],
     )
     def get_cycle_board_health_projection(
+        request: Request,
         response: Response,
         export_projection_hash: str | None = Query(default=None, pattern=r"^sha256:[0-9a-f]{64}$"),
     ) -> CycleBoardHealthProjection:
-        result = build_cycle_board_health(_repository_root())
+        root = _repository_root()
+        selection = os.getenv("POLISYOS_CYCLE_BOARD_LOCAL_HISTORY_SHA256")
+        scope = get_access_scope(request)
+        claims = getattr(request.state, "user_claims", None)
+        local = None
+        if (
+            selection is not None
+            and scope is not None
+            and isinstance(claims, UserIdentityClaims)
+            and not is_fixture_identity_claims(claims)
+            and (claims.tenant_id, claims.cell_id, claims.sub)
+            == (scope.tenant_id, scope.cell_id, scope.user_sub)
+        ):
+            from polisyos.runtime.http.services.cycle_board_local_history import (
+                read_cycle_board_local_observation,
+            )
+
+            context = get_runtime_api_context(request)
+            local = read_cycle_board_local_observation(
+                root,
+                selection,
+                scope=scope,
+                issuer=claims.iss,
+                store=context.store,
+                core_runs_root=context.core_runs_root,
+            )
+        result = build_cycle_board_health(root, local_selection_digest=selection, local=local)
         if export_projection_hash is not None and not compare_digest(
             export_projection_hash, result.projection_hash
         ):

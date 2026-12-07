@@ -17,7 +17,11 @@ function HealthSignals({
   return (
     <>
       <p className="text-muted-foreground text-sm">
-        {t("pages.cycleBoard.health.scope")}
+        {t(
+          projection.observation_scope === "operator_internal_frozen_rehearsal"
+            ? "pages.cycleBoard.health.localScope"
+            : "pages.cycleBoard.health.scope",
+        )}
       </p>
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
         <div>
@@ -80,19 +84,36 @@ function HealthSignals({
                     </span>
                   </th>
                   <td className="py-3 pr-4">
-                    {signal.status === "reported" ? (
-                      <>
-                        <p className="tabular-nums">{signal.value}</p>
-                        <p className="tabular-nums">
-                          {`${signal.numerator} / ${signal.denominator}`}
-                        </p>
-                        <p className="text-muted-foreground">
-                          {t("pages.cycleBoard.health.reported")}
-                        </p>
-                      </>
-                    ) : (
-                      <p>{missing}</p>
-                    )}
+                    {signal.status === "reported" &&
+                      "owner_readings" in signal && (
+                        <ul className="space-y-1">
+                          {signal.owner_readings.map(
+                            ({ reading, numerator, denominator }) => (
+                              <li key={reading}>
+                                {t(
+                                  `pages.cycleBoard.health.ownerReadings.${reading}`,
+                                )}{" "}
+                                <span className="tabular-nums">
+                                  {numerator} / {denominator}
+                                </span>
+                              </li>
+                            ),
+                          )}
+                        </ul>
+                      )}
+                    {signal.status === "reported" &&
+                      !("owner_readings" in signal) && (
+                        <>
+                          <p className="tabular-nums">{signal.value}</p>
+                          <p className="tabular-nums">
+                            {`${signal.numerator} / ${signal.denominator}`}
+                          </p>
+                          <p className="text-muted-foreground">
+                            {t("pages.cycleBoard.health.reported")}
+                          </p>
+                        </>
+                      )}
+                    {signal.status === "not_established" && <p>{missing}</p>}
                     {reason ? (
                       <p className="text-muted-foreground">
                         {reason === reasonKey ? missing : reason}

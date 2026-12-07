@@ -26,6 +26,29 @@ independent source verification, current freshness, the campaign, ceilings and
 causal interpretation as unestablished. A replay pin binds the G8 registry
 definition, exact stored G1 bytes, visible result and use bounds.
 
+For an isolated internal rehearsal, set `POLISYOS_CYCLE_BOARD_LOCAL_HISTORY_SHA256`
+to the exact `sha256:<digest>` of the selection under
+`POLISYOS_GOVERNED_ARTIFACT_ROOT/cycle-board-local-history/<digest>.json`.
+The `policyos.cycle_board.local_history.v2` selection binds the reader's tenant,
+cell, authenticated issuer and effective user subject. It also binds the native
+Core run ID, selected terminal manifest reference and producer commit. The
+reader opens the normal terminal trace and uses its recorded window. It
+resolves the exact owner inputs and outputs from the tenant's CAS and checks
+that the input and outcome populations agree.
+
+For runtime-to-CAS conformance of the built-in Plan Policy Request step, the
+selected run carries the planned invocation, output key and semantic family in
+its inputs. The reader reopens the exact CAS inputs and outputs. It reconstructs
+the runtime output from the bound request frame and applies the original
+preservation verifier to the installed lattice and candidate bytes. The
+measurement is available when this result agrees with the native report.
+
+Local G6 routing, grounded results, abstentions and unchanged blockers appear
+as separate observations. An unavailable owner input gives an unestablished
+signal. Campaign qualification, source verification, current freshness and
+ceiling assessments retain their own evidence requirements. Keep the setting
+unset for the default stored G1 view.
+
 The observation lifecycle owner in `control/observation_lifecycle.py` uses
 selected source and obligation profiles with the native budget ledger. The
 owner's clock governs cadence and expiry. A pending charge keeps its reservation

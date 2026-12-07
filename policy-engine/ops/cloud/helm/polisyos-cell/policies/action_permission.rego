@@ -326,7 +326,10 @@ protected_resource_paths := {
 	},
 	"runtime.evidence.source_claim.read": {
 		"method": "GET",
-		"patterns": {"^/api/v1/evidence/source-claims/[^/]+$"},
+		"patterns": {
+			"^/api/v1/evidence/source-claims$",
+			"^/api/v1/evidence/source-claims/[^/]+$",
+		},
 	},
 	"runtime.fabric.holder_compute.compare_to_target": {
 		"method": "POST",

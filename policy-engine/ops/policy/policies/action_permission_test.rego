@@ -58,6 +58,29 @@ test_private_source_discovery_cannot_authorize_materialization if {
 	not action_permission.allow with input as runtime_action_input_at(candidate, "POST", "/api/v1/fabric/private-sources/materialize", "canonical_role_permissions")
 }
 
+test_source_claim_reads_require_the_exact_get_and_tenant if {
+	permission := "runs.review"
+	resource := "runtime.evidence.source_claim.read"
+	source := "canonical_role_permissions"
+	collection := "/api/v1/evidence/source-claims"
+	detail := concat("/", [collection, "local-factual-r1"])
+	reader := runtime_action_input(permission, resource, "tenant_collection", "tenant-a", [permission])
+	foreign := runtime_action_input(permission, resource, "tenant_collection", "tenant-b", [permission])
+	viewer := runtime_action_input(permission, resource, "tenant_collection", "tenant-a", ["runs.view"])
+	every path in [detail, collection] {
+		unbound := object.remove(runtime_action_input_at(reader, "GET", path, source), ["action"])
+		decision.action_request with input as unbound
+		not decision.allow with input as unbound
+		decision.allow with input as runtime_action_input_at(reader, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(reader, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(foreign, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(viewer, "GET", path, source)
+	}
+	every path in ["/api/v1/evidence/source-claims-other", concat("/", [collection, ""]), concat("/", [detail, "extra"])] {
+		not decision.allow with input as runtime_action_input_at(reader, "GET", path, source)
+	}
+}
+
 test_holder_comparison_requires_its_exact_bound_use if {
 	permission := "evidence.resolve"
 	resource := "runtime.fabric.holder_compute.compare_to_target"

@@ -166,6 +166,65 @@ def test_new_admission_event_has_core_profile_and_replays_without_reset(tmp_path
     assert replay["admitted_spend"] == 0.01
 
 
+def test_admission_snapshot_reopens_exact_custody_binding(tmp_path: Path) -> None:
+    """Read the immutable event committed by the custody owner in a test namespace."""
+    from polisyos.pdc import gy_content_hash
+
+    budget = GroundingRunBudget.for_contract_testing(tmp_path, run_id="selected-mechanical-run")
+    evidence = {
+        "cg1_content_hash": gy_content_hash("cg1"),
+        "reference_hash": gy_content_hash("reference"),
+        "bound_atom_id": "admitted-atom",
+        "calibration_anchor_hash": gy_content_hash("calibration"),
+    }
+    receipt = budget._admit(**evidence, synthetic=True)
+    assert receipt.status == "admitted" and receipt.event_ref is not None
+    assert receipt.authority_band == "candidate"
+
+    current = budget.read_admission_snapshot()
+    assert current.status == "current" and current.synthetic
+    (binding,) = current.bindings
+    assert binding.model_dump() == {
+        "event_ref": receipt.event_ref,
+        "binding_key": receipt.binding_key,
+        **evidence,
+    }
+    assert budget._root is not None
+    (budget._root / "head.json").write_text("unreadable")
+    unavailable = budget.read_admission_snapshot()
+    assert unavailable.status == "unavailable" and unavailable.bindings is None
+
+
+def test_existing_admission_snapshot_does_not_reinitialize_missing_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.runtime.quality import grounding_risk
+
+    deployment = tmp_path / "deployment"
+    owner_module = deployment / "src/polisyos/runtime/quality/grounding_risk.py"
+    monkeypatch.setattr(grounding_risk, "__file__", str(owner_module))
+    run_id = "selected-ordinary-run"
+    missing = GroundingRunBudget.read_existing_admission_snapshot(deployment, run_id=run_id)
+    assert missing.status == "unavailable" and missing.bindings is None
+    assert not deployment.exists()
+
+    budget = GroundingRunBudget.from_repo(deployment, run_id=run_id)
+    assert budget._root is not None
+    current = budget.read_admission_snapshot()
+    assert current.status == "current" and current.bindings == () and not current.synthetic
+    assert GroundingRunBudget.read_existing_admission_snapshot(deployment, run_id=run_id) == current
+
+    preserved = budget._root.rename(tmp_path / "preserved-run")
+    lost = budget.read_admission_snapshot()
+    assert lost.status == "unavailable" and lost.bindings is None
+    missing = GroundingRunBudget.read_existing_admission_snapshot(deployment, run_id=run_id)
+    assert missing.status == "unavailable" and missing.bindings is None
+    assert not budget._root.exists() and preserved.is_dir()
+    budget._root.symlink_to(preserved, target_is_directory=True)
+    alias = GroundingRunBudget.read_existing_admission_snapshot(deployment, run_id=run_id)
+    assert alias.status == "unavailable" and alias.bindings is None
+
+
 @pytest.mark.parametrize(
     ("kind", "media_type", "schema_name", "schema_version"),
     [

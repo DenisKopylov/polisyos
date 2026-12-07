@@ -786,6 +786,7 @@
         "reasons": {
           "campaign_measurement_not_established": "Measurement is unavailable for the bound campaign.",
           "local_owner_history_unavailable": "The pinned native input is unavailable or incompatible.",
+          "grounding_effort_thread_cpu_nanoseconds": "Newly admitted operations per nanosecond of grounding thread CPU time.",
           "g1_probe_scope_only": "Recall is computed from known and missed seeds recorded in the saved G1 report. The link to the current campaign is unknown. Independent verification of the source is unconfirmed.",
           "g1_probe_miss": "The saved G1 report records a missed known seed. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
           "g1_probe_stale": "The saved G1 report records an index freshness failure. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
@@ -794,6 +795,7 @@
         },
         "uncertaintyMessages": {
           "frozen_local_rehearsal": "Limited to this frozen rehearsal.",
+          "bounded_grounding_run": "Limited to the measured grounding run and its selected operation set.",
           "bounded_seed_probe_not_campaign": "Limited known-seed set. Campaign uncertainty has not been established."
         },
         "ceiling": {

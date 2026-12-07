@@ -291,6 +291,21 @@ def _local_signal(
     owner: str,
     selection_digest: str,
 ) -> CycleBoardHealthSignal:
+    if metric_id == "envelope-expansion-rate" and local.grounding_effort is not None:
+        observation = local.grounding_effort
+        return CycleBoardHealthSignal(
+            metric_id=metric_id,
+            owner=owner,
+            status="reported",
+            value=observation.numerator / observation.effort_ns,
+            numerator=observation.numerator,
+            denominator=observation.effort_ns,
+            window_start=observation.window_start.isoformat(),
+            window_end=observation.window_end.isoformat(),
+            source_refs=(selection_digest, *local.grounding_source_refs),
+            uncertainty="bounded_grounding_run",
+            reason="grounding_effort_thread_cpu_nanoseconds",
+        )
     sources = (selection_digest, *local.source_refs)
     window = {
         "window_start": local.window_start,

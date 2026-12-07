@@ -9,10 +9,11 @@ this module supplies only the run-bound CG2 admission semantics.
 from __future__ import annotations
 
 import json
+import stat
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
@@ -32,6 +33,7 @@ _KIND = "runtime.grounding_risk_admission"
 _MEDIA_TYPE = "application/json"
 _SCHEMA = "policyos.runtime.grounding_risk_admission.v1"
 _SCHEMA_VERSION = "1.0"
+_SHA256_REF = r"^sha256:[0-9a-f]{64}$"
 _ADMISSION_EVENT_CANON_SPEC = canon.CanonSpec(
     forbid_floats=False,
     exclude_none=False,
@@ -86,6 +88,40 @@ class _AdmissionEvent(BaseModel):
     configured_charge: Literal[0.01] = RELATION_ADMISSION_CEILING
 
 
+class GroundingAdmissionBinding(BaseModel):
+    """The exact operation, reference and calibration consumed by one admission."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_ref: str = Field(pattern=_SHA256_REF)
+    binding_key: str = Field(pattern=_SHA256_REF)
+    cg1_content_hash: str = Field(pattern=_SHA256_REF)
+    reference_hash: str = Field(pattern=_SHA256_REF)
+    bound_atom_id: str = Field(min_length=1)
+    calibration_anchor_hash: str = Field(pattern=_SHA256_REF)
+
+
+class GroundingAdmissionSnapshot(BaseModel):
+    """Verified membership of one run's CG2 admission chain at the read cut."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.runtime.grounding_admission_snapshot.v1"] = (
+        "policyos.runtime.grounding_admission_snapshot.v1"
+    )
+    run_id: str = Field(min_length=1)
+    synthetic: bool
+    status: Literal["current", "unavailable"]
+    reason: str = Field(min_length=1)
+    bindings: tuple[GroundingAdmissionBinding, ...] | None
+
+    @model_validator(mode="after")
+    def _status_binds_membership(self) -> GroundingAdmissionSnapshot:
+        if (self.status == "current") != (self.bindings is not None):
+            raise ValueError("grounding_admission_snapshot_membership_status_mismatch")
+        return self
+
+
 class GroundingRunBudget:
     """One canonical, durable run scope for CG2 authority admissions.
 
@@ -109,10 +145,26 @@ class GroundingRunBudget:
     @classmethod
     def from_repo(cls, repo_root: Path, *, run_id: str) -> GroundingRunBudget:
         """Open the canonical production run namespace in this deployment."""
-        root = Path(repo_root).resolve()
-        if root != Path(__file__).resolve().parents[4]:
-            raise ValueError("grounding_run_deployment_mismatch")
-        return cls._open(root / ".polisyos/runtime/grounding_risk", run_id=run_id, synthetic=False)
+        return cls._open(_deployment_state_root(repo_root), run_id=run_id, synthetic=False)
+
+    @classmethod
+    def read_existing_admission_snapshot(
+        cls, repo_root: Path, *, run_id: str
+    ) -> GroundingAdmissionSnapshot:
+        """Reopen a deployed run's complete admission membership by its existing namespace.
+
+        Args:
+            repo_root: The same deployment root as the ordinary bind owner.
+            run_id: The canonical run identifier whose membership was observed.
+
+        Returns:
+            A content-verified census, or unavailable if durable state is missing or changed.
+        """
+        owner = cls(run_id=run_id)
+        owner._root = _deployment_state_root(repo_root) / gy_content_hash(run_id).removeprefix(
+            "sha256:"
+        )
+        return owner._capture_admission_snapshot(reopen=True)
 
     @classmethod
     def for_contract_testing(cls, state_root: Path, *, run_id: str) -> GroundingRunBudget:
@@ -376,6 +428,65 @@ class GroundingRunBudget:
                 "admission_count": None,
             }
 
+    def read_admission_snapshot(self) -> GroundingAdmissionSnapshot:
+        """Capture exact membership under the same lock used for ordinary admissions."""
+        return self._capture_admission_snapshot(reopen=False)
+
+    def _capture_admission_snapshot(self, *, reopen: bool) -> GroundingAdmissionSnapshot:
+        root = self._root
+        if root is None or _fcntl is None or (self._store is None and not reopen):
+            return self._unavailable_snapshot("durable_run_budget_unavailable")
+        lock_path = root / "admission.lock"
+        try:
+            has_lock = reopen or lock_path.exists()
+            namespace = _existing_namespace_identity(root, include_lock=has_lock)
+            with file_lock(lock_path):
+                if namespace != _existing_namespace_identity(root, include_lock=has_lock):
+                    raise GroundingRiskStateError("grounding_run_namespace_changed")
+                cas_root = root / "cas"
+                # The stock read-only opener establishes the existing layout and root
+                # barrier. The native complete census requires the ordinary inventory handle.
+                artifacts.FileSystemCAS.open_existing_read_only(cas_root)
+                if reopen:
+                    self._store = build_artifact_store(
+                        ArtifactStoreConfig(backend="filesystem", root=str(cas_root))
+                    )
+                snapshot = self._admission_snapshot_under_lock()
+                if namespace != _existing_namespace_identity(root, include_lock=has_lock):
+                    raise GroundingRiskStateError("grounding_run_namespace_changed")
+                return snapshot
+        except (OSError, ValueError, KeyError) as exc:
+            return self._unavailable_snapshot(type(exc).__name__)
+
+    def _admission_snapshot_under_lock(self) -> GroundingAdmissionSnapshot:
+        bindings = tuple(
+            GroundingAdmissionBinding(
+                event_ref=ref,
+                binding_key=event.binding_key,
+                cg1_content_hash=event.cg1_content_hash,
+                reference_hash=event.reference_hash,
+                bound_atom_id=event.bound_atom_id,
+                calibration_anchor_hash=event.calibration_anchor_hash,
+            )
+            for ref, event in self._read_chain()
+        )
+        return GroundingAdmissionSnapshot(
+            run_id=self.run_id,
+            synthetic=self._synthetic,
+            status="current",
+            reason="complete_admission_chain_recomputed",
+            bindings=bindings,
+        )
+
+    def _unavailable_snapshot(self, reason: str) -> GroundingAdmissionSnapshot:
+        return GroundingAdmissionSnapshot(
+            run_id=self.run_id,
+            synthetic=self._synthetic,
+            status="unavailable",
+            reason=reason,
+            bindings=None,
+        )
+
     def contains(
         self,
         receipt: GroundingRunAdmission,
@@ -430,10 +541,43 @@ def _json_bytes(value: object) -> bytes:
     return canon.to_canonical_bytes(value, _ADMISSION_EVENT_CANON_SPEC)
 
 
+def _deployment_state_root(repo_root: Path) -> Path:
+    root = Path(repo_root).resolve()
+    if root != Path(__file__).resolve().parents[4]:
+        raise ValueError("grounding_run_deployment_mismatch")
+    return root / ".polisyos/runtime/grounding_risk"
+
+
+def _existing_namespace_identity(
+    run_root: Path, *, include_lock: bool
+) -> tuple[tuple[int, int], ...]:
+    if run_root.resolve(strict=True) != run_root:
+        raise GroundingRiskStateError("grounding_run_namespace_alias")
+    directories = (run_root, run_root / "cas", run_root / "cas/artifacts")
+    members = tuple(path.stat(follow_symlinks=False) for path in directories)
+    if not all(stat.S_ISDIR(member.st_mode) for member in members):
+        raise GroundingRiskStateError("grounding_run_namespace_malformed")
+    lock_path = run_root / "admission.lock"
+    if lock_path.is_symlink():
+        raise GroundingRiskStateError("grounding_run_namespace_alias")
+    if include_lock:
+        lock = lock_path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(lock.st_mode):
+            raise GroundingRiskStateError("grounding_run_namespace_malformed")
+        members += (lock,)
+    return tuple((member.st_dev, member.st_ino) for member in members)
+
+
 def _budget_has_capacity(admission_count: int) -> bool:
     return round((admission_count + 1) * RELATION_ADMISSION_CEILING, 12) <= (
         RELATION_ADMISSION_ALLOWANCE
     )
 
 
-__all__ = ["GroundingRiskStateError", "GroundingRunAdmission", "GroundingRunBudget"]
+__all__ = [
+    "GroundingAdmissionBinding",
+    "GroundingAdmissionSnapshot",
+    "GroundingRiskStateError",
+    "GroundingRunAdmission",
+    "GroundingRunBudget",
+]

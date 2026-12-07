@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from polisyos.core.security.access_scope import AccessScope
     from polisyos.runtime.http.services.adapters.core_run import TerminalCoreRunSource
     from polisyos.runtime.http.services.cycle_board_health import DemandReadingId
+    from polisyos.runtime.quality.grounding_effort import GroundingEffortReading
 
 _LOCAL_DIRECTORY = "cycle-board-local-history"
 _MAXIMUM_SELECTION_BYTES = 16_384
@@ -46,7 +48,18 @@ _ADAPTER_ROSTER = "quality.adapter.attempt_roster"
 _ADAPTER_OBLIGATION = "quality.adapter_conformance_obligation"
 _ADAPTER_REPORT = "gy.adapter_conformance"
 _POLICY_REQUEST_WORKFLOW = "scientist_policy_verified"
-_OWNER_COMPONENTS = {_G4_INPUT: "g4", _G4_OUTPUT: "g4", _G6_INPUT: "g6", _G6_OUTPUT: "g6"}
+_GROUNDING_ROSTER = "quality.t1.grounding_roster"
+_GROUNDING_CENSUS = "quality.t1.grounding_census"
+_GROUNDING_EFFORT = "quality.t1.grounding_effort"
+_OWNER_COMPONENTS = {
+    _G4_INPUT: "g4",
+    _G4_OUTPUT: "g4",
+    _G6_INPUT: "g6",
+    _G6_OUTPUT: "g6",
+    _GROUNDING_ROSTER: "grounding_effort",
+    _GROUNDING_CENSUS: "grounding_effort",
+    _GROUNDING_EFFORT: "grounding_effort",
+}
 
 
 class _RunSelection(BaseModel):
@@ -95,6 +108,8 @@ class CycleBoardLocalObservation:
     promotion_counts: tuple[int, int] | None = None
     demand_counts: dict[DemandReadingId, tuple[int, int]] = field(default_factory=dict)
     source_refs: tuple[str, ...] = ()
+    grounding_effort: GroundingEffortReading | None = None
+    grounding_source_refs: tuple[str, ...] = ()
 
 
 def _select_run(
@@ -455,6 +470,45 @@ def _demand_counts(
     }, (*input_refs, output_ref)
 
 
+def _grounding_observation(
+    store: ArtifactStore, source: TerminalCoreRunSource
+) -> tuple[GroundingEffortReading, tuple[str, ...]]:
+    roster_ref, roster = _one_owner_payload(
+        store, source.manifest.inputs, _GROUNDING_ROSTER, source=source
+    )
+    before_ref, before = _one_owner_payload(
+        store, source.manifest.inputs, _GROUNDING_CENSUS, source=source
+    )
+    after_ref, after = _one_owner_payload(
+        store, source.manifest.outputs, _GROUNDING_CENSUS, source=source
+    )
+    attempt_ref, attempt = _one_owner_payload(
+        store, source.manifest.outputs, _GROUNDING_EFFORT, source=source
+    )
+    if roster.get("run_id") != source.run_id:
+        raise ValueError("grounding roster belongs to a different native run")
+    from polisyos.runtime.quality.grounding_effort import recompute_grounding_effort
+
+    observation = recompute_grounding_effort(
+        roster=roster, before=before, after=after, attempt=attempt
+    )
+    start, finish = source.manifest.started_at, source.manifest.finished_at
+    # Core records second-granularity bounds while the measurement preserves subsecond timing.
+    if (
+        finish is None
+        or observation.window_start.utcoffset() is None
+        or observation.window_end.utcoffset() is None
+        or not start
+        <= observation.window_start.replace(microsecond=0)
+        <= observation.window_end.replace(microsecond=0)
+        <= finish
+    ):
+        raise ValueError("grounding observation lies outside its native run window")
+    refs = (source.manifest_ref, roster_ref, before_ref, after_ref, attempt_ref)
+    identities = tuple(f"{ref.artifact_id}@{ref.manifest_profile_sha256}" for ref in refs)
+    return observation, (*identities, observation.scope_ref)
+
+
 def read_cycle_board_local_observation(
     root: Path,
     selection_digest: str,
@@ -492,6 +546,10 @@ def read_cycle_board_local_observation(
     promotion = None
     demand = {}
     bound_refs = [source.manifest_ref]
+    grounding = None
+    grounding_refs: tuple[str, ...] = ()
+    with suppress(OSError, ValueError, RuntimeError, KeyError, TypeError):
+        grounding, grounding_refs = _grounding_observation(store, source)
     try:
         adapter, refs = _adapter_counts(store, source)
         bound_refs.extend(refs)
@@ -514,4 +572,6 @@ def read_cycle_board_local_observation(
         promotion_counts=promotion,
         demand_counts=demand,
         source_refs=tuple(str(ref.artifact_id) for ref in bound_refs),
+        grounding_effort=grounding,
+        grounding_source_refs=grounding_refs,
     )

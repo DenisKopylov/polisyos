@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+import tomllib
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -95,6 +96,11 @@ from tools.quality.validation.layer3_gy_n13b_reentry import (
     OverlayStateProjection,
     build_reentry_trace,
 )
+from tools.quality.validation.metadata_lineage import (
+    MetadataLineageError,
+    metadata_lineage_path,
+    validate_metadata_lineage_journal,
+)
 
 POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CENSUS_PATH = (
@@ -134,6 +140,59 @@ def _paid_success_elapsed_seconds(receipt: Any) -> float:
     if not candidates:
         raise RuntimeError("acceptance_paid_success_latency_missing")
     return max(candidates)
+
+
+def _prepare_metadata_lineage_journal(
+    ordinal: int,
+    *,
+    create_if_missing: bool,
+) -> Path:
+    """Resolve the selected journal and create only an exact pinned prefix copy."""
+
+    source_path = POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL
+    if ordinal == 1:
+        return source_path
+    source_bytes = source_path.read_bytes()
+    registry_path = POLICY_ENGINE_ROOT / "architecture/generated_artifacts.toml"
+    try:
+        registry = tomllib.loads(registry_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise RuntimeError("metadata_lineage_source_registry_unreadable") from exc
+    matching_pins = tuple(
+        (family.get("source_integrity_sha256") or {}).get(DEFAULT_RAW_JOURNAL.as_posix())
+        for family in registry.get("family", ())
+        if isinstance(family, dict)
+        and (family.get("source_integrity_sha256") or {}).get(DEFAULT_RAW_JOURNAL.as_posix())
+    )
+    source_sha = f"sha256:{hashlib.sha256(source_bytes).hexdigest()}"
+    if len(matching_pins) != 1 or matching_pins[0] != source_sha:
+        raise RuntimeError("metadata_lineage_pinned_journal_drift")
+
+    target_path = POLICY_ENGINE_ROOT / metadata_lineage_path(DEFAULT_RAW_JOURNAL, ordinal)
+    if target_path.parent.resolve() != target_path.parent:
+        raise RuntimeError("metadata_lineage_journal_parent_alias")
+    try:
+        target_path.lstat()
+    except FileNotFoundError:
+        if not create_if_missing:
+            raise RuntimeError("metadata_lineage_journal_copy_missing") from None
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with target_path.open("xb") as handle:
+            handle.write(source_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+    try:
+        source_bytes, target_bytes = validate_metadata_lineage_journal(
+            source_path,
+            target_path,
+            ordinal,
+            expected_source_sha256=source_sha,
+        )
+    except MetadataLineageError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if create_if_missing and target_bytes != source_bytes:
+        raise RuntimeError("metadata_lineage_journal_already_advanced")
+    return target_path
 
 
 def main() -> int:
@@ -176,6 +235,7 @@ def main() -> int:
     parser.add_argument("--end-year", type=int)
     parser.add_argument("--attempt-count", type=int, default=1)
     parser.add_argument("--attempt-ordinal", type=int, default=1)
+    parser.add_argument("--metadata-lineage-ordinal", type=int, default=1)
     parser.add_argument("--page-size", type=int, default=10)
     args = parse_args_for_timing(
         parser,
@@ -214,6 +274,29 @@ def main() -> int:
         parser.error("--attempt-ordinal must be within --attempt-count")
     if args.page_size < 1:
         parser.error("--page-size must be at least 1")
+    if not 1 <= args.metadata_lineage_ordinal <= 999:
+        parser.error("--metadata-lineage-ordinal must be between 1 and 999")
+    if args.metadata_lineage_ordinal != 1 and not any(
+        (
+            args.check_resumption_owners,
+            args.write_resumption_owners,
+            args.execute_metadata,
+            args.check_metadata_evidence,
+            args.write_metadata_evidence,
+            args.check_d6_route_owners,
+            args.write_d6_route_owners,
+            args.execute_d6_metadata,
+            args.check_d6_metadata_evidence,
+            args.write_d6_metadata_evidence,
+            args.check_reentry,
+            args.write_reentry,
+        )
+    ):
+        parser.error("--metadata-lineage-ordinal applies only to metadata lineage modes")
+    journal_path = _prepare_metadata_lineage_journal(
+        args.metadata_lineage_ordinal,
+        create_if_missing=args.write_resumption_owners,
+    )
 
     owners = _recompute_target_owners(
         catalog_path=args.catalog_path,
@@ -234,14 +317,21 @@ def main() -> int:
 
     r1, metadata_owner = _recompute_resumption_owners(
         catalog_path=args.catalog_path,
+        journal_path=journal_path,
     )
     second_r1, second_metadata_owner = _recompute_resumption_owners(
         catalog_path=args.catalog_path,
+        journal_path=journal_path,
     )
-    resumption_payloads = _resumption_owner_payloads(r1, metadata_owner)
+    resumption_payloads = _resumption_owner_payloads(
+        r1,
+        metadata_owner,
+        metadata_lineage_ordinal=args.metadata_lineage_ordinal,
+    )
     if resumption_payloads != _resumption_owner_payloads(
         second_r1,
         second_metadata_owner,
+        metadata_lineage_ordinal=args.metadata_lineage_ordinal,
     ):
         raise RuntimeError("resumption_owner_derivation_not_byte_stable")
 
@@ -404,23 +494,34 @@ def main() -> int:
         reentry = _recompute_n13b_reentry_trace(
             catalog_path=args.catalog_path,
             substrate_path=args.substrate_path,
+            metadata_lineage_ordinal=args.metadata_lineage_ordinal,
         )
         second_reentry = _recompute_n13b_reentry_trace(
             catalog_path=args.catalog_path,
             substrate_path=args.substrate_path,
+            metadata_lineage_ordinal=args.metadata_lineage_ordinal,
         )
         payload = canonical_json_bytes(reentry.model_dump(mode="json"))
         if payload != canonical_json_bytes(second_reentry.model_dump(mode="json")):
             raise RuntimeError("n13b_reentry_trace_not_byte_stable")
         if args.write_reentry:
+            reentry_path = metadata_lineage_path(
+                DEFAULT_N13B_REENTRY_TRACE,
+                args.metadata_lineage_ordinal,
+            )
             _write_replace_bytes(
-                POLICY_ENGINE_ROOT / DEFAULT_N13B_REENTRY_TRACE,
+                POLICY_ENGINE_ROOT / reentry_path,
                 payload,
             )
             status = "n13b_reentry_written"
         else:
             _check_payloads(
-                {DEFAULT_N13B_REENTRY_TRACE: payload},
+                {
+                    metadata_lineage_path(
+                        DEFAULT_N13B_REENTRY_TRACE,
+                        args.metadata_lineage_ordinal,
+                    ): payload
+                },
                 label="n13b_reentry",
             )
             status = "ok"
@@ -768,56 +869,69 @@ def main() -> int:
             census_path=args.census_path,
             substrate_path=args.substrate_path,
             r1=r1,
+            metadata_lineage_ordinal=args.metadata_lineage_ordinal,
         )
         second_d6_selection, second_d6_metadata_owner = _recompute_d6_route_owners(
             catalog_path=args.catalog_path,
             census_path=args.census_path,
             substrate_path=args.substrate_path,
             r1=r1,
+            metadata_lineage_ordinal=args.metadata_lineage_ordinal,
         )
-        d6_payloads = _d6_route_owner_payloads(d6_selection, d6_metadata_owner)
+        d6_payloads = _d6_route_owner_payloads(
+            d6_selection,
+            d6_metadata_owner,
+            metadata_lineage_ordinal=args.metadata_lineage_ordinal,
+        )
         if d6_payloads != _d6_route_owner_payloads(
             second_d6_selection,
             second_d6_metadata_owner,
+            metadata_lineage_ordinal=args.metadata_lineage_ordinal,
         ):
             raise RuntimeError("d6_route_owner_derivation_not_byte_stable")
         _check_payloads(resumption_payloads, label="resumption_owner")
         r2_evidence, r2_carrier_update = derive_metadata_probe_execution_evidence(
             owner=metadata_owner,
             r1_receipt=r1,
-            journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+            journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
         )
         _check_payloads(
             {
-                DEFAULT_METADATA_EXECUTION_EVIDENCE: canonical_json_bytes(
-                    r2_evidence.model_dump(mode="json")
-                ),
-                DEFAULT_CARRIER_LIVENESS_UPDATE: canonical_json_bytes(
-                    r2_carrier_update.model_dump(mode="json")
-                ),
+                metadata_lineage_path(
+                    DEFAULT_METADATA_EXECUTION_EVIDENCE,
+                    args.metadata_lineage_ordinal,
+                ): canonical_json_bytes(r2_evidence.model_dump(mode="json")),
+                metadata_lineage_path(
+                    DEFAULT_CARRIER_LIVENESS_UPDATE,
+                    args.metadata_lineage_ordinal,
+                ): canonical_json_bytes(r2_carrier_update.model_dump(mode="json")),
             },
             label="metadata_evidence",
         )
         if args.execute_d6_metadata:
             _check_payloads(d6_payloads, label="d6_route_owner")
-            evidence_path = POLICY_ENGINE_ROOT / DEFAULT_D6_PRIMARY_METADATA_EVIDENCE
+            relative_evidence_path = metadata_lineage_path(
+                DEFAULT_D6_PRIMARY_METADATA_EVIDENCE,
+                args.metadata_lineage_ordinal,
+            )
+            evidence_path = POLICY_ENGINE_ROOT / relative_evidence_path
             require_new_live_execution_outputs(
-                journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+                journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
                 evidence_path=evidence_path,
                 attempt_id=d6_metadata_owner.authorization.attempt_id,
             )
             _execute_metadata_probe(
                 owner=d6_metadata_owner,
-                journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+                journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             )
             evidence = derive_d6_metadata_probe_execution_evidence(
                 owner=d6_metadata_owner,
                 selection=d6_selection,
-                journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+                journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
                 baseline_path=args.catalog_path,
             )
@@ -830,6 +944,7 @@ def main() -> int:
                     {
                         "status": "d6_metadata_evidence_written",
                         "attempt_id": evidence.attempt_id,
+                        "metadata_lineage_ordinal": args.metadata_lineage_ordinal,
                         "call_count": evidence.call_count,
                         "terminal_outcome": evidence.terminal.outcome_code,
                         "metadata_disposition": (
@@ -855,24 +970,28 @@ def main() -> int:
             evidence = derive_d6_metadata_probe_execution_evidence(
                 owner=d6_metadata_owner,
                 selection=d6_selection,
-                journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+                journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
                 baseline_path=args.catalog_path,
             )
             second_evidence = derive_d6_metadata_probe_execution_evidence(
                 owner=d6_metadata_owner,
                 selection=d6_selection,
-                journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+                journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
                 baseline_path=args.catalog_path,
             )
             payload = canonical_json_bytes(evidence.model_dump(mode="json"))
             if payload != canonical_json_bytes(second_evidence.model_dump(mode="json")):
                 raise RuntimeError("d6_metadata_evidence_derivation_not_byte_stable")
-            evidence_payloads = {DEFAULT_D6_PRIMARY_METADATA_EVIDENCE: payload}
+            relative_evidence_path = metadata_lineage_path(
+                DEFAULT_D6_PRIMARY_METADATA_EVIDENCE,
+                args.metadata_lineage_ordinal,
+            )
+            evidence_payloads = {relative_evidence_path: payload}
             if args.write_d6_metadata_evidence:
                 _write_replace_bytes(
-                    POLICY_ENGINE_ROOT / DEFAULT_D6_PRIMARY_METADATA_EVIDENCE,
+                    POLICY_ENGINE_ROOT / relative_evidence_path,
                     payload,
                 )
                 status = "written"
@@ -883,6 +1002,7 @@ def main() -> int:
                 json.dumps(
                     {
                         "status": status,
+                        "metadata_lineage_ordinal": args.metadata_lineage_ordinal,
                         "metadata_disposition": (
                             evidence.classification.disposition
                             if evidence.classification is not None
@@ -932,10 +1052,16 @@ def main() -> int:
 
     if args.execute_metadata:
         _check_payloads(resumption_payloads, label="resumption_owner")
-        evidence_path = POLICY_ENGINE_ROOT / DEFAULT_METADATA_EXECUTION_EVIDENCE
-        update_path = POLICY_ENGINE_ROOT / DEFAULT_CARRIER_LIVENESS_UPDATE
+        evidence_path = POLICY_ENGINE_ROOT / metadata_lineage_path(
+            DEFAULT_METADATA_EXECUTION_EVIDENCE,
+            args.metadata_lineage_ordinal,
+        )
+        update_path = POLICY_ENGINE_ROOT / metadata_lineage_path(
+            DEFAULT_CARRIER_LIVENESS_UPDATE,
+            args.metadata_lineage_ordinal,
+        )
         require_new_live_execution_outputs(
-            journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+            journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             evidence_path=evidence_path,
             attempt_id=metadata_owner.authorization.attempt_id,
@@ -944,13 +1070,13 @@ def main() -> int:
             raise RuntimeError(f"live_execution_output_already_exists:{update_path.as_posix()}")
         _execute_metadata_probe(
             owner=metadata_owner,
-            journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+            journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
         )
         evidence, carrier_update = derive_metadata_probe_execution_evidence(
             owner=metadata_owner,
             r1_receipt=r1,
-            journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+            journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
         )
@@ -991,32 +1117,36 @@ def main() -> int:
         evidence, carrier_update = derive_metadata_probe_execution_evidence(
             owner=metadata_owner,
             r1_receipt=r1,
-            journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+            journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
         )
         second_evidence, second_carrier_update = derive_metadata_probe_execution_evidence(
             owner=metadata_owner,
             r1_receipt=r1,
-            journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+            journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
         )
         evidence_payloads = {
-            DEFAULT_METADATA_EXECUTION_EVIDENCE: canonical_json_bytes(
-                evidence.model_dump(mode="json")
-            ),
-            DEFAULT_CARRIER_LIVENESS_UPDATE: canonical_json_bytes(
-                carrier_update.model_dump(mode="json")
-            ),
+            metadata_lineage_path(
+                DEFAULT_METADATA_EXECUTION_EVIDENCE,
+                args.metadata_lineage_ordinal,
+            ): canonical_json_bytes(evidence.model_dump(mode="json")),
+            metadata_lineage_path(
+                DEFAULT_CARRIER_LIVENESS_UPDATE,
+                args.metadata_lineage_ordinal,
+            ): canonical_json_bytes(carrier_update.model_dump(mode="json")),
         }
         if evidence_payloads != {
-            DEFAULT_METADATA_EXECUTION_EVIDENCE: canonical_json_bytes(
-                second_evidence.model_dump(mode="json")
-            ),
-            DEFAULT_CARRIER_LIVENESS_UPDATE: canonical_json_bytes(
-                second_carrier_update.model_dump(mode="json")
-            ),
+            metadata_lineage_path(
+                DEFAULT_METADATA_EXECUTION_EVIDENCE,
+                args.metadata_lineage_ordinal,
+            ): canonical_json_bytes(second_evidence.model_dump(mode="json")),
+            metadata_lineage_path(
+                DEFAULT_CARRIER_LIVENESS_UPDATE,
+                args.metadata_lineage_ordinal,
+            ): canonical_json_bytes(second_carrier_update.model_dump(mode="json")),
         }:
             raise RuntimeError("metadata_evidence_derivation_not_byte_stable")
         if args.write_metadata_evidence:
@@ -1237,16 +1367,25 @@ def _reopen_current_d6_primary_metadata_evidence(
     catalog_path: Path,
     journal_path: Path,
     cas_root: Path,
+    metadata_lineage_ordinal: int = 1,
 ) -> MetadataProbeExecutionEvidence:
     """Reopen R3 from its current owner and require its exact persisted payload."""
 
+    evidence_path = metadata_lineage_path(
+        DEFAULT_D6_PRIMARY_METADATA_EVIDENCE,
+        metadata_lineage_ordinal,
+    )
+    owner_path = metadata_lineage_path(
+        DEFAULT_D6_PRIMARY_METADATA_OWNER,
+        metadata_lineage_ordinal,
+    )
     try:
         stored = MetadataProbeExecutionEvidence.model_validate_json(
-            (POLICY_ENGINE_ROOT / DEFAULT_D6_PRIMARY_METADATA_EVIDENCE).read_bytes()
+            (POLICY_ENGINE_ROOT / evidence_path).read_bytes()
         )
         _require_current_metadata_journal_refs(stored, journal_path=journal_path)
         owner = D6MetadataProbeOwner.model_validate_json(
-            (POLICY_ENGINE_ROOT / DEFAULT_D6_PRIMARY_METADATA_OWNER).read_bytes()
+            (POLICY_ENGINE_ROOT / owner_path).read_bytes()
         )
     except (OSError, ValueError) as exc:
         raise RuntimeError("n13b_reentry_source_artifact_invalid") from exc
@@ -1258,11 +1397,7 @@ def _reopen_current_d6_primary_metadata_evidence(
         baseline_path=catalog_path,
     )
     _check_payloads(
-        {
-            DEFAULT_D6_PRIMARY_METADATA_EVIDENCE: canonical_json_bytes(
-                evidence.model_dump(mode="json")
-            )
-        },
+        {evidence_path: canonical_json_bytes(evidence.model_dump(mode="json"))},
         label="d6_metadata_evidence",
     )
     return evidence
@@ -1272,10 +1407,17 @@ def _recompute_n13b_reentry_trace(
     *,
     catalog_path: Path,
     substrate_path: Path,
+    metadata_lineage_ordinal: int = 1,
 ) -> N13bReentryTrace:
     try:
         route = D6RouteSelection.model_validate_json(
-            (POLICY_ENGINE_ROOT / DEFAULT_D6_ROUTE_SELECTION).read_bytes()
+            (
+                POLICY_ENGINE_ROOT
+                / metadata_lineage_path(
+                    DEFAULT_D6_ROUTE_SELECTION,
+                    metadata_lineage_ordinal,
+                )
+            ).read_bytes()
         )
         acceptance = AcceptanceCaseReceipt.model_validate_json(
             (POLICY_ENGINE_ROOT / DEFAULT_ACCEPTANCE_CASE).read_bytes()
@@ -1288,8 +1430,12 @@ def _recompute_n13b_reentry_trace(
     primary = _reopen_current_d6_primary_metadata_evidence(
         route=route,
         catalog_path=Path(catalog_path),
-        journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+        journal_path=(
+            POLICY_ENGINE_ROOT
+            / metadata_lineage_path(DEFAULT_RAW_JOURNAL, metadata_lineage_ordinal)
+        ),
         cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
+        metadata_lineage_ordinal=metadata_lineage_ordinal,
     )
     substrate = json.loads(Path(substrate_path).read_text(encoding="utf-8"))
     substrate_projection = _substrate_slot_projection(
@@ -1506,9 +1652,13 @@ def _recompute_target_owners(
     )
 
 
-def _recompute_resumption_owners(*, catalog_path: Path) -> tuple[Any, Any]:
+def _recompute_resumption_owners(
+    *,
+    catalog_path: Path,
+    journal_path: Path,
+) -> tuple[Any, Any]:
     r1 = derive_r1_forensic_receipt(
-        journal_path=POLICY_ENGINE_ROOT / DEFAULT_RAW_JOURNAL,
+        journal_path=journal_path,
         cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
         request_dataset_id="GC.BAL.CASH.CD",
     )
@@ -1583,10 +1733,21 @@ def _recompute_acceptance_terminal_context(
     return acceptance, live_receipt
 
 
-def _resumption_owner_payloads(r1: Any, metadata_owner: Any) -> dict[Path, bytes]:
+def _resumption_owner_payloads(
+    r1: Any,
+    metadata_owner: Any,
+    *,
+    metadata_lineage_ordinal: int = 1,
+) -> dict[Path, bytes]:
     return {
-        DEFAULT_R1_FORENSIC_RECEIPT: canonical_json_bytes(r1.model_dump(mode="json")),
-        DEFAULT_METADATA_PROBE_OWNER: canonical_json_bytes(metadata_owner.model_dump(mode="json")),
+        metadata_lineage_path(
+            DEFAULT_R1_FORENSIC_RECEIPT,
+            metadata_lineage_ordinal,
+        ): canonical_json_bytes(r1.model_dump(mode="json")),
+        metadata_lineage_path(
+            DEFAULT_METADATA_PROBE_OWNER,
+            metadata_lineage_ordinal,
+        ): canonical_json_bytes(metadata_owner.model_dump(mode="json")),
     }
 
 
@@ -1596,6 +1757,7 @@ def _recompute_d6_route_owners(
     census_path: Path,
     substrate_path: Path,
     r1: Any,
+    metadata_lineage_ordinal: int = 1,
 ) -> tuple[Any, Any]:
     derivation_owner = POLICY_ENGINE_ROOT / DEFAULT_DERIVATION_FAMILY_REGISTRY
     selection = derive_d6_route_selection(
@@ -1603,7 +1765,13 @@ def _recompute_d6_route_owners(
         census_path=census_path,
         substrate_path=substrate_path,
         r1_receipt=r1,
-        carrier_liveness_path=POLICY_ENGINE_ROOT / DEFAULT_CARRIER_LIVENESS_UPDATE,
+        carrier_liveness_path=(
+            POLICY_ENGINE_ROOT
+            / metadata_lineage_path(
+                DEFAULT_CARRIER_LIVENESS_UPDATE,
+                metadata_lineage_ordinal,
+            )
+        ),
         transform_registry_source=derivation_owner,
         selection_policy_source=derivation_owner,
     )
@@ -1612,16 +1780,26 @@ def _recompute_d6_route_owners(
         r1_receipt=r1,
         baseline_path=catalog_path,
         fixture_root=POLICY_ENGINE_ROOT / ".tmp/gy-n13b-no-replay-fixtures",
+        attempt_ordinal=metadata_lineage_ordinal,
     )
     return selection, metadata_owner
 
 
-def _d6_route_owner_payloads(selection: Any, metadata_owner: Any) -> dict[Path, bytes]:
+def _d6_route_owner_payloads(
+    selection: Any,
+    metadata_owner: Any,
+    *,
+    metadata_lineage_ordinal: int = 1,
+) -> dict[Path, bytes]:
     return {
-        DEFAULT_D6_ROUTE_SELECTION: canonical_json_bytes(selection.model_dump(mode="json")),
-        DEFAULT_D6_PRIMARY_METADATA_OWNER: canonical_json_bytes(
-            metadata_owner.model_dump(mode="json")
-        ),
+        metadata_lineage_path(
+            DEFAULT_D6_ROUTE_SELECTION,
+            metadata_lineage_ordinal,
+        ): canonical_json_bytes(selection.model_dump(mode="json")),
+        metadata_lineage_path(
+            DEFAULT_D6_PRIMARY_METADATA_OWNER,
+            metadata_lineage_ordinal,
+        ): canonical_json_bytes(metadata_owner.model_dump(mode="json")),
     }
 
 
@@ -1642,7 +1820,11 @@ def _execute_metadata_probe(
 ) -> None:
     """Spend the single authorized metadata call and terminal-close its evidence."""
 
+    import polisyos.fabric.connectors as fabric_connectors
     from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.fabric.connectors import (
+        _LiveTransportProjection as LiveTransportProjection,
+    )
     from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
     from polisyos.fabric.connectors.profiles.resolver import resolve_connection_config
     from polisyos.fabric.connectors.sources.http_base import (
@@ -1655,19 +1837,72 @@ def _execute_metadata_probe(
     profile = SourceProfileRegistry.get_instance().get(owner.authorization.profile_id)
     if profile is None or str(profile.connector_family) != "worldbank":
         raise RuntimeError("metadata_source_profile_unresolved")
+    authorization = owner.authorization
+    request = owner.request
+    harness = owner.harness
+    params_value = request.get("params")
+    endpoint_value = request.get("endpoint_url")
+    schema_contract = request.get("schema_contract")
+    if (
+        authorization.harness != harness
+        or not authorization.authorized
+        or authorization.request_sha256 != content_sha256(request)
+        or authorization.source_profile_sha256 != content_sha256(profile)
+        or not isinstance(schema_contract, dict)
+        or authorization.schema_contract_sha256 != content_sha256(schema_contract)
+        or authorization.profile_id != profile.profile_id
+        or authorization.connector_id != WorldBankConnector.connector_id
+        or str(request.get("connector_id")) != authorization.connector_id
+        or str(request.get("profile_id")) != authorization.profile_id
+        or str(request.get("call_class")) != "indicator_metadata"
+        or str(request.get("source_lane")) != "shadow_characterization"
+        or request.get("response_admitted") is not False
+        or str(request.get("variable_id")) != authorization.request_variable
+        or request.get("request_variables") != [authorization.request_variable]
+        or not isinstance(params_value, dict)
+        or endpoint_value != harness.endpoint_url
+        or params_value != harness.params
+        or harness.connector_id != authorization.connector_id
+        or harness.profile_id != authorization.profile_id
+        or harness.request_variable != authorization.request_variable
+    ):
+        raise RuntimeError("metadata_probe_authority_projection_drift")
+    try:
+        transport_selection = fabric_connectors.get_registry()._live_acquisition_transport_for(
+            authorization.connector_id
+        )
+    except Exception as exc:
+        raise RuntimeError("metadata_transport_owner_unresolved") from exc
+    if (
+        transport_selection is None
+        or transport_selection.capability.connector_id != authorization.connector_id
+        or transport_selection.component.connector_class is not WorldBankConnector
+        or transport_selection.connector_class
+        != f"{WorldBankConnector.__module__}.{WorldBankConnector.__qualname__}"
+    ):
+        raise RuntimeError("metadata_transport_owner_unresolved")
+    endpoint = str(endpoint_value)
+    if not endpoint.startswith(f"{profile.base_url.rstrip('/')}/indicator/"):
+        raise RuntimeError("metadata_probe_endpoint_out_of_profile_scope")
+    transport_projection = LiveTransportProjection(
+        url=endpoint,
+        params=tuple((str(key), str(value)) for key, value in params_value.items()),
+    )
     journal = AppendOnlyEvidenceJournal(journal_path)
     request_ref = journal.append_request(
-        attempt_id=owner.authorization.attempt_id,
-        request=owner.request,
+        attempt_id=authorization.attempt_id,
+        request=request,
     )
     observer = _LiveHTTPExecutionObserver(
         journal=journal,
         request_ref=request_ref,
-        authorization=owner.authorization,
+        authorization=authorization,
         artifact_store=FileSystemCAS(cas_root, ownership_enforced=False),
-        expected_connector_id=owner.authorization.connector_id,
-        expected_url=str(owner.request["endpoint_url"]),
-        expected_params={str(key): str(value) for key, value in owner.request["params"].items()},
+        transport_selection=transport_selection,
+        transport_projection=transport_projection,
+        expected_connector_id=authorization.connector_id,
+        expected_url=endpoint,
+        expected_params={str(key): str(value) for key, value in params_value.items()},
     )
     connector = WorldBankConnector()
     config = replace(

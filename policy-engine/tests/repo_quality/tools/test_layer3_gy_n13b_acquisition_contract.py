@@ -242,6 +242,108 @@ def test_journal_projection_reopens_full_attempt_denominator_and_cas_bytes() -> 
     assert tuple(row.request_sequence for row in projection.attempts) == (1, 10, 19, 27, 36)
 
 
+def test_metadata_lineage_reopens_exact_journal_and_rejects_cross_lineage_receipt(
+    tmp_path: Path,
+) -> None:
+    from polisyos.fabric.data_plane import AppendOnlyEvidenceJournal, EvidenceJournalError
+    from tools.quality.validation import acquisition_admission_contract as admission
+    from tools.quality.validation import layer3_gy_n13b_acquisition_contract as contract
+    from tools.quality.validation.acquisition_contract_support import (
+        DEFAULT_D6_ROUTE,
+        DEFAULT_N13B_JOURNAL,
+        DEFAULT_R1_FORENSIC,
+        DEFAULT_R2_METADATA_EVIDENCE,
+        AdmissionDependencies,
+    )
+    from tools.quality.validation.layer3_gy_acquisition_executor import (
+        D6RouteSelection,
+        R1ForensicReceipt,
+        derive_d6_metadata_probe_execution_evidence,
+        derive_metadata_probe_execution_evidence,
+    )
+    from tools.quality.validation.metadata_lineage import metadata_lineage_path
+
+    original_journal = tmp_path / DEFAULT_N13B_JOURNAL
+    original_journal.parent.mkdir(parents=True)
+    original_bytes = JOURNAL_PATH.read_bytes()
+    original_journal.write_bytes(original_bytes)
+    original = contract.derive_journal_evidence_projection(
+        journal_path=original_journal, cas_root=CAS_ROOT
+    )
+
+    selected_relative_path = metadata_lineage_path(DEFAULT_N13B_JOURNAL, 2)
+    assert selected_relative_path.name == "layer3_gy_acquisition_raw_journal.attempt-002.jsonl"
+    selected_journal = tmp_path / selected_relative_path
+    selected_journal.write_bytes(original_bytes)
+    writer = AppendOnlyEvidenceJournal(selected_journal)
+    attempt_id = "fixture-second-lineage-metadata"
+    request = writer.append_request(
+        attempt_id=attempt_id,
+        request={
+            "call_class": "indicator_metadata",
+            "request_variables": ["fixture.metric"],
+            "schema_contract": {"expected_envelope": "indicator_metadata"},
+        },
+    )
+    writer.append_failure_terminal(
+        attempt_id=attempt_id,
+        request_ref=request,
+        raw_evidence_ref=None,
+        failure_code="metadata_raw_response_missing",
+    )
+    selected_ref = f"repo://{selected_relative_path.as_posix()}"
+    selected = contract.derive_journal_evidence_projection(
+        journal_path=selected_journal,
+        cas_root=CAS_ROOT,
+        journal_ref=selected_ref,
+    )
+
+    assert selected_journal.read_bytes().startswith(original_bytes)
+    assert selected.journal_ref == selected_ref
+    assert selected.request_count == selected.terminal_count == original.request_count + 1
+    assert selected.attempts[-1].attempt_id == attempt_id
+    assert selected.attempts[-1].response_admitted is False
+    assert original_journal.read_bytes() == original_bytes
+    assert (
+        contract.derive_journal_evidence_projection(
+            journal_path=original_journal, cas_root=CAS_ROOT
+        )
+        == original
+    )
+
+    for wrong_ref in (
+        f"repo://{metadata_lineage_path(DEFAULT_N13B_JOURNAL, 3).as_posix()}",
+        f"repo://invented/{selected_relative_path.name}",
+    ):
+        with pytest.raises(contract.N13bContractError, match="journal_ref_path_binding_mismatch"):
+            contract.derive_journal_evidence_projection(
+                journal_path=selected_journal, cas_root=CAS_ROOT, journal_ref=wrong_ref
+            )
+
+    transplanted_receipt = tmp_path / metadata_lineage_path(DEFAULT_R2_METADATA_EVIDENCE, 2)
+    assert transplanted_receipt.suffix == ".json"
+    transplanted_receipt.write_bytes(
+        (POLICY_ENGINE_ROOT / DEFAULT_R2_METADATA_EVIDENCE).read_bytes()
+    )
+    with pytest.raises(EvidenceJournalError, match="journal_event_ref_unresolved"):
+        admission._reopen_current_metadata_receipts(
+            root=tmp_path,
+            baseline_path=tmp_path / "unused-baseline.duckdb",
+            r1=R1ForensicReceipt.model_validate_json(
+                (POLICY_ENGINE_ROOT / DEFAULT_R1_FORENSIC).read_bytes()
+            ),
+            d6=D6RouteSelection.model_validate_json(
+                (POLICY_ENGINE_ROOT / DEFAULT_D6_ROUTE).read_bytes()
+            ),
+            dependencies=AdmissionDependencies(
+                derive_lifecycle_manifest=contract.derive_lifecycle_manifest,
+                derive_metadata_probe_execution_evidence=derive_metadata_probe_execution_evidence,
+                derive_d6_metadata_probe_execution_evidence=derive_d6_metadata_probe_execution_evidence,
+            ),
+            metadata_lineage_ordinal=2,
+        )
+
+
 def _copy_acceptance_case_cas_closure(
     acceptance: AcceptanceCaseReceipt,
     *,

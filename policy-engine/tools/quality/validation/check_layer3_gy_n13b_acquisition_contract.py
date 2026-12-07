@@ -12,10 +12,12 @@ import copy
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,12 +31,16 @@ from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 from tools.quality.validation.acquisition_contract_support import (
     DEFAULT_DERIVED_ACCEPTANCE,
     DEFAULT_N13B_CAS,
+    N13B_SOURCE_FAMILY_ID,
 )
 from tools.quality.validation.derivation_consumer_replay import (
     DEFAULT_ACCEPTANCE_CONSUMER_REPLAY,
     build_acceptance_consumer_replay,
 )
 from tools.quality.validation.evidence_journal_custody import (
+    _n13b_generated_family,
+    _n13b_lifecycle_families,
+    _verify_n13b_source_integrity,
     n13b_generated_output_declared,
     n13b_universality_output,
 )
@@ -56,6 +62,7 @@ from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
     derivation_universality_bytes,
     version_derivation_universality,
 )
+from tools.quality.validation.metadata_lineage import metadata_lineage_path
 
 POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
 SOURCE_MODULE_PATH = Path("tools/quality/validation/layer3_gy_n13b_acquisition_contract.py")
@@ -78,14 +85,8 @@ def declared_outputs() -> list[str]:
     """Return the committed JSON write closure, excluding frozen owner inputs."""
 
     registry_bytes = (POLICY_ENGINE_ROOT / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
-    outputs = [
-        DEFAULT_N13B_CONTRACT.as_posix(),
-        DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
-        n13b_universality_output(registry_bytes).as_posix(),
-    ]
-    if n13b_generated_output_declared(registry_bytes, DEFAULT_ACCEPTANCE_CONSUMER_REPLAY):
-        outputs.append(DEFAULT_ACCEPTANCE_CONSUMER_REPLAY.as_posix())
-    return outputs
+    generated, _source = _n13b_lifecycle_families(tomllib.loads(registry_bytes.decode("utf-8")))
+    return list(generated["outputs"])
 
 
 @dataclass(frozen=True)
@@ -110,12 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         type=Path,
-        default=POLICY_ENGINE_ROOT / DEFAULT_N13B_CONTRACT,
     )
     parser.add_argument(
         "--lifecycle-output",
         type=Path,
-        default=POLICY_ENGINE_ROOT / DEFAULT_N13B_LIFECYCLE_MANIFEST,
     )
     parser.add_argument(
         "--derivation-registry",
@@ -126,7 +125,84 @@ def build_parser() -> argparse.ArgumentParser:
         "--universality-output",
         type=Path,
     )
+    parser.add_argument("--metadata-lineage-ordinal", type=int, default=1)
     return parser
+
+
+def _resolve_lineage_output_paths(
+    output: Path | None,
+    lifecycle_output: Path | None,
+    *,
+    ordinal: int,
+) -> tuple[Path, Path]:
+    """Select immutable versioned paths and reject historical output aliases."""
+
+    expected_output = POLICY_ENGINE_ROOT / metadata_lineage_path(DEFAULT_N13B_CONTRACT, ordinal)
+    expected_lifecycle = POLICY_ENGINE_ROOT / metadata_lineage_path(
+        DEFAULT_N13B_LIFECYCLE_MANIFEST,
+        ordinal,
+    )
+    selected_output = Path(output) if output is not None else expected_output
+    selected_lifecycle = (
+        Path(lifecycle_output) if lifecycle_output is not None else expected_lifecycle
+    )
+    if ordinal > 1:
+        if selected_output.resolve(strict=False) != expected_output.resolve(
+            strict=False
+        ) or selected_lifecycle.resolve(strict=False) != expected_lifecycle.resolve(strict=False):
+            raise N13bContractError("n13b_versioned_output_path_mismatch")
+        historical_paths = (
+            POLICY_ENGINE_ROOT / DEFAULT_N13B_CONTRACT,
+            POLICY_ENGINE_ROOT / DEFAULT_N13B_LIFECYCLE_MANIFEST,
+            POLICY_ENGINE_ROOT / DEFAULT_UNIVERSALITY_RECEIPT,
+        )
+        for selected in (selected_output, selected_lifecycle):
+            resolved = selected.resolve(strict=False)
+            if any(resolved == historical.resolve(strict=False) for historical in historical_paths):
+                raise N13bContractError("n13b_versioned_output_aliases_historical")
+            if selected.is_symlink():
+                raise N13bContractError("n13b_versioned_output_is_symlink")
+            if selected.exists():
+                metadata = selected.lstat()
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                    raise N13bContractError("n13b_versioned_output_alias")
+                if any(
+                    historical.exists() and os.path.samefile(selected, historical)
+                    for historical in historical_paths
+                ):
+                    raise N13bContractError("n13b_versioned_output_aliases_historical")
+        if selected_output.resolve(strict=False) == selected_lifecycle.resolve(strict=False):
+            raise N13bContractError("n13b_versioned_output_targets_overlap")
+    return selected_output, selected_lifecycle
+
+
+def _historical_n13b_pin_readback() -> dict[str, object]:
+    """Verify preserved ordinal-one bytes without recomputing against current V2."""
+
+    registry_bytes = (POLICY_ENGINE_ROOT / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+    try:
+        source_family, _others = _n13b_generated_family(
+            tomllib.loads(registry_bytes.decode("utf-8")),
+            family_id=N13B_SOURCE_FAMILY_ID,
+        )
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, N13bContractError) as exc:
+        raise N13bContractError("n13b_historical_source_family_unreadable") from exc
+    historical_paths = (
+        DEFAULT_N13B_CONTRACT.as_posix(),
+        DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
+        DEFAULT_UNIVERSALITY_RECEIPT.as_posix(),
+    )
+    outputs = set(source_family.get("outputs") or ())
+    if not set(historical_paths).issubset(outputs):
+        raise N13bContractError("n13b_historical_outputs_not_frozen")
+    _verify_n13b_source_integrity(POLICY_ENGINE_ROOT, source_family)
+    integrity = source_family.get("source_integrity_sha256") or {}
+    return {
+        "status": "historical_pin_readback",
+        "verified_paths": list(historical_paths),
+        "sha256": {path: integrity[path] for path in historical_paths},
+        "fresh_recompute": False,
+    }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -141,8 +217,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--write",
         ),
     )
-    selected_universality = n13b_universality_output(
-        (POLICY_ENGINE_ROOT / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+    if not 1 <= args.metadata_lineage_ordinal <= 999:
+        build_parser().error("--metadata-lineage-ordinal must be between 1 and 999")
+    args.output, args.lifecycle_output = _resolve_lineage_output_paths(
+        args.output,
+        args.lifecycle_output,
+        ordinal=args.metadata_lineage_ordinal,
+    )
+    current_registry_bytes = (POLICY_ENGINE_ROOT / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+    selected_universality = (
+        DEFAULT_UNIVERSALITY_RECEIPT_V2
+        if args.metadata_lineage_ordinal > 1
+        else n13b_universality_output(current_registry_bytes)
     )
     args.derivation_registry, args.universality_output = _canonical_derivation_paths(
         registry_path=args.derivation_registry,
@@ -156,6 +242,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         _require_baseline_unchanged(args.catalog_path, baseline_before)
         print(json.dumps(report, sort_keys=True))
         return 0 if report["status"] == "pass" else 1
+    if (
+        args.metadata_lineage_ordinal == 1
+        and selected_universality == DEFAULT_UNIVERSALITY_RECEIPT_V2
+    ):
+        if args.check:
+            print(json.dumps(_historical_n13b_pin_readback(), sort_keys=True))
+            return 0
+        raise N13bContractError("n13b_historical_lineage_readback_only")
 
     first_universality = build_derivation_universality_receipt(
         catalog_path=args.catalog_path,
@@ -185,7 +279,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "n13b_derivation_universality_drift",
         )
 
-    registry_update = derive_n13b_generated_registry_update(POLICY_ENGINE_ROOT)
+    registry_update = derive_n13b_generated_registry_update(
+        POLICY_ENGINE_ROOT,
+        metadata_lineage_ordinal=args.metadata_lineage_ordinal,
+    )
     generated_artifacts_path = POLICY_ENGINE_ROOT / DEFAULT_GENERATED_ARTIFACTS
     if not args.write:
         _check_exact(
@@ -219,6 +316,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         generated_artifacts_bytes=registry_update.registry_bytes,
         baseline_path=args.catalog_path,
         consumer_replay_bytes=first_replay,
+        metadata_lineage_ordinal=args.metadata_lineage_ordinal,
     )
     second = derive_n13b_acquisition_executor_contract(
         repo_root=POLICY_ENGINE_ROOT,
@@ -228,6 +326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         generated_artifacts_bytes=registry_update.registry_bytes,
         baseline_path=args.catalog_path,
         consumer_replay_bytes=second_replay,
+        metadata_lineage_ordinal=args.metadata_lineage_ordinal,
     )
     first_contract = canonical_json_bytes(first.model_dump(mode="json"))
     second_contract = canonical_json_bytes(second.model_dump(mode="json"))

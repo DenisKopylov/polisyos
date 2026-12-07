@@ -326,6 +326,7 @@ def derive_d6_metadata_probe_owner(
     r1_receipt: R1ForensicReceipt,
     baseline_path: Path,
     fixture_root: Path,
+    attempt_ordinal: int = 1,
 ) -> D6MetadataProbeOwner:
     """Derive the E7/E5 owner for one D6-primary metadata characterization."""
 
@@ -333,6 +334,12 @@ def derive_d6_metadata_probe_owner(
 
     selected = D6RouteSelection.model_validate(selection.model_dump(mode="python"))
     r1 = R1ForensicReceipt.model_validate(r1_receipt.model_dump(mode="python"))
+    if (
+        isinstance(attempt_ordinal, bool)
+        or not isinstance(attempt_ordinal, int)
+        or not 1 <= attempt_ordinal <= 999
+    ):
+        raise AcquisitionSelectionError("d6_metadata_attempt_ordinal_invalid")
     if selected.r1_receipt_sha256 != r1.receipt_sha256:
         raise AcquisitionSelectionError("d6_metadata_r1_receipt_drift")
     if not selected.primary_requires_source_characterization:
@@ -349,7 +356,18 @@ def derive_d6_metadata_probe_owner(
         )
     target_slug = re.sub(r"[^a-z0-9]+", "-", selected.target_variable.casefold()).strip("-")
     basis_slug = re.sub(r"[^a-z0-9]+", "-", selected.primary.unit.casefold()).strip("-")
-    attempt_id = f"gy-n13b-worldbank-wdi-{target_slug}-{basis_slug}-metadata-001"
+    attempt_id = (
+        f"gy-n13b-worldbank-wdi-{target_slug}-{basis_slug}-metadata-001"
+        if attempt_ordinal == 1
+        else "-".join(
+            (
+                f"gy-n13b-worldbank-wdi-{target_slug}-{basis_slug}",
+                "metadata-route",
+                selected.selection_sha256.removeprefix("sha256:"),
+                f"{attempt_ordinal:03d}",
+            )
+        )
+    )
     harness = derive_worldbank_metadata_harness_receipt(
         attempt_id=attempt_id,
         indicator_id=selected.primary.request_dataset_id,

@@ -299,6 +299,7 @@ def derive_n13b_acquisition_executor_contract(
     generated_artifacts_bytes: bytes | None = None,
     baseline_path: Path | None = None,
     consumer_replay_bytes: bytes | None = None,
+    metadata_lineage_ordinal: int = 1,
 ) -> N13bAcquisitionExecutorContract:
     return _derive_n13b_acquisition_executor_contract_impl(
         repo_root=repo_root,
@@ -308,6 +309,7 @@ def derive_n13b_acquisition_executor_contract(
         generated_artifacts_bytes=generated_artifacts_bytes,
         baseline_path=baseline_path,
         consumer_replay_bytes=consumer_replay_bytes,
+        metadata_lineage_ordinal=metadata_lineage_ordinal,
         _dependencies=AdmissionDependencies(
             derive_lifecycle_manifest=derive_lifecycle_manifest,
             derive_metadata_probe_execution_evidence=derive_metadata_probe_execution_evidence,

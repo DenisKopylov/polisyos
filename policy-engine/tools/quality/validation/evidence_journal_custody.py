@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tomllib
@@ -28,10 +29,17 @@ from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
 )
 
 from .acquisition_contract_support import (
+    DEFAULT_CARRIER_LIVENESS,
     DEFAULT_DERIVED_ACCEPTANCE,
     DEFAULT_GENERATED_ARTIFACTS,
     DEFAULT_N13B_CAS,
+    DEFAULT_N13B_CONTRACT,
     DEFAULT_N13B_JOURNAL,
+    DEFAULT_N13B_LIFECYCLE_MANIFEST,
+    DEFAULT_R1_FORENSIC,
+    DEFAULT_R2_METADATA_EVIDENCE,
+    DEFAULT_R3_METADATA_EVIDENCE,
+    DEFAULT_REENTRY_TRACE,
     N13B_FAMILY_ID,
     N13B_SOURCE_FAMILY_ID,
     SHA256_PATTERN,
@@ -41,6 +49,18 @@ from .acquisition_contract_support import (
     _json_value,
     _read_model,
     _StrictModel,
+)
+from .d6_route_selection import DEFAULT_D6_ROUTE_SELECTION
+from .metadata_execution_evidence import (
+    DEFAULT_D6_PRIMARY_METADATA_EVIDENCE,
+    DEFAULT_D6_PRIMARY_METADATA_OWNER,
+    DEFAULT_METADATA_EXECUTION_EVIDENCE,
+    DEFAULT_METADATA_PROBE_OWNER,
+)
+from .metadata_lineage import (
+    MetadataLineageError,
+    metadata_lineage_path,
+    validate_metadata_lineage_journal,
 )
 
 
@@ -102,9 +122,12 @@ class LiveAttemptProjection(_StrictModel):
 class JournalEvidenceProjection(_StrictModel):
     """Full journal denominator proving request/terminal/raw evidence persistence."""
 
-    journal_ref: Literal[
-        "repo://architecture/policy_design_case/layer3_gy_acquisition_raw_journal.jsonl"
-    ]
+    journal_ref: str = Field(
+        pattern=(
+            r"^repo://architecture/policy_design_case/"
+            r"layer3_gy_acquisition_raw_journal(?:\.attempt-[0-9]{3})?\.jsonl$"
+        )
+    )
     journal_byte_sha256: str = Field(pattern=SHA256_PATTERN)
     event_count: int = Field(ge=1)
     request_count: int = Field(ge=1)
@@ -162,10 +185,22 @@ def derive_journal_evidence_projection(
     *,
     journal_path: Path,
     cas_root: Path,
+    journal_ref: str | None = None,
 ) -> JournalEvidenceProjection:
     """Reopen every exact request/terminal and bind raw bytes into quarantine CAS."""
 
     journal = Path(journal_path)
+    if journal_ref is None:
+        journal_ref = (
+            "repo://architecture/policy_design_case/layer3_gy_acquisition_raw_journal.jsonl"
+        )
+    else:
+        expected_parent = ("architecture", "policy_design_case")
+        if (
+            tuple(journal.parts[-3:-1]) != expected_parent
+            or journal_ref != f"repo://architecture/policy_design_case/{journal.name}"
+        ):
+            raise N13bContractError("journal_ref_path_binding_mismatch")
     events = _read_canonical_jsonl(journal)
     terminals = resolve_live_attempt_terminals(journal)
     requests = {
@@ -225,9 +260,7 @@ def derive_journal_evidence_projection(
             )
         )
     values = {
-        "journal_ref": (
-            "repo://architecture/policy_design_case/layer3_gy_acquisition_raw_journal.jsonl"
-        ),
+        "journal_ref": journal_ref,
         "journal_byte_sha256": _file_sha256(journal),
         "event_count": len(events),
         "request_count": len(requests),
@@ -304,17 +337,87 @@ def derive_cas_artifact_closure(
     return tuple(sorted(visited))
 
 
-def derive_n13b_generated_registry_update(repo_root: Path) -> N13bGeneratedRegistryUpdate:
+def derive_n13b_generated_registry_update(
+    repo_root: Path,
+    *,
+    metadata_lineage_ordinal: int = 1,
+) -> N13bGeneratedRegistryUpdate:
     """Derive the exact N13b CAS closure and its registry-only textual update."""
 
     root = Path(repo_root)
     acceptance = _read_model(root / DEFAULT_DERIVED_ACCEPTANCE, AcceptanceCaseReceipt)
-    journal = derive_journal_evidence_projection(
-        journal_path=root / DEFAULT_N13B_JOURNAL,
-        cas_root=root / DEFAULT_N13B_CAS,
+    lineage_journal_path = metadata_lineage_path(
+        DEFAULT_N13B_JOURNAL,
+        metadata_lineage_ordinal,
     )
+    registry_path = root / DEFAULT_GENERATED_ARTIFACTS
+    try:
+        original = registry_path.read_bytes()
+        parsed = tomllib.loads(original.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise N13bContractError("generated_artifact_registry_unreadable") from exc
+    _n13b_lifecycle_families(parsed)
+    family, other_output_paths = _n13b_generated_family(parsed, family_id=N13B_SOURCE_FAMILY_ID)
+    output_values = family.get("outputs")
+    if not isinstance(output_values, list) or not output_values:
+        raise N13bContractError("n13b_generated_outputs_missing")
+    current_outputs = tuple(str(value) for value in output_values)
+    cas_prefix = (DEFAULT_N13B_CAS / "artifacts/sha256").as_posix() + "/"
+    original_integrity = family.get("source_integrity_sha256")
+    if not isinstance(original_integrity, dict):
+        raise N13bContractError("n13b_source_integrity_missing")
+    base_journal_sha256 = original_integrity.get(DEFAULT_N13B_JOURNAL.as_posix())
+    if not isinstance(base_journal_sha256, str):
+        raise N13bContractError("n13b_base_journal_pin_missing")
+    raw_journal_name = re.compile(
+        rf"^{re.escape(DEFAULT_N13B_JOURNAL.stem)}"
+        rf"(?:\.attempt-([0-9]{{3}}))?{re.escape(DEFAULT_N13B_JOURNAL.suffix)}$"
+    )
+    registered_journals: dict[str, int] = {
+        DEFAULT_N13B_JOURNAL.as_posix(): 1,
+    }
+    for output in current_outputs:
+        candidate = Path(output)
+        if candidate.parent != DEFAULT_N13B_JOURNAL.parent:
+            continue
+        match = raw_journal_name.fullmatch(candidate.name)
+        if match is not None:
+            registered_journals[output] = int(match.group(1)) if match.group(1) else 1
+    registered_journals[lineage_journal_path.as_posix()] = metadata_lineage_ordinal
+    journal_projections = []
+    for journal_path, journal_ordinal in sorted(registered_journals.items()):
+        try:
+            _source_bytes, selected_bytes = validate_metadata_lineage_journal(
+                root / DEFAULT_N13B_JOURNAL,
+                root / journal_path,
+                journal_ordinal,
+                expected_source_sha256=base_journal_sha256,
+            )
+        except MetadataLineageError as exc:
+            raise N13bContractError(exc.args[0]) from exc
+        registered_sha256 = original_integrity.get(journal_path)
+        if registered_sha256 is not None and (
+            f"sha256:{hashlib.sha256(selected_bytes).hexdigest()}" != registered_sha256
+        ):
+            raise N13bContractError("n13b_registered_journal_sha256_drift", journal_path)
+        if registered_sha256 is None and journal_path != lineage_journal_path.as_posix():
+            raise N13bContractError("n13b_registered_journal_pin_missing", journal_path)
+        journal_projections.append(
+            derive_journal_evidence_projection(
+                journal_path=root / journal_path,
+                cas_root=root / DEFAULT_N13B_CAS,
+                journal_ref=f"repo://{journal_path}",
+            )
+        )
     raw_artifact_ids = tuple(
-        str(row.raw_body_sha256) for row in journal.attempts if row.raw_body_sha256 is not None
+        sorted(
+            {
+                str(row.raw_body_sha256)
+                for journal in journal_projections
+                for row in journal.attempts
+                if row.raw_body_sha256 is not None
+            }
+        )
     )
     artifact_ids = derive_cas_artifact_closure(
         root / DEFAULT_N13B_CAS,
@@ -337,24 +440,46 @@ def derive_n13b_generated_registry_update(repo_root: Path) -> N13bGeneratedRegis
             + list(view_paths)
         )
     )
-    registry_path = root / DEFAULT_GENERATED_ARTIFACTS
-    try:
-        original = registry_path.read_bytes()
-        parsed = tomllib.loads(original.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise N13bContractError("generated_artifact_registry_unreadable") from exc
-    _n13b_lifecycle_families(parsed)
-    family, other_output_paths = _n13b_generated_family(parsed, family_id=N13B_SOURCE_FAMILY_ID)
-    output_values = family.get("outputs")
-    if not isinstance(output_values, list) or not output_values:
-        raise N13bContractError("n13b_generated_outputs_missing")
-    current_outputs = tuple(str(value) for value in output_values)
-    cas_prefix = (DEFAULT_N13B_CAS / "artifacts/sha256").as_posix() + "/"
-    non_cas_outputs = tuple(path for path in current_outputs if not path.startswith(cas_prefix))
+    lineage_outputs = (
+        lineage_journal_path.as_posix(),
+        *(
+            metadata_lineage_path(path, metadata_lineage_ordinal).as_posix()
+            for path in (
+                DEFAULT_R1_FORENSIC,
+                DEFAULT_METADATA_PROBE_OWNER,
+                DEFAULT_R2_METADATA_EVIDENCE,
+                DEFAULT_METADATA_EXECUTION_EVIDENCE,
+                DEFAULT_D6_ROUTE_SELECTION,
+                DEFAULT_D6_PRIMARY_METADATA_OWNER,
+                DEFAULT_D6_PRIMARY_METADATA_EVIDENCE,
+                DEFAULT_R3_METADATA_EVIDENCE,
+                DEFAULT_REENTRY_TRACE,
+            )
+        ),
+        *(
+            (metadata_lineage_path(DEFAULT_CARRIER_LIVENESS, metadata_lineage_ordinal).as_posix(),)
+            if metadata_lineage_ordinal > 1
+            else ()
+        ),
+        *(
+            (
+                DEFAULT_N13B_CONTRACT.as_posix(),
+                DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
+                DEFAULT_UNIVERSALITY_RECEIPT.as_posix(),
+            )
+            if metadata_lineage_ordinal > 1
+            else ()
+        ),
+    )
+    non_cas_outputs = tuple(
+        sorted(
+            {
+                *(path for path in current_outputs if not path.startswith(cas_prefix)),
+                *lineage_outputs,
+            }
+        )
+    )
     next_outputs = tuple(sorted((*non_cas_outputs, *required_paths)))
-    original_integrity = family.get("source_integrity_sha256")
-    if not isinstance(original_integrity, dict):
-        raise N13bContractError("n13b_source_integrity_missing")
     cas_integrity = {
         path: (
             str(original_integrity[path])
@@ -369,6 +494,9 @@ def derive_n13b_generated_registry_update(repo_root: Path) -> N13bGeneratedRegis
         if not path.startswith(cas_prefix)
     }
     next_integrity.update(cas_integrity)
+    for path in lineage_outputs:
+        if path not in next_integrity:
+            next_integrity[path] = _file_sha256(root / path)
     _verify_n13b_source_integrity(
         root,
         {**family, "outputs": list(next_outputs), "source_integrity_sha256": next_integrity},
@@ -378,7 +506,74 @@ def derive_n13b_generated_registry_update(repo_root: Path) -> N13bGeneratedRegis
         next_outputs,
         family_id=N13B_SOURCE_FAMILY_ID,
         cas_integrity=cas_integrity,
+        source_integrity=next_integrity,
     )
+    if metadata_lineage_ordinal > 1:
+        updated_registry = tomllib.loads(registry_bytes.decode("utf-8"))
+        generated_family, _ = _n13b_generated_family(
+            updated_registry,
+            family_id=N13B_FAMILY_ID,
+        )
+        generated_outputs = tuple(str(path) for path in generated_family["outputs"])
+        frozen_family, _ = _n13b_generated_family(
+            updated_registry,
+            family_id=N13B_SOURCE_FAMILY_ID,
+        )
+        frozen_outputs = {str(path) for path in frozen_family["outputs"]}
+        old_outputs = {
+            DEFAULT_N13B_CONTRACT.as_posix(),
+            DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
+            DEFAULT_UNIVERSALITY_RECEIPT.as_posix(),
+        }
+        expected_current_generated_outputs = {
+            metadata_lineage_path(DEFAULT_N13B_CONTRACT, metadata_lineage_ordinal).as_posix(),
+            metadata_lineage_path(
+                DEFAULT_N13B_LIFECYCLE_MANIFEST,
+                metadata_lineage_ordinal,
+            ).as_posix(),
+            DEFAULT_UNIVERSALITY_RECEIPT_V2.as_posix(),
+        }
+        if DEFAULT_UNIVERSALITY_RECEIPT.as_posix() in generated_outputs:
+            if not {
+                DEFAULT_N13B_CONTRACT.as_posix(),
+                DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
+            } <= set(generated_outputs):
+                raise N13bContractError("n13b_previous_generated_outputs_incomplete")
+            next_generated_outputs = tuple(
+                sorted(
+                    DEFAULT_UNIVERSALITY_RECEIPT_V2.as_posix()
+                    if path == DEFAULT_UNIVERSALITY_RECEIPT.as_posix()
+                    else metadata_lineage_path(
+                        Path(path),
+                        metadata_lineage_ordinal,
+                    ).as_posix()
+                    if path
+                    in {
+                        DEFAULT_N13B_CONTRACT.as_posix(),
+                        DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
+                    }
+                    else path
+                    for path in generated_outputs
+                )
+            )
+            if not old_outputs.issubset(frozen_outputs):
+                raise N13bContractError("n13b_previous_outputs_not_frozen")
+        elif DEFAULT_UNIVERSALITY_RECEIPT_V2.as_posix() in generated_outputs:
+            if (
+                not old_outputs.issubset(frozen_outputs)
+                or not expected_current_generated_outputs.issubset(set(generated_outputs))
+                or old_outputs.intersection(generated_outputs)
+            ):
+                raise N13bContractError("n13b_versioned_generated_outputs_drift")
+            next_generated_outputs = generated_outputs
+        else:
+            raise N13bContractError("n13b_previous_universality_receipt_not_generated")
+        registry_bytes = _replace_n13b_generated_outputs(
+            registry_bytes,
+            next_generated_outputs,
+            family_id=N13B_FAMILY_ID,
+        )
+    _n13b_lifecycle_families(tomllib.loads(registry_bytes.decode("utf-8")))
     stale = set(current_outputs) - set(next_outputs)
     removable_stale = tuple(
         sorted(
@@ -474,6 +669,7 @@ def _replace_n13b_generated_outputs(
     *,
     family_id: str = N13B_FAMILY_ID,
     cas_integrity: Mapping[str, str] | None = None,
+    source_integrity: Mapping[str, str] | None = None,
 ) -> bytes:
     """Replace one resolved N13b owner output list, preserving all other bytes."""
 
@@ -522,6 +718,28 @@ def _replace_n13b_generated_outputs(
         expected_required = {path for path in outputs if path.startswith(cas_prefix)}
         if set(cas_integrity) != expected_required:
             raise N13bContractError("n13b_generated_cas_output_denominator_drift")
+        original_family, _ = _n13b_generated_family(tomllib.loads(text), family_id=family_id)
+        original_integrity = original_family["source_integrity_sha256"]
+        original_non_cas = {
+            path: digest
+            for path, digest in original_integrity.items()
+            if not path.startswith(cas_prefix)
+        }
+        desired_non_cas = (
+            {
+                path: digest
+                for path, digest in source_integrity.items()
+                if not path.startswith(cas_prefix)
+            }
+            if source_integrity is not None
+            else original_non_cas
+        )
+        expected_non_cas_outputs = {path for path in outputs if not path.startswith(cas_prefix)}
+        if (
+            any(desired_non_cas.get(path) != digest for path, digest in original_non_cas.items())
+            or set(desired_non_cas) != expected_non_cas_outputs
+        ):
+            raise N13bContractError("n13b_source_integrity_drift")
         retained_lines: list[str] = []
         seen: set[str] = set()
         for line in family_lines:
@@ -547,6 +765,11 @@ def _replace_n13b_generated_outputs(
             + newline
             for path in sorted(set(cas_integrity) - seen)
         )
+        retained_lines.extend(
+            f"source_integrity_sha256.{json.dumps(path)} = {json.dumps(desired_non_cas[path])}"
+            + newline
+            for path in sorted(set(desired_non_cas) - set(original_non_cas))
+        )
         family_lines = retained_lines
     rewritten = "".join((*lines[:start], *family_lines, *lines[end:])).encode()
     try:
@@ -564,7 +787,16 @@ def _replace_n13b_generated_outputs(
             for path, digest in before_family["source_integrity_sha256"].items()
             if not path.startswith(cas_prefix)
         }
-        expected_integrity = {**before_non_cas, **cas_integrity}
+        desired_non_cas = (
+            {
+                path: digest
+                for path, digest in source_integrity.items()
+                if not path.startswith(cas_prefix)
+            }
+            if source_integrity is not None
+            else before_non_cas
+        )
+        expected_integrity = {**desired_non_cas, **cas_integrity}
         if after_family.get("source_integrity_sha256") != expected_integrity:
             raise N13bContractError("n13b_generated_registry_update_scope_drift")
     before_without_outputs = {

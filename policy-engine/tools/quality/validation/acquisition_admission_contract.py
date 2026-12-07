@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal, Self
 
@@ -20,6 +21,7 @@ from tools.quality.validation.layer3_gy_acquisition_executor import (
 )
 from tools.quality.validation.layer3_gy_n13a_acquisition_census import (
     CensusManifest,
+    RecurringCarrierLivenessUpdate,
     semantic_content_hash,
 )
 from tools.quality.validation.layer3_gy_n13b_acceptance import (
@@ -96,6 +98,7 @@ from .evidence_journal_custody import (
     n13b_generated_output_declared,
     n13b_universality_output,
 )
+from .metadata_lineage import metadata_lineage_path
 
 
 class EvidenceBinding(_StrictModel):
@@ -574,54 +577,79 @@ def _reopen_current_metadata_receipts(
     r1: R1ForensicReceipt,
     d6: D6RouteSelection,
     dependencies: AdmissionDependencies,
+    metadata_lineage_ordinal: int = 1,
 ) -> tuple[MetadataProbeExecutionEvidence, MetadataProbeExecutionEvidence]:
     """Recompute both receipt variants and bind each to its stored payload."""
 
+    journal_path = root / metadata_lineage_path(
+        DEFAULT_N13B_JOURNAL,
+        metadata_lineage_ordinal,
+    )
+    r2_evidence_path = metadata_lineage_path(
+        DEFAULT_R2_METADATA_EVIDENCE,
+        metadata_lineage_ordinal,
+    )
+    r2_owner_path = metadata_lineage_path(
+        DEFAULT_METADATA_PROBE_OWNER,
+        metadata_lineage_ordinal,
+    )
+    carrier_path = metadata_lineage_path(
+        DEFAULT_CARRIER_LIVENESS,
+        metadata_lineage_ordinal,
+    )
     stored_r2 = _read_model(
-        root / DEFAULT_R2_METADATA_EVIDENCE,
+        root / r2_evidence_path,
         MetadataProbeExecutionEvidence,
     )
     _require_current_metadata_journal_refs(
         stored_r2,
-        journal_path=root / DEFAULT_N13B_JOURNAL,
+        journal_path=journal_path,
     )
-    r2_owner = _read_model(root / DEFAULT_METADATA_PROBE_OWNER, MetadataProbeOwner)
+    r2_owner = _read_model(root / r2_owner_path, MetadataProbeOwner)
     r2, carrier_update = dependencies.derive_metadata_probe_execution_evidence(
         owner=r2_owner,
         r1_receipt=r1,
-        journal_path=root / DEFAULT_N13B_JOURNAL,
+        journal_path=journal_path,
         cas_root=root / DEFAULT_N13B_CAS,
         baseline_path=baseline_path,
     )
     _require_exact_artifact_payload(
-        root / DEFAULT_R2_METADATA_EVIDENCE,
+        root / r2_evidence_path,
         r2,
         label="metadata_evidence",
     )
     _require_exact_artifact_payload(
-        root / DEFAULT_CARRIER_LIVENESS,
+        root / carrier_path,
         carrier_update,
         label="metadata_evidence",
     )
 
+    r3_evidence_path = metadata_lineage_path(
+        DEFAULT_R3_METADATA_EVIDENCE,
+        metadata_lineage_ordinal,
+    )
+    r3_owner_path = metadata_lineage_path(
+        DEFAULT_D6_PRIMARY_METADATA_OWNER,
+        metadata_lineage_ordinal,
+    )
     stored_r3 = _read_model(
-        root / DEFAULT_R3_METADATA_EVIDENCE,
+        root / r3_evidence_path,
         MetadataProbeExecutionEvidence,
     )
     _require_current_metadata_journal_refs(
         stored_r3,
-        journal_path=root / DEFAULT_N13B_JOURNAL,
+        journal_path=journal_path,
     )
-    d6_owner = _read_model(root / DEFAULT_D6_PRIMARY_METADATA_OWNER, D6MetadataProbeOwner)
+    d6_owner = _read_model(root / r3_owner_path, D6MetadataProbeOwner)
     r3 = dependencies.derive_d6_metadata_probe_execution_evidence(
         owner=d6_owner,
         selection=d6,
-        journal_path=root / DEFAULT_N13B_JOURNAL,
+        journal_path=journal_path,
         cas_root=root / DEFAULT_N13B_CAS,
         baseline_path=baseline_path,
     )
     _require_exact_artifact_payload(
-        root / DEFAULT_R3_METADATA_EVIDENCE,
+        root / r3_evidence_path,
         r3,
         label="d6_metadata_evidence",
     )
@@ -637,6 +665,7 @@ def derive_n13b_acquisition_executor_contract(
     generated_artifacts_bytes: bytes | None = None,
     baseline_path: Path | None = None,
     consumer_replay_bytes: bytes | None = None,
+    metadata_lineage_ordinal: int = 1,
     _dependencies: AdmissionDependencies,
 ) -> N13bAcquisitionExecutorContract:
     """Recompute the frozen N13b contract from explicitly supplied current inputs."""
@@ -645,6 +674,21 @@ def derive_n13b_acquisition_executor_contract(
         raise N13bContractError("n13b_current_baseline_required")
     root = Path(repo_root)
     baseline_path = Path(baseline_path)
+    registry_update = derive_n13b_generated_registry_update(
+        root,
+        metadata_lineage_ordinal=metadata_lineage_ordinal,
+    )
+    expected_registry_bytes = registry_update.registry_bytes
+    if generated_artifacts_bytes is None:
+        try:
+            actual_registry_bytes = (root / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+        except OSError as exc:
+            raise N13bContractError("generated_artifact_registry_unreadable") from exc
+        if actual_registry_bytes != expected_registry_bytes:
+            raise N13bContractError("n13b_generated_cas_registry_drift")
+        generated_artifacts_bytes = actual_registry_bytes
+    elif generated_artifacts_bytes != expected_registry_bytes:
+        raise N13bContractError("n13b_generated_cas_registry_override_drift")
     census = _read_model(root / DEFAULT_N13A_CENSUS, CensusManifest)
     provision = _read_model(
         root / DEFAULT_N13B_PROVISION,
@@ -654,19 +698,40 @@ def derive_n13b_acquisition_executor_contract(
         root / DEFAULT_N13B_REGISTRY,
         catalog_read_api.AcquisitionAuthorityRegistry,
     )
-    r1 = _read_model(root / DEFAULT_R1_FORENSIC, R1ForensicReceipt)
+    r1_path = metadata_lineage_path(DEFAULT_R1_FORENSIC, metadata_lineage_ordinal)
+    carrier_path = metadata_lineage_path(DEFAULT_CARRIER_LIVENESS, metadata_lineage_ordinal)
+    r1 = _read_model(root / r1_path, R1ForensicReceipt)
     recurring_carrier_receipts = _read_recurring_carrier_receipts(root)
+    carrier_lineage_pattern = re.compile(
+        rf"^{re.escape(DEFAULT_CARRIER_LIVENESS.stem)}"
+        rf"\.attempt-[0-9]{{3}}{re.escape(DEFAULT_CARRIER_LIVENESS.suffix)}$"
+    )
+    recurring_carrier_receipts = tuple(
+        (path, receipt)
+        for path, receipt in recurring_carrier_receipts
+        if path != DEFAULT_CARRIER_LIVENESS
+        and not (
+            path.parent == DEFAULT_CARRIER_LIVENESS.parent
+            and carrier_lineage_pattern.fullmatch(path.name)
+        )
+    )
+    selected_carrier = _read_model(root / carrier_path, RecurringCarrierLivenessUpdate)
+    recurring_carrier_receipts = tuple(
+        sorted((*recurring_carrier_receipts, (carrier_path, selected_carrier)))
+    )
     carrier = next(
-        (
-            receipt
-            for path, receipt in recurring_carrier_receipts
-            if path == DEFAULT_CARRIER_LIVENESS
-        ),
+        (receipt for path, receipt in recurring_carrier_receipts if path == carrier_path),
         None,
     )
     if carrier is None:
         raise N13bContractError("required_carrier_liveness_receipt_missing")
-    d6 = _read_model(root / DEFAULT_D6_ROUTE, D6RouteSelection)
+    d6_route_path = metadata_lineage_path(DEFAULT_D6_ROUTE, metadata_lineage_ordinal)
+    r3_evidence_path = metadata_lineage_path(
+        DEFAULT_R3_METADATA_EVIDENCE,
+        metadata_lineage_ordinal,
+    )
+    reentry_path = metadata_lineage_path(DEFAULT_REENTRY_TRACE, metadata_lineage_ordinal)
+    d6 = _read_model(root / d6_route_path, D6RouteSelection)
     acceptance_inputs = _read_model(
         root / DEFAULT_ACCEPTANCE_INPUTS,
         AcceptanceInputSelection,
@@ -680,7 +745,7 @@ def derive_n13b_acquisition_executor_contract(
         AcceptanceFallbackSelection,
     )
     acceptance = _read_model(root / DEFAULT_DERIVED_ACCEPTANCE, AcceptanceCaseReceipt)
-    universality_path = n13b_universality_output((root / DEFAULT_GENERATED_ARTIFACTS).read_bytes())
+    universality_path = n13b_universality_output(generated_artifacts_bytes)
     historical_universality_evidence: tuple[tuple[Path, BaseModel, str], ...] = ()
     if universality_path == DEFAULT_UNIVERSALITY_RECEIPT_V2:
         if universality_receipt is None:
@@ -729,7 +794,7 @@ def derive_n13b_acquisition_executor_contract(
     ):
         raise N13bContractError("n13b_derivation_registry_owner_drift")
     universality_receipt_bytes = canonical_json_bytes(universality_receipt.model_dump(mode="json"))
-    reentry = _read_model(root / DEFAULT_REENTRY_TRACE, N13bReentryTrace)
+    reentry = _read_model(root / reentry_path, N13bReentryTrace)
     try:
         current_baseline_sha256 = _file_sha256(baseline_path)
     except OSError as exc:
@@ -752,24 +817,18 @@ def derive_n13b_acquisition_executor_contract(
         r1=r1,
         d6=d6,
         dependencies=_dependencies,
+        metadata_lineage_ordinal=metadata_lineage_ordinal,
     )
+    journal_relative_path = metadata_lineage_path(
+        DEFAULT_N13B_JOURNAL,
+        metadata_lineage_ordinal,
+    )
+    journal_path = root / journal_relative_path
     journal = derive_journal_evidence_projection(
-        journal_path=root / DEFAULT_N13B_JOURNAL,
+        journal_path=journal_path,
         cas_root=root / DEFAULT_N13B_CAS,
+        journal_ref=f"repo://{journal_relative_path.as_posix()}",
     )
-    registry_update = derive_n13b_generated_registry_update(root)
-    expected_registry_bytes = registry_update.registry_bytes
-    if generated_artifacts_bytes is None:
-        try:
-            actual_registry_bytes = (root / DEFAULT_GENERATED_ARTIFACTS).read_bytes()
-        except OSError as exc:
-            raise N13bContractError("generated_artifact_registry_unreadable") from exc
-        if actual_registry_bytes != expected_registry_bytes:
-            raise N13bContractError("n13b_generated_cas_registry_drift")
-        generated_artifacts_bytes = actual_registry_bytes
-    elif generated_artifacts_bytes != expected_registry_bytes:
-        raise N13bContractError("n13b_generated_cas_registry_override_drift")
-
     replay_declared = n13b_generated_output_declared(
         generated_artifacts_bytes, DEFAULT_ACCEPTANCE_CONSUMER_REPLAY
     )
@@ -935,11 +994,15 @@ def derive_n13b_acquisition_executor_contract(
         (DEFAULT_N13A_CENSUS, census, semantic_content_hash(census)),
         (DEFAULT_N13B_PROVISION, provision, provision.provision_id),
         (DEFAULT_N13B_REGISTRY, registry, registry.content_sha256),
-        (DEFAULT_R1_FORENSIC, r1, r1.receipt_sha256),
+        (r1_path, r1, r1.receipt_sha256),
         *((path, receipt, receipt.receipt_sha256) for path, receipt in recurring_carrier_receipts),
-        (DEFAULT_R2_METADATA_EVIDENCE, r2, r2.evidence_sha256),
-        (DEFAULT_D6_ROUTE, d6, d6.selection_sha256),
-        (DEFAULT_R3_METADATA_EVIDENCE, r3, r3.evidence_sha256),
+        (
+            metadata_lineage_path(DEFAULT_R2_METADATA_EVIDENCE, metadata_lineage_ordinal),
+            r2,
+            r2.evidence_sha256,
+        ),
+        (d6_route_path, d6, d6.selection_sha256),
+        (r3_evidence_path, r3, r3.evidence_sha256),
         (DEFAULT_ACCEPTANCE_INPUTS, acceptance_inputs, acceptance_inputs.selection_sha256),
         (DEFAULT_ACCEPTANCE_EXECUTION, acceptance_live, acceptance_live.receipt_sha256),
         (
@@ -955,7 +1018,7 @@ def derive_n13b_acquisition_executor_contract(
             universality_receipt,
             universality_receipt.receipt_sha256,
         ),
-        (DEFAULT_REENTRY_TRACE, reentry, reentry.trace_sha256),
+        (reentry_path, reentry, reentry.trace_sha256),
     )
     evidence_bindings = tuple(
         sorted(

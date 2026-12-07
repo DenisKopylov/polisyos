@@ -144,14 +144,18 @@ def _fake_metadata_response(owner: Any, body: bytes) -> Any:
         params = {str(key): str(value) for key, value in owner.request["params"].items()}
         endpoint = str(owner.request["endpoint_url"])
         observer.before_request("worldbank.wdi", endpoint, params)
-        observer.on_response_headers(
-            "worldbank.wdi",
-            endpoint,
-            params,
-            200,
-            {"Content-Type": "application/json"},
-        )
-        observer.on_body_progress("worldbank.wdi", endpoint, params, len(body))
+        on_response_headers = observer.optional_callback("on_response_headers")
+        if on_response_headers is not None:
+            on_response_headers(
+                "worldbank.wdi",
+                endpoint,
+                params,
+                200,
+                {"Content-Type": "application/json"},
+            )
+        on_body_progress = observer.optional_callback("on_body_progress")
+        if on_body_progress is not None:
+            on_body_progress("worldbank.wdi", endpoint, params, len(body))
         observer.on_raw_response(
             "worldbank.wdi",
             endpoint,
@@ -817,19 +821,23 @@ def test_metadata_one_shot_journals_raw_before_classification_and_updates_d3(
         assert observer is not None
         params = {"format": "json", "page": "1", "per_page": "1"}
         observer.before_request("worldbank.wdi", owner.request["endpoint_url"], params)
-        observer.on_response_headers(
-            "worldbank.wdi",
-            owner.request["endpoint_url"],
-            params,
-            200,
-            {"Content-Type": "application/json"},
-        )
-        observer.on_body_progress(
-            "worldbank.wdi",
-            owner.request["endpoint_url"],
-            params,
-            len(body),
-        )
+        on_response_headers = observer.optional_callback("on_response_headers")
+        if on_response_headers is not None:
+            on_response_headers(
+                "worldbank.wdi",
+                owner.request["endpoint_url"],
+                params,
+                200,
+                {"Content-Type": "application/json"},
+            )
+        on_body_progress = observer.optional_callback("on_body_progress")
+        if on_body_progress is not None:
+            on_body_progress(
+                "worldbank.wdi",
+                owner.request["endpoint_url"],
+                params,
+                len(body),
+            )
         observer.on_raw_response(
             "worldbank.wdi",
             owner.request["endpoint_url"],
@@ -1209,6 +1217,132 @@ def test_d6_route_selection_keeps_frozen_v1_receipt_parseable() -> None:
     assert route.selection_policy is None
 
 
+def test_metadata_probe_preflight_rejects_wrong_owner_and_missing_registered_transport(
+    selection_inputs: tuple[Path, Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import polisyos.fabric.connectors as fabric_connectors
+
+    catalog, _census, _substrate = selection_inputs
+    base_journal = tmp_path / "base-journal.jsonl"
+    cas_root = tmp_path / "cas"
+    r1 = _seed_synthetic_r1(journal_path=base_journal, cas_root=cas_root)
+    owner = executor.derive_metadata_probe_owner(
+        r1_receipt=r1,
+        baseline_path=catalog,
+        fixture_root=tmp_path / "missing-replay-fixtures",
+    )
+    wrong_request = dict(owner.request)
+    wrong_request["endpoint_url"] = "https://example.invalid/not-the-owner-route"
+    wrong_owner = owner.model_copy(update={"request": wrong_request})
+    wrong_journal = tmp_path / "wrong-owner-journal.jsonl"
+    with pytest.raises(RuntimeError, match="metadata_probe_authority_projection_drift"):
+        checker._execute_metadata_probe(
+            owner=wrong_owner,
+            journal_path=wrong_journal,
+            cas_root=cas_root,
+        )
+    assert not wrong_journal.exists()
+
+    denied_owner = owner.model_copy(
+        update={
+            "authorization": owner.authorization.model_copy(update={"authorized": False}),
+        }
+    )
+    denied_journal = tmp_path / "denied-owner-journal.jsonl"
+    with pytest.raises(RuntimeError, match="metadata_probe_authority_projection_drift"):
+        checker._execute_metadata_probe(
+            owner=denied_owner,
+            journal_path=denied_journal,
+            cas_root=cas_root,
+        )
+    assert not denied_journal.exists()
+
+    class MissingTransportRegistry:
+        def _live_acquisition_transport_for(self, _connector_id: str) -> None:
+            return None
+
+    monkeypatch.setattr(
+        fabric_connectors,
+        "get_registry",
+        lambda: MissingTransportRegistry(),
+    )
+    missing_registry_journal = tmp_path / "missing-registry-journal.jsonl"
+    with pytest.raises(RuntimeError, match="metadata_transport_owner_unresolved"):
+        checker._execute_metadata_probe(
+            owner=owner,
+            journal_path=missing_registry_journal,
+            cas_root=cas_root,
+        )
+    assert not missing_registry_journal.exists()
+
+
+def test_metadata_lineage_journal_rejects_symlink_and_hardlink_aliases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import os
+
+    from tools.quality.validation.metadata_lineage import metadata_lineage_path
+
+    journal_rel = checker.DEFAULT_RAW_JOURNAL
+    journal_bytes = b'{"event":"historical"}\n'
+    target_rel = metadata_lineage_path(journal_rel, 2)
+    assert target_rel.name == f"{journal_rel.stem}.attempt-002{journal_rel.suffix}"
+
+    for alias_kind in ("symlink", "hardlink"):
+        root = tmp_path / alias_kind
+        journal = root / journal_rel
+        journal.parent.mkdir(parents=True)
+        journal.write_bytes(journal_bytes)
+        registry = root / "architecture/generated_artifacts.toml"
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(
+            "[[family]]\n"
+            'id = "test-source-owner"\n'
+            f"source_integrity_sha256.{json.dumps(journal_rel.as_posix())} = "
+            f'"sha256:{hashlib.sha256(journal_bytes).hexdigest()}"\n',
+            encoding="utf-8",
+        )
+        target = root / target_rel
+        if alias_kind == "symlink":
+            target.symlink_to(journal)
+        else:
+            os.link(journal, target)
+        monkeypatch.setattr(checker, "POLICY_ENGINE_ROOT", root)
+
+        with pytest.raises(RuntimeError, match="metadata_lineage_journal_target_alias"):
+            checker._prepare_metadata_lineage_journal(2, create_if_missing=False)
+
+
+def test_n13b_versioned_writer_uses_distinct_targets_and_rejects_historical_alias(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.quality.validation import check_layer3_gy_n13b_acquisition_contract as n13b
+    from tools.quality.validation.metadata_lineage import metadata_lineage_path
+
+    monkeypatch.setattr(n13b, "POLICY_ENGINE_ROOT", tmp_path)
+    output, lifecycle = n13b._resolve_lineage_output_paths(None, None, ordinal=2)
+    assert output == tmp_path / metadata_lineage_path(n13b.DEFAULT_N13B_CONTRACT, 2)
+    assert lifecycle == tmp_path / metadata_lineage_path(
+        n13b.DEFAULT_N13B_LIFECYCLE_MANIFEST,
+        2,
+    )
+    assert output != tmp_path / n13b.DEFAULT_N13B_CONTRACT
+    assert lifecycle != tmp_path / n13b.DEFAULT_N13B_LIFECYCLE_MANIFEST
+
+    historical = tmp_path / n13b.DEFAULT_N13B_CONTRACT
+    historical.parent.mkdir(parents=True, exist_ok=True)
+    historical.write_text("historical", encoding="utf-8")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.symlink_to(historical)
+    with pytest.raises(n13b.N13bContractError, match="n13b_versioned_output_aliases_historical"):
+        n13b._resolve_lineage_output_paths(output, None, ordinal=2)
+
+
 def test_current_metadata_receipts_reopen_through_contract_and_reentry(
     selection_inputs: tuple[Path, Path, Path],
     tmp_path: Path,
@@ -1279,6 +1413,7 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
         b'"source":{"id":"2","value":"World Development Indicators"},'
         b'"unit":"current US$"}]]'
     )
+    native_metadata_fetch = WorldBankConnector.fetch_indicator_metadata_raw
     monkeypatch.setattr(
         WorldBankConnector,
         "fetch_indicator_metadata_raw",
@@ -1293,6 +1428,11 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
         baseline_path=catalog,
     )
     carrier_path = _write_model(current_root, DEFAULT_CARRIER_LIVENESS, carrier_update)
+    monkeypatch.setattr(
+        WorldBankConnector,
+        "fetch_indicator_metadata_raw",
+        native_metadata_fetch,
+    )
 
     transform_registry, selection_policy = _synthetic_d6_transform_sources()
     route = executor.derive_d6_route_selection(
@@ -1304,18 +1444,94 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
         transform_registry_source=transform_registry,
         selection_policy_source=selection_policy,
     )
+    from tools.quality.validation.metadata_lineage import metadata_lineage_path
+
+    historical_journal_bytes = journal.read_bytes()
+    current_journal = current_root / metadata_lineage_path(DEFAULT_N13B_JOURNAL, 2)
+    current_journal.parent.mkdir(parents=True, exist_ok=True)
+    current_journal.write_bytes(historical_journal_bytes)
+    current_r1 = executor.derive_r1_forensic_receipt(
+        journal_path=current_journal,
+        cas_root=cas_root,
+        request_dataset_id="GC.BAL.CASH.CD",
+    )
+    current_r2_owner = executor.derive_metadata_probe_owner(
+        r1_receipt=current_r1,
+        baseline_path=catalog,
+        fixture_root=tmp_path / "r2-current-replay-fixtures",
+    )
+    current_r2_evidence, current_carrier_update = executor.derive_metadata_probe_execution_evidence(
+        owner=current_r2_owner,
+        r1_receipt=current_r1,
+        journal_path=current_journal,
+        cas_root=cas_root,
+        baseline_path=catalog,
+    )
+    assert current_r2_evidence.request_ref.journal_path == current_journal.as_posix()
+    assert current_r2_evidence.response_admitted is False
+    current_carrier_path = _write_model(
+        current_root,
+        metadata_lineage_path(DEFAULT_CARRIER_LIVENESS, 2),
+        current_carrier_update,
+    )
+    current_route = executor.derive_d6_route_selection(
+        catalog_path=catalog,
+        census_path=census,
+        substrate_path=substrate,
+        r1_receipt=current_r1,
+        carrier_liveness_path=current_carrier_path,
+        transform_registry_source=transform_registry,
+        selection_policy_source=selection_policy,
+    )
+    r3_owner_current = executor.derive_d6_metadata_probe_owner(
+        selection=current_route,
+        r1_receipt=current_r1,
+        baseline_path=catalog,
+        fixture_root=tmp_path / "r3-current-replay-fixtures",
+        attempt_ordinal=2,
+    )
     r3_owner = executor.derive_d6_metadata_probe_owner(
         selection=route,
         r1_receipt=r1,
         baseline_path=catalog,
         fixture_root=tmp_path / "r3-replay-fixtures",
     )
+    assert r3_owner.authorization.attempt_id.endswith("metadata-001")
+    assert r3_owner_current.authorization.attempt_id != r3_owner.authorization.attempt_id
+    assert current_route.selection_sha256.removeprefix("sha256:") in (
+        r3_owner_current.authorization.attempt_id
+    )
+    assert r3_owner_current.request["route_selection_sha256"] == current_route.selection_sha256
     r3_body = (
         b'[{"page":1,"pages":1,"per_page":"1","total":1},'
         b'[{"id":"GC.BAL.CASH.GD.ZS","name":"Fiscal balance",'
         b'"source":{"id":"2","value":"World Development Indicators"},'
         b'"unit":"% of GDP"}]]'
     )
+    monkeypatch.setattr(
+        WorldBankConnector,
+        "fetch_indicator_metadata_raw",
+        _fake_metadata_response(r3_owner_current, r3_body),
+    )
+    checker._execute_metadata_probe(
+        owner=r3_owner_current,
+        journal_path=current_journal,
+        cas_root=cas_root,
+    )
+    current_r3_evidence = executor.derive_d6_metadata_probe_execution_evidence(
+        owner=r3_owner_current,
+        selection=current_route,
+        journal_path=current_journal,
+        cas_root=cas_root,
+        baseline_path=catalog,
+    )
+    assert current_r3_evidence.attempt_id == r3_owner_current.authorization.attempt_id
+    assert current_r3_evidence.response_admitted is False
+    assert current_r3_evidence.raw_evidence_ref is not None
+    assert journal.read_bytes() == historical_journal_bytes
+    assert current_journal.read_bytes().startswith(historical_journal_bytes)
+    assert len(current_journal.read_bytes()) > len(historical_journal_bytes)
+
     monkeypatch.setattr(
         WorldBankConnector,
         "fetch_indicator_metadata_raw",

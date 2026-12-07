@@ -733,7 +733,10 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
 
             @contextmanager
             def revoke_before_commit(
-                context: _ControlNLJobContext, *, for_model: bool
+                context: _ControlNLJobContext,
+                *,
+                for_model: bool,
+                selected_dependency_refs: tuple[ArtifactRef, ...] = (),
             ) -> Iterator[ArtifactRef | None]:
                 if not for_model and context.job.job_id == late_job_id and not late_revocations:
                     current = control._control_store.get_job(late_job_id)
@@ -741,7 +744,11 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                     late_revocations.append(
                         journal.revoke(_signed_revocation(holder, second_grant, second_event))
                     )
-                with original_guard(context, for_model=for_model) as selected:
+                with original_guard(
+                    context,
+                    for_model=for_model,
+                    selected_dependency_refs=selected_dependency_refs,
+                ) as selected:
                     yield selected
 
             with monkeypatch.context() as patch:

@@ -292,6 +292,7 @@ class FileEpochTransitionOriginOwner:
             kind="epoch.semantic_manifest",
             media_type="application/vnd.polisyos.epoch+json",
         )
+        self._require_fabric_source_evidence(current=current, receipt=receipt, profile=profile)
         vector = cascade.resolve_owner_target_dispositions(
             advisory_events=adjudications.advisory_events,
             owner_dispositions=adjudications.owner_dispositions,
@@ -333,6 +334,71 @@ class FileEpochTransitionOriginOwner:
             or recomputed != transition
         ):
             raise ValueError("epoch_transition_origin_binding_mismatch")
+
+    def _require_fabric_source_evidence(
+        self,
+        *,
+        current: SemanticEpochManifest,
+        receipt: SemanticEpochProductionReceipt,
+        profile: AdmittedEpochTransitionSigningProfile,
+    ) -> None:
+        from polisyos.runtime.quality.epoch_source_boundary import (
+            _BINDING_KIND,
+            _DENOMINATOR_KIND,
+            _SCOPE_PROFILE,
+            _SOURCE_SIGNING_PROFILE_KIND,
+            FabricSourceCutBinding,
+            _read_selected,
+            _read_source_cut_denominator,
+            _source_signing_profile_inputs,
+        )
+
+        refs = receipt.owner_denominator_receipt_refs
+        fabric_refs = tuple(ref for ref in refs if ref.kind == _DENOMINATOR_KIND)
+        if current.scope_identity.schema_profile != _SCOPE_PROFILE and not fabric_refs:
+            return
+        if len(fabric_refs) != 1:
+            raise ValueError("epoch_transition_source_denominator_not_established")
+        try:
+            denominator, snapshot = _read_source_cut_denominator(
+                self._artifacts,
+                fabric_refs[0],
+                query_context_ref=current.requested_query_context_ref,
+            )
+            binding = _read_selected(
+                self._artifacts,
+                snapshot.binding_ref,
+                kind=_BINDING_KIND,
+                model=FabricSourceCutBinding,
+            )
+        except (KeyError, OSError, ValueError) as exc:
+            raise ValueError("epoch_transition_source_denominator_not_established") from exc
+        applicable = tuple(
+            row.semantic_value_hash
+            for row in denominator.assessments
+            if row.disposition == "applicable"
+        )
+        if (
+            binding.scope_identity != current.scope_identity
+            or binding.purpose != current.authority_purpose
+            or len(applicable) != 1
+            or applicable[0] not in current.boundary_semantic_hashes
+        ):
+            raise ValueError("epoch_transition_source_denominator_binding_mismatch")
+        selected = tuple(ref for ref in refs if ref.kind == _SOURCE_SIGNING_PROFILE_KIND)
+        if (
+            len(selected) != 1
+            or _read_selected(
+                self._artifacts,
+                selected[0],
+                kind=_SOURCE_SIGNING_PROFILE_KIND,
+                model=AdmittedEpochTransitionSigningProfile,
+            )
+            != profile
+            or self._artifacts.get_manifest(selected[0]).inputs
+            != _source_signing_profile_inputs(profile)
+        ):
+            raise ValueError("epoch_transition_source_profile_binding_mismatch")
 
     def _persist_profiled_owner_model(
         self, *, value: cascade._StrictModel, kind: str

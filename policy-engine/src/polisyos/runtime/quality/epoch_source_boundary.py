@@ -65,6 +65,8 @@ from polisyos.runtime.quality.semantic_epoch import (
     EpochScopeIdentity,
     PreparedBoundaryCandidateBinding,
     SemanticEpochManifest,
+    SemanticEpochQualificationAdapter,
+    SemanticEpochService,
     _model_hash,
     _owner_batch_hash,
     _read_prepared_epoch,
@@ -80,17 +82,29 @@ from polisyos.runtime.quality.semantic_epoch_store import (
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
-    from polisyos.core.artifacts import CoreJSONArtifactStore, FileSystemCAS, InputRef
+    from polisyos.core.artifacts import (
+        ArtifactReader,
+        CoreJSONArtifactStore,
+        FileSystemCAS,
+        InputRef,
+    )
     from polisyos.fabric.connectors.base import ConnectionConfig
     from polisyos.fabric.data_plane.cursor_store import CursorStore
     from polisyos.fabric.docs.epoch_source_basis import ReadOnlySourceRightsReader
     from polisyos.fabric.ingestion.source_rights import SourceRightsHead
+    from polisyos.runtime.quality.epoch_deployment import EpochDeployment
+    from polisyos.runtime.quality.epoch_transition_origin import (
+        AdmittedEpochTransitionSigningProfile,
+    )
+    from polisyos.runtime.quality.semantic_epoch import SemanticFacetProvider, SemanticFacetRegistry
 
 _SCOPE_PROFILE = "fabric.finite_source_fixture.epoch_input.v1"
 _BINDING_KIND = "epoch.fabric_source_cut_binding"
 _MEMBER_KIND = "epoch.fabric_source_cut_member"
 _SNAPSHOT_KIND = "epoch.fabric_source_cut_snapshot"
 _DENOMINATOR_KIND = "epoch.fabric_source_cut_denominator"
+_DECISION_VALIDITY_PURPOSE = "decision_validity_epoch_transition"
+_SOURCE_SIGNING_PROFILE_KIND = "epoch.fabric_source_signing_profile"
 
 
 class _SourceCutModel(BaseModel):
@@ -202,7 +216,7 @@ class _ReconciledSourceCut:
 
 
 def _read_selected[Model: BaseModel](
-    store: CoreJSONArtifactStore, ref: ArtifactRef, *, kind: str, model: type[Model]
+    store: ArtifactReader, ref: ArtifactRef, *, kind: str, model: type[Model]
 ) -> Model:
     schema = SchemaInfo(name=kind, version="1.0")
     if (
@@ -217,6 +231,36 @@ def _read_selected[Model: BaseModel](
     ):
         raise ValueError("fabric_source_cut_selected_profile_mismatch")
     return model.model_validate_json(read_core_json_artifact_bytes(store, ref))
+
+
+def _source_cut_snapshot_inputs(
+    binding_ref: ArtifactRef, member_refs: tuple[ArtifactRef, ...]
+) -> list[InputRef]:
+    return [
+        input_ref_from_artifact_ref(binding_ref, role="source_cut_binding"),
+        *(input_ref_from_artifact_ref(ref, role="source_cut_member") for ref in member_refs),
+    ]
+
+
+def _read_source_cut_denominator(
+    store: ArtifactReader, ref: ArtifactRef, *, query_context_ref: Digest
+) -> tuple[_FabricSourceCutDenominator, _FabricSourceCutSnapshot]:
+    denominator = _read_selected(
+        store, ref, kind=_DENOMINATOR_KIND, model=_FabricSourceCutDenominator
+    )
+    snapshot = _read_selected(
+        store, denominator.snapshot_ref, kind=_SNAPSHOT_KIND, model=_FabricSourceCutSnapshot
+    )
+    if (
+        denominator.query_context_ref != query_context_ref
+        or tuple(row.native_member_ref for row in denominator.assessments) != snapshot.member_refs
+        or store.get_manifest(ref).inputs
+        != [input_ref_from_artifact_ref(denominator.snapshot_ref, role="source_cut_snapshot")]
+        or store.get_manifest(denominator.snapshot_ref).inputs
+        != _source_cut_snapshot_inputs(snapshot.binding_ref, snapshot.member_refs)
+    ):
+        raise ValueError("fabric_source_cut_persisted_lineage_mismatch")
+    return denominator, snapshot
 
 
 def _persist_selected(
@@ -241,6 +285,15 @@ def _persist_selected(
     ).inputs != (inputs or []):
         raise ValueError("fabric_source_cut_selected_readback_mismatch")
     return ref
+
+
+def _source_signing_profile_inputs(
+    profile: AdmittedEpochTransitionSigningProfile,
+) -> list[InputRef]:
+    return [
+        input_ref_from_artifact_ref(profile.signing_profile_ref, role="signing_profile"),
+        input_ref_from_artifact_ref(profile.admission_ref, role="profile_admission"),
+    ]
 
 
 def persist_fabric_source_cut_binding(
@@ -392,14 +445,10 @@ class FabricSourceCutEpochBoundaryAdapter:
             raise ValueError("fabric_source_cut_registration_or_query_mismatch")
         resolved = self._reconcile(registration, owner_query)
         snapshot_ref = persisted.owner_source_snapshot_ref
-        snapshot = _read_selected(
-            self._artifacts, snapshot_ref, kind=_SNAPSHOT_KIND, model=_FabricSourceCutSnapshot
-        )
-        denominator = _read_selected(
+        denominator, snapshot = _read_source_cut_denominator(
             self._artifacts,
             persisted.denominator_receipt_ref,
-            kind=_DENOMINATOR_KIND,
-            model=_FabricSourceCutDenominator,
+            query_context_ref=owner_query.requested_query_context_ref,
         )
         actual_members = tuple(
             _read_selected(self._artifacts, ref, kind=_MEMBER_KIND, model=_FabricSourceCutMember)
@@ -410,7 +459,6 @@ class FabricSourceCutEpochBoundaryAdapter:
             or snapshot.binding_ref != resolved.binding_ref
             or snapshot.selected != resolved.basis
             or denominator.snapshot_ref != snapshot_ref
-            or denominator.query_context_ref != owner_query.requested_query_context_ref
             or denominator.assessments != resolved.assess(snapshot.member_refs)
             or persisted
             != self._batch(
@@ -423,12 +471,6 @@ class FabricSourceCutEpochBoundaryAdapter:
             )
         ):
             raise ValueError("fabric_source_cut_persisted_denominator_mismatch")
-        if self._artifacts.get_manifest(snapshot_ref).inputs != self._snapshot_inputs(
-            resolved.binding_ref, snapshot.member_refs
-        ) or self._artifacts.get_manifest(persisted.denominator_receipt_ref).inputs != [
-            input_ref_from_artifact_ref(snapshot_ref, role="source_cut_snapshot")
-        ]:
-            raise ValueError("fabric_source_cut_persisted_lineage_mismatch")
 
     def _reconcile(
         self, registration: EpochBoundarySourceRegistration, owner_query: EpochResolutionQuery
@@ -575,7 +617,7 @@ class FabricSourceCutEpochBoundaryAdapter:
                 binding_ref=resolved.binding_ref, member_refs=refs, selected=resolved.basis
             ),
             kind=_SNAPSHOT_KIND,
-            inputs=self._snapshot_inputs(resolved.binding_ref, refs),
+            inputs=_source_cut_snapshot_inputs(resolved.binding_ref, refs),
         )
         denominator_ref = _persist_selected(
             self._artifacts,
@@ -590,15 +632,6 @@ class FabricSourceCutEpochBoundaryAdapter:
         return self._batch(
             registration, query, resolved.binding_ref, snapshot_ref, denominator_ref, assessments
         )
-
-    @staticmethod
-    def _snapshot_inputs(
-        binding_ref: ArtifactRef, members: tuple[ArtifactRef, ...]
-    ) -> list[InputRef]:
-        return [
-            input_ref_from_artifact_ref(binding_ref, role="source_cut_binding"),
-            *(input_ref_from_artifact_ref(ref, role="source_cut_member") for ref in members),
-        ]
 
     @staticmethod
     def _batch(
@@ -648,7 +681,7 @@ class FabricSourceCandidateRefusalError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class _ManagedCandidateUse:
+class _ManagedSourceUse:
     registration: EpochBoundarySourceRegistration
     query: EpochResolutionQuery
     recipient: AccessScope
@@ -658,7 +691,7 @@ class _ManagedCandidateUse:
 
 
 class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAdapter):
-    """Host-installed source owner for a private candidate epoch computation."""
+    """Host-installed finite source owner for candidate and enrolled private epoch use."""
 
     def __init__(
         self,
@@ -675,6 +708,7 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
         history: FileSemanticEpochHistoryRepository,
         audience: str,
         legal_profile: str,
+        decision_validity_profile: tuple[EpochDeployment, ArtifactRef] | None = None,
     ) -> None:
         if (
             type(source) is not FiniteJsonlSourceOwner
@@ -693,6 +727,16 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
             capture_service.spiffe_id,
         ) != ("service", source.tenant_id, source.cell_id, source.capture_spiffe_id):
             raise ValueError("managed Fabric epoch requires the configured capture service")
+
+        if decision_validity_profile is not None:
+            from polisyos.runtime.quality.epoch_deployment import EpochDeployment
+
+            deployment, signing_profile_ref = decision_validity_profile
+            if (
+                type(deployment) is not EpochDeployment
+                or type(signing_profile_ref) is not ArtifactRef
+            ):
+                raise ValueError("managed Fabric epoch requires an exact deployed signing profile")
 
         # Historical and live verification use the same installed SQLite owner.
         super().__init__(
@@ -715,8 +759,9 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
         self._rights = rights
         self._audience = audience
         self._legal_profile = legal_profile
-        self._candidate_use: ContextVar[_ManagedCandidateUse | None] = ContextVar(
-            "managed_fabric_epoch_candidate_use", default=None
+        self._decision_validity_profile = decision_validity_profile
+        self._source_use: ContextVar[_ManagedSourceUse | None] = ContextVar(
+            "managed_fabric_epoch_source_use", default=None
         )
 
     @contextmanager
@@ -727,8 +772,37 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
         finally:
             reset_current_access_scope(token)
 
+    def _supports_purpose(self, purpose: str) -> bool:
+        return purpose == "candidate_simulation" or (
+            purpose == _DECISION_VALIDITY_PURPOSE and self._decision_validity_profile is not None
+        )
+
+    def _require_source_signing_profile(
+        self, query: EpochResolutionQuery
+    ) -> AdmittedEpochTransitionSigningProfile | None:
+        if query.authority_purpose != _DECISION_VALIDITY_PURPOSE:
+            return None
+        profile = self._decision_validity_profile
+        if profile is None:
+            raise FabricSourceCandidateRefusalError(
+                "epoch_fabric_source_signing_profile_not_admitted"
+            )
+        deployment, signing_profile_ref = profile
+        try:
+            with deployment.composition_scope(runtime_artifact_store=self._artifacts):
+                return deployment.resolve_admitted_signing_profile(
+                    require_active_signer=True,
+                    signing_profile_ref=signing_profile_ref,
+                    authority_purpose=query.authority_purpose,
+                    requested_query_context_ref=query.requested_query_context_ref,
+                )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise FabricSourceCandidateRefusalError(
+                "epoch_fabric_source_signing_profile_not_admitted"
+            ) from exc
+
     @contextmanager
-    def _hold_candidate_use(
+    def _hold_source_use(
         self,
         *,
         registration: EpochBoundarySourceRegistration,
@@ -736,13 +810,15 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
     ) -> Iterator[None]:
         recipient = get_current_access_scope_or_none()
         if (
-            query.authority_purpose != "candidate_simulation"
+            not self._supports_purpose(query.authority_purpose)
             or recipient is None
-            or self._candidate_use.get() is not None
+            or self._source_use.get() is not None
         ):
             raise FabricSourceCandidateRefusalError(
                 "epoch_fabric_source_candidate_scope_unavailable"
             )
+
+        self._require_source_signing_profile(query)
 
         # Read the registered CAP frontier before opening the document grant.
         binding_ref = self._bindings[registration.owner_source_ref]
@@ -794,15 +870,13 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
                     or resolved.members[-1].progress != latest
                 ):
                     raise SourceAccessRefusal("source_candidate_not_latest")
-                token = self._candidate_use.set(
-                    _ManagedCandidateUse(
-                        registration, query, recipient, resolved, binding, admitted
-                    )
+                token = self._source_use.set(
+                    _ManagedSourceUse(registration, query, recipient, resolved, binding, admitted)
                 )
                 try:
                     yield
                 finally:
-                    self._candidate_use.reset(token)
+                    self._source_use.reset(token)
         except SourceAccessRefusal as exc:
             raise FabricSourceCandidateRefusalError(f"epoch_fabric_{exc.reason}") from exc
         except FiniteSourceOwnerError as exc:
@@ -810,7 +884,7 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
                 "epoch_fabric_source_generation_not_current"
             ) from exc
 
-    def _append_current_candidate(
+    def _append_current_source(
         self,
         *,
         registration: EpochBoundarySourceRegistration,
@@ -819,8 +893,8 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
         manifest: SemanticEpochManifest,
         manifest_ref: ArtifactRef,
         expected_history: str,
-    ) -> EpochHistoryAppendReceipt:
-        held = self._candidate_use.get()
+    ) -> tuple[EpochHistoryAppendReceipt, ArtifactRef | None]:
+        held = self._source_use.get()
         if (
             held is None
             or held.registration != registration
@@ -865,7 +939,18 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
                     or capture.source_history_sha256 != latest.progress.source_history_sha256
                 ):
                     raise SourceAccessRefusal("source_candidate_live_cut_mismatch")
-                return self._history.append_if_current(
+                profile = self._require_source_signing_profile(query)
+                profile_ref = (
+                    _persist_selected(
+                        self._artifacts,
+                        profile,
+                        kind=_SOURCE_SIGNING_PROFILE_KIND,
+                        inputs=_source_signing_profile_inputs(profile),
+                    )
+                    if profile is not None
+                    else None
+                )
+                append = self._history.append_if_current(
                     expected_head_refs=manifest.predecessor_refs,
                     manifest_ref=manifest_ref,
                     native_member_ref=manifest_ref,
@@ -873,13 +958,14 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
                     expected_resulting_history_snapshot_hash=expected_history,
                     effect_expires_at=held.admitted.grant.expires_at,
                 )
+                return append, profile_ref
         except SemanticEpochEffectExpiredError as exc:
             raise SourceAccessRefusal("source_grant_expired_at_effect") from exc
         except CursorStoreConflict as exc:
             raise SourceAccessRefusal("source_candidate_frontier_changed") from exc
 
     def _require_staging_deadline(self) -> None:
-        held = self._candidate_use.get()
+        held = self._source_use.get()
         if held is None:
             raise FabricSourceCandidateRefusalError("epoch_fabric_source_candidate_hold_missing")
         if datetime.now(UTC) >= held.admitted.grant.expires_at:
@@ -891,7 +977,7 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
         query: EpochResolutionQuery,
         resolved: _ReconciledSourceCut,
     ) -> EpochBoundaryOwnerBatch:
-        held = self._candidate_use.get()
+        held = self._source_use.get()
         if (
             held is None
             or held.registration != registration
@@ -902,3 +988,58 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
             raise FabricSourceCandidateRefusalError("epoch_fabric_source_candidate_hold_missing")
         self._require_staging_deadline()
         return super()._persist_batch(registration, query, resolved)
+
+
+def build_deployed_managed_source_epoch_service(
+    *,
+    deployment: EpochDeployment,
+    owner: ManagedFabricSourceCutEpochBoundaryAdapter,
+    registration: EpochBoundarySourceRegistration,
+    facet_registry: SemanticFacetRegistry,
+    facet_provider: SemanticFacetProvider,
+) -> SemanticEpochService:
+    """Bind one configured native source owner to the deployment's epoch executor.
+
+    A host passes its existing finite source, rights, capture-frontier and file
+    history owners through the managed adapter. This composition reads exact
+    deployment evidence and never appoints a source, verifier or signer from
+    request data. Callers pass the native query for a committed source cut to
+    the returned service. The unconfigured deployment stays fail-closed.
+    """
+    from polisyos.runtime.quality.chronology_qualification import QualificationConsumer
+    from polisyos.runtime.quality.epoch_deployment import EpochDeployment
+
+    if type(deployment) is not EpochDeployment:
+        raise TypeError("managed source epoch requires a registered deployment")
+    if (
+        type(owner) is not ManagedFabricSourceCutEpochBoundaryAdapter
+        or registration.owner_kind != owner.owner_kind
+        or registration.owner_source_ref not in owner._bindings
+    ):
+        raise ValueError("managed source epoch requires the exact installed source registration")
+
+    profile = owner._decision_validity_profile
+    if profile is not None and profile[0] is not deployment:
+        raise ValueError("managed source signing profile belongs to a different deployment")
+    with deployment.composition_scope(runtime_artifact_store=owner._artifacts):
+        policy_owner = deployment._state().chronology_policy_owner
+    if policy_owner is None:
+        raise ValueError("managed source epoch has no appointed native chronology owner")
+    service = SemanticEpochService(
+        boundary_registry=build_boundary_registry((registration,)),
+        boundary_adapters={owner.owner_kind: owner},
+        facet_registry=facet_registry,
+        facet_provider=facet_provider,
+        history=owner._history,
+        artifact_store=owner._artifacts,
+        qualification_consumer=QualificationConsumer.from_deployment(
+            deployment, runtime_artifact_store=owner._artifacts
+        ),
+        chronology_adapter=SemanticEpochQualificationAdapter(
+            history=owner._history,
+            artifacts=owner._artifacts,
+            policy_owner=policy_owner,
+        ),
+    )
+    service._managed_source_deployment = deployment
+    return service

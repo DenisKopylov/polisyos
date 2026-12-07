@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from polisyos.runtime.quality.acquisition_executor import AdmissionPassport
+    from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.epoch_source_boundary import (
         ManagedFabricSourceCutEpochBoundaryAdapter,
     )
@@ -5101,6 +5102,7 @@ class SemanticEpochService:
         self._qualification_consumer = qualification_consumer
         self._chronology_adapter = chronology_adapter
         self._resolution_components_established = True
+        self._managed_source_deployment: EpochDeployment | None = None
 
     @classmethod
     def for_unallocated_policy_query(cls, *, artifact_store: ArtifactStore) -> SemanticEpochService:
@@ -5457,7 +5459,7 @@ class SemanticEpochService:
         managed: ManagedFabricSourceCutEpochBoundaryAdapter | None = None
         if any(row.owner_kind == "fabric_source_cut" for row in batches):
             if mode == "ordinary" and len(batches) == 1:
-                managed = self._managed_candidate_owner(query)
+                managed = self._managed_source_owner(query)
             if managed is None:
                 return self._negative(
                     mode=mode,
@@ -5547,7 +5549,7 @@ class SemanticEpochService:
                 expected_resulting_history_snapshot_hash=staged.history_snapshot_content_hash,
             )
         else:
-            append = managed._append_current_candidate(
+            append, source_profile_ref = managed._append_current_source(
                 registration=self._boundary_registry.registrations[0],
                 query=query,
                 batch=batches[0],
@@ -5555,6 +5557,8 @@ class SemanticEpochService:
                 manifest_ref=manifest_ref,
                 expected_history=staged.history_snapshot_content_hash,
             )
+            if source_profile_ref is not None:
+                owner_receipt_refs = (*owner_receipt_refs, source_profile_ref)
         if (
             append.status == "conflict"
             or append.history_receipt_ref is None
@@ -5589,15 +5593,11 @@ class SemanticEpochService:
             receipt=receipt,
         )
 
-    def _managed_candidate_owner(
+    def _managed_source_owner(
         self, query: EpochResolutionQuery
     ) -> ManagedFabricSourceCutEpochBoundaryAdapter | None:
         registrations = self._boundary_registry.registrations
-        if (
-            query.authority_purpose != "candidate_simulation"
-            or len(registrations) != 1
-            or registrations[0].owner_kind != "fabric_source_cut"
-        ):
+        if len(registrations) != 1 or registrations[0].owner_kind != "fabric_source_cut":
             return None
         from polisyos.runtime.quality.epoch_source_boundary import (
             ManagedFabricSourceCutEpochBoundaryAdapter,
@@ -5607,8 +5607,13 @@ class SemanticEpochService:
         if (
             type(installed) is ManagedFabricSourceCutEpochBoundaryAdapter
             and installed._history is self._history
+            and installed._supports_purpose(query.authority_purpose)
         ):
-            return installed
+            profile = installed._decision_validity_profile
+            if query.authority_purpose == "candidate_simulation" or (
+                profile is not None and profile[0] is self._managed_source_deployment
+            ):
+                return installed
         return None
 
     def resolve_and_persist_epoch(
@@ -5617,14 +5622,14 @@ class SemanticEpochService:
         """Resolve complete owner inputs, append native history, and persist C2 proof."""
         self._require_resolution_components()
         try:
-            managed = self._managed_candidate_owner(query)
+            managed = self._managed_source_owner(query)
             if managed is not None:
                 from polisyos.runtime.quality.epoch_source_boundary import (
                     FabricSourceCandidateRefusalError,
                 )
 
                 try:
-                    with managed._hold_candidate_use(
+                    with managed._hold_source_use(
                         registration=self._boundary_registry.registrations[0], query=query
                     ):
                         return self._resolve_and_append_epoch(query)
@@ -5681,10 +5686,10 @@ class SemanticEpochService:
     ) -> PreparedSemanticEpoch:
         """Persist a stable candidate/stamp without moving a native head."""
         self._require_resolution_components()
-        managed = self._managed_candidate_owner(query)
+        managed = self._managed_source_owner(query)
         if managed is None:
             return self._prepare_candidate(query, boundary_candidate_refs)
-        with managed._hold_candidate_use(
+        with managed._hold_source_use(
             registration=self._boundary_registry.registrations[0], query=query
         ):
             prepared = self._prepare_candidate(query, boundary_candidate_refs)

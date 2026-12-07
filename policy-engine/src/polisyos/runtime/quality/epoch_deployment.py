@@ -318,6 +318,7 @@ class EpochDeployment:
         signing_profile_ref: artifacts.ArtifactRef,
         authority_purpose: str,
         requested_query_context_ref: contract.Digest,
+        require_active_signer: bool = False,
     ) -> AdmittedEpochTransitionSigningProfile:
         """Resolve one exact independently signed profile admission and its bytes."""
         from polisyos.runtime.quality.epoch_transition_origin import (
@@ -347,6 +348,13 @@ class EpochDeployment:
                 or admission.signing_profile_content_hash != str(signing_profile_ref.artifact_id)
             ):
                 raise ValueError("epoch signing profile admission binding mismatch")
+            if require_active_signer:
+                verifier = self._verifier("transition_signature")
+                active_keys = set(verifier.trusted_key_ids) - set(verifier.revoked_key_ids)
+                if not active_keys.intersection(profile.signer_key_ids):
+                    raise ValueError(
+                        "epoch transition signing profile has no active trusted signer"
+                    )
             return AdmittedEpochTransitionSigningProfile(
                 signing_profile_ref=signing_profile_ref,
                 signing_profile_content_hash=admission.signing_profile_content_hash,

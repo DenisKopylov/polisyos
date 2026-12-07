@@ -76,16 +76,24 @@ from polisyos.runtime.quality.epoch_source_boundary import (
     FabricSourceCutEpochBoundaryAdapter,
     FabricSourceCutMemberBinding,
     ManagedFabricSourceCutEpochBoundaryAdapter,
+    build_deployed_managed_source_epoch_service,
     persist_fabric_source_cut_binding,
 )
+from polisyos.runtime.quality.semantic_epoch_qualification import (
+    build_semantic_epoch_native_deployment,
+)
 from polisyos.runtime.quality.semantic_epoch_store import FileSemanticEpochHistoryRepository
+from tests._helpers.managed_source_epoch import (
+    ManagedSourceTestSigner,
+    issue_and_check_source_epoch,
+)
 from tests._helpers.semantic_epoch_native import (
     NativeEpochFixtureCustodian,
     sign_native_epoch_scenario,
 )
 from tests._helpers.source_progress import finite_source_reader
+from tests.unit.runtime.http.test_organization_authority import _loopback_jwks
 from tests.unit.runtime.quality.test_epoch_source_boundary import (
-    _CELL,
     _TENANT,
     _URL,
     _capture,
@@ -97,8 +105,10 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Literal
 
+    from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.epoch_source_boundary import _ReconciledSourceCut
 
+_CELL = "018f47a0-0000-7000-8000-000000000001"
 _PURPOSE = "candidate_simulation"
 _AUDIENCE = "managed-source-epoch-fixture"
 _PUBLISHER = f"spiffe://fixture.policyos.test/cell/{_CELL}/svc/source-publisher"
@@ -115,51 +125,35 @@ def _actor(scope: AccessScope) -> Iterator[None]:
         reset_current_access_scope(token)
 
 
-def _authenticated_local_readers(root: Path, now: datetime) -> tuple[AccessScope, AccessScope]:
-    """Use the normal JWT verifier and an independently rooted local key file."""
+def _authenticated_local_readers(now: datetime) -> tuple[AccessScope, AccessScope]:
+    """Verify both local test readers against their issuer's HTTP JWKS."""
     key = Ed25519PrivateKey.generate()
-    kid = "managed-source-reader-fixture"
-    jwks = root / "owner-jwks.json"
-    jwks.write_text(
-        json.dumps(
-            {
-                "keys": [
-                    {
-                        **jwt.algorithms.OKPAlgorithm.to_jwk(key.public_key(), as_dict=True),
-                        "kid": kid,
-                        "alg": "EdDSA",
-                        "use": "sig",
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    issuer = "https://oidc.fixture.policyos.test"
-    provider = SPIFFEIdentityProvider(
-        keycloak_issuer_url=issuer,
-        keycloak_jwks_uri=jwks.as_uri(),
-        expected_audience=_AUDIENCE,
-        allowed_jwt_kids=frozenset({kid}),
-    )
-
-    def verified(subject: str) -> AccessScope:
-        claims = {
-            "sub": subject,
-            "tenant_id": _TENANT,
-            "cell_id": _CELL,
-            "iss": issuer,
-            "aud": _AUDIENCE,
-            "iat": int(now.timestamp()),
-            "exp": int((now + timedelta(minutes=5)).timestamp()),
-            "jti": f"local-issued-{subject}",
-        }
-        token = jwt.encode(claims, key, algorithm="EdDSA", headers={"kid": kid})
-        return AccessScope.from_user_claims(
-            provider.extract_user_claims(token, expected_cell_id=_CELL)
+    kid = "local-oidc-0"
+    with _loopback_jwks((key,)) as (issuer,):
+        provider = SPIFFEIdentityProvider(
+            keycloak_issuer_url=issuer,
+            keycloak_jwks_uri=f"{issuer}/jwks",
+            expected_audience=_AUDIENCE,
+            allowed_jwt_kids=frozenset({kid}),
         )
 
-    return verified("selected-reader"), verified("different-reader")
+        def verified(subject: str) -> AccessScope:
+            claims = {
+                "sub": subject,
+                "tenant_id": _TENANT,
+                "cell_id": _CELL,
+                "iss": issuer,
+                "aud": _AUDIENCE,
+                "iat": int(now.timestamp()),
+                "exp": int((now + timedelta(minutes=5)).timestamp()),
+                "jti": f"local-issued-{subject}",
+            }
+            token = jwt.encode(claims, key, algorithm="EdDSA", headers={"kid": kid})
+            return AccessScope.from_user_claims(
+                provider.extract_user_claims(token, expected_cell_id=_CELL)
+            )
+
+        return verified("selected-reader"), verified("different-reader")
 
 
 def _owner(
@@ -229,15 +223,28 @@ def _delay_head_selection(patch: pytest.MonkeyPatch, *, expires_at: datetime) ->
     return at_fsync
 
 
-@pytest.mark.parametrize("mode", ["live", "expiry", "prepare-expiry"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "live",
+        "expiry",
+        "prepare-expiry",
+        "decision-validity",
+        pytest.param("decision-validity-http", marks=pytest.mark.integration),
+    ],
+)
 def test_managed_source_cut_appends_only_during_live_same_cut(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    mode: Literal["live", "expiry", "prepare-expiry"],
+    mode: Literal[
+        "live", "expiry", "prepare-expiry", "decision-validity", "decision-validity-http"
+    ],
 ) -> None:
     root = tmp_path.resolve()
+    decision_validity = mode in ("decision-validity", "decision-validity-http")
+    purpose = "decision_validity_epoch_transition" if decision_validity else _PURPOSE
     now = datetime.now(UTC)
-    user, other_user = _authenticated_local_readers(root, now)
+    user, other_user = _authenticated_local_readers(now)
     recipient = SourceRecipient(tenant_id=_TENANT, cell_id=_CELL, subject=user.user_sub)
     holder = SourceHolder(
         issuer_id="managed-source-fixture-holder", tenant_id=_TENANT, cell_id=_CELL
@@ -249,6 +256,8 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
     publisher = AccessScope.for_service(tenant_id=_TENANT, cell_id=_CELL, spiffe_id=_PUBLISHER)
     capturer = AccessScope.for_service(tenant_id=_TENANT, cell_id=_CELL, spiffe_id=_CAPTURER)
     artifacts = FileSystemCAS(root / "epoch")
+    if decision_validity:
+        artifacts = artifacts.for_tenant(_TENANT, _CELL)
     documents = FileSystemCAS(root / "documents").for_tenant(_TENANT, _CELL)
     retention = FileSystemCAS(root / "recipient-retention").for_tenant(_TENANT, _CELL)
     frontier_root = root / "frontier"
@@ -266,7 +275,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             grant_id="managed-source-prior",
             source_id=source_id,
             source_sha256=document_representation_sha256(first_document),
-            purpose=_PURPOSE,
+            purpose=purpose,
             audience=_AUDIENCE,
             window=SourceDateWindow(start=now.date(), end=now.date()),
         )
@@ -280,7 +289,12 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             storage_profile="native-retention",
             issued_at=now,
             effective_at=now,
-            expires_at=now + (timedelta(minutes=10) if mode == "live" else timedelta(seconds=12)),
+            expires_at=now
+            + (
+                timedelta(minutes=10)
+                if mode == "live" or decision_validity
+                else timedelta(seconds=12)
+            ),
         )
         event = rights.issue(
             SignedSourceUseGrant(
@@ -385,7 +399,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                     partition_key=plan.partition_key,
                     recipient=recipient,
                     document_source_id=source_id,
-                    purpose=_PURPOSE,
+                    purpose=purpose,
                     audience=_AUDIENCE,
                     members=members,
                 ),
@@ -400,7 +414,10 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
         binding_ref, registration = register(first_member)
 
         def open_adapter(
-            ref: ArtifactRef, *, managed: bool = False
+            ref: ArtifactRef,
+            *,
+            managed: bool = False,
+            decision_validity_profile: tuple[EpochDeployment, ArtifactRef] | None = None,
         ) -> FabricSourceCutEpochBoundaryAdapter:
             selected_frontier = FileSystemCAS(scoped_frontier)
             if managed:
@@ -417,6 +434,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                     history=history,
                     audience=_AUDIENCE,
                     legal_profile=_LEGAL_PROFILE,
+                    decision_validity_profile=decision_validity_profile,
                 )
             return FabricSourceCutEpochBoundaryAdapter(
                 artifacts=FileSystemCAS(artifacts.root),
@@ -441,29 +459,36 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             selected_registration: epoch.EpochBoundarySourceRegistration,
             selected_adapter: FabricSourceCutEpochBoundaryAdapter,
             *,
-            qualified_service: epoch.SemanticEpochService | None = None,
+            deployment: EpochDeployment | None = None,
         ) -> epoch.SemanticEpochService:
+            facets = epoch.build_facet_registry(
+                (
+                    epoch.SemanticFacetRegistration(
+                        facet_id="source-legal-profile", source_binding_ref=facet_source
+                    ),
+                ),
+            )
+            provider = epoch.ArtifactSemanticFacetProvider(
+                artifacts=artifacts, source_refs={facet_source: facet}
+            )
+            if deployment is not None:
+                assert isinstance(selected_adapter, ManagedFabricSourceCutEpochBoundaryAdapter)
+                return build_deployed_managed_source_epoch_service(
+                    deployment=deployment,
+                    owner=selected_adapter,
+                    registration=selected_registration,
+                    facet_registry=facets,
+                    facet_provider=provider,
+                )
             return epoch.SemanticEpochService(
                 boundary_registry=epoch.build_boundary_registry((selected_registration,)),
                 boundary_adapters={selected_adapter.owner_kind: selected_adapter},
-                facet_registry=epoch.build_facet_registry(
-                    (
-                        epoch.SemanticFacetRegistration(
-                            facet_id="source-legal-profile", source_binding_ref=facet_source
-                        ),
-                    ),
-                ),
-                facet_provider=epoch.ArtifactSemanticFacetProvider(
-                    artifacts=artifacts, source_refs={facet_source: facet}
-                ),
+                facet_registry=facets,
+                facet_provider=provider,
                 history=history,
                 artifact_store=artifacts,
-                qualification_consumer=qualified_service._qualification_consumer
-                if qualified_service is not None
-                else chronology_qualification.QualificationConsumer.from_unallocated_policy_authority(),
-                chronology_adapter=qualified_service._chronology_adapter
-                if qualified_service is not None
-                else epoch.SemanticEpochQualificationAdapter.from_unallocated_policy_authority(
+                qualification_consumer=chronology_qualification.QualificationConsumer.from_unallocated_policy_authority(),
+                chronology_adapter=epoch.SemanticEpochQualificationAdapter.from_unallocated_policy_authority(
                     history=history, artifacts=artifacts
                 ),
             )
@@ -471,7 +496,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
         service = build_service(registration, open_adapter(binding_ref))
         committed_at = first_receipt.committed_at
         assert committed_at is not None
-        query = _query(artifacts, identity, retrieved=now, committed=committed_at, purpose=_PURPOSE)
+        query = _query(artifacts, identity, retrieved=now, committed=committed_at, purpose=purpose)
 
         with _actor(user):
             prepared = service.prepare_epoch_candidate(query=query, boundary_candidate_refs={})
@@ -505,7 +530,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                 prior_config=config,
             )
             qualified = chronology_qualification.QualificationConsumer.from_deployment(
-                appointed.deployment
+                appointed.deployment, runtime_artifact_store=artifacts
             ).qualify(request=appointed.query, adapter=appointed.adapter)
             assert isinstance(qualified, chronology.NativeChronologyQualified)
             assert qualified.proof_result.verified_member_count == 1
@@ -514,10 +539,33 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                 "epoch_fabric_source_production_authority_not_established",
             )
 
+        signer = None
+        source_deployment = appointed.deployment
+        if decision_validity:
+            signer = ManagedSourceTestSigner.create(artifacts, root / "private-signing")
+            refused_profile = (appointed.deployment, signer.profile_ref)
+            unsigned = build_service(
+                registration,
+                open_adapter(binding_ref, managed=True, decision_validity_profile=refused_profile),
+                deployment=appointed.deployment,
+            )
+            with _actor(user):
+                rejected = unsigned.resolve_and_persist_epoch(query=query)
+            assert rejected.failure_codes == ("epoch_fabric_source_signing_profile_not_admitted",)
+            assert (
+                history.resolve_scope_history(scope=identity, authority_purpose=purpose).entries
+                == ()
+            )
+            config = signer.enroll(
+                appointed.config, requested_query_context_ref=query.requested_query_context_ref
+            )
+            source_deployment = build_semantic_epoch_native_deployment(config)
+
+        source_profile = (source_deployment, signer.profile_ref) if signer is not None else None
         managed = build_service(
             registration,
-            open_adapter(binding_ref, managed=True),
-            qualified_service=appointed.service,
+            open_adapter(binding_ref, managed=True, decision_validity_profile=source_profile),
+            deployment=source_deployment,
         )
         live_staging: list[str] = []
         native_staging = ManagedFabricSourceCutEpochBoundaryAdapter._persist_batch
@@ -541,7 +589,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             ManagedFabricSourceCutEpochBoundaryAdapter, "_persist_batch", check_live_staging
         )
         assert (
-            history.resolve_scope_history(scope=identity, authority_purpose=_PURPOSE).entries == ()
+            history.resolve_scope_history(scope=identity, authority_purpose=purpose).entries == ()
         )
         if mode == "prepare-expiry":
             native_prepare = managed._prepare_candidate
@@ -578,7 +626,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             assert expired.failure_codes == ("epoch_fabric_source_grant_expired_at_effect",)
             assert rights.current_head(request.grant_id).status == "expired"
             assert (
-                history.resolve_scope_history(scope=identity, authority_purpose=_PURPOSE).entries
+                history.resolve_scope_history(scope=identity, authority_purpose=purpose).entries
                 == ()
             )
             assert not history._heads_path.exists()
@@ -597,14 +645,29 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             replay = managed.resolve_and_persist_epoch(query=query)
             assert replay.status == "no_change", replay.failure_codes
             assert replay.epoch_ref == initial.epoch_ref
+        cold_artifacts = FileSystemCAS(artifacts.root)
+        if signer is not None:
+            cold_artifacts = cold_artifacts.for_tenant(_TENANT, _CELL)
         cold_history = FileSemanticEpochHistoryRepository(
-            root=root / "history", artifacts=FileSystemCAS(artifacts.root)
+            root=root / "history", artifacts=cold_artifacts
         )
-        first_view = cold_history.resolve_scope_history(scope=identity, authority_purpose=_PURPOSE)
+        first_view = cold_history.resolve_scope_history(scope=identity, authority_purpose=purpose)
         assert first_view.head_refs == (initial.epoch_ref,)
         assert len(first_view.entries) == 1
         assert first_view.entries[0].manifest_ref == initial.semantic_manifest_ref
         assert live_staging == [event, event]
+
+        issued = None
+        if signer is not None:
+            with _actor(user), rights.admit(user, request, ("derive",)):
+                issued = issue_and_check_source_epoch(
+                    artifacts,
+                    root,
+                    history,
+                    epoch_manifest_ref=first_view.entries[0].manifest_ref,
+                    source_bytes=admitted_bytes,
+                    source_sha256=first_row["representation_bytes_sha256"],
+                )
 
         original_prepared_bytes = artifacts.get_bytes(prepared.prepared_epoch_ref)
         with (
@@ -702,7 +765,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
         assert revoked.failure_codes == ("epoch_fabric_source_grant_revoked",)
         assert live_staging == [event, event]
         assert (
-            cold_history.resolve_scope_history(scope=identity, authority_purpose=_PURPOSE).head_refs
+            cold_history.resolve_scope_history(scope=identity, authority_purpose=purpose).head_refs
             == first_view.head_refs
         )
 
@@ -773,7 +836,6 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                 grant_event_sha256=successor_event,
             ),
         )
-        next_service = build_service(next_registration, open_adapter(next_binding, managed=True))
         successor_committed_at = second_receipt.committed_at
         assert successor_committed_at is not None
         next_query = _query(
@@ -781,7 +843,58 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             identity,
             retrieved=later.retrieved_at,
             committed=successor_committed_at,
-            purpose=_PURPOSE,
+            purpose=purpose,
+        )
+        if signer is not None:
+            # The prior independently signed query never admits the later source cut.
+            stale_profile_service = build_service(
+                next_registration,
+                open_adapter(next_binding, managed=True, decision_validity_profile=source_profile),
+                deployment=source_deployment,
+            )
+            with _actor(user):
+                rejected = stale_profile_service.resolve_and_persist_epoch(query=next_query)
+            assert rejected.failure_codes == ("epoch_fabric_source_signing_profile_not_admitted",)
+            assert (
+                cold_history.resolve_scope_history(
+                    scope=identity, authority_purpose=purpose
+                ).head_refs
+                == first_view.head_refs
+            )
+            config = signer.enroll(
+                config, requested_query_context_ref=next_query.requested_query_context_ref
+            )
+            revoked_config = config.model_copy(
+                update={"revoked_key_ids": (signer.transition_owner.signer.key_id,)}
+            )
+            revoked_deployment = build_semantic_epoch_native_deployment(revoked_config)
+            revoked = build_service(
+                next_registration,
+                open_adapter(
+                    next_binding,
+                    managed=True,
+                    decision_validity_profile=(
+                        revoked_deployment,
+                        signer.profile_ref,
+                    ),
+                ),
+                deployment=revoked_deployment,
+            )
+            with _actor(user):
+                rejected = revoked.resolve_and_persist_epoch(query=next_query)
+            assert rejected.failure_codes == ("epoch_fabric_source_signing_profile_not_admitted",)
+            assert (
+                cold_history.resolve_scope_history(
+                    scope=identity, authority_purpose=purpose
+                ).head_refs
+                == first_view.head_refs
+            )
+            source_deployment = build_semantic_epoch_native_deployment(config)
+            source_profile = (source_deployment, signer.profile_ref)
+        next_service = build_service(
+            next_registration,
+            open_adapter(next_binding, managed=True, decision_validity_profile=source_profile),
+            deployment=source_deployment,
         )
         with _actor(user):
             prepared_successor = next_service.prepare_epoch_candidate(
@@ -797,23 +910,67 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                 ),
                 root / "successor-native-policy",
                 custodian=custodian,
-                prior_config=appointed.config,
+                prior_config=config if signer is not None else appointed.config,
             )
-            successor = configured_successor.service.resolve_and_persist_epoch(query=next_query)
+            next_profile = (
+                (configured_successor.deployment, signer.profile_ref)
+                if signer is not None
+                else None
+            )
+            admitted_successor = build_service(
+                next_registration,
+                open_adapter(next_binding, managed=True, decision_validity_profile=next_profile),
+                deployment=configured_successor.deployment,
+            )
+            successor = admitted_successor.resolve_and_persist_epoch(query=next_query)
             assert successor.status == "appended", successor.failure_codes
             assert successor.epoch_ref == prepared_successor.stamp.epoch_ref
             assert successor.epoch_ref != initial.epoch_ref
-            retry = configured_successor.service.resolve_and_persist_epoch(query=next_query)
-            assert retry.status == "no_change", retry.failure_codes
-            assert retry.epoch_ref == successor.epoch_ref
+            if issued is not None:
+                assert signer is not None
+                transition_ref = issued.verify_signed_change(
+                    signer=signer,
+                    config=configured_successor.config,
+                    next_query_context_ref=next_query.requested_query_context_ref,
+                )
+                if mode == "decision-validity-http":
+                    from tests._helpers.managed_source_epoch_http import (
+                        assert_managed_source_epoch_http_readback,
+                    )
 
-        final_view = cold_history.resolve_scope_history(scope=identity, authority_purpose=_PURPOSE)
+                    with monkeypatch.context() as patch:
+                        readback = assert_managed_source_epoch_http_readback(
+                            root=root,
+                            store=issued.store,
+                            packet_ref=issued.packet_ref,
+                            transition_ref=transition_ref,
+                            native_query_context_ref=next_query.requested_query_context_ref,
+                            deployment_config=configured_successor.config,
+                            historical_cutoff=issued.historical_cutoff,
+                            monkeypatch=patch,
+                        )
+                    assert readback.current_projection["scoped_epoch_refs"] == [
+                        initial.epoch_ref,
+                        successor.epoch_ref,
+                    ]
+                    assert readback.current_projection[
+                        "decision_packet_ref"
+                    ] == issued.packet_ref.model_dump(mode="json")
+            else:
+                retry = admitted_successor.resolve_and_persist_epoch(query=next_query)
+                assert retry.status == "no_change", retry.failure_codes
+                assert retry.epoch_ref == successor.epoch_ref
+
+        final_view = cold_history.resolve_scope_history(scope=identity, authority_purpose=purpose)
         assert final_view.head_refs == (successor.epoch_ref,)
         assert final_view.entries[:1] == first_view.entries
         assert len(final_view.entries) == 2
         assert final_view.entries[-1].predecessor_refs == (initial.epoch_ref,)
         assert final_view.entries[-1].manifest_ref == successor.semantic_manifest_ref
-        assert live_staging == [event, event, successor_event, successor_event, successor_event]
+        expected_staging = [event, event, successor_event, successor_event]
+        if signer is None:
+            expected_staging.append(successor_event)
+        assert live_staging == expected_staging
 
         cold_source = replace(owner)
         cold_frontier = FileSystemCAS(scoped_frontier)

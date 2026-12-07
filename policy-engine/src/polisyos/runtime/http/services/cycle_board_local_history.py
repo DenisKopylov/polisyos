@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 _LOCAL_DIRECTORY = "cycle-board-local-history"
 _MAXIMUM_SELECTION_BYTES = 16_384
 _MAXIMUM_OWNER_BYTES = 1_000_000
+_MAXIMUM_GROUNDING_ATTEMPT_BYTES = 2_000_000
 _DIGEST_PATTERN = r"^sha256:[a-f0-9]{64}$"
 _G4_INPUT = "quality.g4.promotion_input_set"
 _G4_OUTPUT = "quality.g4.promotion_records"
@@ -157,9 +158,12 @@ def _native_payload(
     tenant_context = manifest.tenant_context
     owner = manifest.producer
     selected_producer = source.manifest.producer
+    byte_limit = (
+        _MAXIMUM_GROUNDING_ATTEMPT_BYTES if ref.kind == _GROUNDING_EFFORT else _MAXIMUM_OWNER_BYTES
+    )
     if (
         finished is None
-        or manifest.byte_size > _MAXIMUM_OWNER_BYTES
+        or manifest.byte_size > byte_limit
         or manifest.kind != ref.kind
         or owner is None
         or selected_producer is None

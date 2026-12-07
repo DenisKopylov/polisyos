@@ -91,6 +91,18 @@ unsafe_methods := {"POST", "PUT", "PATCH", "DELETE"}
 candidate_terminal_custody_resource_class := "runtime.evidence.acquisition.candidate_experiment.terminal_custody"
 model_revision_terminal_custody_resource_class := "runtime.evidence.acquisition.model_revision_terminal_custody"
 pre_admission_recovery_resource_class := "runtime.control_pre_admission_attempt.recovery"
+observation_resource_class := "runtime.observation_lifecycle"
+observation_path_prefix := "/api/v1/control/observation-lifecycle"
+observation_plan_path := sprintf("%s/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}", [observation_path_prefix])
+
+# Read and mutation routes share the resource class but have distinct permissions.
+observation_path_contracts := {
+	"GET": {"permission": "runs.view", "pattern": sprintf("^%s$", [observation_plan_path])},
+	"POST": {
+		"permission": "runs.launch",
+		"pattern": sprintf("^%s/(advance|rechecks|revisions)$", [observation_plan_path]),
+	},
+}
 
 # Every admitted action-guarded route has one exact permission/resource/authority
 # combination. Known values in a novel combination remain denied.
@@ -177,6 +189,7 @@ action_contracts := {
 		"runtime.evidence.context_candidate.create": {"tenant_collection"},
 		"runtime.evidence.model_input.use": {"request_bound"},
 		"runtime.evidence.model_input.use.terminal_custody": {"request_bound"},
+		observation_resource_class: {"tenant_collection"},
 		"runtime.policy_revision.edit": {"tenant_collection"},
 		"runtime.run_collection": {"tenant_collection"},
 		"runtime.run_collection.nl": {"tenant_collection"},
@@ -187,6 +200,7 @@ action_contracts := {
 	"runs.view": {
 		"runtime.artifact.policy_view": {"ownership_verified"},
 		"runtime.control_job.status": {"ownership_verified"},
+		observation_resource_class: {"tenant_collection"},
 		"runtime.policy_revision.read": {"tenant_collection"},
 		"runtime.run.design_workspace_executor": {"ownership_verified"},
 		"runtime.run_collection.nl_framing.read": {"tenant_collection"},
@@ -530,6 +544,14 @@ acquisition_mutation_path if {
 }
 
 protected_request_path if {
+	input.request.path == observation_path_prefix
+}
+
+protected_request_path if {
+	startswith(input.request.path, concat("/", [observation_path_prefix, ""]))
+}
+
+protected_request_path if {
 	some _class, contract in protected_resource_paths
 	some pattern in contract.patterns
 	regex.match(pattern, input.request.path)
@@ -539,6 +561,7 @@ request_path_resource_allow if {
 	not acquisition_get_path
 	not acquisition_mutation_path
 	not protected_request_path
+	resource_class != observation_resource_class
 	not resource_class in object.keys(protected_resource_paths)
 }
 
@@ -550,6 +573,13 @@ request_path_resource_allow if {
 request_path_resource_allow if {
 	acquisition_mutation_path
 	resource_class == "runtime.evidence.acquisition"
+}
+
+request_path_resource_allow if {
+	resource_class == observation_resource_class
+	contract := observation_path_contracts[input.request.method]
+	action_permission == contract.permission
+	regex.match(contract.pattern, input.request.path)
 }
 
 request_path_resource_allow if {

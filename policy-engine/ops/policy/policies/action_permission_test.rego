@@ -51,6 +51,44 @@ test_organization_transfer_requires_exact_scope_and_route if {
 	not action_permission.allow with input as runtime_action_input_at(foreign, "POST", path, "canonical_role_permissions")
 }
 
+test_observation_lifecycle_requires_exact_action_route_and_tenant if {
+	resource := "runtime.observation_lifecycle"
+	source := "canonical_role_permissions"
+	prefix := "/api/v1/control/observation-lifecycle"
+	path := concat("/", [prefix, "watch-1"])
+	reader := runtime_action_input("runs.view", resource, "tenant_collection", "tenant-a", ["runs.view"])
+	foreign_reader := runtime_action_input("runs.view", resource, "tenant_collection", "tenant-b", ["runs.view"])
+	writer := runtime_action_input("runs.launch", resource, "tenant_collection", "tenant-a", ["runs.view", "runs.launch"])
+	foreign_writer := runtime_action_input("runs.launch", resource, "tenant_collection", "tenant-b", ["runs.launch"])
+	read_only_writer := object.union(writer, {"identity": reader.identity})
+	other_action := runtime_action_input("runs.launch", "runtime.run_collection", "tenant_collection", "tenant-a", ["runs.launch"])
+
+	decision.allow with input as runtime_action_input_at(reader, "GET", path, source)
+	not decision.allow with input as runtime_action_input_at(foreign_reader, "GET", path, source)
+	not decision.allow with input as runtime_action_input_at(writer, "GET", path, source)
+	not decision.allow with input as runtime_action_input_at(reader, "DELETE", path, source)
+	unbound := object.remove(runtime_action_input_at(reader, "GET", path, source), ["action"])
+	decision.action_request with input as unbound
+	not decision.allow with input as unbound
+
+	every operation in ["advance", "rechecks", "revisions"] {
+		mutation := concat("/", [path, operation])
+		decision.allow with input as runtime_action_input_at(writer, "POST", mutation, source)
+		not decision.allow with input as runtime_action_input_at(reader, "POST", mutation, source)
+		not decision.allow with input as runtime_action_input_at(reader, "GET", mutation, source)
+		not decision.allow with input as runtime_action_input_at(read_only_writer, "POST", mutation, source)
+		not decision.allow with input as runtime_action_input_at(foreign_writer, "POST", mutation, source)
+		not decision.allow with input as runtime_action_input_at(other_action, "POST", mutation, source)
+	}
+	every wrong_path in [prefix, path, concat("/", [path, "stop"]), concat("/", [prefix, "!invalid", "advance"]), "/api/v1/control/runs"] {
+		not decision.allow with input as runtime_action_input_at(writer, "POST", wrong_path, source)
+	}
+	every wrong_path in [prefix, concat("/", [prefix, "!invalid"]), "/api/v1/control/jobs/watch-1"] {
+		not decision.allow with input as runtime_action_input_at(reader, "GET", wrong_path, source)
+	}
+	decision.allow with input as runtime_action_input_at(other_action, "POST", "/api/v1/control/runs", source)
+}
+
 test_private_source_discovery_cannot_authorize_materialization if {
 	permission := "evidence.discover"
 	candidate := runtime_action_input(permission, "runtime.fabric.private_source.discover", "request_bound", "", [permission])

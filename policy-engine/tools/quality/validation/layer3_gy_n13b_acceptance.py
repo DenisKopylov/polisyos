@@ -1561,7 +1561,7 @@ def _verify_acceptance_artifacts(
 
 
 def verify_persisted_acceptance_case(
-    store: artifacts.FileSystemCAS,
+    store: artifacts.FileSystemCAS | artifacts.ReadOnlyFileSystemCAS,
     receipt: AcceptanceCaseReceipt,
 ) -> None:
     """Reopen every durable acceptance artifact and rerun both consumers."""
@@ -1633,7 +1633,7 @@ def _persist_input_authority(
 
 
 def _consume_acceptance_methods(
-    store: artifacts.FileSystemCAS,
+    store: artifacts.FileSystemCAS | artifacts.ReadOnlyFileSystemCAS,
     *,
     certificate_ref: artifacts.ArtifactRef,
 ) -> tuple[ConsumerMethodExecution, ConsumerMethodExecution]:

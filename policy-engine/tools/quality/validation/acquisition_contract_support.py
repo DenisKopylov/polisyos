@@ -186,6 +186,8 @@ class LifecycleManifestFactory(Protocol):
         prospective_outputs: Mapping[str, bytes] | None = ...,
         generated_artifacts_bytes: bytes | None = ...,
         required_cas_artifact_ids: Sequence[str] | None = ...,
+        required_cas_artifact_roots: Sequence[tuple[str, Sequence[str]]] | None = ...,
+        metadata_lineage_ordinal: int = ...,
     ) -> N13bLifecycleManifest: ...
 
 
@@ -200,6 +202,8 @@ class MetadataEvidenceFactory(Protocol):
         journal_path: Path,
         cas_root: Path,
         baseline_path: Path,
+        journal_ref: str | None = ...,
+        journal_root: Path | None = ...,
     ) -> tuple[MetadataProbeExecutionEvidence, BaseModel]: ...
 
 

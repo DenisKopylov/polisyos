@@ -98,7 +98,11 @@ from .evidence_journal_custody import (
     n13b_generated_output_declared,
     n13b_universality_output,
 )
-from .metadata_lineage import metadata_lineage_path
+from .metadata_lineage import (
+    metadata_journal_locator,
+    metadata_lineage_journal_locator,
+    metadata_lineage_path,
+)
 
 
 class EvidenceBinding(_StrictModel):
@@ -528,6 +532,8 @@ def _require_current_metadata_journal_refs(
     evidence: MetadataProbeExecutionEvidence,
     *,
     journal_path: Path,
+    journal_ref: str | None = None,
+    journal_root: Path | None = None,
 ) -> None:
     """Reject persisted evidence refs that point outside the current journal."""
 
@@ -547,7 +553,20 @@ def _require_current_metadata_journal_refs(
             else ()
         ),
     )
-    expected = Path(journal_path).as_posix()
+    if journal_ref is None:
+        if journal_root is not None:
+            raise EvidenceJournalError("journal_event_ref_unresolved", "unexpected journal root")
+        expected = Path(journal_path).as_posix()
+    else:
+        if journal_root is None:
+            raise EvidenceJournalError("journal_event_ref_unresolved", "journal root required")
+        try:
+            actual_ref = metadata_journal_locator(journal_root, journal_path)
+        except ValueError as exc:
+            raise EvidenceJournalError("journal_event_ref_unresolved", str(exc)) from exc
+        if actual_ref != journal_ref:
+            raise EvidenceJournalError("journal_event_ref_unresolved", journal_ref)
+        expected = journal_ref
     for ref in refs:
         if ref is not None and ref.journal_path != expected:
             raise EvidenceJournalError("journal_event_ref_unresolved", ref.event_sha256)
@@ -585,6 +604,11 @@ def _reopen_current_metadata_receipts(
         DEFAULT_N13B_JOURNAL,
         metadata_lineage_ordinal,
     )
+    journal_ref = metadata_lineage_journal_locator(
+        root,
+        DEFAULT_N13B_JOURNAL,
+        metadata_lineage_ordinal,
+    )
     r2_evidence_path = metadata_lineage_path(
         DEFAULT_R2_METADATA_EVIDENCE,
         metadata_lineage_ordinal,
@@ -604,6 +628,8 @@ def _reopen_current_metadata_receipts(
     _require_current_metadata_journal_refs(
         stored_r2,
         journal_path=journal_path,
+        journal_ref=journal_ref,
+        journal_root=(root if journal_ref is not None else None),
     )
     r2_owner = _read_model(root / r2_owner_path, MetadataProbeOwner)
     r2, carrier_update = dependencies.derive_metadata_probe_execution_evidence(
@@ -612,6 +638,7 @@ def _reopen_current_metadata_receipts(
         journal_path=journal_path,
         cas_root=root / DEFAULT_N13B_CAS,
         baseline_path=baseline_path,
+        **({"journal_ref": journal_ref, "journal_root": root} if journal_ref is not None else {}),
     )
     _require_exact_artifact_payload(
         root / r2_evidence_path,
@@ -639,6 +666,8 @@ def _reopen_current_metadata_receipts(
     _require_current_metadata_journal_refs(
         stored_r3,
         journal_path=journal_path,
+        journal_ref=journal_ref,
+        journal_root=(root if journal_ref is not None else None),
     )
     d6_owner = _read_model(root / r3_owner_path, D6MetadataProbeOwner)
     r3 = dependencies.derive_d6_metadata_probe_execution_evidence(
@@ -647,6 +676,7 @@ def _reopen_current_metadata_receipts(
         journal_path=journal_path,
         cas_root=root / DEFAULT_N13B_CAS,
         baseline_path=baseline_path,
+        **({"journal_ref": journal_ref, "journal_root": root} if journal_ref is not None else {}),
     )
     _require_exact_artifact_payload(
         root / r3_evidence_path,
@@ -744,7 +774,15 @@ def derive_n13b_acquisition_executor_contract(
         root / DEFAULT_ACCEPTANCE_FALLBACK,
         AcceptanceFallbackSelection,
     )
-    acceptance = _read_model(root / DEFAULT_DERIVED_ACCEPTANCE, AcceptanceCaseReceipt)
+    acceptance_path = metadata_lineage_path(
+        DEFAULT_DERIVED_ACCEPTANCE,
+        metadata_lineage_ordinal,
+    )
+    acceptance_cas_root = metadata_lineage_path(
+        DEFAULT_N13B_CAS,
+        metadata_lineage_ordinal,
+    )
+    acceptance = _read_model(root / acceptance_path, AcceptanceCaseReceipt)
     universality_path = n13b_universality_output(generated_artifacts_bytes)
     historical_universality_evidence: tuple[tuple[Path, BaseModel, str], ...] = ()
     if universality_path == DEFAULT_UNIVERSALITY_RECEIPT_V2:
@@ -795,6 +833,7 @@ def derive_n13b_acquisition_executor_contract(
         raise N13bContractError("n13b_derivation_registry_owner_drift")
     universality_receipt_bytes = canonical_json_bytes(universality_receipt.model_dump(mode="json"))
     reentry = _read_model(root / reentry_path, N13bReentryTrace)
+    _require_reentry_acceptance_binding(reentry, acceptance)
     try:
         current_baseline_sha256 = _file_sha256(baseline_path)
     except OSError as exc:
@@ -849,6 +888,8 @@ def derive_n13b_acquisition_executor_contract(
         prospective_outputs=prospective_outputs,
         generated_artifacts_bytes=generated_artifacts_bytes,
         required_cas_artifact_ids=registry_update.required_cas_artifact_ids,
+        required_cas_artifact_roots=registry_update.required_cas_artifact_roots,
+        metadata_lineage_ordinal=metadata_lineage_ordinal,
     )
     local_lift = derive_local_lift_refusal(census=census, provision=provision)
     d2_source_growth = derive_d2_source_growth_backlog(
@@ -858,12 +899,12 @@ def derive_n13b_acquisition_executor_contract(
     if consumer_replay_bytes is None:
         derivation = derive_derivation_projection(
             acceptance=acceptance,
-            cas_root=root / DEFAULT_N13B_CAS,
+            cas_root=root / acceptance_cas_root,
         )
     else:
         derivation = derive_derivation_projection(
             acceptance=acceptance,
-            cas_root=root / DEFAULT_N13B_CAS,
+            cas_root=root / acceptance_cas_root,
             predecessor_bytes=(root / DEFAULT_DERIVED_ACCEPTANCE).read_bytes(),
             consumer_replay_bytes=consumer_replay_bytes,
         )
@@ -1010,7 +1051,7 @@ def derive_n13b_acquisition_executor_contract(
             acceptance_fallback,
             acceptance_fallback.selection_sha256,
         ),
-        (DEFAULT_DERIVED_ACCEPTANCE, acceptance, acceptance.receipt_sha256),
+        (acceptance_path, acceptance, acceptance.receipt_sha256),
         *replay_evidence,
         *historical_universality_evidence,
         (
@@ -1095,6 +1136,16 @@ def derive_n13b_acquisition_executor_contract(
         **values,
         contract_sha256=content_sha256(identity),
     )
+
+
+def _require_reentry_acceptance_binding(
+    reentry: N13bReentryTrace,
+    acceptance: AcceptanceCaseReceipt,
+) -> None:
+    """Require re-entry evidence to bind the selected typed acceptance receipt."""
+
+    if reentry.acceptance_case_receipt_sha256 != acceptance.receipt_sha256:
+        raise N13bContractError("n13b_reentry_acceptance_receipt_drift")
 
 
 def _evidence_binding(

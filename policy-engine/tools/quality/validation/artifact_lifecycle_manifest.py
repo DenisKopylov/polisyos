@@ -38,8 +38,10 @@ from .evidence_journal_custody import (
     _cas_manifest_view_relative,
     _n13b_lifecycle_families,
     _verify_n13b_source_integrity,
+    derive_cas_artifact_closure,
     n13b_universality_output,
 )
+from .metadata_lineage import metadata_lineage_path
 
 
 class LifecycleRegistration(_StrictModel):
@@ -151,13 +153,15 @@ def derive_lifecycle_manifest(
     prospective_outputs: Mapping[str, bytes] | None = None,
     generated_artifacts_bytes: bytes | None = None,
     required_cas_artifact_ids: Sequence[str] | None = None,
+    required_cas_artifact_roots: Sequence[tuple[str, Sequence[str]]] | None = None,
+    metadata_lineage_ordinal: int = 1,
 ) -> N13bLifecycleManifest:
     """Derive full custody registrations from both real lifecycle owner families."""
 
     root = Path(repo_root)
     if derived_artifact_id is None or certificate_artifact_id is None:
         acceptance = _read_model(
-            root / DEFAULT_DERIVED_ACCEPTANCE,
+            root / metadata_lineage_path(DEFAULT_DERIVED_ACCEPTANCE, metadata_lineage_ordinal),
             AcceptanceCaseReceipt,
         )
         derived_artifact_id = acceptance.derived_artifact_id
@@ -176,27 +180,50 @@ def derive_lifecycle_manifest(
     current_universality = n13b_universality_output(registry_bytes)
     _verify_n13b_source_integrity(root, families[1])
     outputs = tuple(sorted(str(value) for family in families for value in family["outputs"]))
-    if required_cas_artifact_ids is not None:
-        expected_cas_outputs = {
-            path
-            for artifact_id in required_cas_artifact_ids
-            for path in (
-                _cas_blob_relative(str(artifact_id)),
-                _cas_manifest_relative(str(artifact_id)),
-                _cas_manifest_view_relative(
-                    str(artifact_id),
-                    _cas_manifest_profile(root / DEFAULT_N13B_CAS, str(artifact_id))[1],
-                ),
-            )
-        }
-        cas_prefix = (DEFAULT_N13B_CAS / "artifacts/sha256").as_posix() + "/"
-        registered_cas_outputs = {path for path in outputs if path.startswith(cas_prefix)}
+    cas_root_groups = tuple(
+        (Path(relative_root), tuple(str(value) for value in ids))
+        for relative_root, ids in (required_cas_artifact_roots or ())
+    )
+    if not cas_root_groups and required_cas_artifact_ids is not None:
+        cas_root_groups = (
+            (DEFAULT_N13B_CAS, tuple(str(value) for value in required_cas_artifact_ids)),
+        )
+    cas_root_by_artifact: dict[str, Path] = {}
+    if cas_root_groups:
+        expected_cas_outputs: set[str] = set()
+        cas_prefixes: list[str] = []
+        for cas_root_relative, root_ids in cas_root_groups:
+            cas_root = root / cas_root_relative
+            closure_ids = derive_cas_artifact_closure(cas_root, root_ids)
+            cas_prefixes.append((cas_root_relative / "artifacts/sha256").as_posix() + "/")
+            for artifact_id in closure_ids:
+                cas_root_by_artifact[artifact_id] = cas_root_relative
+                expected_cas_outputs.update(
+                    (
+                        _cas_blob_relative(artifact_id, cas_root_relative),
+                        _cas_manifest_relative(artifact_id, cas_root_relative),
+                        _cas_manifest_view_relative(
+                            artifact_id,
+                            _cas_manifest_profile(cas_root, artifact_id)[1],
+                            cas_root_relative,
+                        ),
+                    )
+                )
+        registered_cas_outputs = {path for path in outputs if path.startswith(tuple(cas_prefixes))}
         if registered_cas_outputs != expected_cas_outputs:
             raise N13bContractError("n13b_generated_cas_output_denominator_drift")
     writer_paths = {
-        DEFAULT_N13B_CONTRACT.as_posix(),
-        DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
+        path.as_posix()
+        for path in (
+            metadata_lineage_path(DEFAULT_N13B_CONTRACT, metadata_lineage_ordinal),
+            metadata_lineage_path(DEFAULT_N13B_LIFECYCLE_MANIFEST, metadata_lineage_ordinal),
+        )
     }
+    if metadata_lineage_ordinal == 1:
+        writer_paths = {
+            DEFAULT_N13B_CONTRACT.as_posix(),
+            DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
+        }
     prospective = dict(prospective_outputs or {})
     if set(prospective) - set(outputs):
         raise N13bContractError("n13b_prospective_output_not_registered")
@@ -240,8 +267,14 @@ def derive_lifecycle_manifest(
             )
         )
     registration_paths = {row.path for row in registrations}
-    derived_path = _cas_blob_relative(derived_artifact_id)
-    certificate_path = _cas_blob_relative(certificate_artifact_id)
+    derived_path = _cas_blob_relative(
+        derived_artifact_id,
+        cas_root_by_artifact.get(derived_artifact_id, DEFAULT_N13B_CAS),
+    )
+    certificate_path = _cas_blob_relative(
+        certificate_artifact_id,
+        cas_root_by_artifact.get(certificate_artifact_id, DEFAULT_N13B_CAS),
+    )
     snapshots = tuple(
         path
         for path in outputs

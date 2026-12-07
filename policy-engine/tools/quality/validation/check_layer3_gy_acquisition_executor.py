@@ -98,6 +98,7 @@ from tools.quality.validation.layer3_gy_n13b_reentry import (
 )
 from tools.quality.validation.metadata_lineage import (
     MetadataLineageError,
+    metadata_lineage_journal_locator,
     metadata_lineage_path,
     validate_metadata_lineage_journal,
 )
@@ -298,6 +299,16 @@ def main() -> int:
     journal_path = _prepare_metadata_lineage_journal(
         args.metadata_lineage_ordinal,
         create_if_missing=args.write_resumption_owners,
+    )
+    metadata_journal_ref = metadata_lineage_journal_locator(
+        POLICY_ENGINE_ROOT,
+        DEFAULT_RAW_JOURNAL,
+        args.metadata_lineage_ordinal,
+    )
+    metadata_journal_ref_kwargs = (
+        {"journal_ref": metadata_journal_ref, "journal_root": POLICY_ENGINE_ROOT}
+        if metadata_journal_ref is not None
+        else {}
     )
 
     owners = _recompute_target_owners(
@@ -903,6 +914,7 @@ def main() -> int:
             journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
+            **metadata_journal_ref_kwargs,
         )
         _check_payloads(
             {
@@ -941,6 +953,7 @@ def main() -> int:
                 journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
                 baseline_path=args.catalog_path,
+                **metadata_journal_ref_kwargs,
             )
             _write_replace_bytes(
                 evidence_path,
@@ -980,6 +993,7 @@ def main() -> int:
                 journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
                 baseline_path=args.catalog_path,
+                **metadata_journal_ref_kwargs,
             )
             second_evidence = derive_d6_metadata_probe_execution_evidence(
                 owner=d6_metadata_owner,
@@ -987,6 +1001,7 @@ def main() -> int:
                 journal_path=journal_path,
                 cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
                 baseline_path=args.catalog_path,
+                **metadata_journal_ref_kwargs,
             )
             payload = canonical_json_bytes(evidence.model_dump(mode="json"))
             if payload != canonical_json_bytes(second_evidence.model_dump(mode="json")):
@@ -1086,6 +1101,7 @@ def main() -> int:
             journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
+            **metadata_journal_ref_kwargs,
         )
         _write_replace_bytes(
             evidence_path,
@@ -1127,6 +1143,7 @@ def main() -> int:
             journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
+            **metadata_journal_ref_kwargs,
         )
         second_evidence, second_carrier_update = derive_metadata_probe_execution_evidence(
             owner=metadata_owner,
@@ -1134,6 +1151,7 @@ def main() -> int:
             journal_path=journal_path,
             cas_root=POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT,
             baseline_path=args.catalog_path,
+            **metadata_journal_ref_kwargs,
         )
         evidence_payloads = {
             metadata_lineage_path(
@@ -1345,6 +1363,7 @@ def _require_current_metadata_journal_refs(
     evidence: MetadataProbeExecutionEvidence,
     *,
     journal_path: Path,
+    journal_ref: str | None = None,
 ) -> None:
     refs = (
         evidence.request_ref,
@@ -1362,7 +1381,7 @@ def _require_current_metadata_journal_refs(
             else ()
         ),
     )
-    expected = Path(journal_path).as_posix()
+    expected = journal_ref or Path(journal_path).as_posix()
     for ref in refs:
         if ref is not None and ref.journal_path != expected:
             raise EvidenceJournalError("journal_event_ref_unresolved", ref.event_sha256)
@@ -1386,11 +1405,20 @@ def _reopen_current_d6_primary_metadata_evidence(
         DEFAULT_D6_PRIMARY_METADATA_OWNER,
         metadata_lineage_ordinal,
     )
+    journal_ref = metadata_lineage_journal_locator(
+        POLICY_ENGINE_ROOT,
+        DEFAULT_RAW_JOURNAL,
+        metadata_lineage_ordinal,
+    )
     try:
         stored = MetadataProbeExecutionEvidence.model_validate_json(
             (POLICY_ENGINE_ROOT / evidence_path).read_bytes()
         )
-        _require_current_metadata_journal_refs(stored, journal_path=journal_path)
+        _require_current_metadata_journal_refs(
+            stored,
+            journal_path=journal_path,
+            journal_ref=journal_ref,
+        )
         owner = D6MetadataProbeOwner.model_validate_json(
             (POLICY_ENGINE_ROOT / owner_path).read_bytes()
         )
@@ -1402,6 +1430,11 @@ def _reopen_current_d6_primary_metadata_evidence(
         journal_path=journal_path,
         cas_root=cas_root,
         baseline_path=catalog_path,
+        **(
+            {"journal_ref": journal_ref, "journal_root": POLICY_ENGINE_ROOT}
+            if journal_ref is not None
+            else {}
+        ),
     )
     _check_payloads(
         {evidence_path: canonical_json_bytes(evidence.model_dump(mode="json"))},

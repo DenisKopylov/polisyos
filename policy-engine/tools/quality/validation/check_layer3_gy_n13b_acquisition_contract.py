@@ -299,7 +299,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         first_replay, second_replay = (
             canonical_json_bytes(
                 build_acceptance_consumer_replay(
-                    artifacts.FileSystemCAS(POLICY_ENGINE_ROOT / DEFAULT_N13B_CAS),
+                    artifacts.FileSystemCAS(
+                        POLICY_ENGINE_ROOT
+                        / metadata_lineage_path(DEFAULT_N13B_CAS, args.metadata_lineage_ordinal)
+                    ),
                     predecessor,
                 ).model_dump(mode="json")
             )

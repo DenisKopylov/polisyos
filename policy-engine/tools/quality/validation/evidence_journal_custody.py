@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import tomllib
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -70,6 +71,7 @@ class N13bGeneratedRegistryUpdate:
 
     registry_bytes: bytes
     required_cas_artifact_ids: tuple[str, ...]
+    required_cas_artifact_roots: tuple[tuple[str, tuple[str, ...]], ...]
     required_cas_output_paths: tuple[str, ...]
     obsolete_cas_output_paths: tuple[str, ...]
 
@@ -345,7 +347,11 @@ def derive_n13b_generated_registry_update(
     """Derive the exact N13b CAS closure and its registry-only textual update."""
 
     root = Path(repo_root)
-    acceptance = _read_model(root / DEFAULT_DERIVED_ACCEPTANCE, AcceptanceCaseReceipt)
+    selected_acceptance_path = metadata_lineage_path(
+        DEFAULT_DERIVED_ACCEPTANCE,
+        metadata_lineage_ordinal,
+    )
+    historical_acceptance = _read_model(root / DEFAULT_DERIVED_ACCEPTANCE, AcceptanceCaseReceipt)
     lineage_journal_path = metadata_lineage_path(
         DEFAULT_N13B_JOURNAL,
         metadata_lineage_ordinal,
@@ -362,7 +368,35 @@ def derive_n13b_generated_registry_update(
     if not isinstance(output_values, list) or not output_values:
         raise N13bContractError("n13b_generated_outputs_missing")
     current_outputs = tuple(str(value) for value in output_values)
-    cas_prefix = (DEFAULT_N13B_CAS / "artifacts/sha256").as_posix() + "/"
+    acceptance_path_pattern = re.compile(
+        rf"^{re.escape(DEFAULT_DERIVED_ACCEPTANCE.stem)}"
+        rf"\.attempt-([0-9]{{3}}){re.escape(DEFAULT_DERIVED_ACCEPTANCE.suffix)}$"
+    )
+    registered_acceptance_paths: dict[Path, int] = {
+        DEFAULT_DERIVED_ACCEPTANCE: 1,
+    }
+    for output in current_outputs:
+        candidate = Path(output)
+        if candidate.parent != DEFAULT_DERIVED_ACCEPTANCE.parent:
+            continue
+        match = acceptance_path_pattern.fullmatch(candidate.name)
+        if match is not None:
+            registered_acceptance_paths[candidate] = int(match.group(1))
+    registered_acceptance_paths[selected_acceptance_path] = metadata_lineage_ordinal
+    cas_roots_for_selection = tuple(
+        dict.fromkeys(
+            (DEFAULT_N13B_CAS,)
+            + tuple(
+                metadata_lineage_path(DEFAULT_N13B_CAS, ordinal)
+                for ordinal in sorted(
+                    {ordinal for ordinal in registered_acceptance_paths.values() if ordinal > 1}
+                )
+            )
+        )
+    )
+    cas_prefixes = tuple(
+        (cas_root / "artifacts/sha256").as_posix() + "/" for cas_root in cas_roots_for_selection
+    )
     original_integrity = family.get("source_integrity_sha256")
     if not isinstance(original_integrity, dict):
         raise N13bContractError("n13b_source_integrity_missing")
@@ -419,27 +453,46 @@ def derive_n13b_generated_registry_update(
             }
         )
     )
-    artifact_ids = derive_cas_artifact_closure(
-        root / DEFAULT_N13B_CAS,
-        (*raw_artifact_ids, acceptance.certificate_artifact_id),
-    )
-    view_paths = tuple(
-        _verify_cas_manifest_view(root / DEFAULT_N13B_CAS, artifact_id)
-        for artifact_id in artifact_ids
-    )
-    required_paths = tuple(
-        sorted(
-            [
-                path
-                for artifact_id in artifact_ids
-                for path in (
-                    _cas_blob_relative(artifact_id),
-                    _cas_manifest_relative(artifact_id),
-                )
-            ]
-            + list(view_paths)
+    cas_roots: list[tuple[Path, tuple[str, ...]]] = [
+        (
+            DEFAULT_N13B_CAS,
+            (*raw_artifact_ids, historical_acceptance.certificate_artifact_id),
+        ),
+    ]
+    for acceptance_path, ordinal in sorted(
+        registered_acceptance_paths.items(), key=lambda item: item[1]
+    ):
+        if ordinal == 1:
+            continue
+        lineaged_acceptance = _read_model(root / acceptance_path, AcceptanceCaseReceipt)
+        cas_roots.append(
+            (
+                metadata_lineage_path(DEFAULT_N13B_CAS, ordinal),
+                (lineaged_acceptance.certificate_artifact_id,),
+            )
         )
+    required_root_closures = tuple(
+        (
+            cas_root.as_posix(),
+            derive_cas_artifact_closure(root / cas_root, artifact_ids_for_root),
+        )
+        for cas_root, artifact_ids_for_root in cas_roots
     )
+    artifact_ids = tuple(
+        sorted({artifact_id for _cas_root, ids in required_root_closures for artifact_id in ids})
+    )
+    required_paths_list: list[str] = []
+    for cas_root_name, closure_ids in required_root_closures:
+        cas_root = Path(cas_root_name)
+        for artifact_id in closure_ids:
+            required_paths_list.extend(
+                (
+                    _cas_blob_relative(artifact_id, cas_root),
+                    _cas_manifest_relative(artifact_id, cas_root),
+                    _verify_cas_manifest_view(root / cas_root, artifact_id, cas_root),
+                )
+            )
+    required_paths = tuple(sorted(set(required_paths_list)))
     lineage_outputs = (
         lineage_journal_path.as_posix(),
         *(
@@ -470,11 +523,12 @@ def derive_n13b_generated_registry_update(
             if metadata_lineage_ordinal > 1
             else ()
         ),
+        *((selected_acceptance_path.as_posix(),) if metadata_lineage_ordinal > 1 else ()),
     )
     non_cas_outputs = tuple(
         sorted(
             {
-                *(path for path in current_outputs if not path.startswith(cas_prefix)),
+                *(path for path in current_outputs if not path.startswith(cas_prefixes)),
                 *lineage_outputs,
             }
         )
@@ -491,7 +545,7 @@ def derive_n13b_generated_registry_update(
     next_integrity = {
         path: digest
         for path, digest in original_integrity.items()
-        if not path.startswith(cas_prefix)
+        if not path.startswith(cas_prefixes)
     }
     next_integrity.update(cas_integrity)
     for path in lineage_outputs:
@@ -507,6 +561,8 @@ def derive_n13b_generated_registry_update(
         family_id=N13B_SOURCE_FAMILY_ID,
         cas_integrity=cas_integrity,
         source_integrity=next_integrity,
+        cas_roots=cas_roots_for_selection,
+        metadata_lineage_ordinal=metadata_lineage_ordinal,
     )
     if metadata_lineage_ordinal > 1:
         updated_registry = tomllib.loads(registry_bytes.decode("utf-8"))
@@ -572,17 +628,21 @@ def derive_n13b_generated_registry_update(
             registry_bytes,
             next_generated_outputs,
             family_id=N13B_FAMILY_ID,
+            metadata_lineage_ordinal=metadata_lineage_ordinal,
         )
     _n13b_lifecycle_families(tomllib.loads(registry_bytes.decode("utf-8")))
     stale = set(current_outputs) - set(next_outputs)
     removable_stale = tuple(
         sorted(
-            path for path in stale if path.startswith(cas_prefix) and path not in other_output_paths
+            path
+            for path in stale
+            if path.startswith(cas_prefixes) and path not in other_output_paths
         )
     )
     return N13bGeneratedRegistryUpdate(
         registry_bytes=registry_bytes,
         required_cas_artifact_ids=artifact_ids,
+        required_cas_artifact_roots=required_root_closures,
         required_cas_output_paths=required_paths,
         obsolete_cas_output_paths=removable_stale,
     )
@@ -670,6 +730,8 @@ def _replace_n13b_generated_outputs(
     family_id: str = N13B_FAMILY_ID,
     cas_integrity: Mapping[str, str] | None = None,
     source_integrity: Mapping[str, str] | None = None,
+    cas_roots: Sequence[Path] = (DEFAULT_N13B_CAS,),
+    metadata_lineage_ordinal: int = 1,
 ) -> bytes:
     """Replace one resolved N13b owner output list, preserving all other bytes."""
 
@@ -708,14 +770,16 @@ def _replace_n13b_generated_outputs(
     if cas_integrity is not None:
         if family_id != N13B_SOURCE_FAMILY_ID:
             raise N13bContractError("n13b_generated_registry_update_scope_drift")
-        cas_prefix = (DEFAULT_N13B_CAS / "artifacts/sha256").as_posix() + "/"
+        cas_prefixes = tuple(
+            (Path(root) / "artifacts/sha256").as_posix() + "/" for root in cas_roots
+        )
         original_family, _ = _n13b_generated_family(tomllib.loads(text), family_id=family_id)
         expected_existing = {
             path
             for path in original_family["source_integrity_sha256"]
-            if path.startswith(cas_prefix)
+            if path.startswith(cas_prefixes)
         }
-        expected_required = {path for path in outputs if path.startswith(cas_prefix)}
+        expected_required = {path for path in outputs if path.startswith(cas_prefixes)}
         if set(cas_integrity) != expected_required:
             raise N13bContractError("n13b_generated_cas_output_denominator_drift")
         original_family, _ = _n13b_generated_family(tomllib.loads(text), family_id=family_id)
@@ -723,18 +787,18 @@ def _replace_n13b_generated_outputs(
         original_non_cas = {
             path: digest
             for path, digest in original_integrity.items()
-            if not path.startswith(cas_prefix)
+            if not path.startswith(cas_prefixes)
         }
         desired_non_cas = (
             {
                 path: digest
                 for path, digest in source_integrity.items()
-                if not path.startswith(cas_prefix)
+                if not path.startswith(cas_prefixes)
             }
             if source_integrity is not None
             else original_non_cas
         )
-        expected_non_cas_outputs = {path for path in outputs if not path.startswith(cas_prefix)}
+        expected_non_cas_outputs = {path for path in outputs if not path.startswith(cas_prefixes)}
         if (
             any(desired_non_cas.get(path) != digest for path, digest in original_non_cas.items())
             or set(desired_non_cas) != expected_non_cas_outputs
@@ -751,7 +815,7 @@ def _replace_n13b_generated_outputs(
                 if len(bindings) != 1:
                     raise N13bContractError("n13b_source_integrity_layout_invalid")
                 path, digest = next(iter(bindings.items()))
-                if path.startswith(cas_prefix):
+                if path.startswith(cas_prefixes):
                     seen.add(path)
                     if path not in cas_integrity:
                         continue
@@ -771,6 +835,12 @@ def _replace_n13b_generated_outputs(
             for path in sorted(set(desired_non_cas) - set(original_non_cas))
         )
         family_lines = retained_lines
+    if metadata_lineage_ordinal > 1:
+        family_lines = _select_n13b_lineage_commands(
+            family_lines,
+            family_id=family_id,
+            metadata_lineage_ordinal=metadata_lineage_ordinal,
+        )
     rewritten = "".join((*lines[:start], *family_lines, *lines[end:])).encode()
     try:
         before = tomllib.loads(text)
@@ -780,18 +850,20 @@ def _replace_n13b_generated_outputs(
     before_family, _before_other = _n13b_generated_family(before, family_id=family_id)
     after_family, _after_other = _n13b_generated_family(after, family_id=family_id)
     mutable = {"outputs"}
+    if metadata_lineage_ordinal > 1:
+        mutable.update({"regenerate_commands", "check_command"})
     if cas_integrity is not None:
         mutable.add("source_integrity_sha256")
         before_non_cas = {
             path: digest
             for path, digest in before_family["source_integrity_sha256"].items()
-            if not path.startswith(cas_prefix)
+            if not path.startswith(cas_prefixes)
         }
         desired_non_cas = (
             {
                 path: digest
                 for path, digest in source_integrity.items()
-                if not path.startswith(cas_prefix)
+                if not path.startswith(cas_prefixes)
             }
             if source_integrity is not None
             else before_non_cas
@@ -809,11 +881,146 @@ def _replace_n13b_generated_outputs(
         outputs
     ):
         raise N13bContractError("n13b_generated_registry_update_scope_drift")
+    if metadata_lineage_ordinal > 1 and not _n13b_commands_select_lineage(
+        after_family,
+        metadata_lineage_ordinal,
+    ):
+        raise N13bContractError("n13b_metadata_lineage_command_selection_drift")
     before_others = [row for row in before["family"] if row.get("id") != family_id]
     after_others = [row for row in after["family"] if row.get("id") != family_id]
     if before_others != after_others:
         raise N13bContractError("n13b_generated_registry_update_scope_drift")
     return rewritten
+
+
+def _select_n13b_lineage_commands(
+    family_lines: Sequence[str],
+    *,
+    family_id: str,
+    metadata_lineage_ordinal: int,
+) -> list[str]:
+    """Bind only the two N13b family commands to their selected current lineage."""
+
+    if family_id == N13B_FAMILY_ID:
+        mode_flag = "--write"
+    elif family_id == N13B_SOURCE_FAMILY_ID:
+        mode_flag = "--check"
+    else:
+        raise N13bContractError("n13b_metadata_lineage_command_scope_drift")
+    lines = list(family_lines)
+    regenerate_start = next(
+        (index for index, line in enumerate(lines) if line.startswith("regenerate_commands = [")),
+        None,
+    )
+    if regenerate_start is None:
+        raise N13bContractError("n13b_regenerate_command_missing")
+    regenerate_end = next(
+        (index for index in range(regenerate_start + 1, len(lines)) if lines[index].strip() == "]"),
+        None,
+    )
+    if regenerate_end is None or regenerate_end != regenerate_start + 2:
+        raise N13bContractError("n13b_regenerate_command_shape_drift")
+    try:
+        regenerate_commands = tomllib.loads(
+            "\n".join(lines[regenerate_start : regenerate_end + 1])
+        )["regenerate_commands"]
+    except (KeyError, tomllib.TOMLDecodeError) as exc:
+        raise N13bContractError("n13b_regenerate_command_invalid") from exc
+    if (
+        not isinstance(regenerate_commands, list)
+        or len(regenerate_commands) != 1
+        or "check_layer3_gy_n13b_acquisition_contract" not in regenerate_commands[0]
+    ):
+        raise N13bContractError("n13b_regenerate_command_scope_drift")
+    command = regenerate_commands[0]
+    target = re.compile(rf"{re.escape(mode_flag)}(?=\s|$)")
+    if len(tuple(target.finditer(command))) != 1:
+        raise N13bContractError("n13b_regenerate_command_mode_drift")
+    ordinal_pattern = re.compile(r"--metadata-lineage-ordinal\s+[0-9]+")
+    ordinal_matches = tuple(ordinal_pattern.finditer(command))
+    if len(ordinal_matches) > 1:
+        raise N13bContractError("n13b_regenerate_command_ordinal_drift")
+    if ordinal_matches:
+        command = ordinal_pattern.sub(
+            f"--metadata-lineage-ordinal {metadata_lineage_ordinal}",
+            command,
+            count=1,
+        )
+    else:
+        command = target.sub(
+            f"{mode_flag} --metadata-lineage-ordinal {metadata_lineage_ordinal}",
+            command,
+            count=1,
+        )
+    command_argv = shlex.split(command)
+    if command_argv.count("--metadata-lineage-ordinal") != 1 or command_argv[
+        command_argv.index("--metadata-lineage-ordinal") + 1
+    ] != str(metadata_lineage_ordinal):
+        raise N13bContractError("n13b_regenerate_command_ordinal_drift")
+    lines[regenerate_start + 1] = f"  {json.dumps(command)},\n"
+
+    check_start = next(
+        (index for index, line in enumerate(lines) if line.startswith("check_command = [")),
+        None,
+    )
+    if check_start is None:
+        raise N13bContractError("n13b_check_command_missing")
+    check_end = next(
+        (index for index in range(check_start + 1, len(lines)) if lines[index].strip() == "]"),
+        None,
+    )
+    if check_end is None:
+        raise N13bContractError("n13b_check_command_shape_drift")
+    try:
+        check_command = tomllib.loads("\n".join(lines[check_start : check_end + 1]))[
+            "check_command"
+        ]
+    except (KeyError, tomllib.TOMLDecodeError) as exc:
+        raise N13bContractError("n13b_check_command_invalid") from exc
+    if (
+        not isinstance(check_command, list)
+        or check_command.count("--check") != 1
+        or not any(
+            "check_layer3_gy_n13b_acquisition_contract" in str(token) for token in check_command
+        )
+    ):
+        raise N13bContractError("n13b_check_command_scope_drift")
+    if "--metadata-lineage-ordinal" in check_command:
+        option_index = check_command.index("--metadata-lineage-ordinal")
+        if check_command.count("--metadata-lineage-ordinal") != 1 or option_index + 1 >= len(
+            check_command
+        ):
+            raise N13bContractError("n13b_check_command_ordinal_drift")
+        check_command[option_index + 1] = str(metadata_lineage_ordinal)
+    else:
+        check_index = check_command.index("--check")
+        check_command[check_index + 1 : check_index + 1] = [
+            "--metadata-lineage-ordinal",
+            str(metadata_lineage_ordinal),
+        ]
+    check_lines = [lines[check_start]]
+    check_lines.extend(f"  {json.dumps(value)},\n" for value in check_command)
+    check_lines.append(lines[check_end])
+    return [*lines[:check_start], *check_lines, *lines[check_end + 1 :]]
+
+
+def _n13b_commands_select_lineage(family: Mapping[str, Any], ordinal: int) -> bool:
+    regenerate = family.get("regenerate_commands")
+    check = family.get("check_command")
+    if not isinstance(regenerate, list) or len(regenerate) != 1 or not isinstance(check, list):
+        return False
+    regenerate_argv = shlex.split(regenerate[0])
+    check_option_count = check.count("--metadata-lineage-ordinal")
+    if regenerate_argv.count("--metadata-lineage-ordinal") != 1 or check_option_count != 1:
+        return False
+    regenerate_index = regenerate_argv.index("--metadata-lineage-ordinal")
+    check_index = check.index("--metadata-lineage-ordinal")
+    return (
+        regenerate_index + 1 < len(regenerate_argv)
+        and regenerate_argv[regenerate_index + 1] == str(ordinal)
+        and check_index + 1 < len(check)
+        and check[check_index + 1] == str(ordinal)
+    )
 
 
 def _verify_n13b_source_integrity(repo_root: Path, source_family: Mapping[str, Any]) -> None:
@@ -868,17 +1075,23 @@ def _cas_manifest_path(cas_root: Path, artifact_id: str) -> Path:
     )
 
 
-def _cas_blob_relative(artifact_id: str) -> str:
+def _cas_blob_relative(
+    artifact_id: str,
+    cas_root: Path = DEFAULT_N13B_CAS,
+) -> str:
     digest = artifact_id.removeprefix("sha256:")
     return (
-        DEFAULT_N13B_CAS / "artifacts/sha256" / digest[:2] / digest[2:4] / f"{digest}.blob"
+        Path(cas_root) / "artifacts/sha256" / digest[:2] / digest[2:4] / f"{digest}.blob"
     ).as_posix()
 
 
-def _cas_manifest_relative(artifact_id: str) -> str:
+def _cas_manifest_relative(
+    artifact_id: str,
+    cas_root: Path = DEFAULT_N13B_CAS,
+) -> str:
     digest = artifact_id.removeprefix("sha256:")
     return (
-        DEFAULT_N13B_CAS / "artifacts/sha256" / digest[:2] / digest[2:4] / f"{digest}.manifest.json"
+        Path(cas_root) / "artifacts/sha256" / digest[:2] / digest[2:4] / f"{digest}.manifest.json"
     ).as_posix()
 
 
@@ -897,7 +1110,11 @@ def _cas_manifest_profile(cas_root: Path, artifact_id: str) -> tuple[ArtifactMan
     return manifest, ManifestLifecycle.profile_sha256(manifest)
 
 
-def _cas_manifest_view_relative(artifact_id: str, profile_sha256: str) -> str:
+def _cas_manifest_view_relative(
+    artifact_id: str,
+    profile_sha256: str,
+    cas_root: Path = DEFAULT_N13B_CAS,
+) -> str:
     """Return the selected manifest-view path for one exact artifact profile."""
 
     _require_artifact_id(artifact_id)
@@ -906,7 +1123,7 @@ def _cas_manifest_view_relative(artifact_id: str, profile_sha256: str) -> str:
     digest = artifact_id.removeprefix("sha256:")
     profile = profile_sha256.removeprefix("sha256:")
     return (
-        DEFAULT_N13B_CAS
+        Path(cas_root)
         / "artifacts/sha256"
         / digest[:2]
         / digest[2:4]
@@ -914,11 +1131,15 @@ def _cas_manifest_view_relative(artifact_id: str, profile_sha256: str) -> str:
     ).as_posix()
 
 
-def _verify_cas_manifest_view(cas_root: Path, artifact_id: str) -> str:
+def _verify_cas_manifest_view(
+    cas_root: Path,
+    artifact_id: str,
+    cas_root_relative: Path = DEFAULT_N13B_CAS,
+) -> str:
     """Require a persisted selected view matching the default manifest profile."""
 
     default_manifest, profile_sha256 = _cas_manifest_profile(cas_root, artifact_id)
-    relative = _cas_manifest_view_relative(artifact_id, profile_sha256)
+    relative = _cas_manifest_view_relative(artifact_id, profile_sha256, cas_root_relative)
     digest = artifact_id.removeprefix("sha256:")
     view_path = (
         Path(cas_root)

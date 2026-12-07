@@ -544,10 +544,15 @@ def test_lifecycle_manifest_derives_registered_outputs_and_no_phantom_snapshot()
 
 
 def test_generated_registry_update_derives_full_cas_graph_and_preserves_other_families() -> None:
+    from polisyos.core.artifacts import ArtifactManifest, ManifestLifecycle
     from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
         N13B_SOURCE_FAMILY_ID,
         derive_n13b_generated_registry_update,
     )
+    from tools.quality.validation.layer3_gy_n13b_derivation_universality import (
+        DEFAULT_UNIVERSALITY_RECEIPT,
+    )
+    from tools.quality.validation.metadata_lineage import metadata_lineage_path
 
     update = derive_n13b_generated_registry_update(POLICY_ENGINE_ROOT)
     current = (POLICY_ENGINE_ROOT / "architecture/generated_artifacts.toml").read_bytes()
@@ -566,45 +571,70 @@ def test_generated_registry_update_derives_full_cas_graph_and_preserves_other_fa
         for family_id, family in after_by_id.items()
         if family_id != N13B_SOURCE_FAMILY_ID
     }
-    n13b_outputs = tuple(after_by_id[N13B_SOURCE_FAMILY_ID]["outputs"])
+    source_family = after_by_id[N13B_SOURCE_FAMILY_ID]
+    n13b_outputs = tuple(source_family["outputs"])
     assert tuple(sorted(n13b_outputs)) == n13b_outputs
     assert (
-        tuple(path for path in n13b_outputs if "layer3_gy_acquisition_cas/artifacts/sha256" in path)
+        tuple(path for path in n13b_outputs if "/artifacts/sha256/" in path)
         == update.required_cas_output_paths
     )
-    from polisyos.core.artifacts import ArtifactManifest, ManifestLifecycle
 
-    for artifact_id in update.required_cas_artifact_ids:
-        digest = artifact_id.removeprefix("sha256:")
-        manifest_path = (
-            CAS_ROOT / "artifacts/sha256" / digest[:2] / digest[2:4] / f"{digest}.manifest.json"
-        )
-        manifest = ArtifactManifest.model_validate_json(manifest_path.read_bytes())
-        profile_sha256 = ManifestLifecycle.profile_sha256(manifest)
-        view_path = manifest_path.parent / (
-            f"{digest}.view.{profile_sha256.removeprefix('sha256:')}.manifest.json"
-        )
-        assert view_path.is_file()
-        view = ArtifactManifest.model_validate_json(view_path.read_bytes())
-        assert ManifestLifecycle.profile_sha256(view) == profile_sha256
-        assert ManifestLifecycle.profile_projection(view) == (
-            ManifestLifecycle.profile_projection(manifest)
-        )
-        assert (
-            view_path.relative_to(POLICY_ENGINE_ROOT).as_posix() in update.required_cas_output_paths
-        )
-    assert "sha256:244e629ceec4b53324246967388d17b706efe2207744b8148d60ea52dbccd264" in (
+    historical_universality = DEFAULT_UNIVERSALITY_RECEIPT.as_posix()
+    historical_bytes = (POLICY_ENGINE_ROOT / DEFAULT_UNIVERSALITY_RECEIPT).read_bytes()
+    assert historical_universality in n13b_outputs
+    assert source_family["source_integrity_sha256"][historical_universality] == (
+        f"sha256:{hashlib.sha256(historical_bytes).hexdigest()}"
+    )
+
+    cas_closures = dict(update.required_cas_artifact_roots)
+    assert len(cas_closures) == len(update.required_cas_artifact_roots)
+    assert {artifact_id for ids in cas_closures.values() for artifact_id in ids} == set(
         update.required_cas_artifact_ids
     )
-    assert "sha256:2c03b35d4f4421e3e3033882e689b2c8a9c3ee813257425c3984828534c88841" in (
-        update.required_cas_artifact_ids
+    base_cas = CAS_ROOT.relative_to(POLICY_ENGINE_ROOT)
+    selected_cas = metadata_lineage_path(base_cas, 2)
+    base_acceptance = AcceptanceCaseReceipt.model_validate_json(
+        (POLICY_ENGINE_ROOT / DEFAULT_ACCEPTANCE_CASE).read_bytes()
     )
-    assert "sha256:9630b0d0f0cdca75b123b1d5701a1d0fb77f53efde5d257cc5683eb91e8db875" in (
-        update.required_cas_artifact_ids
+    selected_acceptance = AcceptanceCaseReceipt.model_validate_json(
+        (POLICY_ENGINE_ROOT / metadata_lineage_path(DEFAULT_ACCEPTANCE_CASE, 2)).read_bytes()
     )
-    assert "sha256:13621fe4601a42e3b1713c43a23b1f5c4f8a37b8cba9294845b136a31184b1f0" in (
-        update.required_cas_artifact_ids
-    )
+    assert base_acceptance.certificate_artifact_id != selected_acceptance.certificate_artifact_id
+    assert base_acceptance.certificate_artifact_id in cas_closures[base_cas.as_posix()]
+    assert selected_acceptance.certificate_artifact_id in cas_closures[selected_cas.as_posix()]
+    assert {
+        "sha256:244e629ceec4b53324246967388d17b706efe2207744b8148d60ea52dbccd264",
+        "sha256:2c03b35d4f4421e3e3033882e689b2c8a9c3ee813257425c3984828534c88841",
+        "sha256:9630b0d0f0cdca75b123b1d5701a1d0fb77f53efde5d257cc5683eb91e8db875",
+        "sha256:13621fe4601a42e3b1713c43a23b1f5c4f8a37b8cba9294845b136a31184b1f0",
+    } <= set(cas_closures[base_cas.as_posix()])
+
+    reopened_paths: set[str] = set()
+    for cas_root, artifact_ids in cas_closures.items():
+        artifact_root = POLICY_ENGINE_ROOT / cas_root / "artifacts/sha256"
+        for artifact_id in artifact_ids:
+            digest = artifact_id.removeprefix("sha256:")
+            artifact_dir = artifact_root / digest[:2] / digest[2:4]
+            blob_path = artifact_dir / f"{digest}.blob"
+            with blob_path.open("rb") as blob:
+                assert hashlib.file_digest(blob, "sha256").hexdigest() == digest
+            manifest_path = artifact_dir / f"{digest}.manifest.json"
+            manifest = ArtifactManifest.model_validate_json(manifest_path.read_bytes())
+            assert str(manifest.artifact_id) == artifact_id
+            profile_sha256 = ManifestLifecycle.profile_sha256(manifest)
+            view_path = artifact_dir / (
+                f"{digest}.view.{profile_sha256.removeprefix('sha256:')}.manifest.json"
+            )
+            view = ArtifactManifest.model_validate_json(view_path.read_bytes())
+            assert ManifestLifecycle.profile_sha256(view) == profile_sha256
+            assert ManifestLifecycle.profile_projection(view) == (
+                ManifestLifecycle.profile_projection(manifest)
+            )
+            reopened_paths.update(
+                path.relative_to(POLICY_ENGINE_ROOT).as_posix()
+                for path in (blob_path, manifest_path, view_path)
+            )
+    assert reopened_paths == set(update.required_cas_output_paths)
 
 
 def test_cas_graph_closure_rejects_missing_transitive_input(tmp_path: Path) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -1369,6 +1370,10 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
     )
     from tools.quality.validation.layer3_gy_n13b_acceptance import DEFAULT_ACCEPTANCE_CASE
     from tools.quality.validation.layer3_gy_n13b_reentry import N7CatalogResolutionProjection
+    from tools.quality.validation.metadata_lineage import (
+        metadata_journal_locator,
+        metadata_lineage_path,
+    )
 
     catalog, census, substrate = selection_inputs
     connection = duckdb.connect(str(catalog))
@@ -1444,8 +1449,6 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
         transform_registry_source=transform_registry,
         selection_policy_source=selection_policy,
     )
-    from tools.quality.validation.metadata_lineage import metadata_lineage_path
-
     historical_journal_bytes = journal.read_bytes()
     current_journal = current_root / metadata_lineage_path(DEFAULT_N13B_JOURNAL, 2)
     current_journal.parent.mkdir(parents=True, exist_ok=True)
@@ -1460,14 +1463,17 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
         baseline_path=catalog,
         fixture_root=tmp_path / "r2-current-replay-fixtures",
     )
+    current_journal_ref = metadata_journal_locator(current_root, current_journal)
     current_r2_evidence, current_carrier_update = executor.derive_metadata_probe_execution_evidence(
         owner=current_r2_owner,
         r1_receipt=current_r1,
         journal_path=current_journal,
         cas_root=cas_root,
         baseline_path=catalog,
+        journal_ref=current_journal_ref,
+        journal_root=current_root,
     )
-    assert current_r2_evidence.request_ref.journal_path == current_journal.as_posix()
+    assert current_r2_evidence.request_ref.journal_path == current_journal_ref
     assert current_r2_evidence.response_admitted is False
     current_carrier_path = _write_model(
         current_root,
@@ -1524,10 +1530,13 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
         journal_path=current_journal,
         cas_root=cas_root,
         baseline_path=catalog,
+        journal_ref=current_journal_ref,
+        journal_root=current_root,
     )
     assert current_r3_evidence.attempt_id == r3_owner_current.authorization.attempt_id
     assert current_r3_evidence.response_admitted is False
     assert current_r3_evidence.raw_evidence_ref is not None
+    assert current_r3_evidence.raw_evidence_ref.journal_path == current_journal_ref
     assert journal.read_bytes() == historical_journal_bytes
     assert current_journal.read_bytes().startswith(historical_journal_bytes)
     assert len(current_journal.read_bytes()) > len(historical_journal_bytes)
@@ -1555,6 +1564,26 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
     r3_path = _write_model(current_root, executor.DEFAULT_D6_PRIMARY_METADATA_EVIDENCE, r3_evidence)
     _write_model(current_root, executor.DEFAULT_METADATA_PROBE_OWNER, r2_owner)
     _write_model(current_root, executor.DEFAULT_D6_PRIMARY_METADATA_OWNER, r3_owner)
+    _write_model(
+        current_root,
+        metadata_lineage_path(DEFAULT_R2_METADATA_EVIDENCE, 2),
+        current_r2_evidence,
+    )
+    _write_model(
+        current_root,
+        metadata_lineage_path(DEFAULT_R3_METADATA_EVIDENCE, 2),
+        current_r3_evidence,
+    )
+    _write_model(
+        current_root,
+        metadata_lineage_path(executor.DEFAULT_METADATA_PROBE_OWNER, 2),
+        current_r2_owner,
+    )
+    _write_model(
+        current_root,
+        metadata_lineage_path(executor.DEFAULT_D6_PRIMARY_METADATA_OWNER, 2),
+        r3_owner_current,
+    )
 
     dependencies = AdmissionDependencies(
         derive_lifecycle_manifest=contract_facade.derive_lifecycle_manifest,
@@ -1566,12 +1595,40 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
     reopened_r2, reopened_r3 = admission._reopen_current_metadata_receipts(
         root=current_root,
         baseline_path=catalog,
-        r1=r1,
-        d6=route,
+        r1=current_r1,
+        d6=current_route,
         dependencies=dependencies,
+        metadata_lineage_ordinal=2,
     )
-    assert reopened_r2 == r2_evidence
-    assert reopened_r3 == r3_evidence
+    assert reopened_r2 == current_r2_evidence
+    assert reopened_r3 == current_r3_evidence
+
+    relocated_root = tmp_path / "relocated-consumer-root"
+    for relative in (
+        metadata_lineage_path(DEFAULT_N13B_JOURNAL, 2),
+        metadata_lineage_path(DEFAULT_R2_METADATA_EVIDENCE, 2),
+        metadata_lineage_path(DEFAULT_R3_METADATA_EVIDENCE, 2),
+        metadata_lineage_path(executor.DEFAULT_METADATA_PROBE_OWNER, 2),
+        metadata_lineage_path(executor.DEFAULT_D6_PRIMARY_METADATA_OWNER, 2),
+        metadata_lineage_path(DEFAULT_CARRIER_LIVENESS, 2),
+    ):
+        target = relocated_root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(current_root / relative, target)
+    shutil.copytree(cas_root, relocated_root / DEFAULT_N13B_CAS)
+    relocated_journal = relocated_root / metadata_lineage_path(DEFAULT_N13B_JOURNAL, 2)
+    relocated_ref = metadata_journal_locator(relocated_root, relocated_journal)
+    assert relocated_ref == current_journal_ref
+    relocated_r2, relocated_r3 = admission._reopen_current_metadata_receipts(
+        root=relocated_root,
+        baseline_path=catalog,
+        r1=current_r1,
+        d6=current_route,
+        dependencies=dependencies,
+        metadata_lineage_ordinal=2,
+    )
+    assert relocated_r2 == current_r2_evidence
+    assert relocated_r3 == current_r3_evidence
 
     monkeypatch.setattr(checker, "POLICY_ENGINE_ROOT", current_root)
     reopened_reentry = checker._reopen_current_d6_primary_metadata_evidence(
@@ -1579,9 +1636,21 @@ def test_current_metadata_receipts_reopen_through_contract_and_reentry(
         catalog_path=catalog,
         journal_path=journal,
         cas_root=cas_root,
+        metadata_lineage_ordinal=1,
     )
     assert reopened_reentry == r3_evidence
 
+    monkeypatch.setattr(checker, "POLICY_ENGINE_ROOT", relocated_root)
+    reopened_relocated_reentry = checker._reopen_current_d6_primary_metadata_evidence(
+        route=current_route,
+        catalog_path=catalog,
+        journal_path=relocated_journal,
+        cas_root=relocated_root / DEFAULT_N13B_CAS,
+        metadata_lineage_ordinal=2,
+    )
+    assert reopened_relocated_reentry == current_r3_evidence
+
+    monkeypatch.setattr(checker, "POLICY_ENGINE_ROOT", current_root)
     acceptance = _synthetic_acceptance_case(tmp_path / "synthetic-acceptance")
     _write_model(current_root, DEFAULT_ACCEPTANCE_CASE, acceptance)
 

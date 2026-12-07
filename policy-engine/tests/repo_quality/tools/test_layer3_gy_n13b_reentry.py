@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from polisyos.fabric.data_plane import content_sha256
 from polisyos.runtime.quality.acquisition_planner import (
     l1_variable_availability_requirement_gap,
@@ -19,6 +20,15 @@ from tools.quality.validation.layer3_gy_n13b_acceptance import (
     DEFAULT_ACCEPTANCE_CASE,
     AcceptanceCaseReceipt,
 )
+from tools.quality.validation.acquisition_admission_contract import (
+    _require_reentry_acceptance_binding,
+)
+from tools.quality.validation.acquisition_contract_support import (
+    DEFAULT_N13B_REENTRY_TRACE,
+    N13bContractError,
+)
+from tools.quality.validation.layer3_gy_n13b_reentry import N13bReentryTrace
+from tools.quality.validation.metadata_lineage import metadata_lineage_path
 
 POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
 
@@ -125,3 +135,29 @@ def test_reentry_trace_binds_real_n7_plan_and_zero_world_growth() -> None:
         trace.planner_report_projection["acquisition_records"][0]["terminal_disposition"]
         == "acquire"
     )
+
+
+def test_current_reentry_admission_rejects_a_cross_lineage_acceptance_receipt() -> None:
+    current_acceptance = AcceptanceCaseReceipt.model_validate_json(
+        (POLICY_ENGINE_ROOT / metadata_lineage_path(DEFAULT_ACCEPTANCE_CASE, 2)).read_bytes()
+    )
+    historical_acceptance = AcceptanceCaseReceipt.model_validate_json(
+        (POLICY_ENGINE_ROOT / DEFAULT_ACCEPTANCE_CASE).read_bytes()
+    )
+    current_reentry = N13bReentryTrace.model_validate_json(
+        (POLICY_ENGINE_ROOT / metadata_lineage_path(DEFAULT_N13B_REENTRY_TRACE, 2)).read_bytes()
+    )
+
+    _require_reentry_acceptance_binding(current_reentry, current_acceptance)
+    tampered_identity = current_reentry.identity_payload()
+    tampered_identity["acceptance_case_receipt_sha256"] = (
+        historical_acceptance.receipt_sha256
+    )
+    cross_lineage_reentry = N13bReentryTrace.model_validate(
+        {
+            **tampered_identity,
+            "trace_sha256": content_sha256(tampered_identity),
+        }
+    )
+    with pytest.raises(N13bContractError, match="n13b_reentry_acceptance_receipt_drift"):
+        _require_reentry_acceptance_binding(cross_lineage_reentry, current_acceptance)

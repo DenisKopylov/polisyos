@@ -13,6 +13,8 @@ import pytest
 from pydantic import ValidationError
 
 from tools.quality.validation import layer3_gy_n13b_acquisition_contract as owner
+from tools.quality.validation.layer3_gy_n13b_acceptance import AcceptanceCaseReceipt
+from tools.quality.validation.metadata_lineage import metadata_lineage_path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SOURCE_FAMILY_ID = "policy-design-case-layer3-gy-n13b-frozen-acquisition-evidence"
@@ -81,12 +83,8 @@ def split_registry(tmp_path: Path) -> tuple[Path, list[dict[str, Any]], set[str]
     all_paths = set(original["outputs"])
     if existing_source is not None:
         all_paths.update(existing_source["outputs"])
-    writer_paths = {
-        owner.DEFAULT_N13B_CONTRACT.as_posix(),
-        owner.DEFAULT_N13B_LIFECYCLE_MANIFEST.as_posix(),
-        owner.DEFAULT_UNIVERSALITY_RECEIPT.as_posix(),
-    }
-    assert writer_paths.issubset(all_paths)
+    writer_paths = set(original["outputs"])
+    assert writer_paths
     original["outputs"] = sorted(writer_paths)
     source = {
         "id": SOURCE_FAMILY_ID,
@@ -105,6 +103,14 @@ def split_registry(tmp_path: Path) -> tuple[Path, list[dict[str, Any]], set[str]
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.symlink_to(REPO_ROOT / path)
+    for relative in sorted(all_paths):
+        path = Path(relative)
+        if (
+            path.parent == owner.DEFAULT_N13B_JOURNAL.parent
+            and path.name.startswith(owner.DEFAULT_N13B_JOURNAL.stem)
+            and path.name.endswith(owner.DEFAULT_N13B_JOURNAL.suffix)
+        ):
+            _copy_on_write_fixture_file(root, relative)
     rows = [original, source, unrelated]
     (root / owner.DEFAULT_GENERATED_ARTIFACTS).write_bytes(_registry_bytes(rows))
     return root, rows, all_paths
@@ -116,13 +122,25 @@ def test_split_manifest_preserves_complete_union_and_content_custody(
     root, _families, all_paths = split_registry
     update = owner.derive_n13b_generated_registry_update(root)
     manifest = owner.derive_lifecycle_manifest(
-        root, required_cas_artifact_ids=update.required_cas_artifact_ids
+        root,
+        required_cas_artifact_ids=update.required_cas_artifact_ids,
+        required_cas_artifact_roots=update.required_cas_artifact_roots,
     )
 
     assert {row.path for row in manifest.registrations} == all_paths
     assert manifest.owner_registration_derivation_missing_closed is True
     assert manifest.schema_version == "policyos.layer3.gy.n13b.lifecycle_manifest.v3"
     assert manifest.source_family_id == SOURCE_FAMILY_ID
+    selected_acceptance = AcceptanceCaseReceipt.model_validate_json(
+        (root / metadata_lineage_path(owner.DEFAULT_DERIVED_ACCEPTANCE, 2)).read_bytes()
+    )
+    assert tuple(path for path, _ids in update.required_cas_artifact_roots) == (
+        owner.DEFAULT_N13B_CAS.as_posix(),
+        metadata_lineage_path(owner.DEFAULT_N13B_CAS, 2).as_posix(),
+    )
+    assert selected_acceptance.certificate_artifact_id in update.required_cas_artifact_roots[1][1]
+    assert len(update.required_cas_artifact_roots[0][1]) == 12
+    assert len(update.required_cas_artifact_roots[1][1]) == 9
     for row in manifest.registrations:
         if row.registration_status == "content_bound":
             payload = (root / row.path).read_bytes()
@@ -311,7 +329,9 @@ def test_split_manifest_missing_cas_member_remains_red(
         owner.N13bContractError, match="n13b_generated_cas_output_denominator_drift"
     ):
         owner.derive_lifecycle_manifest(
-            root, required_cas_artifact_ids=update.required_cas_artifact_ids
+            root,
+            required_cas_artifact_ids=update.required_cas_artifact_ids,
+            required_cas_artifact_roots=update.required_cas_artifact_roots,
         )
 
 

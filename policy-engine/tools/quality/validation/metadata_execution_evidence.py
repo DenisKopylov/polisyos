@@ -46,6 +46,7 @@ from .acquisition_response_receipts import (
 from .catalog_candidate_admission import (
     D6RouteSelection,
 )
+from .metadata_lineage import MetadataLineageError, metadata_journal_locator
 
 
 def _require_current_journal_ref(
@@ -59,6 +60,58 @@ def _require_current_journal_ref(
         return
     if ref.journal_path != Path(journal_path).as_posix():
         raise EvidenceJournalError("journal_event_ref_unresolved", ref.event_sha256)
+
+
+def _selected_metadata_journal_ref(
+    *,
+    journal_path: Path,
+    journal_ref: str | None,
+    journal_root: Path | None,
+) -> str | None:
+    """Bind a portable V2 locator to the exact selected regular journal."""
+
+    if journal_ref is None:
+        if journal_root is not None:
+            raise AcquisitionSelectionError("metadata_journal_locator_unexpected")
+        return None
+    if journal_root is None:
+        raise AcquisitionSelectionError("metadata_journal_root_required")
+    try:
+        expected = metadata_journal_locator(journal_root, journal_path)
+    except MetadataLineageError as exc:
+        raise AcquisitionSelectionError(str(exc)) from exc
+    if journal_ref != expected:
+        raise AcquisitionSelectionError("metadata_journal_locator_path_mismatch")
+    return expected
+
+
+def _journal_ref_with_locator(ref: JournalEventRef | None, locator: str) -> JournalEventRef | None:
+    if ref is None:
+        return None
+    values = ref.model_dump(mode="python")
+    values["journal_path"] = locator
+    return JournalEventRef.model_validate(values)
+
+
+def _terminal_with_locator(terminal: LiveAttemptTerminal, locator: str) -> LiveAttemptTerminal:
+    values = terminal.model_dump(mode="python")
+    values["request_ref"] = _journal_ref_with_locator(terminal.request_ref, locator)
+    values["raw_evidence_ref"] = _journal_ref_with_locator(terminal.raw_evidence_ref, locator)
+    return LiveAttemptTerminal.model_validate(values)
+
+
+def _transport_trace_with_locator(trace: LiveTransportTrace, locator: str) -> LiveTransportTrace:
+    values = trace.model_dump(mode="python")
+    values["request_ref"] = _journal_ref_with_locator(trace.request_ref, locator)
+    values["transport_attempt_ref"] = _journal_ref_with_locator(
+        trace.transport_attempt_ref,
+        locator,
+    )
+    values["heartbeat_refs"] = tuple(
+        _journal_ref_with_locator(ref, locator) for ref in trace.heartbeat_refs
+    )
+    values["raw_evidence_ref"] = _journal_ref_with_locator(trace.raw_evidence_ref, locator)
+    return LiveTransportTrace.model_validate(values)
 
 
 DEFAULT_METADATA_PROBE_OWNER = Path(
@@ -432,6 +485,8 @@ def _reopen_metadata_probe_execution_evidence(
     journal_path: Path,
     cas_root: Path,
     baseline_path: Path,
+    journal_ref: str | None = None,
+    journal_root: Path | None = None,
 ) -> _ReopenedMetadataProbe:
     """Reopen one metadata attempt through the shared journal/CAS evidence owner."""
 
@@ -441,6 +496,11 @@ def _reopen_metadata_probe_execution_evidence(
         raise AcquisitionSelectionError("metadata_baseline_mutation", baseline_path.as_posix())
     if owner.baseline_ref != _stable_repo_ref(baseline_path):
         raise AcquisitionSelectionError("metadata_baseline_ref_drift", owner.baseline_ref)
+    selected_journal_ref = _selected_metadata_journal_ref(
+        journal_path=Path(journal_path),
+        journal_ref=journal_ref,
+        journal_root=journal_root,
+    )
     records = _canonical_journal_projection(Path(journal_path))
     attempt_id = owner.authorization.attempt_id
     terminals = {
@@ -526,6 +586,15 @@ def _reopen_metadata_probe_execution_evidence(
         for _ref, event, _payload in records
     ):
         raise AcquisitionSelectionError("metadata_classification_without_raw", attempt_id)
+    if selected_journal_ref is not None:
+        request_ref = _journal_ref_with_locator(request_ref, selected_journal_ref)
+        raw_ref = _journal_ref_with_locator(raw_ref, selected_journal_ref)
+        terminal = _terminal_with_locator(terminal, selected_journal_ref)
+        if transport_trace is not None:
+            transport_trace = _transport_trace_with_locator(
+                transport_trace,
+                selected_journal_ref,
+            )
     values: dict[str, object] = {
         "schema_version": "policyos.layer3.gy.n13b.metadata_probe_evidence.v1",
         "owner_sha256": owner.owner_sha256,
@@ -562,6 +631,8 @@ def derive_d6_metadata_probe_execution_evidence(
     journal_path: Path,
     cas_root: Path,
     baseline_path: Path,
+    journal_ref: str | None = None,
+    journal_root: Path | None = None,
 ) -> MetadataProbeExecutionEvidence:
     """Reopen the D6 primary metadata call without admitting its response."""
 
@@ -575,6 +646,8 @@ def derive_d6_metadata_probe_execution_evidence(
         journal_path=journal_path,
         cas_root=cas_root,
         baseline_path=baseline_path,
+        journal_ref=journal_ref,
+        journal_root=journal_root,
     )
     return reopened.evidence
 
@@ -586,6 +659,8 @@ def derive_metadata_probe_execution_evidence(
     journal_path: Path,
     cas_root: Path,
     baseline_path: Path,
+    journal_ref: str | None = None,
+    journal_root: Path | None = None,
 ) -> tuple[MetadataProbeExecutionEvidence, object]:
     """Reopen R2 evidence and derive its N13a D3 carrier update."""
 
@@ -601,6 +676,8 @@ def derive_metadata_probe_execution_evidence(
         journal_path=journal_path,
         cas_root=cas_root,
         baseline_path=baseline_path,
+        journal_ref=journal_ref,
+        journal_root=journal_root,
     )
     execution_evidence = reopened.evidence
     attempt_id = execution_evidence.attempt_id

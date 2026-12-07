@@ -27,6 +27,56 @@ def metadata_lineage_path(path: Path, ordinal: int) -> Path:
     return path.with_name(f"{path.stem}.attempt-{ordinal:03d}{path.suffix}")
 
 
+def metadata_journal_locator(repository_root: Path, journal_path: Path) -> str:
+    """Return a stable repository-relative locator for one selected journal.
+
+    The selected path must be an ordinary file below the explicit repository
+    root, with no symlinked directory or file component. The returned URI is
+    a persisted identity only; callers still reopen the journal through the
+    exact ``journal_path`` they selected.
+    """
+
+    root = Path(repository_root).resolve(strict=True)
+    selected = Path(journal_path)
+    if not selected.is_absolute():
+        raise MetadataLineageError("metadata_lineage_journal_path_not_absolute")
+    try:
+        relative = selected.relative_to(root)
+    except ValueError as exc:
+        raise MetadataLineageError("metadata_lineage_journal_outside_repository") from exc
+    if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
+        raise MetadataLineageError("metadata_lineage_journal_locator_invalid")
+
+    current = root
+    for index, part in enumerate(relative.parts):
+        current = current / part
+        try:
+            observed = current.lstat()
+        except OSError as exc:
+            raise MetadataLineageError("metadata_lineage_journal_missing") from exc
+        if stat.S_ISLNK(observed.st_mode):
+            raise MetadataLineageError("metadata_lineage_journal_symlink")
+        if index < len(relative.parts) - 1 and not stat.S_ISDIR(observed.st_mode):
+            raise MetadataLineageError("metadata_lineage_journal_parent_invalid")
+    if not stat.S_ISREG(observed.st_mode) or observed.st_nlink != 1:
+        raise MetadataLineageError("metadata_lineage_journal_target_alias")
+    return f"repo://{relative.as_posix()}"
+
+
+def metadata_lineage_journal_locator(
+    repository_root: Path,
+    source_path: Path,
+    ordinal: int,
+) -> str | None:
+    """Return a portable locator for a nonhistorical journal lineage."""
+
+    if ordinal == 1:
+        return None
+    root = Path(repository_root).resolve(strict=True)
+    selected = root / metadata_lineage_path(Path(source_path), ordinal)
+    return metadata_journal_locator(root, selected)
+
+
 def validate_metadata_lineage_journal(
     source_path: Path,
     selected_path: Path,
@@ -71,6 +121,8 @@ def validate_metadata_lineage_journal(
 
 __all__ = [
     "MetadataLineageError",
+    "metadata_journal_locator",
+    "metadata_lineage_journal_locator",
     "metadata_lineage_path",
     "validate_metadata_lineage_journal",
 ]

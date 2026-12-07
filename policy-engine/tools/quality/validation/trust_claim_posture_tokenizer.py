@@ -368,6 +368,11 @@ def _validate_token_producer_metadata_bindings(
         )
 
 
+def _is_operator(token: tokenize.TokenInfo, *spellings: str) -> bool:
+    """Keep rendered f-string text out of Python punctuation decisions."""
+    return token.type == tokenize.OP and token.string in spellings
+
+
 def _logical_statements(
     tokens: Sequence[tokenize.TokenInfo], *, dependencies: TokenizerDependencies
 ) -> list[list[tokenize.TokenInfo]]:
@@ -377,9 +382,9 @@ def _logical_statements(
     for token in tokens:
         if token.type in {tokenize.ENCODING, tokenize.COMMENT, tokenize.NL}:
             continue
-        if token.string in {"(", "[", "{"}:
+        if _is_operator(token, "(", "[", "{"):
             depth += 1
-        elif token.string in {")", "]", "}"} and depth:
+        elif _is_operator(token, ")", "]", "}") and depth:
             depth -= 1
         if token.type in {tokenize.NEWLINE, tokenize.ENDMARKER} and depth == 0:
             if current:
@@ -400,7 +405,11 @@ def _token_symbols(
     stack: list[str | None] = []
     significant = [token for token in tokens if token.type not in {tokenize.ENCODING, tokenize.NL}]
     for index, token in enumerate(significant):
-        if token.string in {"class", "def"} and index + 1 < len(significant):
+        if (
+            token.type == tokenize.NAME
+            and token.string in {"class", "def"}
+            and index + 1 < len(significant)
+        ):
             pending = significant[index + 1].string
         elif token.type == tokenize.INDENT:
             stack.append(current)
@@ -440,17 +449,17 @@ def _token_declaration(
     depth = 0
     for item in statement:
         depths.append(depth)
-        if item.string in {"(", "[", "{"}:
+        if _is_operator(item, "(", "[", "{"):
             depth += 1
-        elif item.string in {")", "]", "}"} and depth:
+        elif _is_operator(item, ")", "]", "}") and depth:
             depth -= 1
     target_depth = depths[index]
     following = index + 1
-    if following < len(statement) and statement[following].string == "=":
+    if following < len(statement) and _is_operator(statement[following], "="):
         return True, _token_value_span(
             statement, following + 1, target_depth, depths, dependencies=dependencies
         )
-    if following < len(statement) and statement[following].string == ":":
+    if following < len(statement) and _is_operator(statement[following], ":"):
         if statement[index].type == tokenize.STRING:
             return True, _token_value_span(
                 statement, following + 1, target_depth, depths, dependencies=dependencies
@@ -459,7 +468,7 @@ def _token_declaration(
             (
                 position
                 for position in range(following + 1, len(statement))
-                if statement[position].string == "=" and depths[position] == target_depth
+                if _is_operator(statement[position], "=") and depths[position] == target_depth
             ),
             None,
         )
@@ -479,9 +488,9 @@ def _token_declaration_form(
     for position, item in enumerate(statement):
         if position == index:
             return "keyword" if depth else "assignment"
-        if item.string in {"(", "[", "{"}:
+        if _is_operator(item, "(", "[", "{"):
             depth += 1
-        elif item.string in {")", "]", "}"} and depth:
+        elif _is_operator(item, ")", "]", "}") and depth:
             depth -= 1
     return "assignment"
 
@@ -501,7 +510,7 @@ def _token_value_span(
                 position
                 for position in range(start, len(statement))
                 if depths[position] == target_depth
-                and statement[position].string in {",", ")", "]", "}"}
+                and _is_operator(statement[position], ",", ")", "]", "}")
             ),
             len(statement),
         )
@@ -515,17 +524,9 @@ def _token_is_assignment_site(
     for position, item in enumerate(statement):
         if position == index:
             return depth == 0
-        if item.string in {"(", "[", "{"}:
+        if _is_operator(item, "(", "[", "{"):
             depth += 1
-        elif (
-            item.string
-            in {
-                ")",
-                "]",
-                "}",
-            }
-            and depth
-        ):
+        elif _is_operator(item, ")", "]", "}") and depth:
             depth -= 1
     return False
 
@@ -546,7 +547,7 @@ def _token_semantic_field_positions(
             (
                 index
                 for index, item in enumerate(statement)
-                if item.string == "=" and depths[index] == 0
+                if _is_operator(item, "=") and depths[index] == 0
             ),
             None,
         )
@@ -563,7 +564,11 @@ def _token_semantic_field_positions(
         elif statement and statement[0].string in {"for", "async"}:
             for_index = 1 if statement[0].string == "for" else 2
             in_index = next(
-                (index for index, item in enumerate(statement) if item.string == "in"),
+                (
+                    index
+                    for index, item in enumerate(statement)
+                    if item.type == tokenize.NAME and item.string == "in"
+                ),
                 None,
             )
             if in_index is not None:
@@ -629,9 +634,9 @@ def _token_depths(
     depth = 0
     for item in statement:
         depths.append(depth)
-        if item.string in {"(", "[", "{"}:
+        if _is_operator(item, "(", "[", "{"):
             depth += 1
-        elif item.string in {")", "]", "}"} and depth:
+        elif _is_operator(item, ")", "]", "}") and depth:
             depth -= 1
     return depths
 
@@ -655,14 +660,14 @@ def _token_annotation_span(
         (
             position
             for position, item in enumerate(statement)
-            if item.string == ":" and depths[position] == 0
+            if _is_operator(item, ":") and depths[position] == 0
         ),
         None,
     )
     if not colon:
         return None
     target_is_dotted_name = all(
-        item.type == tokenize.NAME or item.string == "." for item in statement[:colon]
+        item.type == tokenize.NAME or _is_operator(item, ".") for item in statement[:colon]
     )
     if not target_is_dotted_name:
         return None
@@ -670,7 +675,7 @@ def _token_annotation_span(
         (
             position
             for position in range(colon + 1, len(statement))
-            if statement[position].string == "=" and depths[position] == 0
+            if _is_operator(statement[position], "=") and depths[position] == 0
         ),
         None,
     )
@@ -694,23 +699,27 @@ def _token_use_is_semantic(
         return False
     if strings[0] in {"if", "elif", "while", "assert"}:
         return True
-    if index > 0 and strings[index - 1] in {"not", "~"}:
+    if index > 0 and (
+        (statement[index - 1].type == tokenize.NAME and strings[index - 1] == "not")
+        or _is_operator(statement[index - 1], "~")
+    ):
         return True
     target_depth = depths[index]
     left = 0
     for position in range(index - 1, -1, -1):
-        if depths[position] == target_depth and statement[position].string == ",":
+        if depths[position] == target_depth and _is_operator(statement[position], ","):
             left = position + 1
             break
     right = len(statement)
     for position in range(index + 1, len(statement)):
-        if depths[position] == target_depth and statement[position].string == ",":
+        if depths[position] == target_depth and _is_operator(statement[position], ","):
             right = position
             break
     expression = {
         item.string
         for position, item in enumerate(statement[left:right], start=left)
-        if annotation is None or not annotation[0] <= position < annotation[1]
+        if (annotation is None or not annotation[0] <= position < annotation[1])
+        and item.type in {tokenize.NAME, tokenize.OP}
     }
     return bool(
         expression
@@ -747,7 +756,7 @@ def _token_is_required_annotation(
             return (
                 not declaration
                 and index + 1 < len(statement)
-                and statement[index + 1].string == ":"
+                and _is_operator(statement[index + 1], ":")
                 and statement[0].string not in {"def", "async"}
             )
     return False
@@ -768,13 +777,13 @@ def _token_literal_site(
             wrapper = "literal_lambda_factory"
             start = strings.index("lambda") + 1
             colon = strings.index(":", start)
-            candidate = candidate[colon + 1 :]
+            candidate = _token_field_argument(candidate[colon + 1 :])
         elif "default" in strings:
             wrapper = "field_default"
             start = strings.index("default") + 1
             while start < len(candidate) and candidate[start].string != "=":
                 start += 1
-            candidate = candidate[start + 1 :]
+            candidate = _token_field_argument(candidate[start + 1 :])
         else:
             wrapper = "dynamic"
     values = _token_literal_values(candidate, dependencies=dependencies)
@@ -793,6 +802,21 @@ def _token_literal_site(
     )
 
 
+def _token_field_argument(tokens: Sequence[tokenize.TokenInfo]) -> list[tokenize.TokenInfo]:
+    """Stop at the end of one Field argument without mistaking inner commas for siblings."""
+    depth = 0
+    for index, token in enumerate(tokens):
+        if _is_operator(token, "(", "[", "{"):
+            depth += 1
+        elif _is_operator(token, ")", "]", "}"):
+            if not depth:
+                return list(tokens[:index])
+            depth -= 1
+        elif not depth and _is_operator(token, ","):
+            return list(tokens[:index])
+    return list(tokens)
+
+
 def _token_literal_values(
     tokens: Sequence[tokenize.TokenInfo], *, dependencies: TokenizerDependencies
 ) -> tuple[str, ...] | None:
@@ -801,33 +825,69 @@ def _token_literal_values(
         for token in tokens
         if token.type not in {tokenize.NEWLINE, tokenize.NL, tokenize.COMMENT}
     ]
-    if len(meaningful) < 2 or meaningful[0].string not in {"(", "[", "{"}:
+    if len(meaningful) < 2 or not _is_operator(meaningful[0], "(", "[", "{"):
         return None
+    # Parentheses around a complete container are grouping, not another tuple
+    # element. A comma at this outer level would instead make a nested element.
+    if _is_operator(meaningful[0], "(") and len(meaningful) >= 4:
+        depth = 0
+        group_end: int | None = None
+        inner_end: int | None = None
+        for index, token in enumerate(meaningful):
+            if _is_operator(token, "(", "[", "{"):
+                depth += 1
+            elif _is_operator(token, ")", "]", "}"):
+                depth -= 1
+                if depth == 1 and inner_end is None:
+                    inner_end = index
+                if depth == 0:
+                    group_end = index
+                    break
+        if (
+            group_end == len(meaningful) - 1
+            and inner_end == len(meaningful) - 2
+            and _is_operator(meaningful[1], "(", "[", "{")
+        ):
+            return _token_literal_values(meaningful[1:-1], dependencies=dependencies)
     closing = {"(": ")", "[": "]", "{": "}"}[meaningful[0].string]
     depth = 0
     values: list[str] = []
     closing_index: int | None = None
+    expect_value = True
+    has_tuple_comma = False
     for index, token in enumerate(meaningful):
-        if token.string in {"(", "[", "{"}:
+        if _is_operator(token, "(", "[", "{"):
+            if depth:
+                return None
             depth += 1
             continue
-        if token.string in {")", "]", "}"}:
+        if _is_operator(token, ")", "]", "}"):
             depth -= 1
             if depth == 0 and token.string == closing:
                 closing_index = index
                 break
             continue
-        if depth != 1 or token.string == ",":
+        if depth != 1:
+            return None
+        if _is_operator(token, ",") and not expect_value:
+            has_tuple_comma = True
+            expect_value = True
             continue
         if token.type != tokenize.STRING:
             return None
         value = dependencies.decode_string_token(token.string)
         if value is None:
             return None
-        values.append(value)
-    if closing_index is None or any(
-        item.string in {"if", "else"} for item in meaningful[closing_index + 1 :]
-    ):
+        if expect_value:
+            values.append(value)
+        else:
+            values[-1] += value
+        expect_value = False
+    if closing_index != len(meaningful) - 1:
+        return None
+    if meaningful[0].string == "(" and values and not has_tuple_comma:
+        return None
+    if meaningful[0].string == "{" and not values:
         return None
     return tuple(sorted(values)) if meaningful[0].string == "{" else tuple(values)
 

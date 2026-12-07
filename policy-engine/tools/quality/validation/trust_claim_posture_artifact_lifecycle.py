@@ -104,7 +104,8 @@ def measurement_receipt(
         "custody_rows": "lines beginning | whose tokenized first cell names an accepted ID; exactly five cells and one ID required",
         "identity": identity_path.as_posix(),
         "accessibility": accessibility_path.as_posix() + " if present with frontmatter",
-        "page_receipt": page_receipt_path.as_posix() + " if directory present; five fixed JSON members",
+        "page_receipt": page_receipt_path.as_posix()
+        + " if directory present; five fixed JSON members",
         "path_containment": "every checker-owned file-presence, byte-read, and text-read operation resolves its path beneath the admitted owner root before access; an escape is typed FAIL before the read or write",
     }
     receipt["unresolved_by_construction"].extend(
@@ -251,7 +252,6 @@ def run_generated_family_output_probe(
         raise _PostureInspectionError(
             f"generated-family output probe executable is unavailable: {rendered_command[0]}",
             stage="generated_family_output_command",
-            dependencies=dependencies,
         )
     environment = {
         "LANG": "C.UTF-8",
@@ -314,7 +314,6 @@ def run_generated_family_output_probe(
         raise _PostureInspectionError(
             f"generated-family output probe command exited {completed.returncode}",
             stage="generated_family_output_command",
-            dependencies=dependencies,
         )
 
     output_paths = tuple(output.rglob("*"))

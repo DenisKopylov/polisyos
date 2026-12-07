@@ -543,9 +543,43 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
         ),
         (
             "denied_only",
+            "src/polisyos/core/contracts/semantic_composition_binding.py",
+            "RegisteredDerivedInputEvaluation",
+            (
+                "claim_evidence",
+                "publication",
+                "observed_measurement",
+                "source_currentness",
+            ),
+        ),
+        (
+            "denied_only",
+            "src/polisyos/core/contracts/semantic_derived_binding.py",
+            "DerivedInputEvaluation",
+            (
+                "claim_evidence",
+                "publication",
+                "observed_measurement",
+                "source_currentness",
+            ),
+        ),
+        (
+            "denied_only",
             "src/polisyos/data_forge/domains/catalog/knowledge/acquisition_authority.py",
             "AcquisitionAuthorityProvision",
             ("acquisition_registry_self_authorization",),
+        ),
+        (
+            "denied_only",
+            "src/polisyos/lex/legal_evaluation/edition_comparison.py",
+            "_Record",
+            (
+                "verified_current_permission",
+                "institutional_competence",
+                "legal_equivalence",
+                "outside_tested_denominator",
+                "publication_authority",
+            ),
         ),
         (
             "denied_only",
@@ -570,6 +604,39 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
         ),
         (
             "denied_only",
+            "src/polisyos/runtime/quality/correlated_policy_stress.py",
+            "CorrelatedPolicyStressComparison",
+            (
+                "empirical_causal_effect",
+                "validated_real_world_risk",
+                "deployment_authority",
+                "publication_authority",
+            ),
+        ),
+        (
+            "denied_only",
+            "src/polisyos/runtime/quality/design_search_portfolio.py",
+            "DesignSearchRead",
+            (
+                "population_effect_authority",
+                "legal_compliance",
+                "authorized_social_ranking",
+                "publication_authority",
+                "unbounded_optimality",
+            ),
+        ),
+        (
+            "denied_only",
+            "src/polisyos/runtime/quality/local_data_only_test.py",
+            "LocalDataOnlyTestEligibility",
+            (
+                "production_promotion",
+                "real_public_release",
+                "causal_effect",
+            ),
+        ),
+        (
+            "denied_only",
             "src/polisyos/runtime/quality/proving_ground/pinned_route_demand_home.py",
             "Layer3GXPinnedRequest",
             (),
@@ -582,12 +649,43 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
         ),
         (
             "inventory",
+            "src/polisyos/core/contracts/semantic_input_binding.py",
+            "RetainedFabricInputScopeProjection",
+            (
+                "evidence_admission",
+                "source_currentness",
+                "publication",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/core/derivations.py",
+            "CompositionCertificate",
+            (
+                "acquisition_passport",
+                "observed_series",
+                "source_observation",
+            ),
+        ),
+        (
+            "inventory",
             "src/polisyos/data_forge/_ukraine_release_contracts.py",
             "D5ReleaseHandoffRequest",
             (
                 "legal_intervention_compilation",
                 "governance_admissibility",
                 "release_acceptance",
+                "publication",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/data_forge/domains/legal/source_relation.py",
+            "LegalSourceRelationReceipt",
+            (
+                "complete_legal_claim",
+                "legal_effect",
+                "institutional_authority",
                 "publication",
             ),
         ),
@@ -622,6 +720,16 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
                 "support_strength",
                 "legal_authority",
                 "method_authority",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/fabric/connectors/federation/holder_execution.py",
+            "HolderJurisdictionComparison",
+            (
+                "individual_outcomes",
+                "causal_effects",
+                "public_release",
             ),
         ),
         (
@@ -708,6 +816,29 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
         ),
         (
             "inventory",
+            "src/polisyos/lex/knowledge/multilingual_assurance.py",
+            "SourceRenditionAssurance",
+            (
+                "legal_authority",
+                "semantic_equivalence",
+                "outside_tested_denominator",
+                "operator_comprehension",
+                "rtl_accessibility",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/lex/normpack/corpus_review.py",
+            "LegalCorpusRead",
+            (
+                "current_law_outside_selected_cutoff",
+                "legal_effect",
+                "institutional_authority",
+                "publication",
+            ),
+        ),
+        (
+            "inventory",
             "src/polisyos/obligation_rules/catalog.py",
             "ObligationRule",
             (
@@ -726,6 +857,16 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
                 "claim_support_authority",
                 "closeout_authority",
                 "projection_authority",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/runtime/http/services/acquisition_action_service.py",
+            "CandidateExperimentN5ResultProjection",
+            (
+                "n5_evaluation_retention",
+                "claim_authority",
+                "publication_authority",
             ),
         ),
         (
@@ -779,6 +920,28 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
         ),
         (
             "inventory",
+            "src/polisyos/runtime/quality/conditional_model_decision.py",
+            "ConditionalModelDecision",
+            (
+                "deployment",
+                "publication",
+                "claim_authority",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/runtime/quality/confirmatory_feedback.py",
+            "_StoredFeedback",
+            (
+                "operative_posterior",
+                "effect_validation",
+                "world_write",
+                "institutional_authority",
+                "publication",
+            ),
+        ),
+        (
+            "inventory",
             "src/polisyos/runtime/quality/construct_registry.py",
             "ConstructAliasDeprecation",
             (
@@ -813,6 +976,29 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
         ),
         (
             "inventory",
+            "src/polisyos/runtime/quality/design_axes/value_comparison.py",
+            "ValueComparison",
+            (
+                "legal_competence",
+                "democratic_legitimacy",
+                "claim_evidence",
+                "empirical_effect_authority",
+                "policy_optimality",
+                "publication_authority",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/runtime/quality/design_feedback.py",
+            "_Decision",
+            (
+                "external_acquisition",
+                "publication",
+                "deployment",
+            ),
+        ),
+        (
+            "inventory",
             "src/polisyos/runtime/quality/generation_cycle.py",
             "_s10_value_authority_boundary",
             (
@@ -833,11 +1019,43 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
         ),
         (
             "inventory",
+            "src/polisyos/runtime/quality/institutional_event_intake.py",
+            "_IntakeProjection",
+            (
+                "exercising_external_authority",
+                "causal_effect_identification",
+                "publication",
+            ),
+        ),
+        (
+            "inventory",
             "src/polisyos/runtime/quality/joint_simulation_horizon.py",
             "SimulationProofReceipt",
             (
                 "world_credal_state_shrinkage",
                 "promotion",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/runtime/quality/legal_action_applicability.py",
+            "_StoredAssessment",
+            (
+                "external_legal_determination",
+                "unscoped_current_law",
+                "causal_population_membership",
+                "publication",
+            ),
+        ),
+        (
+            "inventory",
+            "src/polisyos/runtime/quality/legal_amendment_search.py",
+            "_SearchRecord",
+            (
+                "enactment",
+                "current_legal_permission",
+                "institutional_action",
+                "publication_authority",
             ),
         ),
         (
@@ -914,6 +1132,17 @@ def test_literal_censuses_reconcile_for_both_complete_walks() -> None:
             "src/polisyos/runtime/quality/proving_ground/region_widening.py",
             "Layer3G7S12GrowthThermometerProjection",
             (),
+        ),
+        (
+            "inventory",
+            "src/polisyos/runtime/quality/study_protocol.py",
+            "StudyProtocolRead",
+            (
+                "field_conduct",
+                "institutional_authority",
+                "operative_posterior",
+                "publication",
+            ),
         ),
         (
             "inventory",
@@ -2816,6 +3045,69 @@ def test_type_annotation_syntax_is_not_semantic_operator_evidence(
     token_row = checker._derive_token_row(member, raw)
     assert ast_row.role.value == expected_role
     assert token_row.role == ast_row.role
+
+
+def test_fstring_payload_is_neither_punctuation_nor_semantic_operator() -> None:
+    """A rendered parenthesis cannot hide a later denial or turn text into a gate."""
+    sources = _sources()
+    checker = _checker()
+    denial = (
+        b"class Evidence:\n"
+        b"    def render(self):\n"
+        b'        return f"({self.value}) "\n'
+        b'    may_not_use_for: tuple[str, ...] = ("publication",)\n'
+    )
+    member = sources.AdmittedSourceMember(
+        path="fstring_before_denial.py", content_digest="sha256:" + sha256(denial).hexdigest()
+    )
+    ast_sites = sources._derive_ast_denied_sites(member, denial)
+    token_sites = checker._derive_token_row(member, denial).forbidden_sites
+    assert len(ast_sites) == 1
+    assert token_sites == ast_sites
+
+    rendered_operator = (
+        b'def render(authoritative_for):\n    text = f"{authoritative_for}=="\n    return text\n'
+    )
+    member = sources.AdmittedSourceMember(
+        path="fstring_operator_text.py",
+        content_digest="sha256:" + sha256(rendered_operator).hexdigest(),
+    )
+    ast_row = sources._derive_ast_row(member, rendered_operator)
+    token_row = checker._derive_token_row(member, rendered_operator)
+    assert ast_row.role.value == "carries_only"
+    assert token_row.role == ast_row.role
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_resolution"),
+    [
+        ('("narrow")', "runtime_bound"),
+        ('("narrow",)', "resolved"),
+        ('(("narrow",))', "resolved"),
+        ('["narrow"]', "resolved"),
+        ('("narrow" "scope",)', "resolved"),
+        ('["narrow" "scope"]', "resolved"),
+        ("Field(default=(()), frozen=True)", "resolved"),
+        ('Field(default=("narrow"), frozen=True)', "runtime_bound"),
+        ('Field(default=("narrow",) + ("scope",), frozen=True)', "runtime_bound"),
+        ('Field(default_factory=lambda: ("narrow",), frozen=True)', "resolved"),
+        ('("narrow",) + ("scope",)', "runtime_bound"),
+    ],
+)
+def test_parenthesized_literal_requires_real_container_syntax(
+    value: str, expected_resolution: str
+) -> None:
+    """Token evidence must not promote a parenthesized scalar into a tuple."""
+    sources = _sources()
+    checker = _checker()
+    raw = f"class Claim:\n    authoritative_for = {value}\n".encode()
+    member = sources.AdmittedSourceMember(
+        path="parenthesized_literal.py", content_digest="sha256:" + sha256(raw).hexdigest()
+    )
+    ast_site = sources._derive_ast_row(member, raw).authoritative_sites[0]
+    token_site = checker._derive_token_row(member, raw).authoritative_sites[0]
+    assert ast_site.resolution == expected_resolution
+    assert token_site == ast_site
 
 
 def test_a_real_set_operation_still_reads_as_a_semantic_consumer() -> None:

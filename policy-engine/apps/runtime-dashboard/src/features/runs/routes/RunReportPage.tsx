@@ -693,7 +693,10 @@ function LoadedRunReportPage({
     );
   }
   return (
-    <div className="space-y-4" data-testid="run-report-page">
+    <div
+      className="min-w-0 space-y-4 [overflow-wrap:anywhere]"
+      data-testid="run-report-page"
+    >
       <div className="flex flex-wrap gap-2" data-print-hidden="true">
         <Button
           type="button"

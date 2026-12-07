@@ -1348,6 +1348,33 @@ test.describe("runtime-dashboard visual baselines", () => {
       expect(paperResponseCount).toBe(1);
     });
 
+    test("keeps the authority-abstaining run paper readable at 320 CSS px in both locales", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 900 });
+      const { packet } = await openRunPaper(page, fixtureMetadata.core_run_id);
+      const paper = page.getByTestId("run-paper-document");
+      expectAuthorityAbstainingRunPaper(packet);
+
+      for (const locale of ["en", "uk"]) {
+        await page.getByTestId(`locale-switch-${locale}`).click();
+        await expect(paper).toHaveAttribute(
+          "data-run-paper-display-locale",
+          locale,
+        );
+        await waitForStableRender(paper);
+        const right = await paper.evaluate(
+          (element) => element.getBoundingClientRect().right,
+        );
+        expect(right).toBeLessThanOrEqual(320);
+        expect(await horizontalOverflowOffenders(paper)).toEqual([]);
+        await expect(
+          paper.getByTestId("run-paper-case-authority-abstaining"),
+        ).toBeVisible();
+        await expect(paper).toContainText(packet.run.run_id);
+      }
+    });
+
     test("PDF keeps every page A4 and admitted growth adds pages", async ({
       page,
     }, testInfo) => {

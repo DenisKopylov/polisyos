@@ -288,6 +288,8 @@ def main() -> int:
             args.execute_d6_metadata,
             args.check_d6_metadata_evidence,
             args.write_d6_metadata_evidence,
+            args.check_acceptance_case,
+            args.write_acceptance_case,
             args.check_reentry,
             args.write_reentry,
         )
@@ -404,8 +406,13 @@ def main() -> int:
             {DEFAULT_ACCEPTANCE_FALLBACK_SELECTION: fallback_payload},
             label="acceptance_fallback",
         )
-        case_path = POLICY_ENGINE_ROOT / DEFAULT_ACCEPTANCE_CASE
-        cas_root = POLICY_ENGINE_ROOT / DEFAULT_CAS_ROOT
+        relative_case = metadata_lineage_path(
+            DEFAULT_ACCEPTANCE_CASE, args.metadata_lineage_ordinal
+        )
+        case_path, cas_root = _acceptance_case_paths(args.metadata_lineage_ordinal)
+        if args.metadata_lineage_ordinal != 1 and args.write_acceptance_case:
+            if case_path.exists() or cas_root.exists():
+                raise RuntimeError("n13b_acceptance_lineage_outputs_exist")
         scratch_root = POLICY_ENGINE_ROOT / ".tmp"
         scratch_root.mkdir(parents=True, exist_ok=True)
         if args.write_acceptance_case:
@@ -415,7 +422,7 @@ def main() -> int:
                 store=artifacts.FileSystemCAS(cas_root),
             )
             verify_persisted_acceptance_case(
-                artifacts.FileSystemCAS(cas_root),
+                artifacts.FileSystemCAS.open_existing_read_only(cas_root),
                 receipt,
             )
             with tempfile.TemporaryDirectory(
@@ -440,7 +447,7 @@ def main() -> int:
             except (OSError, ValueError) as exc:
                 raise RuntimeError("acceptance_case_invalid") from exc
             verify_persisted_acceptance_case(
-                artifacts.FileSystemCAS(cas_root),
+                artifacts.FileSystemCAS.open_existing_read_only(cas_root),
                 receipt,
             )
             scratch_receipts = []
@@ -460,7 +467,7 @@ def main() -> int:
             if payload != canonical_json_bytes(scratch_receipts[1].model_dump(mode="json")):
                 raise RuntimeError("acceptance_case_not_byte_stable")
             _check_payloads(
-                {DEFAULT_ACCEPTANCE_CASE: payload},
+                {relative_case: payload},
                 label="acceptance_case",
             )
             status = "ok"
@@ -1403,12 +1410,30 @@ def _reopen_current_d6_primary_metadata_evidence(
     return evidence
 
 
+def _acceptance_case_paths(ordinal: int) -> tuple[Path, Path]:
+    case_path = POLICY_ENGINE_ROOT / metadata_lineage_path(DEFAULT_ACCEPTANCE_CASE, ordinal)
+    cas_root = POLICY_ENGINE_ROOT / metadata_lineage_path(DEFAULT_CAS_ROOT, ordinal)
+    if ordinal != 1:
+        if (
+            case_path.is_symlink()
+            or cas_root.is_symlink()
+            or case_path.parent.resolve() != case_path.parent
+        ):
+            raise RuntimeError("n13b_acceptance_lineage_target_alias")
+        if case_path.exists() and (not case_path.is_file() or case_path.stat().st_nlink != 1):
+            raise RuntimeError("n13b_acceptance_lineage_target_alias")
+        if cas_root.exists() and not cas_root.is_dir():
+            raise RuntimeError("n13b_acceptance_lineage_target_alias")
+    return case_path, cas_root
+
+
 def _recompute_n13b_reentry_trace(
     *,
     catalog_path: Path,
     substrate_path: Path,
     metadata_lineage_ordinal: int = 1,
 ) -> N13bReentryTrace:
+    acceptance_path, acceptance_cas = _acceptance_case_paths(metadata_lineage_ordinal)
     try:
         route = D6RouteSelection.model_validate_json(
             (
@@ -1419,11 +1444,13 @@ def _recompute_n13b_reentry_trace(
                 )
             ).read_bytes()
         )
-        acceptance = AcceptanceCaseReceipt.model_validate_json(
-            (POLICY_ENGINE_ROOT / DEFAULT_ACCEPTANCE_CASE).read_bytes()
-        )
+        acceptance = AcceptanceCaseReceipt.model_validate_json(acceptance_path.read_bytes())
     except (OSError, ValueError) as exc:
         raise RuntimeError("n13b_reentry_source_artifact_invalid") from exc
+    if metadata_lineage_ordinal != 1:
+        verify_persisted_acceptance_case(
+            artifacts.FileSystemCAS.open_existing_read_only(acceptance_cas), acceptance
+        )
     baseline_sha = _stream_file_sha256(Path(catalog_path))
     if baseline_sha != route.baseline_sha256:
         raise RuntimeError("n13b_reentry_baseline_drift")

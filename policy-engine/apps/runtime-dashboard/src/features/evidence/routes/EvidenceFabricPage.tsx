@@ -17,6 +17,7 @@ import DataIntelligencePanel from "@/features/evidence/components/DataIntelligen
 import { CapabilityDiscoveryPanel } from "@/features/evidence/components/CapabilityDiscoveryPanel";
 import { FreshnessBraidPanel } from "@/features/evidence/components/FreshnessBraidPanel";
 import { OpenSourceSearchPanel } from "@/features/evidence/components/OpenSourceSearchPanel";
+import { SourceClaimsPanel } from "@/features/evidence/components/SourceClaimsPanel";
 import {
   EVIDENCE_FOCUSES,
   dedupeEvidenceArtifactRefs,
@@ -592,6 +593,8 @@ export default function EvidenceFabric() {
       ) : (
         <FreshnessBraidPanel view={freshnessBraid} />
       )}
+
+      <SourceClaimsPanel />
 
       {isMobile ? (
         <section className="grid gap-3" data-testid="evidence-mobile-overview">

@@ -587,6 +587,12 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async listSelectedSourceClaims() {
+    const path = `/api/v1/evidence/source-claims`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async getCurrentSourceClaim(params) {
     const path = `/api/v1/evidence/source-claims/${encodeURIComponent(String(this.readWireParam(params, "claim_id", true)))}`;
     const query = undefined;

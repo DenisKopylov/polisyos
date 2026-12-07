@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated
@@ -107,6 +108,13 @@ class SourceClaimReadResponse(BaseModel):
     historical_ledger_ref: ArtifactRef | None = None
 
 
+class SourceClaimSelectionList(BaseModel):
+    """Names explicitly selected for the authenticated reader's current scope."""
+
+    model_config = ConfigDict(extra="forbid")
+    claim_ids: list[str]
+
+
 router = APIRouter(prefix="/api/v1/evidence/source-claims", tags=["runtime-evidence"])
 _READ = require_action_permission(
     RuntimePermission.RUNS_REVIEW,
@@ -116,7 +124,41 @@ _READ = require_action_permission(
         allow_empty_body=True,
     ),
 )
-_ClaimID = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")]
+_CLAIM_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$"
+_ClaimID = Annotated[str, Path(pattern=_CLAIM_ID_PATTERN)]
+
+
+@router.get(
+    "",
+    response_model=SourceClaimSelectionList,
+    operation_id="list_selected_source_claims",
+    dependencies=[Depends(_READ)],
+    responses={200: {"content": {"application/json": {"example": {"claim_ids": ["local-factual-r1"]}}}}},
+)
+async def list_selected_source_claims(
+    request: Request, response: Response
+) -> SourceClaimSelectionList:
+    """List only the claim identifiers selected for this exact authenticated reader."""
+    scope = require_access_scope(request)
+    profile = getattr(request.app.state, "runtime_source_claim_read_profile", None)
+    response.headers["Cache-Control"] = "no-store"
+    if type(profile) is not SourceClaimReadProfile or scope.principal_type != "user":
+        return SourceClaimSelectionList(claim_ids=[])
+
+    identifiers = sorted(
+        item.claim_id
+        for item in profile.selections
+        if (item.tenant_id, item.cell_id, item.subject)
+        == (scope.tenant_id, scope.cell_id, scope.user_sub)
+        and re.fullmatch(_CLAIM_ID_PATTERN, item.claim_id) is not None
+    )
+    if identifiers:
+
+        def admit(stack: ExitStack) -> Callable[[], None]:
+            return hold_source_recipient(request, stack, scope)
+
+        mark_source_use_delivery(request, admit=admit)
+    return SourceClaimSelectionList(claim_ids=identifiers)
 
 
 def _selected_claim(

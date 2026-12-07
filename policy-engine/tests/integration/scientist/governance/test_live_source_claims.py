@@ -473,23 +473,43 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         rights=rights,
         verifier=verifier,
         appointments=tuple(appointments),
-        selections=tuple(
+        selections=(
+            *(
+                SourceClaimReadSelection(
+                    tenant_id=recipient.tenant_id,
+                    cell_id=recipient.cell_id,
+                    subject=recipient.subject,
+                    claim_id=claim_id,
+                    candidate_ref=pair[0],
+                    review_ref=pair[1],
+                    target=target,
+                    historical_ledger_ref=previous,
+                )
+                for claim_id, pair, target, previous in (
+                    ("trial", causal, trial, historical_ref),
+                    ("census", factual, census, None),
+                    ("ordinance", law, ordinance, None),
+                    ("nearby-study", adjacent, trial, None),
+                )
+            ),
             SourceClaimReadSelection(
                 tenant_id=recipient.tenant_id,
+                cell_id="other-cell",
+                subject=recipient.subject,
+                claim_id="foreign-cell-claim",
+                candidate_ref=factual[0],
+                review_ref=factual[1],
+                target=census,
+            ),
+            SourceClaimReadSelection(
+                tenant_id="other-tenant",
                 cell_id=recipient.cell_id,
                 subject=recipient.subject,
-                claim_id=claim_id,
-                candidate_ref=pair[0],
-                review_ref=pair[1],
-                target=target,
-                historical_ledger_ref=previous,
-            )
-            for claim_id, pair, target, previous in (
-                ("trial", causal, trial, historical_ref),
-                ("census", factual, census, None),
-                ("ordinance", law, ordinance, None),
-                ("nearby-study", adjacent, trial, None),
-            )
+                claim_id="foreign-tenant-claim",
+                candidate_ref=factual[0],
+                review_ref=factual[1],
+                target=census,
+            ),
         ),
     )
     runtime_root = tmp_path / "runtime-cas"
@@ -516,6 +536,18 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         issued_at=datetime.now(UTC),
     )
     with client:
+        listed = client.get(prefix, headers=headers)
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == {"claim_ids": ["census", "nearby-study", "ordinance", "trial"]}
+        assert listed.headers["cache-control"] == "no-store"
+        unselected_list = client.get(
+            prefix,
+            headers={**headers, "Authorization": f"Bearer {second_bearer}"},
+        )
+        assert unselected_list.status_code == 200
+        assert unselected_list.json() == {"claim_ids": []}
+        assert unselected_list.headers["cache-control"] == "no-store"
+        assert client.get(prefix).status_code in {401, 403}
         before = client.get(f"{prefix}/trial", headers=headers)
         assert before.status_code == 200, before.text
         assert before.json()["scoped_result"]["value"] == "6"

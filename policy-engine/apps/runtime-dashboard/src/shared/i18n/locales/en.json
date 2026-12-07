@@ -1,4 +1,29 @@
 {
+  "sourceClaims": {
+    "title": "Reviewed source claims",
+    "open": "View claims",
+    "close": "Close",
+    "loading": "Checking access and source evidence…",
+    "unavailable": "The source claim is unavailable. Check access and try again.",
+    "empty": "No source claims are selected for this account.",
+    "select": "Claim",
+    "selectPrompt": "Choose a claim",
+    "support": "Candidate evidence assessment: {status}",
+    "publication": "Publication status: {status}",
+    "revision": "Source revision {revision}",
+    "applicability": "Use scope: {scope}",
+    "noResult": "No supported result is available for this use.",
+    "currentness": "The assessment reflects the last check. Epoch currentness is assessed separately.",
+    "recheck": "Check again",
+    "status": {
+      "unsupported": "Unsupported",
+      "weakly_supported": "Weakly supported",
+      "supported": "Supported",
+      "contested": "Contested",
+      "refuted": "Refuted",
+      "not_evaluable": "Not evaluable"
+    }
+  },
   "policyRevision": {
     "heading": "Policy revision",
     "history": "Edition history",

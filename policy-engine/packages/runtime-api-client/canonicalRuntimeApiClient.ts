@@ -2421,6 +2421,9 @@ export type SourceBlockedConfidenceLedgerRiskSpendPacket =
 export type SourceClaimReadResponse =
   RuntimeApiComponents["schemas"]["SourceClaimReadResponse"];
 
+export type SourceClaimSelectionList =
+  RuntimeApiComponents["schemas"]["SourceClaimSelectionList"];
+
 export type SourceContractRef =
   RuntimeApiComponents["schemas"]["SourceContractRef"];
 
@@ -3655,6 +3658,18 @@ export class RuntimeApiClient {
       ),
     });
     return this.request<ContextCandidateReading>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async listSelectedSourceClaims(): Promise<SourceClaimSelectionList> {
+    const path = `/api/v1/evidence/source-claims`;
+    const query = undefined;
+    return this.request<SourceClaimSelectionList>(
       "GET",
       path,
       query,

@@ -70,6 +70,7 @@ Generated from `tools.registry` command metadata.
 | `workspace` | `repository-sota-closeout` | `active` | `polisyos-tools workspace repository-sota-closeout` | Enforce the Repository SOTA Phase 5 closeout gate. | - | - | - |
 | `workspace` | `ruff-sources` | `active` | `polisyos-tools workspace ruff-sources` | Run bounded candidate Ruff checks through explicit, content-bound stdin inputs. | - | - | - |
 | `workspace` | `runtime-surface` | `active` | `polisyos-tools workspace runtime-surface` | Run the Phase 5B runtime lint, type, boundary, and API contract gate. | - | - | - |
+| `workspace` | `task` | `active` | `polisyos-tools workspace task` | Hand off a scoped change in one shared checkout without changing Git state. | - | - | - |
 | `workspace` | `tool-configs` | `active` | `polisyos-tools workspace tool-configs` | Generate and verify split mypy, Ruff, and MkDocs configuration. | - | - | - |
 | `workspace` | `verify` | `active` | `polisyos-tools workspace verify` | Run the standard fast local gate for policy-engine contributors. | - | - | `workspace.doctor` |
 | `architecture` | `guardrails` | `active` | `polisyos-tools architecture guardrails` | architecture/guardrails | - | - | - |

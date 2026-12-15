@@ -234,3 +234,40 @@ file list are declared scope. This read-only check reserves no resource.
 The coordinator owns the index, dependency changes and any shared mutable
 database, cache, port or generator. Independent tasks share installed packages
 and use distinct external output directories.
+
+### Checkpoint a local assignment
+
+One coordinator runs the following commands serially in a single, dedicated
+external directory for the checkout. Writers can edit disjoint files at the same
+time. Assign a shared mutable resource the same name across all tasks. Keep
+results and logs outside this directory. No inter-process lock is taken.
+Admission, task and Layer 3 G6 checks suppress automatic timing logs. Use an
+external timer for these commands. The CLI rejects an explicit `--timing-log`.
+
+```sh
+scope=(--root "$GIT_ROOT" --branch "$BRANCH" --base "$BASE" --output-dir "$HANDOFF"
+       --id reader --owner case-team --allow policy-engine/docs/example.md
+       --resource docs-generator)
+polisyos-tools workspace task start "${scope[@]}" --next 'Review the example'
+# Save the returned sha256 as START in the coordinator handoff.
+polisyos-tools workspace task checkpoint "${scope[@]}" --expect "$START" \
+  --command 'git diff --check' --exit-code "$CHECK_STATUS" --next 'Verify the links'
+# Use the returned sha256 as SAVED.
+polisyos-tools workspace task resume "${scope[@]}" --expect "$SAVED"
+polisyos-tools workspace task finish "${scope[@]}" --expect "$SAVED"
+```
+
+Run the check independently and record the actual command and exit code. Those
+fields report the writer's observation. The reviewer reruns the deciding check.
+Keep credentials, raw logs and private inputs out of this record. Only assign
+clean, exact files. On overlap return a proposal to the coordinator without
+touching the path. A refusal leaves ownership unchanged.
+
+The latest record names the files and SHA-256 of a Git binary patch. Keep the
+record digest separately from the editable directory. `resume` only checks the
+saved state. If it reports `coordinator_apply_required`, the coordinator verifies
+the digest of `<ID>-<patch_sha256>.patch`, reviews the paths and uses
+`git apply --check` at the admitted root before any explicit application.
+Recheck the assignment after application. If the base, branch, environment,
+patch, or live edits differ, keep the evidence and resolve the mismatch first.
+A finished record releases the named resources. It does not accept a plan card.

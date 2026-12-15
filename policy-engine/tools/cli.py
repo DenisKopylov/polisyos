@@ -84,11 +84,10 @@ def _append_timing_record(
     state: dict[str, object],
     exit_code: int,
 ) -> None:
-    timing_path = timing_log or timing_log_from_env()
-    if timing_path is None:
+    if timing_log is None:
         return
     record = make_timing_record(spec, state, exit_code=exit_code, output_format=output_format)
-    append_timing_record(timing_path, record)
+    append_timing_record(timing_log, record)
 
 
 def _summary_payload(
@@ -360,7 +359,22 @@ def _run_registered_tool(
     allow_deprecated: bool,
     timing_log: Path | None,
 ) -> int:
-    timing_path = timing_log or timing_log_from_env()
+    # The checkout boundary covers failures and preflight too. An ambient timing
+    # path must never bypass the tool's own destination checks.
+    confined = spec.qualified_name in {
+        "workspace.task",
+        "validation.check-policy-design-case-layer3-g6-readiness",
+    } or (
+        spec.qualified_name == "workspace.doctor"
+        and any(
+            "--worktree-admission".startswith(arg.split("=")[0])
+            for arg in args
+            if arg.startswith("--w")
+        )
+    )
+    if confined and timing_log is not None:
+        raise click.UsageError("This command requires external timing via the calling process.")
+    timing_path = None if confined else timing_log or timing_log_from_env()
     wants_help = any(arg in {"--help", "-h"} for arg in args)
     preflight_status = PreflightStatus.OK.value
     if not skip_preflight and not wants_help:

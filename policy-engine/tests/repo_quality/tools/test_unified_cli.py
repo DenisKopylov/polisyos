@@ -160,6 +160,25 @@ def test_unified_cli_help_discovers_tool_categories(capsys) -> None:
     assert "workspace" in captured.out
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["workspace", "doctor", "--worktree-admission", "resume"],
+        ["workspace", "task", "start"],
+        ["validation", "check-policy-design-case-layer3-g6-readiness"],
+    ],
+)
+def test_confined_commands_never_append_to_ambient_logs(tmp_path, monkeypatch, command) -> None:
+    log = tmp_path / "protected.jsonl"
+    log.write_bytes(b"original\n")
+    monkeypatch.setenv("POLISYOS_TOOLS_TIMING_LOG", str(log))
+    for args, status in ((["--help"], 0), (["--timing-log", str(log), "--help"], 2)):
+        assert main([*command, *args]) == status
+        assert log.read_bytes() == b"original\n"
+    assert main([*command, "--unknown-option"]) != 0
+    assert log.read_bytes() == b"original\n"
+
+
 def test_registered_tool_interrupt_preserves_exit_state_and_normal_control(
     monkeypatch,
 ) -> None:

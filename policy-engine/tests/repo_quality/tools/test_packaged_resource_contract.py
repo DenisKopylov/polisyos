@@ -76,6 +76,38 @@ def test_source_inventory_discovers_openapi_resource_from_actual_reader(package_
         assert hashlib.sha256(payload).hexdigest() == asset["sha256"]
 
 
+def test_ruptures_reader_requires_its_own_complete_installed_directory(
+    package_contract, tmp_path, monkeypatch
+):
+    validator, inventory, _force_include = package_contract
+    rows = inventory["owners"]["ruptures_profile_assets"]
+    profile = "_ruptures_profile"
+    directory = (tmp_path / rows[0]["wheel"]).parent
+    directory.mkdir(parents=True)
+    for row in rows:
+        (tmp_path / row["wheel"]).write_bytes((PRODUCT / row["source"]).read_bytes())
+    module_path = directory.parent / "_ruptures_worker.py"
+    module_path.write_bytes((PRODUCT / "src" / module_path.relative_to(tmp_path)).read_bytes())
+    spec = importlib.util.spec_from_file_location("installed_ruptures_owner", module_path)
+    assert spec is not None and spec.loader is not None
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+
+    def observe():
+        return validator._worker_resources(
+            worker, worker._PROFILE_REQUIRED_ASSETS, profile, tmp_path, installed=True
+        )
+
+    assert {row["wheel"] for row in observe()} == {row["wheel"] for row in rows}
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_worker_directory", lambda: PRODUCT / "workers/ruptures-1110")
+        with pytest.raises(validator.ResourceContractError, match="non-packaged directory"):
+            observe()
+    (directory / "uv.lock").unlink()
+    with pytest.raises(validator.ResourceContractError, match="resources are unavailable"):
+        observe()
+
+
 def test_current_hatch_projection_matches_runtime_owned_inventory(package_contract):
     validator, inventory, force_include = package_contract
     validator.validate_manifest_resources(inventory, inventory["assets"], force_include)

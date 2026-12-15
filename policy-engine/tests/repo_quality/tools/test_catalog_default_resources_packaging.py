@@ -120,7 +120,7 @@ def test_native_hatch_preserves_runtime_owned_resources_in_source_and_rebuilt_wh
     _assert_projection(rebuilt_wheel, assets)
 
 
-def test_removing_each_runtime_owned_wheel_mapping_keeps_sdist_source_and_fails_projection(
+def test_runtime_resource_projection_detects_missing_package_members(
     tmp_path,
 ):
     inventory = _runtime_inventory()
@@ -137,6 +137,14 @@ def test_removing_each_runtime_owned_wheel_mapping_keeps_sdist_source_and_fails_
         path.write_text(body.replace(line, ""))
         assert source in _selected_sdist_sources(project)
         wheel = Path(next(WheelBuilder(str(project)).build(versions=["standard"])))
+        if source == "src/" + row["wheel"]:
+            # Hatch already includes this resource in its package tree. Losing the
+            # redundant mapping alone leaves the installed bytes intact.
+            _assert_projection(wheel, assets)
+            (project / source).unlink()
+            wheel = Path(next(WheelBuilder(str(project)).build(versions=["standard"])))
+        with zipfile.ZipFile(wheel) as archive:
+            assert row["wheel"] not in archive.namelist()
         with pytest.raises(AssertionError):
             _assert_projection(wheel, assets)
 

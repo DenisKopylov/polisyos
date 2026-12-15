@@ -3,7 +3,7 @@
 
 The source inventory exercises the catalog resource profile, Foundry and Claim
 dependency registries, G6 choice policies, diagnostic event types, the
-source-truth lattice, DoWhy worker assets, and runtime OpenAPI examples. The
+source-truth lattice, DoWhy and ruptures worker assets, and runtime OpenAPI examples. The
 isolated installed mode repeats those owner reads from a wheel and proves that
 ``importlib.resources``
 resolves the same bytes.
@@ -162,6 +162,38 @@ def _invoke_openapi_example_reader(
     return reads
 
 
+def _worker_resources(
+    module: ModuleType,
+    assets: object,
+    profile: str,
+    package_anchor: Path,
+    *,
+    installed: bool,
+) -> list[dict[str, Any]]:
+    """Resolve profile files from the same reader used when launching the worker."""
+    owner = _module_path(module, source_anchor=package_anchor, label=profile)
+    if type(assets) is not frozenset or not assets:
+        raise ResourceContractError(f"{profile} has no finite worker resource set")
+    if any(type(name) is not str or Path(name).name != name for name in assets):
+        raise ResourceContractError(f"{profile} exposed a non-basename resource")
+    try:
+        directory = Path(module._worker_directory()).resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise ResourceContractError(f"{profile} worker resources are unavailable") from error
+    if installed and directory != owner.parent / profile:
+        raise ResourceContractError(f"{profile} worker reader selected a non-packaged directory")
+    return [
+        {
+            "name": name,
+            "source_path": directory / name,
+            "wheel": _target_from_resource_path(
+                owner.parent / profile / name, package_anchor, label=profile
+            ),
+        }
+        for name in sorted(assets)
+    ]
+
+
 def _owner_rows(
     *,
     package: ModuleType,
@@ -180,7 +212,6 @@ def _owner_rows(
         catalog, source_anchor=package_anchor, label="catalog resource owner"
     )
     _module_path(authority, source_anchor=package_anchor, label="dependency registry owner")
-    worker_file = _module_path(worker, source_anchor=package_anchor, label="DoWhy worker owner")
     runtime_http_file = _module_path(
         runtime_http, source_anchor=package_anchor, label="runtime HTTP resource package"
     )
@@ -341,26 +372,23 @@ def _owner_rows(
         ),
     }
 
-    required_worker_assets = getattr(worker, "_WORKER_PROFILE_REQUIRED_ASSETS", None)
-    if type(required_worker_assets) is not frozenset or not required_worker_assets:
-        raise ResourceContractError("DoWhy runtime owner has no finite worker resource set")
-    worker_source_dir = Path(worker._worker_directory())
-    worker_target_dir = worker_file.parent / "_dowhy_profile"
-    worker_rows = []
-    for name in sorted(required_worker_assets):
-        if type(name) is not str or Path(name).name != name:
-            raise ResourceContractError("DoWhy runtime owner exposed a non-basename resource")
-        worker_rows.append(
-            {
-                "name": name,
-                "source_path": worker_source_dir / name,
-                "wheel": _target_from_resource_path(
-                    worker_target_dir / name,
-                    package_anchor,
-                    label="DoWhy packaged worker target",
-                ),
-            }
-        )
+    worker_rows = _worker_resources(
+        worker,
+        getattr(worker, "_WORKER_PROFILE_REQUIRED_ASSETS", None),
+        "_dowhy_profile",
+        package_anchor,
+        installed=product_root is None,
+    )
+    ruptures = importlib.import_module(
+        "polisyos.foundry.methods.catalog.econometrics._ruptures_worker"
+    )
+    ruptures_rows = _worker_resources(
+        ruptures,
+        getattr(ruptures, "_PROFILE_REQUIRED_ASSETS", None),
+        "_ruptures_profile",
+        package_anchor,
+        installed=product_root is None,
+    )
 
     groups = [
         catalog_rows,
@@ -373,6 +401,7 @@ def _owner_rows(
             lattice_row,
         ],
         worker_rows,
+        ruptures_rows,
         openapi_rows,
     ]
     all_rows = [row for group in groups for row in group]
@@ -408,6 +437,7 @@ def _owner_rows(
     trust_boundary_inventory = serialize_owner_row(trust_boundary_row)
     lattice_inventory = serialize_owner_row(lattice_row)
     worker_inventory = [serialize_owner_row(row) for row in worker_rows]
+    ruptures_inventory = [serialize_owner_row(row) for row in ruptures_rows]
     openapi_inventory = [serialize_owner_row(row) for row in openapi_rows]
     owners = {
         "catalog_defaults": catalog_inventory,
@@ -418,6 +448,7 @@ def _owner_rows(
         "trust_boundary_registry": trust_boundary_inventory,
         "source_truth_lattice": lattice_inventory,
         "worker_profile_assets": worker_inventory,
+        "ruptures_profile_assets": ruptures_inventory,
         "openapi_example_resources": openapi_inventory,
     }
     asset_root = product_root if product_root is not None else package_anchor
@@ -432,6 +463,7 @@ def _owner_rows(
             trust_boundary_inventory,
             lattice_inventory,
             *worker_inventory,
+            *ruptures_inventory,
             *openapi_inventory,
         )
     ]
@@ -761,19 +793,14 @@ def installed_resource_inventory(
             )
         canonical_readers[f"openapi-example:{owner_row['name']}"] = str(owner_path)
 
-    worker_dir = Path(worker._worker_directory()).resolve(strict=True)
-    first_worker_target = PurePosixPath(
-        actual_owners["owners"]["worker_profile_assets"][0]["wheel"]
-    )
-    expected_worker_dir = expected_purelib.joinpath(*first_worker_target.parts[:-1])
-    if worker_dir != expected_worker_dir:
-        raise ResourceContractError("DoWhy worker reader selected a non-packaged profile directory")
-    if any(
-        not (worker_dir / row["name"]).is_file()
-        for row in actual_owners["owners"]["worker_profile_assets"]
+    for key, label in (
+        ("worker_profile_assets", "dowhy"),
+        ("ruptures_profile_assets", "ruptures"),
     ):
-        raise ResourceContractError("DoWhy worker profile is missing a runtime-required resource")
-    canonical_readers["dowhy-worker:profile-directory"] = str(worker_dir)
+        rows = actual_owners["owners"][key]
+        canonical_readers[f"{label}-worker:profile-directory"] = str(
+            (expected_purelib / rows[0]["wheel"]).parent
+        )
 
     return {
         "schema": _SCHEMA,

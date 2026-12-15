@@ -2119,3 +2119,10 @@ resolution of the failure.
 Use the scenario checker in `tools/quality/validation` to compare two named
 deliveries. File equality alone establishes neither source rights nor causal
 validity.
+
+The selected simulation release also declares exact sizes and digests in
+`FINAL_ARTIFACTS_MANIFEST.json` for the intervention knob dictionary and the
+law-to-intervention map. The L6 reader binds any byte mismatch to the candidate
+bundle as `release_limitations`. The production quality report independently
+reopens those controls and refuses the affected release on mismatch. Candidate
+experiments cannot establish that a working copy is the supplier's release.

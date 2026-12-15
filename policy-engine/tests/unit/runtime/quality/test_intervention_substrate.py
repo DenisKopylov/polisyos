@@ -37,6 +37,7 @@ from polisyos.runtime.quality.intervention_substrate import (
     resolve_intervention_lever,
     resolve_law_bound_lever,
     route_observation_family_method,
+    verify_intervention_substrate_bundle_content_hash,
 )
 from polisyos.runtime.quality.substrate_registry import SubstrateRegistry
 from tools.quality.validation import check_layer3_gy_second_domain_pack as second_domain_pack
@@ -85,6 +86,72 @@ def _minimal_split_l6_fixture(code_root: Path, data_root: Path) -> dict[str, Pat
         },
     )
     return paths
+
+
+def _write_l6_release_manifest(data_root: Path, paths: Mapping[str, Path]) -> Path:
+    manifest_root = data_root / "production_data/ukraine_agent_simulation_baseline_20260410"
+    manifest_root.mkdir(parents=True, exist_ok=True)
+    files = []
+    for name in ("intervention_knob_dictionary", "lex_intervention_map"):
+        selected_path = paths[name]
+        raw_bytes = selected_path.read_bytes()
+        files.append(
+            {
+                "path": selected_path.relative_to(manifest_root).as_posix(),
+                "size_bytes": len(raw_bytes),
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            }
+        )
+    manifest_path = manifest_root / "FINAL_ARTIFACTS_MANIFEST.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "root": "synthetic://l6-release-v1",
+                "production_bundle": {"version_id": "l6-release-v1"},
+                "files": files,
+            },
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return manifest_path
+
+
+def test_l6_candidate_retains_same_version_release_mismatch_without_poisoning_other_root(
+    tmp_path: Path,
+) -> None:
+    code_root = tmp_path / "code-owner"
+    good_root = tmp_path / "good-data-owner"
+    stale_root = tmp_path / "stale-data-owner"
+    code_root.mkdir()
+    good_root.mkdir()
+    stale_root.mkdir()
+    good_paths = _minimal_split_l6_fixture(code_root, good_root)
+    stale_paths = _minimal_split_l6_fixture(code_root, stale_root)
+    _write_l6_release_manifest(good_root, good_paths)
+    stale_manifest = _write_l6_release_manifest(stale_root, stale_paths)
+    original_manifest_bytes = stale_manifest.read_bytes()
+
+    # Keep the release version and semantic JSON object unchanged; alter only its bytes.
+    stale_knobs = stale_paths["intervention_knob_dictionary"]
+    stale_knobs.write_bytes(stale_knobs.read_bytes() + b" ")
+    assert json.loads(stale_knobs.read_text(encoding="utf-8")) == {"selected_data": {"v": 1}}
+    assert stale_manifest.read_bytes() == original_manifest_bytes
+
+    stale = load_l6_intervention_substrate(code_root, source_owner_root=stale_root)
+    assert stale.release_limitations == {"intervention_knob_dictionary": "release_bytes_mismatch"}
+
+    good_bundle = load_l6_intervention_substrate(code_root, source_owner_root=good_root)
+    assert good_bundle.release_limitations == {}
+    assert stale.knob_dictionary == good_bundle.knob_dictionary
+    assert stale.content_hash != good_bundle.content_hash
+    stripped = stale.model_copy(update={"release_limitations": {}})
+    with pytest.raises(InterventionSubstrateError, match="bundle_content_hash_mismatch"):
+        verify_intervention_substrate_bundle_content_hash(stripped)
+    assert good_bundle.knob_dictionary == {"selected_data": {"v": 1}}
+    assert good_bundle.lex_intervention_map == {"law": ["selected_data"]}
 
 
 def test_split_l6_loads_candidate_data_but_keeps_authority_in_code_root(

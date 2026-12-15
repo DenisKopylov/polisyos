@@ -13,10 +13,12 @@ from statistics import median
 from typing import Any
 
 from .production_data_paths import (
+    L6_RELEASE_MANIFEST,
     bundle_checksum_path,
     contained_path,
     file_identity,
     hash_regular_file,
+    l6_control_declarations,
     normalized_sha256,
     relative_input_path,
 )
@@ -1538,6 +1540,36 @@ def _verify_bundle_artifacts(
             }
         )
 
+    # An observed working copy can remain useful to candidate generation.
+    # Release claims must also satisfy the supplied nested file inventory.
+    release_sizes: dict[str, int] = {}
+    if bundle_root is not None and (
+        any(
+            root is not None
+            and bundle_checksum_path(root, bundle_root, key) == bundle_root / L6_RELEASE_MANIFEST
+            for key in checksums
+        )
+        or L6_RELEASE_MANIFEST in _list_text(bundle.get("required_files"))
+        or bundle.get("role") == "ukraine_agent_simulation_baseline"
+    ):
+        try:
+            controls = l6_control_declarations(bundle_root)
+            expanded = dict(checksums)
+            for key, (size, digest) in controls.items():
+                if key in expanded and normalized_sha256(expanded[key]) != digest:
+                    raise ValueError(f"conflicting checksum declarations for {key}")
+                release_sizes[key] = size
+                expanded[key] = digest
+            checksums = expanded
+        except (OSError, ValueError) as exc:
+            failures.append(
+                {
+                    "code": "production_data_release_manifest_invalid",
+                    "message": str(exc),
+                    "path": L6_RELEASE_MANIFEST,
+                }
+            )
+
     for raw_key, raw_digest in checksums.items():
         key = raw_key.strip() if isinstance(raw_key, str) else ""
         if not key:
@@ -1623,7 +1655,10 @@ def _verify_bundle_artifacts(
                 }
             )
             continue
-        artifact_status = "verified" if observed_digest == expected_digest else "mismatch"
+        size_matches = key not in release_sizes or release_sizes[key] == size_bytes
+        artifact_status = (
+            "verified" if observed_digest == expected_digest and size_matches else "mismatch"
+        )
         artifacts.append(
             {
                 "path": key,

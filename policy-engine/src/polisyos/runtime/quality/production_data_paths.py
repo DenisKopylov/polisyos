@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
@@ -100,3 +101,54 @@ def hash_regular_file(path: Path) -> tuple[int, str]:
     ):
         raise ValueError("file changed while reading")
     return after.st_size, "sha256:" + digest.hexdigest()
+
+
+L6_RELEASE_MANIFEST = "FINAL_ARTIFACTS_MANIFEST.json"
+L6_CONTROL_PATHS = {
+    name: f"production_bundle/bundles/intervention_bundle_v1/{name}.json"
+    for name in ("intervention_knob_dictionary", "lex_intervention_map")
+}
+L6_MAX_BYTES = 1024 * 1024
+
+
+def l6_control_declarations(bundle_root: Path) -> dict[str, tuple[int, str]]:
+    """Return the release's size and SHA-256 for each intervention input.
+
+    Args:
+        bundle_root: Explicitly selected simulation release directory.
+
+    Returns:
+        Bundle-relative selectors with byte sizes and normalized digests.
+
+    Raises:
+        ValueError: The manifest or a mandatory declaration is invalid.
+        OSError: The selected release manifest cannot be read.
+    """
+    path = bundle_root / L6_RELEASE_MANIFEST
+    if contained_path(bundle_root, path) is None or not path.is_file():
+        raise ValueError("missing or unconfined L6 release manifest")
+    with path.open("rb") as stream:
+        raw = stream.read(L6_MAX_BYTES + 1)
+    if len(raw) > L6_MAX_BYTES:
+        raise ValueError("oversized L6 release manifest")
+
+    def unique(items: list[tuple[str, object]]) -> dict[str, object]:
+        if len(items) != len(dict(items)):
+            raise ValueError("duplicate release manifest key")
+        return dict(items)
+
+    document = json.loads(raw, object_pairs_hook=unique)
+    files = document.get("files") if isinstance(document, dict) else None
+    if not isinstance(files, list):
+        raise ValueError("invalid L6 release file inventory")
+    declarations: dict[str, tuple[int, str]] = {}
+    for key in L6_CONTROL_PATHS.values():
+        matches = [row for row in files if isinstance(row, dict) and row.get("path") == key]
+        if len(matches) != 1:
+            raise ValueError(f"expected exactly one release declaration for {key}")
+        size = matches[0].get("size_bytes")
+        digest = normalized_sha256(matches[0].get("sha256"))
+        if type(size) is not int or not 0 <= size <= L6_MAX_BYTES or not digest:
+            raise ValueError(f"invalid release declaration for {key}")
+        declarations[key] = size, digest
+    return declarations

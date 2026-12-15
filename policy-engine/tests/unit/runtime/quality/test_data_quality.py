@@ -658,3 +658,62 @@ def test_scorecard_blocks_failing_production_data_quality_report() -> None:
     assert (
         "major_recommendation_data_quality_failed" in scorecard["approval_eligibility"]["reasons"]
     )
+
+
+def test_release_quality_consumes_nested_l6_checksums_and_preserves_independent_data(
+    tmp_path: Path,
+) -> None:
+    root, context = _production_root(tmp_path)
+    base = root / "simulation"
+    kit = base / "production_bundle/bundles/intervention_bundle_v1"
+    kit.mkdir(parents=True)
+    files = []
+    for name in ("intervention_knob_dictionary", "lex_intervention_map"):
+        path = kit / f"{name}.json"
+        path.write_bytes(b'{"x":1}')
+        files.append(
+            {
+                "path": path.relative_to(base).as_posix(),
+                "size_bytes": path.stat().st_size,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+        )
+    manifest = base / "FINAL_ARTIFACTS_MANIFEST.json"
+    manifest.write_text(json.dumps({"files": files}), encoding="utf-8")
+    context["bundles"]["ukraine_simulation"] = {
+        "role": "ukraine_agent_simulation_baseline",
+        "path": "simulation",
+        "version_id": "constant",
+        "readiness": "ready",
+        "required_files": [manifest.name, files[0]["path"]],
+        "artifact_checksums": {manifest.name: _sha256_file(manifest)},
+    }
+
+    def check() -> dict[str, Any]:
+        report = build_production_data_quality_report(
+            production_data_root=root,
+            evidence_context=context,
+            materialization_refs=_materialization_refs(),
+            data_needs=[],
+            now=datetime(2026, 5, 13, tzinfo=UTC),
+        )
+        rows = {row["role"]: row["artifact_integrity"] for row in report["bundles"]}
+        assert rows["datasets"]["status"] == "verified"
+        return rows["ukraine_simulation"]
+
+    assert check()["status"] == "verified"
+    for row in files:
+        selected = base / str(row["path"])
+        selected.write_bytes(b'{"x":2}')
+        assert check()["status"] == "failed"
+        selected.write_bytes(b'{"x":1}')
+        assert check()["status"] == "verified"
+    bundle = context["bundles"]["ukraine_simulation"]
+    bundle.pop("role")
+    bundle["required_files"] = [files[0]["path"]]
+    prefixed = f"simulation/{manifest.name}"
+    bundle["artifact_checksums"] = {prefixed: _sha256_file(manifest)}
+    assert check()["status"] == "verified"
+    manifest.write_text(json.dumps({"files": files[:1]}), encoding="utf-8")
+    bundle["artifact_checksums"][prefixed] = _sha256_file(manifest)
+    assert check()["status"] == "failed"

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -77,6 +78,12 @@ from polisyos.pdc import gy_artifact_self_identity_projection, gy_content_hash
 from polisyos.runtime.quality.intervention_atom_binding import (
     build_intervention_atom_binding,
     intervention_atom_target_selector_ref,
+)
+from polisyos.runtime.quality.production_data_paths import (
+    L6_CONTROL_PATHS,
+    L6_MAX_BYTES,
+    L6_RELEASE_MANIFEST,
+    l6_control_declarations,
 )
 from polisyos.runtime.quality.world_model_record import (
     WorldModelRecord,
@@ -477,7 +484,11 @@ class ObservationMethodRoute(_StrictModel):
 
 
 class InterventionSubstrateBundle(_StrictModel):
-    """Loaded L6 bundle payload and source hashes."""
+    """Candidate L6 inputs with source hashes and any supplier release conflicts."""
+
+    release_limitations: dict[str, Literal["release_bytes_mismatch"]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
 
     schema_version: str = INTERVENTION_SUBSTRATE_SCHEMA_VERSION
     knob_dictionary: dict[str, Any]
@@ -1206,6 +1217,16 @@ def load_l6_intervention_substrate(
             "l6_control_artifact_missing",
             ", ".join(sorted(missing)),
         )
+    release_root = data_root / DEFAULT_L6_BUNDLE_ROOT.parent.parent
+    release_manifest = release_root / L6_RELEASE_MANIFEST
+    declarations: dict[str, tuple[int, str]] = {}
+    release_limitations: dict[str, Literal["release_bytes_mismatch"]] = {}
+    if os.path.lexists(release_manifest):
+        _require_l6_path_within_owner(release_manifest, data_root)
+        try:
+            declarations = l6_control_declarations(release_root)
+        except (OSError, ValueError) as exc:
+            raise InterventionSubstrateError("l6_release_manifest_invalid", str(exc)) from exc
     payloads: dict[str, dict[str, Any]] = {}
     source_refs: dict[str, str] = {}
     source_hashes: dict[str, str] = {}
@@ -1215,7 +1236,22 @@ def load_l6_intervention_substrate(
                 raise InterventionSubstrateError("l6_control_artifact_missing", name)
             payloads[name] = {}
             continue
-        payload = _read_json_object(path)
+        relative_path = L6_CONTROL_PATHS.get(name)
+        if relative_path is None or not declarations:
+            payload = _read_json_object(path)
+        else:
+            _require_l6_path_within_owner(path, release_root)
+            if path != release_root / relative_path:
+                raise InterventionSubstrateError("l6_release_selector_mismatch", name)
+            expected_size, expected_sha256 = declarations[relative_path]
+            with path.open("rb") as stream:
+                raw_bytes = stream.read(L6_MAX_BYTES + 1)
+            if len(raw_bytes) > L6_MAX_BYTES:
+                raise InterventionSubstrateError("l6_control_artifact_oversized", name)
+            observed_sha256 = "sha256:" + hashlib.sha256(raw_bytes).hexdigest()
+            if len(raw_bytes) != expected_size or observed_sha256 != expected_sha256:
+                release_limitations[name] = "release_bytes_mismatch"
+            payload = _read_json_object_bytes(raw_bytes, path)
         payloads[name] = payload
         ref_root = (
             code_root
@@ -1242,6 +1278,8 @@ def load_l6_intervention_substrate(
         "source_refs": source_refs,
         "source_content_hashes": source_hashes,
     }
+    if release_limitations:
+        fields["release_limitations"] = release_limitations
     return InterventionSubstrateBundle(
         **fields,
         content_hash=intervention_substrate_bundle_content_hash(fields),
@@ -2909,7 +2947,11 @@ def _intervention_substrate_strangle_receipts(
 
 
 def _read_json_object(path: Path) -> dict[str, Any]:
-    payload = json.loads(path.read_bytes().decode().replace("\r\n", "\n").replace("\r", "\n"))
+    return _read_json_object_bytes(path.read_bytes(), path)
+
+
+def _read_json_object_bytes(raw_bytes: bytes, path: Path) -> dict[str, Any]:
+    payload = json.loads(raw_bytes.decode().replace("\r\n", "\n").replace("\r", "\n"))
     if not isinstance(payload, dict):
         raise InterventionSubstrateError("json_object_expected", path.as_posix())
     return dict(payload)

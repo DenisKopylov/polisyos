@@ -565,15 +565,19 @@ def resolve_catalog_serving_source(
         raise SubstrateRegistryError("catalog_source_selection_profile_mismatch")
     try:
         snapshot_root = selection.snapshot_root.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
+    except FileNotFoundError as exc:
         raise SubstrateRegistryError("catalog_source_snapshot_missing") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SubstrateRegistryError("catalog_source_snapshot_unavailable") from exc
     if not snapshot_root.is_dir():
         raise SubstrateRegistryError("catalog_source_snapshot_not_directory")
     expected = snapshot_root / selection.database_relative_path
     try:
         database_path = expected.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
+    except FileNotFoundError as exc:
         raise SubstrateRegistryError("catalog_source_database_missing") from exc
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SubstrateRegistryError("catalog_source_database_unavailable") from exc
     # Canonicalize a declared root symlink; reject a database member that redirects below it.
     if database_path != expected or not database_path.is_file():
         raise SubstrateRegistryError("catalog_source_database_path_unbound")

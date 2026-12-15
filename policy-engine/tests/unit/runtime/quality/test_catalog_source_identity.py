@@ -108,7 +108,7 @@ def test_selected_registry_reconciles_actual_value_owner_and_code_epoch(tmp_path
             ),
             "objectives": [
                 base_problem.objectives[0].model_copy(
-                    update={"objective_id": _VARIABLE, "metric_id": _VARIABLE}
+                    update={"objective_id": "government_balance", "metric_id": _VARIABLE}
                 )
             ],
         }
@@ -333,20 +333,23 @@ def test_default_registry_hash_is_unchanged_after_explicit_source_scope(tmp_path
 
 
 def _actual_profile_gateway_inputs():
+    from polisyos.runtime.quality.design_problem import (
+        DESIGN_PROBLEM_V3_SCHEMA_VERSION,
+        DesignProblem,
+    )
     from polisyos.runtime.quality.generation_cycle import RealValueOwnerGateway
     from tests._helpers import controlled_candidate_profile as fixtures
 
     base = fixtures._problem("c32_available_owner")
-    problem = base.model_copy(
-        update={
-            "outcome_of_interest": base.outcome_of_interest.model_copy(
-                update={
-                    "target_variable": _VARIABLE,
-                    "metric_id": _VARIABLE,
-                }
-            ),
+    problem_payload = base.model_dump(mode="python")
+    problem_payload["schema_version"] = DESIGN_PROBLEM_V3_SCHEMA_VERSION
+    problem_payload["outcome_of_interest"].update(
+        {
+            "target_variable": _VARIABLE,
+            "metric_id": "government_balance",
         }
     )
+    problem = DesignProblem.model_validate(problem_payload)
     candidate = fixtures._Candidate(
         candidate_id="c32-available-candidate",
         atom=fixtures._Atom(
@@ -474,7 +477,10 @@ async def test_controller_keeps_real_owner_gap_and_fresh_planner_or_typed_readmi
     import time
 
     from polisyos.core.artifacts.store import FileSystemCAS
-    from polisyos.runtime.quality.acquisition_planner import load_acquisition_planner_report
+    from polisyos.runtime.quality.acquisition_planner import (
+        AcquisitionGapType,
+        load_acquisition_planner_report,
+    )
     from polisyos.runtime.quality.generation_cycle import (
         GenerationCycleController,
         RealValueOwnerGateway,
@@ -497,8 +503,8 @@ async def test_controller_keeps_real_owner_gap_and_fresh_planner_or_typed_readmi
             "objectives": [
                 problem.objectives[0].model_copy(
                     update={
-                        "objective_id": _VARIABLE,
-                        "metric_id": _VARIABLE,
+                        "objective_id": "government_balance",
+                        "metric_id": "government_balance",
                     }
                 )
             ],
@@ -558,7 +564,12 @@ async def test_controller_keeps_real_owner_gap_and_fresh_planner_or_typed_readmi
     assert cycle.terminal_kind == "acquisition_required"
     assert cycle.value_port.acquisition_requirement is not None
     actual_gap = cycle.value_port.acquisition_requirement
-    assert actual_gap.metadata["availability"] == observed_evidence[0].model_dump(mode="json")
+    observed = observed_evidence[0].model_dump(mode="json")
+    canonical = json.dumps(observed, sort_keys=True, separators=(",", ":")).encode()
+    assert actual_gap.metadata["availability"] == {
+        **observed,
+        "availability_content_hash": "sha256:" + hashlib.sha256(canonical).hexdigest(),
+    }
     if legacy_registry:
         assert cycle.acquisition_routing_report_ref is None
         assert cycle.counterexample.diagnostic.code == (
@@ -573,9 +584,18 @@ async def test_controller_keeps_real_owner_gap_and_fresh_planner_or_typed_readmi
         assert fresh == cycle.acquisition_routing_report
         assert len(fresh.acquisition_records) == 1
         record = fresh.acquisition_records[0]
-        assert record.requirement_gap_ref == actual_gap.requirement_gap_id
-        assert record.gap_type == actual_gap.gap_type
-        assert _VARIABLE in record.scenario_requirement_refs
+        # The compiler emits a scenario gap and carries the exact L1 gap as its source.
+        compiled_ref = f"data-requirement:scenario-{problem.design_problem_id}:{_VARIABLE}"
+        assert actual_gap.gap_type == AcquisitionGapType.DATA_SNAPSHOT_RELEASE
+        assert record.compiled_requirement_ref == compiled_ref
+        assert record.requirement_gap_ref == f"requirement-gap:data_requirement:{compiled_ref}"
+        assert record.gap_type == AcquisitionGapType.SCENARIO_SOURCE_FAMILY
+        assert record.scenario_requirement_refs == (
+            compiled_ref,
+            _VARIABLE,
+            actual_gap.requirement_gap_id,
+        )
+        assert f"required_data_family:{_VARIABLE}" in record.missing_requirement_fields
         assert fresh.requirement_basis_binding is not None
         assert fresh.basis_limitation_code != "unbound_requirement_input_refused"
 

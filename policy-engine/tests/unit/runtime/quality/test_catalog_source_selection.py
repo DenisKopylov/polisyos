@@ -119,6 +119,41 @@ def test_selection_fails_closed_on_profile_missing_path_and_cross_root(tmp_path:
         l1_dcat_variable_availability(tmp_path / "other", "employment_rate")
 
 
+def test_selection_distinguishes_symlink_cycles_from_missing_without_fallback(
+    tmp_path: Path,
+) -> None:
+    legacy = (
+        tmp_path / "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb"
+    )
+    _write_minimal_catalog(legacy, include_variable=True)
+
+    snapshot_cycle = tmp_path / "snapshot-cycle"
+    snapshot_cycle.symlink_to(snapshot_cycle, target_is_directory=True)
+    with pytest.raises(SubstrateRegistryError, match="catalog_source_snapshot_unavailable"):
+        resolve_catalog_serving_source(
+            tmp_path,
+            selection=CatalogServingSourceSelection(
+                snapshot_root=snapshot_cycle,
+                catalog_run_profile="prod_full",
+            ),
+            requested_profile="prod_full",
+        )
+
+    database_root = tmp_path / "database-cycle"
+    database = database_root / "datasets/graph/dataset_catalog.duckdb"
+    database.parent.mkdir(parents=True)
+    database.symlink_to(database)
+    with pytest.raises(SubstrateRegistryError, match="catalog_source_database_unavailable"):
+        resolve_catalog_serving_source(
+            tmp_path,
+            selection=CatalogServingSourceSelection(
+                snapshot_root=database_root,
+                catalog_run_profile="prod_full",
+            ),
+            requested_profile="prod_full",
+        )
+
+
 def test_snapshot_root_symlink_is_canonicalized_and_db_member_symlink_refuses(
     tmp_path: Path,
 ) -> None:
@@ -268,11 +303,15 @@ def test_default_value_port_constructs_with_selected_source_without_evaluation_c
 
 
 def test_runtime_container_source_selection_is_appended_to_positional_fields() -> None:
-    from dataclasses import fields
+    from inspect import Parameter, signature
 
     from polisyos.runtime.http.container import RuntimeContainerConfig
 
-    init_fields = [field.name for field in fields(RuntimeContainerConfig) if field.init]
+    init_fields = [
+        name
+        for name, parameter in signature(RuntimeContainerConfig).parameters.items()
+        if parameter.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    ]
     original_positional_prefix = (
         "cas_root",
         "core_runs_root",

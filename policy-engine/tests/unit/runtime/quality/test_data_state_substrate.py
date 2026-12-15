@@ -571,7 +571,8 @@ def test_live_acquisition_replay_joins_typed_source_snapshot_and_evidence(
         scoped_source_selection_from_passport_mapping,
     )
     from polisyos.data_forge.read_api import catalog as catalog_read_api
-    from polisyos.fabric import connectors
+    from polisyos.fabric import connectors, data_plane
+    from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
     from polisyos.fabric.data_plane import content_sha256
 
     assert live.raw_artifact_ref is not None
@@ -608,10 +609,31 @@ def test_live_acquisition_replay_joins_typed_source_snapshot_and_evidence(
     assert raw_http != row_bytes != case.store.get_bytes(source_ref)
     assert json.loads(row_bytes)
 
-    # Keep raw and normalized rows mutually consistent while substituting a
-    # foreign indicator or ISO3 country. Neither substitution may inherit the
-    # source's declared population/geography merely from matching shape.
-    from polisyos.data_forge.domains.catalog.knowledge import acquisition_authority as source_owner
+    # Keep raw and normalized rows consistent while substituting a foreign
+    # coordinate, then exercise the registered connector's real response owner.
+    request_event = data_plane.resolve_journal_event_ref(live.request_ref)
+    request_payload = request_event["request"]
+    request_filters = request_payload["filters"]
+    fetch_request = connectors.FetchRequest(
+        dataset_id=passport.registration.request_dataset_id,
+        date_start=data_plane.parse_datetime_utc(
+            request_payload["date_start"], what="manifest datetime"
+        ),
+        date_end=data_plane.parse_datetime_utc(
+            request_payload["date_end"], what="manifest datetime"
+        ),
+        filters=tuple((key, tuple(values)) for key, values in sorted(request_filters.items())),
+        include_metadata=True,
+        include_schema=True,
+        retryable=False,
+        page_size=request_payload["page_size"],
+    )
+    raw_event = data_plane.resolve_journal_event_ref(live.raw_evidence_ref)
+    raw_response = raw_event["raw_response"]
+    assert isinstance(raw_response, dict)
+    status_code = raw_response["status_code"]
+    transport = WorldBankConnector.live_acquisition_transport
+    assert transport is not None
 
     for field in ("indicator", "country"):
         changed = json.loads(raw_http)
@@ -628,20 +650,34 @@ def test_live_acquisition_replay_joins_typed_source_snapshot_and_evidence(
         else:
             assert changed[1][0]["country"]["id"] == json.loads(raw_http)[1][0]["country"]["id"]
             assert normalized[0]["country_code"] == changed[1][0]["countryiso3code"]
-        assert not source_owner._live_normalized_coordinates_match(
-            normalized,
-            indicator_id=passport.registration.request_dataset_id,
-            country_codes=passport.registration.country_codes,
-        )
+        with pytest.raises(ValueError, match="live_normalized_scope_drift"):
+            transport.validate_response(
+                request=fetch_request,
+                raw_body=json.dumps(changed).encode("utf-8"),
+                status_code=status_code,
+                data=frame,
+                row_count=len(frame),
+            )
 
-    # Both actual consumers must use the shared owner check, not merely have a
-    # helper that refuses the above consistent foreign rows in isolation.
-    with monkeypatch.context() as context:
-        context.setattr(source_owner, "_live_normalized_coordinates_match", lambda *_a, **_k: False)
-        with pytest.raises(ValueError, match="scoped_source_live_coordinate_mismatch"):
-            replay_rows()
-        with pytest.raises(ValueError, match="scoped_source_live_coordinate_mismatch"):
-            replay()
+    # The scoped Catalog reader and Runtime replay must refuse normalized
+    # coordinates outside this passport through their current consumer path.
+    normalizer = connectors.normalize_worldbank_records
+    for field in ("indicator", "country"):
+
+        def foreign_coordinates(rows: Any, indicator: str, *, coordinate: str = field) -> Any:
+            frame = normalizer(rows, indicator)
+            if coordinate == "indicator":
+                frame.loc[0, "indicator_id"] = "FOREIGN.INDICATOR"
+            else:
+                frame.loc[0, "country_code"] = "FOREIGN.COUNTRY"
+            return frame
+
+        with monkeypatch.context() as context:
+            context.setattr(connectors, "normalize_worldbank_records", foreign_coordinates)
+            with pytest.raises(ValueError, match="scoped_source_live_coordinate_mismatch"):
+                replay_rows()
+            with pytest.raises(ValueError, match="scoped_source_live_coordinate_mismatch"):
+                replay()
 
     # A matching normalized payload cannot bypass its Fabric writer-profile
     # owner in either the shared reader or the Runtime historical consumer.
@@ -735,16 +771,18 @@ def test_live_acquisition_replay_joins_typed_source_snapshot_and_evidence(
     )
     assert foreign_ref.artifact_id == source_ref.artifact_id
     assert foreign_ref.manifest_profile_sha256 != source_ref.manifest_profile_sha256
-    read_json = artifacts.load_core_json_artifact
+    read_model = data_state_substrate_module.validate_core_model_json_artifact
 
-    def foreign_snapshot(store: object, ref: object, *args: Any, **kwargs: Any) -> Any:
-        value = read_json(store, ref, *args, **kwargs)
-        if ref == snapshot_ref:
-            return DataSnapshot.model_validate(value).model_copy(update={"data_ref": foreign_ref})
+    def foreign_snapshot(model: Any, store: Any, ref: Any, *args: Any, **kwargs: Any) -> Any:
+        value = read_model(model, store, ref, *args, **kwargs)
+        if model is DataSnapshot and ref == snapshot_ref:
+            return value.model_copy(update={"data_ref": foreign_ref})
         return value
 
     with monkeypatch.context() as context:
-        context.setattr(artifacts, "load_core_json_artifact", foreign_snapshot)
+        context.setattr(
+            data_state_substrate_module, "validate_core_model_json_artifact", foreign_snapshot
+        )
         with pytest.raises(DataStateSubstrateError, match="semantic_source_snapshot_mismatch"):
             replay()
 

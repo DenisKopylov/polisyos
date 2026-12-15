@@ -38,7 +38,10 @@ from polisyos.runtime.http.resilience import (
     _require_runtime_ambient_ownership,
 )
 from polisyos.runtime.http.services.control.production_data import (
+    PRODUCTION_DATA_ROOT_ENV,
+    load_production_data_manifest,
     production_data_bundle_path,
+    resolve_production_data_root,
 )
 from polisyos.runtime.quality import DiagnosticEventPayloadPolicy, RuntimeDiagnosticEventLog
 from polisyos.runtime.quality.attestation import (
@@ -66,6 +69,7 @@ from polisyos.runtime.quality.diagnostic_events import (
     DiagnosticEvent,
     validate_diagnostic_event,
 )
+from polisyos.runtime.quality.production_data_paths import contained_path
 
 NORMATIVE_APPLICABILITY_REPORT_KIND = "lex.normative_applicability_report"
 AUTHORITY_ENVELOPE_ARTIFACT_KIND = core_artifacts.AUTHORITY_ENVELOPE_ARTIFACT_KIND
@@ -1608,7 +1612,31 @@ def _resolve_curated_dir() -> Path:
     if configured:
         return Path(configured).expanduser()
 
+    configured_root = os.getenv(PRODUCTION_DATA_ROOT_ENV)
+    if configured_root is not None:
+        root = resolve_production_data_root(None, allow_default=False)
+        curated = production_data_bundle_path("curated", allow_default=False)
+        manifest = load_production_data_manifest(root) if root is not None else {}
+        bundles = manifest.get("bundles")
+        bundle = bundles.get("curated") if isinstance(bundles, Mapping) else None
+        required_files = bundle.get("required_files") if isinstance(bundle, Mapping) else None
+        if (
+            root is None
+            or curated is None
+            or not isinstance(required_files, list)
+            or not _has_curated_catalog(curated, root=root, required_files=required_files)
+        ):
+            from polisyos.runtime.quality.substrate_registry import SubstrateRegistryError
+
+            raise SubstrateRegistryError(
+                "production_data_bundle_missing",
+                "curated bundle is missing or invalid under the selected production data root",
+            )
+        return curated
+
+    root = resolve_production_data_root(None, allow_default=True)
     manifest_candidate = production_data_bundle_path("curated", allow_default=True)
+    legacy_root = Path.cwd()
     legacy_candidates = (
         Path("data/curated"),
         Path("policy-engine/data/curated"),
@@ -1617,23 +1645,50 @@ def _resolve_curated_dir() -> Path:
             "policy-engine/production_data/canonical/local_data_20260501/policy_engine_data/curated"
         ),
     )
-    candidates: tuple[Path, ...] = legacy_candidates
-    if manifest_candidate is not None:
-        candidates = (manifest_candidate, *legacy_candidates)
+    candidates = ((manifest_candidate,) if manifest_candidate is not None else ()) + tuple(
+        candidate for candidate in legacy_candidates if candidate != manifest_candidate
+    )
     for candidate in candidates:
-        if _has_curated_catalog(candidate):
+        candidate_root = (
+            root if candidate == manifest_candidate and root is not None else legacy_root
+        )
+        if _has_curated_catalog(candidate, root=candidate_root):
             return candidate
     for candidate in candidates:
-        if candidate.exists():
+        if contained_path(legacy_root, candidate) is not None and candidate.exists():
             return candidate
     return candidates[0]
 
 
-def _has_curated_catalog(candidate: Path) -> bool:
-    return candidate.exists() and (
-        (candidate / "data_contracts.json").exists()
-        or (candidate / "source_bindings.json").exists()
-    )
+def _has_curated_catalog(
+    candidate: Path,
+    *,
+    root: Path,
+    required_files: list[object] | None = None,
+) -> bool:
+    if contained_path(root, candidate) is None or not candidate.is_dir():
+        return False
+    if required_files is not None:
+        if not required_files:
+            return False
+        for raw_path in required_files:
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                return False
+            required_path = Path(raw_path)
+            if required_path.is_absolute() or ".." in required_path.parts:
+                return False
+            file_path = candidate / required_path
+            if contained_path(root, file_path) is None or not file_path.is_file():
+                return False
+
+    has_catalog = False
+    for name in ("data_contracts.json", "source_bindings.json"):
+        catalog_path = candidate / name
+        if catalog_path.exists() or catalog_path.is_symlink():
+            if contained_path(root, catalog_path) is None or not catalog_path.is_file():
+                return False
+            has_catalog = True
+    return has_catalog
 
 
 __all__ = [

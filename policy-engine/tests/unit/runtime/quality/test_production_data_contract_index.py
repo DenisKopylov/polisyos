@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
+from polisyos.runtime.quality import production_data_contract_index as contract_index
 from polisyos.runtime.quality.production_data_contract_index import (
     PRODUCTION_DATA_CONTRACT_INDEX_SCHEMA_VERSION,
     ProductionDataContractIndex,
@@ -75,6 +77,565 @@ def test_contract_index_maps_curated_source_binding_to_scenario_family(
     )
     assert finding["missing_facets"] == []
     assert finding["claim_bindability_status"] == "claim_bound"
+
+
+def test_contract_index_rejects_external_manifest_and_nearby_root_fallback(
+    tmp_path: Path,
+) -> None:
+    sibling = _production_root(
+        tmp_path / "valid-sibling",
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+    )
+    sibling_curated = sibling / "canonical/local_data_20260501/policy_engine_data/curated"
+    sibling_manifest = sibling / "manifest.json"
+    sibling_payload = json.loads(sibling_manifest.read_text(encoding="utf-8"))
+    sibling_payload["bundles"]["curated"]["path"] = str(sibling_curated)
+    sibling_manifest.write_text(json.dumps(sibling_payload), encoding="utf-8")
+    sibling_files = [
+        sibling_manifest,
+        sibling_curated / "data_contracts.json",
+        sibling_curated / "source_bindings.json",
+        sibling_curated / "source_contracts_v2.json",
+    ]
+    before = {file: file.read_bytes() for file in sibling_files}
+
+    selected = tmp_path / "selected-root"
+    selected.mkdir()
+    (selected / "manifest.json").symlink_to(sibling_manifest)
+
+    index = ProductionDataContractIndex.load(selected)
+
+    assert index.manifest == {}
+    assert index.candidates == ()
+    assert index.data_contracts_path is None
+    assert index.source_bindings_path is None
+    assert index.source_contracts_path is None
+    assert {file: file.read_bytes() for file in sibling_files} == before
+
+    missing_root = tmp_path / "missing-root"
+    missing = ProductionDataContractIndex.load(missing_root)
+    assert missing.manifest == {}
+    assert missing.candidates == ()
+    assert missing.data_contracts_path is None
+    assert missing.source_contracts_path is None
+    assert not missing_root.exists()
+
+
+def _assert_curated_input_unavailable(index: ProductionDataContractIndex) -> None:
+    assert {row.bundle_role for row in index.candidates} == {"datasets"}
+    finding = index.build_scenario_binding_report(
+        _scenario_contract(_requirement("credit_program_registry"))
+    )["scenario_binding_findings"][0]
+    assert finding["binding_status"] == "blocked"
+    assert finding["claim_bindability_status"] == "blocked"
+
+
+def test_contract_index_rejects_escaping_bundle_selector(tmp_path: Path) -> None:
+    contract = _complete_contract(
+        contract_id="contract.credit_registry",
+        source_family="credit_program_registry",
+    )
+    binding = {
+        "binding_id": "binding.credit_registry",
+        "contract_id": "contract.credit_registry",
+        "scenario_source_family": "credit_program_registry",
+    }
+    selected = _production_root(
+        tmp_path / "selected",
+        contracts=[contract],
+        bindings=[binding],
+    )
+    sibling = _production_root(
+        tmp_path / "valid-sibling",
+        contracts=[contract],
+        bindings=[binding],
+    )
+    sibling_curated = sibling / "canonical/local_data_20260501/policy_engine_data/curated"
+    sibling_files = [
+        sibling_curated / "data_contracts.json",
+        sibling_curated / "source_bindings.json",
+        sibling_curated / "source_contracts_v2.json",
+    ]
+    before = {file: file.read_bytes() for file in sibling_files}
+
+    manifest_path = selected / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["bundles"]["curated"]["path"] = "curated-link"
+    manifest["bundles"]["curated"]["source_contracts_v2_path"] = str(
+        sibling_curated / "source_contracts_v2.json"
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (selected / "curated-link").symlink_to(sibling_curated, target_is_directory=True)
+
+    index = ProductionDataContractIndex.load(selected)
+
+    assert index.data_contracts_path is None
+    assert index.source_bindings_path is None
+    assert index.source_contracts_path is None
+    _assert_curated_input_unavailable(index)
+    assert {file: file.read_bytes() for file in sibling_files} == before
+
+
+def test_contract_index_rejects_escaped_individual_files(tmp_path: Path) -> None:
+    contract = _complete_contract(
+        contract_id="contract.credit_registry",
+        source_family="credit_program_registry",
+    )
+    binding = {
+        "binding_id": "binding.credit_registry",
+        "contract_id": "contract.credit_registry",
+        "scenario_source_family": "credit_program_registry",
+    }
+    curated_relative = "canonical/local_data_20260501/policy_engine_data/curated"
+
+    for filename in ("data_contracts.json", "source_bindings.json", "source_contracts_v2.json"):
+        case = tmp_path / f"case-{filename}"
+        selected = _production_root(
+            case / "selected",
+            contracts=[contract],
+            bindings=[binding],
+        )
+        sibling = _production_root(
+            case / "sibling",
+            contracts=[contract],
+            bindings=[binding],
+        )
+        selected_file = selected / curated_relative / filename
+        sibling_file = sibling / curated_relative / filename
+        sibling_bytes = sibling_file.read_bytes()
+        selected_file.unlink()
+        selected_file.symlink_to(sibling_file)
+
+        index = ProductionDataContractIndex.load(selected)
+
+        assert sibling_file.read_bytes() == sibling_bytes
+        if filename == "data_contracts.json":
+            assert index.data_contracts_path is None
+        elif filename == "source_bindings.json":
+            assert index.source_bindings_path is None
+        else:
+            assert index.source_contracts_path is None
+        _assert_curated_input_unavailable(index)
+
+
+def test_contract_index_requires_expected_manifest_and_selector_kinds(
+    tmp_path: Path,
+) -> None:
+    directory_manifest_root = tmp_path / "directory-manifest"
+    (directory_manifest_root / "manifest.json").mkdir(parents=True)
+    missing_manifest = ProductionDataContractIndex.load(directory_manifest_root)
+    assert missing_manifest.manifest == {}
+    assert missing_manifest.candidates == ()
+
+    contract = _complete_contract(
+        contract_id="contract.credit_registry",
+        source_family="credit_program_registry",
+    )
+    binding = {
+        "binding_id": "binding.credit_registry",
+        "contract_id": "contract.credit_registry",
+        "scenario_source_family": "credit_program_registry",
+    }
+    file_selector_root = _production_root(
+        tmp_path / "file-selector",
+        contracts=[contract],
+        bindings=[binding],
+    )
+    selector_file = file_selector_root / "curated-selector.json"
+    selector_file.write_text("{}", encoding="utf-8")
+    manifest_path = file_selector_root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["bundles"]["curated"]["path"] = "curated-selector.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    file_selector = ProductionDataContractIndex.load(file_selector_root)
+
+    assert file_selector.data_contracts_path is None
+    assert file_selector.source_bindings_path is None
+    assert file_selector.source_contracts_path is None
+    _assert_curated_input_unavailable(file_selector)
+
+    directory_source_selector_root = _production_root(
+        tmp_path / "directory-source-selector",
+        contracts=[contract],
+        bindings=[binding],
+    )
+    source_curated = (
+        directory_source_selector_root / "canonical/local_data_20260501/policy_engine_data/curated"
+    )
+    assert (source_curated / "source_contracts_v2.json").is_file()
+    (directory_source_selector_root / "source-contracts-directory").mkdir()
+    manifest_path = directory_source_selector_root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["bundles"]["curated"]["source_contracts_v2_path"] = "source-contracts-directory"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    directory_selector = ProductionDataContractIndex.load(directory_source_selector_root)
+
+    assert directory_selector.source_contracts_path is None
+    assert {row.bundle_role for row in directory_selector.candidates} == {"curated", "datasets"}
+    finding = directory_selector.build_scenario_binding_report(
+        _scenario_contract(_requirement("credit_program_registry"))
+    )["scenario_binding_findings"][0]
+    assert finding["binding_status"] == "rejected"
+    assert finding["source_contract_validation"]["status"] == "missing"
+
+
+def test_contract_index_requires_confined_regular_path_facets_and_preserves_refs(
+    tmp_path: Path,
+) -> None:
+    contract = _complete_contract(
+        contract_id="contract.credit_registry",
+        source_family="credit_program_registry",
+    )
+    contract.pop("schema_ref")
+    dictionary_uri = "https://catalog.example.invalid/dictionary/credit-registry/v1"
+    contract["dictionary_ref"] = dictionary_uri
+    binding = {
+        "binding_id": "binding.credit_registry",
+        "contract_id": "contract.credit_registry",
+        "scenario_source_family": "credit_program_registry",
+    }
+    root = _production_root(tmp_path / "facet-root", contracts=[contract], bindings=[binding])
+    curated = root / "canonical/local_data_20260501/policy_engine_data/curated"
+    nearby = root.parent / "nearby"
+    nearby.mkdir()
+    nearby_schema = nearby / "schema.json"
+    nearby_schema.write_text(json.dumps({"schema": "nearby"}), encoding="utf-8")
+    outside_bytes = nearby_schema.read_bytes()
+
+    def report_for_current_path() -> tuple[dict[str, Any], Any]:
+        _declare_curated_digests(root)
+        index = ProductionDataContractIndex.load(root)
+        report = index.build_scenario_binding_report(
+            _scenario_contract(_requirement("credit_program_registry"))
+        )
+        return report["scenario_binding_findings"][0], index.candidates[0]
+
+    contract["schema_path"] = "../nearby/schema.json"
+    (curated / "data_contracts.json").write_text(
+        json.dumps({"schema_version": "1.0", "contracts": [contract]}),
+        encoding="utf-8",
+    )
+    finding, candidate = report_for_current_path()
+    assert "schema_ref" in finding["missing_facets"]
+    assert "dictionary_ref" in candidate.present_facets
+    assert candidate.facet_refs["dictionary_ref"] == dictionary_uri
+    assert nearby_schema.read_bytes() == outside_bytes
+
+    (root / "schema-directory").mkdir()
+    contract["schema_path"] = "schema-directory"
+    (curated / "data_contracts.json").write_text(
+        json.dumps({"schema_version": "1.0", "contracts": [contract]}),
+        encoding="utf-8",
+    )
+    finding, _ = report_for_current_path()
+    assert "schema_ref" in finding["missing_facets"]
+
+    (root / "schema.json").write_text(json.dumps({"schema": "selected"}), encoding="utf-8")
+    contract["schema_path"] = "schema.json"
+    (curated / "data_contracts.json").write_text(
+        json.dumps({"schema_version": "1.0", "contracts": [contract]}),
+        encoding="utf-8",
+    )
+    finding, _ = report_for_current_path()
+    assert "schema_ref" not in finding["missing_facets"]
+
+
+def test_contract_index_requires_every_declared_bundle_directory_with_empty_requirements(
+    tmp_path: Path,
+) -> None:
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["bundles"]["datasets"]["path"] = "../outside"
+    manifest["bundles"]["datasets"]["required_files"] = []
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    index = ProductionDataContractIndex.load(root)
+
+    assert {candidate.bundle_role for candidate in index.candidates} == {"curated"}
+    assert index.bundle_artifact_integrity["datasets"]["status"] == "not_applicable"
+
+
+def test_contract_index_verifies_parsed_json_bytes_before_candidate_selection(
+    tmp_path: Path,
+) -> None:
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+    )
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    curated = root / manifest["bundles"]["curated"]["path"]
+    contracts_path = curated / "data_contracts.json"
+    bindings_path = curated / "source_bindings.json"
+    source_contracts_path = curated / "source_contracts_v2.json"
+
+    def digest(path: Path) -> str:
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+    manifest["bundles"]["curated"]["artifact_checksums"] = {
+        "data_contracts.json": digest(contracts_path),
+        "source_bindings.json": digest(bindings_path),
+        "source_contracts_v2.json": digest(source_contracts_path),
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    changed = json.loads(contracts_path.read_text(encoding="utf-8"))
+    changed["contracts"][0]["dictionary_ref"] = "sha256:" + "e" * 64
+    contracts_path.write_text(json.dumps(changed), encoding="utf-8")
+    assert changed["schema_version"] == "1.0"
+    assert manifest["bundles"]["curated"]["version_id"] == "local_data_20260501"
+
+    stale = ProductionDataContractIndex.load(root)
+    assert {candidate.bundle_role for candidate in stale.candidates} == {"datasets"}
+    assert stale.bundle_artifact_integrity["curated"]["status"] == "failed"
+    assert stale.bundle_artifact_integrity["curated"]["failures"][0]["code"] == (
+        "artifact_checksum_mismatch"
+    )
+
+    manifest["bundles"]["curated"]["artifact_checksums"]["data_contracts.json"] = digest(
+        contracts_path
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    current = ProductionDataContractIndex.load(root)
+    assert {candidate.bundle_role for candidate in current.candidates} == {
+        "curated",
+        "datasets",
+    }
+    assert current.bundle_artifact_integrity["curated"]["status"] == "verified"
+
+
+def test_contract_index_reports_missing_artifact_digests_as_unverified(
+    tmp_path: Path,
+) -> None:
+    root = _production_root(
+        tmp_path,
+        declare_digests=False,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+    )
+
+    report = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+        _scenario_contract(_requirement("credit_program_registry"))
+    )
+
+    assert report["authority_eligible"] is False
+    assert report["bundle_artifact_integrity"]["curated"]["status"] == "not_declared"
+    assert len(report["bundle_artifact_integrity"]["curated"]["unverified_artifacts"]) == 3
+    assert report["scenario_binding_findings"][0]["artifact_integrity"]["status"] == (
+        "not_declared"
+    )
+
+    from polisyos.runtime.http.services.control.production_data import (
+        build_production_data_fabric_trace,
+    )
+
+    for integrity in ("not_declared", "partial"):
+        if integrity == "partial":
+            _declare_curated_digests(root)
+            manifest_path = root / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            del manifest["bundles"]["curated"]["artifact_checksums"]["source_bindings.json"]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            report = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+                _scenario_contract(_requirement("credit_program_registry"))
+            )
+        finding = report["scenario_binding_findings"][0]
+        assert finding["artifact_integrity"]["status"] == integrity
+        assert finding["status"] == "failed"
+        assert finding["binding_status"] == "rejected"
+        assert finding["blocker_code"] == "source_contract_artifact_unverified"
+        assert report["source_contract_bindings"][0]["binding_status"] == "rejected"
+        trace = build_production_data_fabric_trace(
+            query_intent={},
+            evidence_context={"bundles": {"curated": {"source_family": "credit_program_registry"}}},
+            data_needs=[],
+            fetch_plans=[],
+            retrieval_telemetry={},
+            materialization_refs={},
+            expected_source_families=["credit_program_registry"],
+            production_data_contract_binding_report=report,
+        )
+        assert trace["candidate_sources"]
+        assert trace["selected_sources"] == []
+
+
+def test_pathless_bundle_and_invalid_curated_json_cannot_supply_bindings(tmp_path: Path) -> None:
+    root = _production_root(tmp_path, contracts=[], bindings=[])
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    bundle = manifest["bundles"]["datasets"]
+    del bundle["path"]
+    bundle.update(_complete_contract(contract_id="inline", source_family="credit_program_registry"))
+    bundle["source_contract"] = _default_source_contracts()[0]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    curated = root / manifest["bundles"]["curated"]["path"]
+    (curated / "data_contracts.json").write_bytes(b"{")
+    _declare_curated_digests(root)
+    index = ProductionDataContractIndex.load(root)
+    assert not index.candidates
+    assert index.bundle_artifact_integrity["curated"]["failures"] == [
+        {
+            "code": "artifact_read_failed",
+            "artifact": "data_contracts.json",
+            "reason": "invalid_json",
+        }
+    ]
+
+
+def test_contract_index_checks_selected_alias_without_cross_role_selector_poisoning(
+    tmp_path: Path,
+) -> None:
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+    )
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    curated = root / manifest["bundles"]["curated"]["path"]
+    source_contracts_path = curated / "source_contracts_v2.json"
+    alias = curated / "source-contracts-selected.json"
+    alias.write_bytes(source_contracts_path.read_bytes())
+    alias_key = alias.relative_to(root).as_posix()
+    manifest["bundles"]["curated"]["source_contracts_v2_path"] = alias_key
+    manifest["bundles"]["curated"]["artifact_checksums"] = {alias_key: "sha256:" + "0" * 64}
+    manifest["bundles"]["datasets"]["source_contracts_v2_path"] = (
+        "missing-unrelated-source-contracts.json"
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    stale = ProductionDataContractIndex.load(root)
+    assert stale.source_contracts_path == alias
+    assert {candidate.bundle_role for candidate in stale.candidates} == {"datasets"}
+
+    manifest["bundles"]["curated"]["artifact_checksums"][alias_key] = (
+        "sha256:" + hashlib.sha256(alias.read_bytes()).hexdigest()
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    current = ProductionDataContractIndex.load(root)
+    assert current.source_contracts_path == alias
+    assert any(candidate.bundle_role == "curated" for candidate in current.candidates)
+    assert current.bundle_artifact_integrity["curated"]["status"] == "partial"
+
+
+def test_contract_index_hashes_small_required_metadata_but_not_database_files(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    root = _production_root(
+        tmp_path,
+        declare_digests=False,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+    )
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    dataset_dir = root / "datasets_v1"
+    metadata_path = dataset_dir / "catalog-metadata.json"
+    database_path = dataset_dir / "catalog.sqlite"
+    metadata_path.write_text(json.dumps({"revision": "v1"}), encoding="utf-8")
+    database_path.write_bytes(b"database bytes are deliberately not inspected")
+    manifest["bundles"]["datasets"]["required_files"] = [
+        metadata_path.name,
+        database_path.name,
+    ]
+    manifest["bundles"]["datasets"]["artifact_checksums"] = {
+        metadata_path.name: "sha256:" + "0" * 64
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    observed: list[Path] = []
+    original = contract_index.hash_regular_file
+
+    def tracked_hash(path: Path) -> tuple[int, str]:
+        observed.append(path)
+        return original(path)
+
+    monkeypatch.setattr(contract_index, "hash_regular_file", tracked_hash)
+    index = ProductionDataContractIndex.load(root)
+
+    assert metadata_path in observed
+    assert database_path not in observed
+    assert {candidate.bundle_role for candidate in index.candidates} == {"curated"}
+    assert index.bundle_artifact_integrity["datasets"]["status"] == "failed"
+    assert index.bundle_artifact_integrity["curated"]["status"] == "not_declared"
 
 
 def test_contract_index_carries_bound_requirement_basis_without_authority_promotion(
@@ -577,10 +1138,12 @@ def _production_root(
     contracts: list[dict[str, Any]],
     bindings: list[dict[str, Any]],
     source_contracts: list[dict[str, Any]] | None = None,
+    declare_digests: bool = True,
 ) -> Path:
     root = tmp_path / "production_data"
     curated = root / "canonical/local_data_20260501/policy_engine_data/curated"
     curated.mkdir(parents=True)
+    (root / "datasets_v1").mkdir(parents=True)
     manifest = {
         "schema_version": "1.0",
         "generated_at": "2026-05-01T00:00:00Z",
@@ -625,7 +1188,20 @@ def _production_root(
         ),
         encoding="utf-8",
     )
+    if declare_digests:
+        _declare_curated_digests(root)
     return root
+
+
+def _declare_curated_digests(root: Path) -> None:
+    manifest_path = root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    curated = manifest["bundles"]["curated"]
+    curated["artifact_checksums"] = {
+        name: hashlib.sha256((root / curated["path"] / name).read_bytes()).hexdigest()
+        for name in curated["required_files"]
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
 def _complete_contract(

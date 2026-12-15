@@ -85,7 +85,7 @@ def build_report(
 
     manifest_path = resolved_root / "manifest.json"
     base_report["manifest_path"] = str(manifest_path)
-    if not manifest_path.exists() or not load_production_data_manifest(resolved_root):
+    if not load_production_data_manifest(resolved_root):
         base_report["findings"] = [
             _finding(
                 code="production_data_manifest_missing",
@@ -306,11 +306,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     production_data_root = args.production_data_root
     if production_data_root is not None and not production_data_root.is_absolute():
         production_data_root = repo_root / production_data_root
-    report = build_report(
-        repo_root=repo_root,
-        production_data_root=production_data_root,
-        scenario=args.scenario,
-    )
+    if args.inspect_inputs:
+        from tools.quality.validation._production_data_inputs import inspect_inputs
+
+        if production_data_root is None:
+            raise SystemExit("--inspect-inputs requires --production-data-root")
+        report = inspect_inputs(production_data_root, compare=args.compare_inputs)
+    else:
+        report = build_report(
+            repo_root=repo_root,
+            production_data_root=production_data_root,
+            scenario=args.scenario,
+        )
     if args.json_output is not None:
         output = args.json_output
         if not output.is_absolute():
@@ -319,6 +326,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         output.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
     else:
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    if args.inspect_inputs and report["status"] != "observed":
+        return 2
     if args.require_passing and report["status"] != "pass":
         return 2
     return 0
@@ -331,7 +340,14 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--scenario", default=DEFAULT_SCENARIO_ALIAS)
     parser.add_argument("--json-output", type=Path, default=None)
     parser.add_argument("--require-passing", action="store_true")
-    return parser.parse_args(argv)
+    parser.add_argument("--inspect-inputs", action="store_true", help="Read named bundle inputs")
+    parser.add_argument("--compare-inputs", type=Path, help="Previous observed input inventory")
+    args = parser.parse_args(argv)
+    if args.compare_inputs and not args.inspect_inputs:
+        parser.error("--compare-inputs requires --inspect-inputs")
+    if args.require_passing and args.inspect_inputs:
+        parser.error("--inspect-inputs does not establish scenario admissibility")
+    return args
 
 
 def _resolve_production_data_root(

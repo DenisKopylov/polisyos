@@ -16,9 +16,24 @@ from polisyos.runtime.quality import build_production_data_quality_report
 from polisyos.runtime.quality.production_data_contract_index import (
     ProductionDataContractIndex,
 )
+from polisyos.runtime.quality.production_data_paths import contained_path
 
 PRODUCTION_DATA_ROOT_ENV = "POLISYOS_PRODUCTION_DATA_ROOT"
 PRODUCTION_DATA_MANIFEST_NAME = "manifest.json"
+_DIRECTORY_PATH_PARAMS = frozenset(
+    {
+        "datasets_snapshot_dir",
+        "lex_bundle_dir",
+        "academic_snapshot_dir",
+        "academic_index_dir",
+        "skg_index_dir",
+        "ukraine_agent_simulation_root",
+        "ukraine_runtime_bundle_dir",
+        "ukraine_intervention_bundle_dir",
+        "ukraine_calibration_bundle_dir",
+        "ukraine_method_contract_bundle_dir",
+    }
+)
 
 
 def resolve_production_data_root(
@@ -26,30 +41,61 @@ def resolve_production_data_root(
     *,
     allow_default: bool,
 ) -> Path | None:
-    configured = None
-    if params is not None:
+    """Resolve a configured data root without replacing invalid input by a checkout default."""
+
+    if params is not None and "production_data_root" in params:
         configured = params.get("production_data_root")
-    configured = configured or os.getenv(PRODUCTION_DATA_ROOT_ENV)
-    if configured:
-        path = Path(str(configured)).expanduser()
-        if path.exists():
-            return path
+        if configured is not None:
+            return _validated_production_data_root(configured)
+
+    environment_root = os.getenv(PRODUCTION_DATA_ROOT_ENV)
+    if environment_root is not None:
+        return _validated_production_data_root(environment_root)
 
     if not allow_default:
         return None
 
     candidates = (Path("production_data"), Path("policy-engine/production_data"))
     for candidate in candidates:
-        if (candidate / PRODUCTION_DATA_MANIFEST_NAME).exists():
-            return candidate
+        manifest_path = candidate / PRODUCTION_DATA_MANIFEST_NAME
+        if manifest_path.exists() or manifest_path.is_symlink():
+            return _validated_production_data_root(candidate)
+
     return _first_existing_path(*candidates)
+
+
+def _validated_production_data_root(configured: object) -> Path | None:
+    """Return a usable root only when its manifest is a file inside that root."""
+
+    if not isinstance(configured, (str, os.PathLike)):
+        return None
+    try:
+        configured_text = os.fspath(configured)
+        if not isinstance(configured_text, str) or not configured_text.strip():
+            return None
+        path = Path(configured_text).expanduser()
+        resolved_root = path.resolve(strict=True)
+        if not resolved_root.is_dir():
+            return None
+        resolved_manifest = (resolved_root / PRODUCTION_DATA_MANIFEST_NAME).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not resolved_manifest.is_relative_to(resolved_root) or not resolved_manifest.is_file():
+        return None
+    manifest = load_production_data_manifest(resolved_root)
+    bundles = manifest.get("bundles")
+    if not isinstance(bundles, Mapping) or not bundles:
+        return None
+    return path
 
 
 def load_production_data_manifest(root: Path) -> Mapping[str, Any]:
     manifest_path = root / PRODUCTION_DATA_MANIFEST_NAME
+    if contained_path(root, manifest_path) is None or not manifest_path.is_file():
+        return {}
     try:
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return {}
     if not isinstance(payload, Mapping):
         return {}
@@ -133,10 +179,11 @@ def production_data_evidence_context(
             if selected:
                 bundles[str(role)] = selected
 
+    manifest_in_root = contained_path(root, manifest_path) is not None and manifest_path.is_file()
     return {
         "root": str(root),
-        "manifest_path": str(manifest_path) if manifest_path.exists() else None,
-        "manifest_sha256": _file_sha256(manifest_path),
+        "manifest_path": str(manifest_path) if manifest_in_root else None,
+        "manifest_sha256": _file_sha256(manifest_path, root=root) if manifest_in_root else None,
         "generated_at": (
             manifest.get("generated_at") if isinstance(manifest.get("generated_at"), str) else None
         ),
@@ -213,16 +260,36 @@ def apply_production_data_defaults(
     _set_default_existing_path(params, "dataset_registry_db_path", datasets_db)
 
     lex = _manifest_bundle(manifest, "lex")
-    lex_bundle = _existing_param_path(params, "lex_bundle_dir")
-    if lex_bundle is None:
+    lex_selector_valid = True
+    if "lex_bundle_dir" in params:
+        lex_bundle = _existing_param_path(params, "lex_bundle_dir")
+        lex_selector_valid = (
+            lex_bundle is not None
+            and contained_path(root, lex_bundle) is not None
+            and lex_bundle.is_dir()
+        )
+        if not lex_selector_valid:
+            lex_bundle = None
+    elif "path" in lex:
         lex_bundle = _manifest_path(root, lex, "path")
-    if lex_bundle is None:
-        lex_bundle = _first_child_with(root / "lex", "finalize/lex_knowledge_graph.duckdb")
-    legal_db = _manifest_path(
-        root,
-        lex,
-        "legal_kg_db_path",
-        fallback=lex_bundle / "finalize" / "lex_knowledge_graph.duckdb" if lex_bundle else None,
+        lex_selector_valid = lex_bundle is not None and lex_bundle.is_dir()
+        if not lex_selector_valid:
+            lex_bundle = None
+    else:
+        lex_bundle = _first_child_with(
+            root / "lex",
+            "finalize/lex_knowledge_graph.duckdb",
+            root=root,
+        )
+    legal_db = (
+        _manifest_path(
+            root,
+            lex,
+            "legal_kg_db_path",
+            fallback=lex_bundle / "finalize" / "lex_knowledge_graph.duckdb" if lex_bundle else None,
+        )
+        if lex_selector_valid
+        else None
     )
     _set_default_existing_path(params, "lex_bundle_dir", lex_bundle)
     _set_default_existing_path(params, "legal_db_path", legal_db)
@@ -385,7 +452,11 @@ def build_production_data_fabric_trace(
         if source.get("contract_binding_status") == "satisfied"
         and isinstance(source.get("source_id"), str)
     ]
-    if satisfied_contract_source_ids:
+    if isinstance(production_data_contract_binding_report, Mapping) and (
+        production_data_contract_binding_report.get("scenario_binding_findings")
+        or production_data_contract_binding_report.get("compiled_data_requirement_specs")
+        or production_data_contract_binding_report.get("requirement_basis_error")
+    ):
         selected_source_ids = satisfied_contract_source_ids
     rejected_sources = _rejected_fetch_plan_sources(fetch_plans)
     resolved_query_intent = dict(query_intent or {})
@@ -647,18 +718,31 @@ def _manifest_path(
     *,
     fallback: Path | None = None,
 ) -> Path | None:
-    raw = bundle.get(key)
-    if isinstance(raw, str) and raw.strip():
-        path = Path(raw).expanduser()
-        return path if path.is_absolute() else root / path
-    return fallback
+    if key not in bundle:
+        candidate = fallback
+    else:
+        raw = bundle[key]
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        try:
+            path = Path(raw).expanduser()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        candidate = path if path.is_absolute() else root / path
+    return contained_path(root, candidate) if candidate is not None else None
 
 
 def _existing_param_path(params: Mapping[str, Any], key: str) -> Path | None:
     raw = params.get(key)
-    if not raw:
+    if not isinstance(raw, (str, os.PathLike)):
         return None
-    path = Path(str(raw)).expanduser()
+    try:
+        raw_text = os.fspath(raw)
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            return None
+        path = Path(raw_text).expanduser()
+    except (OSError, RuntimeError, ValueError):
+        return None
     return path if path.exists() else None
 
 
@@ -667,7 +751,36 @@ def _set_default_existing_path(
     key: str,
     path: Path | None,
 ) -> None:
-    if key in params or path is None or not path.exists():
+    root_value = params.get("production_data_root")
+    if root_value is None:
+        return
+    root = Path(str(root_value)).expanduser()
+    is_directory = key in _DIRECTORY_PATH_PARAMS
+    if key in params:
+        raw_existing = params[key]
+        if not isinstance(raw_existing, (str, os.PathLike)):
+            params.pop(key, None)
+            return
+        if isinstance(raw_existing, str) and not raw_existing.strip():
+            params.pop(key, None)
+            return
+        try:
+            existing = Path(raw_existing).expanduser()
+        except (OSError, RuntimeError, ValueError):
+            params.pop(key, None)
+            return
+        if (
+            contained_path(root, existing) is None
+            or (is_directory and not existing.is_dir())
+            or (not is_directory and not existing.is_file())
+        ):
+            params.pop(key, None)
+        return
+    if path is None or contained_path(root, path) is None:
+        return
+    if is_directory and not path.is_dir():
+        return
+    if not is_directory and not path.is_file():
         return
     params[key] = str(path)
 
@@ -679,16 +792,28 @@ def _first_existing_path(*paths: Path) -> Path | None:
     return None
 
 
-def _first_child_with(parent: Path, relative_file: str) -> Path | None:
-    if not parent.exists():
+def _first_child_with(
+    parent: Path,
+    relative_file: str,
+    *,
+    root: Path,
+) -> Path | None:
+    if contained_path(root, parent) is None or not parent.is_dir():
         return None
     for child in sorted((item for item in parent.iterdir() if item.is_dir()), reverse=True):
-        if (child / relative_file).exists():
+        data_file = child / relative_file
+        if (
+            contained_path(root, child) is not None
+            and data_file.is_file()
+            and contained_path(root, data_file) is not None
+        ):
             return child
     return None
 
 
-def _file_sha256(path: Path) -> str | None:
+def _file_sha256(path: Path, *, root: Path) -> str | None:
+    if contained_path(root, path) is None or not path.is_file():
+        return None
     try:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:

@@ -6448,10 +6448,6 @@ def test_nl_pipeline_passes_resolved_curated_dir_to_llm_data_need_extractor(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "7" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",

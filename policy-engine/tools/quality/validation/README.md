@@ -286,3 +286,13 @@ for both evaluation order and helper effects. Deferred generator consumption, ma
 protocols, custom hashing and equality, exceptions, and external effects also remain unmodeled;
 controlled examples of generator consumption and custom hashing produce a wrong concrete target
 while the matching registry validates. These examples do not establish a repository-wide verdict.
+
+## Named production input inventory
+
+Use `python -m tools.quality.validation.check_production_data_scenario_contracts
+--inspect-inputs --production-data-root /path/to/delivery --json-output /path/to/report.json`.
+Repeat with `--compare-inputs /path/to/report.json` and a different output
+path to identify a changed delivery. The inventory checks named directories and
+streams required files from the selected root. Comparison covers declarations
+and bytes, including files without a supplier digest. The result is descriptive.
+Unknown rights, missing producers and unselected files require separate evidence.

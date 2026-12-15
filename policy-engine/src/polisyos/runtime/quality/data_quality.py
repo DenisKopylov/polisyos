@@ -12,6 +12,15 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from .production_data_paths import (
+    bundle_checksum_path,
+    contained_path,
+    file_identity,
+    hash_regular_file,
+    normalized_sha256,
+    relative_input_path,
+)
+
 DIAGNOSTIC_KEYS = (
     "schema_drift",
     "missingness",
@@ -35,6 +44,18 @@ _MATERIALIZATION_REF_KEYS = (
     "input_bindings_ref",
     "registry_bundle_ref",
     "quality_report_ref",
+)
+_DATA_PATH_KEYS = (
+    "dataset_path",
+    "data_path",
+    "records_path",
+    "csv_path",
+    "jsonl_path",
+    "json_path",
+    "parquet_path",
+    "catalog_db_path",
+    "academic_db_path",
+    "legal_kg_db_path",
 )
 
 
@@ -66,8 +87,9 @@ def build_production_data_quality_report(
     }
     row_counts: dict[str, int] = {}
     entity_counts: dict[str, int] = {}
+    fingerprint_cache: dict[Path, tuple[tuple[int, ...], int, str]] = {}
 
-    if root is None or not root.exists():
+    if root is None or not root.is_dir():
         _add_issue(
             issues,
             diagnostics["schema_drift"],
@@ -118,6 +140,7 @@ def build_production_data_quality_report(
                 ref_key=ref_key,
             )
 
+    bound_metric_ids: set[str] = set()
     for role, bundle in bundles.items():
         bundle_report = _inspect_bundle(
             role=role,
@@ -125,13 +148,39 @@ def build_production_data_quality_report(
             root=root,
             data_needs=data_need_rows,
             now=generated_at,
+            fingerprint_cache=fingerprint_cache,
         )
+        bound_metric_ids.update(bundle_report.pop("_bound_metric_ids", []))
         bundle_reports.append(bundle_report)
         row_counts[role] = int(bundle_report.get("row_count") or 0)
         entity_counts[role] = int(bundle_report.get("entity_count") or 0)
         for diagnostic_key, diagnostic in bundle_report["diagnostics"].items():
             _merge_diagnostic(diagnostics[diagnostic_key], diagnostic)
         issues.extend(bundle_report["issues"])
+
+    requested_metric_ids = {
+        metric for metric in (_metric_id_from_need(need) for need in data_need_rows) if metric
+    }
+    unresolved_metric_ids = sorted(requested_metric_ids.difference(bound_metric_ids))
+    unidentifiable_need_count = sum(
+        1 for need in data_need_rows if _metric_id_from_need(need) is None
+    )
+    if unresolved_metric_ids or unidentifiable_need_count:
+        _add_issue(
+            issues,
+            diagnostics["construct_validity"],
+            code="production_data_need_bundle_unresolved",
+            severity="fail",
+            message=(
+                "One or more requested production data needs could not be bound to a "
+                "selected bundle and its observed or declared metrics."
+            ),
+            next_action="Bind each requested metric to a contained production bundle.",
+            metric_ids=unresolved_metric_ids,
+            unresolved_need_count=len(unresolved_metric_ids) + unidentifiable_need_count,
+            affects_major_recommendation=True,
+            non_degradable=True,
+        )
 
     claim_diagnostics = _claim_diagnostics(
         claims=claim_rows,
@@ -212,6 +261,7 @@ def normalize_production_data_quality_report(report: Mapping[str, Any]) -> dict[
             severity == "fail"
             and degrade_reason
             and bool(normalized.get("affects_major_recommendation"))
+            and not bool(normalized.get("non_degradable"))
         ):
             severity = "warn"
             normalized["degraded"] = True
@@ -253,16 +303,96 @@ def _inspect_bundle(
     root: Path | None,
     data_needs: list[dict[str, Any]],
     now: datetime,
+    fingerprint_cache: dict[Path, tuple[tuple[int, ...], int, str]],
 ) -> dict[str, Any]:
     diagnostics = {key: _diagnostic(key) for key in DIAGNOSTIC_KEYS}
     issues: list[dict[str, Any]] = []
     bundle_root = _bundle_root(root, bundle)
     data_paths = _data_paths(root, bundle, bundle_root)
     dictionary_path = _metadata_path(root, bundle, "data_dictionary_path", bundle_root)
-    dictionary = _load_json_mapping(dictionary_path) if dictionary_path is not None else {}
-    rows, columns, row_sources = _load_bundle_rows(data_paths)
-    row_count = len(rows)
+    artifact_integrity, blocked_paths, integrity_failures, verified_identities = (
+        _verify_bundle_artifacts(
+            root=root,
+            bundle=bundle,
+            bundle_root=bundle_root,
+            data_paths=data_paths,
+            dictionary_path=dictionary_path,
+            fingerprint_cache=fingerprint_cache,
+        )
+    )
+    blocked_identities = {_path_identity_key(path) for path in blocked_paths}
+    data_paths = [path for path in data_paths if _path_identity_key(path) not in blocked_identities]
+    dictionary_blocked = (
+        dictionary_path is not None and _path_identity_key(dictionary_path) in blocked_identities
+    )
+    dictionary, dictionary_changed = (
+        _load_verified_json_mapping(dictionary_path, verified_identities)
+        if dictionary_path is not None and not dictionary_blocked
+        else ({}, False)
+    )
+    rows, columns, row_sources, changed_data_paths = _load_bundle_rows(
+        data_paths,
+        verified_identities,
+    )
+    for changed_path in changed_data_paths:
+        integrity_failures.append(
+            _changed_artifact_failure(changed_path, bundle_root, "tabular data")
+        )
+    if dictionary_changed and dictionary_path is not None:
+        integrity_failures.append(
+            _changed_artifact_failure(dictionary_path, bundle_root, "data dictionary")
+        )
+    for failure in integrity_failures:
+        _mark_artifact_integrity_failed(artifact_integrity, failure)
+
     dictionary_columns = _dictionary_columns(dictionary)
+    bundle_needs, scope_metric_ids = _bundle_data_needs(
+        role=role,
+        bundle=bundle,
+        data_needs=data_needs,
+        columns=columns,
+        dictionary_columns=dictionary_columns,
+    )
+    for failure in integrity_failures:
+        _add_issue(
+            issues,
+            diagnostics["schema_drift"],
+            code=str(failure["code"]),
+            severity="fail",
+            message=str(failure["message"]),
+            next_action=(
+                "Restore the declared artifact bytes and refresh their manifest checksum."
+            ),
+            bundle_role=role,
+            metric_ids=scope_metric_ids,
+            path=failure.get("path"),
+            expected_sha256=failure.get("expected_sha256"),
+            observed_sha256=failure.get("observed_sha256"),
+            affects_major_recommendation=bool(bundle_needs),
+            non_degradable=True,
+        )
+    if artifact_integrity["status"] in {"partial", "not_declared"}:
+        _add_issue(
+            issues,
+            diagnostics["schema_drift"],
+            code="production_data_artifact_integrity_partial",
+            severity="warn",
+            message=(
+                f"Bundle {role} has required or selected files without a matching "
+                "manifest checksum."
+            ),
+            next_action=(
+                "Declare checksums for the required files whose bytes are relied on, "
+                "or retain this limitation in the consuming method."
+            ),
+            bundle_role=role,
+            metric_ids=scope_metric_ids,
+            unverified_required_files=artifact_integrity["unverified_required_files"],
+            unverified_inputs=artifact_integrity["unverified_inputs"],
+            affects_major_recommendation=bool(bundle_needs),
+        )
+
+    row_count = len(rows)
     entity_columns = _column_list(dictionary, "entity_id_columns") or _matching_columns(
         columns,
         ("entity_id", "entity", "firm_id", "unit_id", "id"),
@@ -279,14 +409,17 @@ def _inspect_bundle(
         columns,
         ("population", "cohort_population", "target_population"),
     )
-    metric_columns = _metric_columns(data_needs, columns, dictionary_columns)
+    metric_columns = _metric_columns(bundle_needs, columns, dictionary_columns)
 
     _bundle_presence_checks(
         role=role,
         bundle=bundle,
+        root=root,
         bundle_root=bundle_root,
         data_paths=data_paths,
         row_count=row_count,
+        data_needs=bundle_needs,
+        scope_metric_ids=scope_metric_ids,
         dictionary=dictionary,
         dictionary_path=dictionary_path,
         diagnostics=diagnostics,
@@ -320,7 +453,7 @@ def _inspect_bundle(
     )
     _unit_drift_checks(
         role=role,
-        data_needs=data_needs,
+        data_needs=bundle_needs,
         dictionary=dictionary,
         diagnostics=diagnostics,
         issues=issues,
@@ -351,7 +484,7 @@ def _inspect_bundle(
     )
     _construct_validity_checks(
         role=role,
-        data_needs=data_needs,
+        data_needs=bundle_needs,
         columns=columns,
         dictionary=dictionary,
         diagnostics=diagnostics,
@@ -363,7 +496,7 @@ def _inspect_bundle(
         geography_columns=geography_columns,
         population_columns=population_columns,
         dictionary=dictionary,
-        data_needs=data_needs,
+        data_needs=bundle_needs,
         diagnostics=diagnostics,
         issues=issues,
     )
@@ -384,6 +517,12 @@ def _inspect_bundle(
         issues=issues,
     )
 
+    # Bundle-wide findings (for example expiry) inherit the resolved needs.
+    # Keep a narrower metric selector and leave unknown scope conservative.
+    for issue in issues:
+        if scope_metric_ids and not issue.get("metric_ids") and issue.get("bundle_role") == role:
+            issue["metric_ids"] = scope_metric_ids
+
     for diagnostic in diagnostics.values():
         diagnostic["status"] = _status_from_issues(diagnostic.get("findings") or [])
 
@@ -397,8 +536,10 @@ def _inspect_bundle(
         "columns": columns,
         "row_sources": [str(path) for path in row_sources],
         "data_dictionary_path": str(dictionary_path) if dictionary_path is not None else None,
+        "artifact_integrity": artifact_integrity,
         "diagnostics": diagnostics,
         "issues": issues,
+        "_bound_metric_ids": sorted(scope_metric_ids),
     }
 
 
@@ -406,15 +547,31 @@ def _bundle_presence_checks(
     *,
     role: str,
     bundle: Mapping[str, Any],
+    root: Path | None,
     bundle_root: Path | None,
     data_paths: list[Path],
     row_count: int,
+    data_needs: list[dict[str, Any]],
+    scope_metric_ids: list[str],
     dictionary: Mapping[str, Any],
     dictionary_path: Path | None,
     diagnostics: dict[str, dict[str, Any]],
     issues: list[dict[str, Any]],
 ) -> None:
     readiness = _text(bundle.get("readiness"))
+    if root is not None and root.is_dir() and bundle_root is None:
+        _add_issue(
+            issues,
+            diagnostics["schema_drift"],
+            code="production_data_quality_missing",
+            severity="fail",
+            message=f"Bundle {role} path is missing or resolves outside the selected root.",
+            next_action="Repair the bundle path under the explicitly selected production root.",
+            bundle_role=role,
+            metric_ids=scope_metric_ids,
+            affects_major_recommendation=bool(data_needs),
+            non_degradable=True,
+        )
     if _looks_fixture_like(bundle_root) or _looks_fixture_like(bundle.get("path")):
         _add_issue(
             issues,
@@ -435,19 +592,39 @@ def _bundle_presence_checks(
             next_action="Use a ready production bundle for serious runs.",
             bundle_role=role,
         )
+    for key in _DATA_PATH_KEYS:
+        raw = _text(bundle.get(key))
+        if raw and _metadata_path(root, bundle, key, bundle_root) is None:
+            _add_issue(
+                issues,
+                diagnostics["schema_drift"],
+                code="production_data_quality_missing",
+                severity="fail",
+                message=f"Bundle {role} input path is missing or unsafe: {raw}.",
+                next_action="Point the manifest at a regular file contained by the selected root.",
+                bundle_role=role,
+                metric_ids=scope_metric_ids,
+                field=key,
+                path=raw,
+                affects_major_recommendation=bool(data_needs),
+                non_degradable=True,
+            )
     for required in _list_text(bundle.get("required_files")):
-        candidate = (bundle_root / required) if bundle_root is not None else None
-        if candidate is not None and candidate.exists():
+        candidate = _bundle_file_path(root, bundle_root, required)
+        if candidate is not None:
             continue
         _add_issue(
             issues,
             diagnostics["schema_drift"],
             code="production_data_quality_missing",
             severity="fail",
-            message=f"Bundle {role} required file is missing: {required}.",
+            message=f"Bundle {role} required file is missing or unsafe: {required}.",
             next_action="Repair the production data bundle or regenerate its manifest.",
             bundle_role=role,
+            metric_ids=scope_metric_ids,
             path=required,
+            affects_major_recommendation=bool(data_needs),
+            non_degradable=True,
         )
     if not data_paths:
         _add_issue(
@@ -458,6 +635,8 @@ def _bundle_presence_checks(
             message=f"Bundle {role} has no inspectable tabular production data file.",
             next_action="Point the bundle manifest at CSV, JSONL, JSON, Parquet, or DuckDB data.",
             bundle_role=role,
+            metric_ids=scope_metric_ids,
+            affects_major_recommendation=bool(data_needs),
         )
     if row_count <= 0:
         _add_issue(
@@ -468,6 +647,8 @@ def _bundle_presence_checks(
             message=f"Bundle {role} has no observed rows in inspectable production data.",
             next_action="Materialize a non-empty production snapshot before approval.",
             bundle_role=role,
+            metric_ids=scope_metric_ids,
+            affects_major_recommendation=bool(data_needs),
         )
     if dictionary_path is None or not dictionary:
         _add_issue(
@@ -478,6 +659,9 @@ def _bundle_presence_checks(
             message=f"Bundle {role} has no usable data dictionary.",
             next_action="Add a data_dictionary_path with column descriptions, roles, and units.",
             bundle_role=role,
+            metric_ids=scope_metric_ids,
+            affects_major_recommendation=bool(data_needs),
+            non_degradable=bool(_text(bundle.get("data_dictionary_path"))),
         )
 
 
@@ -957,11 +1141,7 @@ def _claim_diagnostics(
     issues: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    major_issues = [
-        issue
-        for issue in issues
-        if _severity(issue) == "fail" and bool(issue.get("affects_major_recommendation"))
-    ]
+    major_issues = [issue for issue in issues if issue.get("affects_major_recommendation")]
     for index, claim in enumerate(claims):
         claim_id = _text(claim.get("claim_id") or claim.get("id")) or f"claim_{index + 1}"
         major = bool(claim.get("major", True))
@@ -969,17 +1149,18 @@ def _claim_diagnostics(
         diagnostics = [
             {
                 "code": str(issue.get("code") or ""),
+                "severity": _severity(issue),
                 "diagnostic": str(issue.get("diagnostic") or ""),
                 "message": str(issue.get("message") or ""),
             }
             for issue in major_issues
-            if major and (_issue_intersects_refs(issue, data_refs) or not data_refs)
+            if major and _issue_affects_claim(issue, claim, data_refs)
         ]
         rows.append(
             {
                 "claim_id": claim_id,
                 "major": major,
-                "status": "fail" if diagnostics else "pass",
+                "status": _status_from_issues(diagnostics),
                 "diagnostics": diagnostics,
                 "data_refs": data_refs,
             }
@@ -987,13 +1168,37 @@ def _claim_diagnostics(
     return rows
 
 
-def _issue_intersects_refs(issue: Mapping[str, Any], refs: list[str]) -> bool:
-    if not refs:
+def _issue_affects_claim(
+    issue: Mapping[str, Any],
+    claim: Mapping[str, Any],
+    refs: list[str],
+) -> bool:
+    issue_role = _text(issue.get("bundle_role")).casefold()
+    claim_roles = _claim_bundle_roles(claim)
+    if issue_role and claim_roles and issue_role not in claim_roles:
         return False
-    metric_ids = _list_text(issue.get("metric_ids"))
-    if not metric_ids:
-        return True
-    return bool(set(metric_ids).intersection(refs))
+
+    metric_ids = set(_list_text(issue.get("metric_ids")))
+    if metric_ids and refs:
+        return bool(metric_ids.intersection(refs))
+    # No resolved metric or owner relation: keep the claim gate fail-closed.
+    return True
+
+
+def _claim_bundle_roles(claim: Mapping[str, Any]) -> set[str]:
+    roles: set[str] = set()
+    for key in (
+        "bundle_role",
+        "source_bundle_role",
+        "data_bundle_role",
+        "bundle_roles",
+        "source_bundle_roles",
+    ):
+        roles.update(role.casefold() for role in _list_text(claim.get(key)))
+    grounding = claim.get("grounding")
+    if isinstance(grounding, Mapping):
+        roles.update(_claim_bundle_roles(grounding))
+    return roles
 
 
 def _claim_data_refs(claim: Mapping[str, Any]) -> list[str]:
@@ -1010,12 +1215,24 @@ def _claim_data_refs(claim: Mapping[str, Any]) -> list[str]:
     return sorted(dict.fromkeys(refs))
 
 
-def _load_bundle_rows(data_paths: list[Path]) -> tuple[list[dict[str, Any]], list[str], list[Path]]:
+def _load_bundle_rows(
+    data_paths: list[Path],
+    verified_identities: Mapping[Path, tuple[int, ...]] | None = None,
+) -> tuple[list[dict[str, Any]], list[str], list[Path], list[Path]]:
     rows: list[dict[str, Any]] = []
     columns: list[str] = []
     sources: list[Path] = []
+    changed_paths: list[Path] = []
+    identities = verified_identities or {}
     for path in data_paths:
+        expected_identity = identities.get(_path_identity_key(path))
+        if expected_identity is not None and not _identity_matches(path, expected_identity):
+            changed_paths.append(path)
+            continue
         loaded = _load_rows(path)
+        if expected_identity is not None and not _identity_matches(path, expected_identity):
+            changed_paths.append(path)
+            continue
         if loaded is None:
             continue
         source_rows, source_columns = loaded
@@ -1026,7 +1243,63 @@ def _load_bundle_rows(data_paths: list[Path]) -> tuple[list[dict[str, Any]], lis
         for column in source_columns:
             if column not in columns:
                 columns.append(column)
-    return rows, columns, sources
+    return rows, columns, sources, changed_paths
+
+
+def _identity_matches(path: Path, expected_identity: tuple[int, ...]) -> bool:
+    try:
+        return file_identity(path.stat()) == expected_identity
+    except OSError:
+        return False
+
+
+def _load_verified_json_mapping(
+    path: Path,
+    verified_identities: Mapping[Path, tuple[int, ...]],
+) -> tuple[dict[str, Any], bool]:
+    expected_identity = verified_identities.get(_path_identity_key(path))
+    if expected_identity is None:
+        return _load_json_mapping(path), False
+    if not _identity_matches(path, expected_identity):
+        return {}, True
+    payload = _load_json_mapping(path)
+    if not _identity_matches(path, expected_identity):
+        return {}, True
+    return payload, False
+
+
+def _changed_artifact_failure(
+    path: Path,
+    bundle_root: Path | None,
+    description: str,
+) -> dict[str, Any]:
+    try:
+        base = bundle_root.resolve(strict=True) if bundle_root is not None else path.parent
+        path_value = str(path.resolve(strict=False).relative_to(base))
+    except (OSError, RuntimeError, ValueError):
+        path_value = path.name
+    return {
+        "code": "production_data_artifact_changed_after_verification",
+        "message": f"Bundle {description} changed after its checksum was verified.",
+        "path": path_value,
+    }
+
+
+def _mark_artifact_integrity_failed(
+    integrity: dict[str, Any],
+    failure: Mapping[str, Any],
+) -> None:
+    integrity["status"] = "failed"
+    integrity["limitation"] = (
+        "At least one declared artifact is missing, unsafe, unreadable, mismatched, "
+        "or changed after verification."
+    )
+    if failure.get("code") != "production_data_artifact_changed_after_verification":
+        return
+    path = failure.get("path")
+    for artifact in integrity.get("declared_artifacts", []):
+        if isinstance(artifact, dict) and artifact.get("path") == path:
+            artifact["status"] = "changed_after_verification"
 
 
 def _load_rows(path: Path) -> tuple[list[dict[str, Any]], list[str]] | None:
@@ -1097,42 +1370,53 @@ def _data_paths(
     bundle: Mapping[str, Any],
     bundle_root: Path | None,
 ) -> list[Path]:
-    keys = (
-        "dataset_path",
-        "data_path",
-        "records_path",
-        "csv_path",
-        "jsonl_path",
-        "json_path",
-        "parquet_path",
-        "catalog_db_path",
-        "academic_db_path",
-        "legal_kg_db_path",
-    )
     paths: list[Path] = []
-    for key in keys:
+    declared_path = False
+    for key in _DATA_PATH_KEYS:
+        if not _text(bundle.get(key)):
+            continue
+        declared_path = True
         path = _metadata_path(root, bundle, key, bundle_root)
-        if path is not None and path.exists() and path not in paths:
+        if path is not None and path not in paths:
             paths.append(path)
-    if paths:
+    if paths or declared_path:
         return paths
-    if bundle_root is None or not bundle_root.exists():
+    if root is None or bundle_root is None or not bundle_root.is_dir():
         return []
     for pattern in ("*.csv", "*.jsonl", "*.parquet", "*.duckdb"):
-        for path in sorted(bundle_root.glob(pattern)):
-            if path not in paths:
+        for candidate in sorted(bundle_root.glob(pattern)):
+            path = _regular_contained_path(root, candidate, bundle_root)
+            if path is not None and path not in paths:
                 paths.append(path)
     return paths
 
 
+def _expanded_path(raw: str) -> Path | None:
+    try:
+        return Path(raw).expanduser()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _bundle_root(root: Path | None, bundle: Mapping[str, Any]) -> Path | None:
+    if root is None or not root.is_dir():
+        return None
     raw = _text(bundle.get("path"))
-    if root is None:
-        return Path(raw).expanduser() if raw else None
-    if not raw:
-        return root
-    path = Path(raw).expanduser()
-    return path if path.is_absolute() else root / path
+    if raw:
+        path = _expanded_path(raw)
+        if path is None:
+            return None
+        if not path.is_absolute():
+            path = root / path
+    else:
+        path = root
+    contained = contained_path(root, path)
+    if contained is None:
+        return None
+    try:
+        return contained if contained.is_dir() else None
+    except (OSError, RuntimeError):
+        return None
 
 
 def _metadata_path(
@@ -1142,14 +1426,307 @@ def _metadata_path(
     bundle_root: Path | None,
 ) -> Path | None:
     raw = _text(bundle.get(key))
-    if not raw:
+    if root is None or bundle_root is None or not raw or not root.is_dir():
         return None
-    path = Path(raw).expanduser()
-    if path.is_absolute():
+    path = _expanded_path(raw)
+    if path is None:
+        return None
+    if not path.is_absolute():
+        path = root / path
+    return _regular_contained_path(root, path, bundle_root)
+
+
+def _bundle_file_path(root: Path | None, bundle_root: Path | None, raw: str) -> Path | None:
+    if root is None or bundle_root is None:
+        return None
+    path = _expanded_path(raw)
+    if path is None:
+        return None
+    if not path.is_absolute():
+        path = bundle_root / path
+    return _regular_contained_path(root, path, bundle_root)
+
+
+def _regular_contained_path(
+    root: Path,
+    candidate: Path,
+    bundle_root: Path | None = None,
+) -> Path | None:
+    if bundle_root is not None:
+        candidate = contained_path(bundle_root, candidate)
+        if candidate is None:
+            return None
+    contained = contained_path(root, candidate)
+    if contained is None:
+        return None
+    try:
+        return contained if contained.is_file() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def _checksum_artifact_path(
+    root: Path | None,
+    bundle: Mapping[str, Any],
+    bundle_root: Path | None,
+    key: str,
+) -> Path | None:
+    relative = relative_input_path(key)
+    if root is None or bundle_root is None or relative is None:
+        return None
+    manifest_path = _text(bundle.get("manifest_path"))
+    if manifest_path and relative.parent == Path(".") and relative.name == Path(manifest_path).name:
+        return _metadata_path(root, bundle, "manifest_path", bundle_root)
+    candidate = bundle_checksum_path(root, bundle_root, key)
+    if candidate is None:
+        return None
+    return _regular_contained_path(root, candidate, bundle_root)
+
+
+def _path_identity_key(path: Path) -> Path:
+    try:
+        return path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
         return path
-    if root is not None:
-        return root / path
-    return (bundle_root / path) if bundle_root is not None else path
+
+
+def _fingerprint_file(
+    path: Path,
+    cache: dict[Path, tuple[tuple[int, ...], int, str]],
+) -> tuple[int, str]:
+    identity_key = _path_identity_key(path)
+    before = file_identity(path.stat())
+    cached = cache.get(identity_key)
+    if cached is not None and cached[0] == before:
+        return cached[1], cached[2]
+    size_bytes, digest = hash_regular_file(path)
+    after = file_identity(path.stat())
+    if before != after or size_bytes != after[2]:
+        raise ValueError("file changed after its checksum read")
+    cache[identity_key] = (after, size_bytes, digest)
+    return size_bytes, digest
+
+
+def _verify_bundle_artifacts(
+    *,
+    root: Path | None,
+    bundle: Mapping[str, Any],
+    bundle_root: Path | None,
+    data_paths: list[Path],
+    dictionary_path: Path | None,
+    fingerprint_cache: dict[Path, tuple[tuple[int, ...], int, str]],
+) -> tuple[dict[str, Any], set[Path], list[dict[str, Any]], dict[Path, tuple[int, ...]]]:
+    raw_checksums = bundle.get("artifact_checksums")
+    failures: list[dict[str, Any]] = []
+    artifacts: list[dict[str, Any]] = []
+    blocked_paths: set[Path] = set()
+    verified_identities: dict[Path, tuple[int, ...]] = {}
+
+    if raw_checksums is None or (isinstance(raw_checksums, Mapping) and not raw_checksums):
+        checksums: Mapping[Any, Any] = {}
+        declared = False
+    elif isinstance(raw_checksums, Mapping):
+        checksums = raw_checksums
+        declared = True
+    else:
+        checksums = {}
+        declared = True
+        failures.append(
+            {
+                "code": "production_data_artifact_checksum_invalid",
+                "message": "Bundle artifact_checksums must be a path-to-SHA-256 mapping.",
+            }
+        )
+
+    for raw_key, raw_digest in checksums.items():
+        key = raw_key.strip() if isinstance(raw_key, str) else ""
+        if not key:
+            failures.append(
+                {
+                    "code": "production_data_artifact_path_invalid",
+                    "message": "Bundle artifact checksum has an empty or non-text path.",
+                    "path": str(raw_key),
+                }
+            )
+            artifacts.append(
+                {
+                    "path": str(raw_key),
+                    "declared_sha256": None,
+                    "observed_sha256": None,
+                    "size_bytes": None,
+                    "status": "invalid_path",
+                }
+            )
+            continue
+        target = _checksum_artifact_path(root, bundle, bundle_root, key)
+        if target is None:
+            failures.append(
+                {
+                    "code": "production_data_artifact_path_unavailable",
+                    "message": (
+                        f"Declared checksum target is missing, non-regular, or outside "
+                        f"the selected root: {key}."
+                    ),
+                    "path": key,
+                }
+            )
+            artifacts.append(
+                {
+                    "path": key,
+                    "declared_sha256": raw_digest if isinstance(raw_digest, str) else None,
+                    "observed_sha256": None,
+                    "size_bytes": None,
+                    "status": "unavailable",
+                }
+            )
+            continue
+        digest_text = raw_digest.strip() if isinstance(raw_digest, str) else ""
+        expected_digest = normalized_sha256(raw_digest)
+        if expected_digest is None:
+            blocked_paths.add(_path_identity_key(target))
+            failures.append(
+                {
+                    "code": "production_data_artifact_checksum_invalid",
+                    "message": f"Declared checksum for {key} is not a SHA-256 digest.",
+                    "path": key,
+                }
+            )
+            artifacts.append(
+                {
+                    "path": key,
+                    "declared_sha256": digest_text or None,
+                    "observed_sha256": None,
+                    "size_bytes": None,
+                    "status": "invalid_checksum",
+                }
+            )
+            continue
+        try:
+            size_bytes, observed_digest = _fingerprint_file(target, fingerprint_cache)
+        except (OSError, ValueError):
+            blocked_paths.add(_path_identity_key(target))
+            failures.append(
+                {
+                    "code": "production_data_artifact_unavailable",
+                    "message": f"Declared checksum target could not be read consistently: {key}.",
+                    "path": key,
+                    "expected_sha256": expected_digest,
+                }
+            )
+            artifacts.append(
+                {
+                    "path": key,
+                    "declared_sha256": expected_digest,
+                    "observed_sha256": None,
+                    "size_bytes": None,
+                    "status": "unavailable",
+                }
+            )
+            continue
+        artifact_status = "verified" if observed_digest == expected_digest else "mismatch"
+        artifacts.append(
+            {
+                "path": key,
+                "declared_sha256": expected_digest,
+                "observed_sha256": observed_digest,
+                "size_bytes": size_bytes,
+                "status": artifact_status,
+            }
+        )
+        if artifact_status == "verified":
+            identity_key = _path_identity_key(target)
+            cached = fingerprint_cache.get(identity_key)
+            try:
+                current_identity = file_identity(target.stat())
+            except OSError:
+                current_identity = None
+            if cached is None or current_identity != cached[0]:
+                blocked_paths.add(identity_key)
+                artifacts[-1]["status"] = "changed_after_verification"
+                failures.append(
+                    {
+                        "code": "production_data_artifact_changed_after_verification",
+                        "message": (f"Declared checksum target changed after verification: {key}."),
+                        "path": key,
+                    }
+                )
+                continue
+            verified_identities[identity_key] = current_identity
+        else:
+            blocked_paths.add(_path_identity_key(target))
+            failures.append(
+                {
+                    "code": "production_data_artifact_checksum_mismatch",
+                    "message": f"Bundle artifact bytes do not match the declared checksum: {key}.",
+                    "path": key,
+                    "expected_sha256": expected_digest,
+                    "observed_sha256": observed_digest,
+                }
+            )
+
+    verified_path_keys = set(verified_identities)
+    unverified_required: list[str] = []
+    for required in _list_text(bundle.get("required_files")):
+        target = _bundle_file_path(root, bundle_root, required)
+        if target is None or _path_identity_key(target) not in verified_path_keys:
+            unverified_required.append(required)
+
+    unverified_inputs: list[dict[str, str]] = []
+    seen_inputs: set[tuple[str, str]] = set()
+
+    def add_unverified(field: str, path: str) -> None:
+        identity = (field, path)
+        if identity not in seen_inputs:
+            seen_inputs.add(identity)
+            unverified_inputs.append({"field": field, "path": path})
+
+    for key in _DATA_PATH_KEYS:
+        raw = _text(bundle.get(key))
+        if not raw:
+            continue
+        target = _metadata_path(root, bundle, key, bundle_root)
+        if target is None or _path_identity_key(target) not in verified_path_keys:
+            add_unverified(key, raw)
+    for path in data_paths:
+        if _path_identity_key(path) not in verified_path_keys:
+            add_unverified("selected_data_path", str(path))
+    dictionary_raw = _text(bundle.get("data_dictionary_path"))
+    if dictionary_raw and (
+        dictionary_path is None or _path_identity_key(dictionary_path) not in verified_path_keys
+    ):
+        add_unverified("data_dictionary_path", dictionary_raw)
+
+    if failures:
+        status = "failed"
+    elif not declared:
+        status = "not_declared"
+    elif unverified_required or unverified_inputs:
+        status = "partial"
+    else:
+        status = "verified"
+    integrity: dict[str, Any] = {
+        "status": status,
+        "declared": declared,
+        "declared_artifacts": artifacts,
+        "unverified_required_files": unverified_required,
+        "unverified_inputs": unverified_inputs,
+        "size_basis": "observed_file_bytes",
+    }
+    if status == "not_declared":
+        integrity["limitation"] = (
+            "No artifact checksums were declared; file paths are contained and regular, "
+            "but their content digests were not verified."
+        )
+    elif status == "partial":
+        integrity["limitation"] = (
+            "Only manifest-declared artifacts were hashed; required or selected files "
+            "remain unverified."
+        )
+    elif status == "failed":
+        integrity["limitation"] = (
+            "At least one declared artifact is missing, unsafe, unreadable, or mismatched."
+        )
+    return integrity, blocked_paths, failures, verified_identities
 
 
 def _load_json_mapping(path: Path | None) -> dict[str, Any]:
@@ -1220,6 +1797,39 @@ def _metric_columns(
             metric_columns.add(column)
             metric_columns.add(metric_id)
     return metric_columns
+
+
+def _bundle_data_needs(
+    *,
+    role: str,
+    bundle: Mapping[str, Any],
+    data_needs: list[dict[str, Any]],
+    columns: list[str],
+    dictionary_columns: Mapping[str, Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    known_metrics = set(columns)
+    for column, info in dictionary_columns.items():
+        known_metrics.add(column)
+        metric_id = _text(info.get("metric_id") or info.get("metric"))
+        if metric_id:
+            known_metrics.add(metric_id)
+    for key in ("expected_schema", "required_columns", "metric_ids", "metrics", "metric_refs"):
+        known_metrics.update(_list_text(bundle.get(key)))
+
+    selected: list[dict[str, Any]] = []
+    metric_ids: set[str] = set()
+    normalized_role = role.casefold()
+    for need in data_needs:
+        owner_roles: set[str] = set()
+        for key in ("bundle_role", "source_bundle_role", "data_bundle_role"):
+            owner_roles.update(value.casefold() for value in _list_text(need.get(key)))
+        metric = _metric_id_from_need(need)
+        related = normalized_role in owner_roles if owner_roles else metric in known_metrics
+        if related:
+            selected.append(need)
+            if metric:
+                metric_ids.add(metric)
+    return selected, sorted(metric_ids)
 
 
 def _units_by_metric(dictionary_columns: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
@@ -1335,10 +1945,16 @@ def _coerce_root(
     production_data_root: str | Path | None,
     evidence_context: Mapping[str, Any],
 ) -> Path | None:
-    raw = production_data_root or evidence_context.get("root")
-    if not raw:
+    raw = production_data_root if production_data_root is not None else evidence_context.get("root")
+    if raw is None:
         return None
-    return Path(str(raw)).expanduser()
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return Path(text).expanduser()
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _metric_id_from_need(need: Mapping[str, Any]) -> str | None:

@@ -2101,3 +2101,21 @@ input identifies the authorized local actors and source owners for the review.
 
 Local assessments retain their exact policy, time, and evidence scope. Publication,
 institutional acts, and production model updates use their separate authority gates.
+
+## Explicit production data inputs
+
+A supplied production root selects its own manifest. An unavailable selection
+cannot silently switch to the development checkout. The shared
+`production_data_paths` helpers check confinement, regular file identity and
+manifest digest syntax. The contract index checks the bytes it actually decodes.
+A candidate with incomplete integrity evidence cannot satisfy a source binding.
+A rejected set yields no selected sources, even if a manifest lists alternatives.
+The data quality report distinguishes missing checksums, verified artifacts and
+changed content. A change in a declared artifact cannot be excused by a
+degradation reason. Known bundle and metric relationships scope individual
+claim findings. A combined publication with a failing claim still requires
+resolution of the failure.
+
+Use the scenario checker in `tools/quality/validation` to compare two named
+deliveries. File equality alone establishes neither source rights nor causal
+validity.

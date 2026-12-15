@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from polisyos.data_requirement import DataRequirementBasisResolution, DataRequirementSpec
+from polisyos.runtime.quality.production_data_paths import (
+    bundle_checksum_path,
+    contained_path,
+    file_identity,
+    hash_regular_file,
+    normalized_sha256,
+    relative_input_path,
+)
 
 PRODUCTION_DATA_CONTRACT_INDEX_SCHEMA_VERSION = "policyos.production_data_contract_index.v2"
+_SMALL_METADATA_SUFFIXES = {".json", ".toml", ".yaml", ".yml"}
+_MAX_SMALL_METADATA_BYTES = 8 * 1024 * 1024
 
 SCENARIO_ADMISSIBLE_REQUIRED_FACETS = (
     "dataset_identity",
@@ -239,6 +251,16 @@ _STATUS_WARN_VALUES = {"warn", "warning", "degraded", "yellow"}
 
 
 @dataclass(frozen=True)
+class _MappingRead:
+    """Parsed mapping and digest for the exact bytes passed to the JSON parser."""
+
+    payload: Mapping[str, Any]
+    sha256: str | None
+    size_bytes: int | None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class ProductionDataContractCandidate:
     """One manifest/source-binding/data-contract candidate for scenario evidence."""
 
@@ -254,6 +276,7 @@ class ProductionDataContractCandidate:
     raw_bundle: Mapping[str, Any]
     source_contract_ref: str | None
     source_contract_validation: Mapping[str, Any]
+    artifact_integrity: Mapping[str, Any]
 
     def to_summary(self) -> dict[str, Any]:
         """Return a JSON-friendly non-secret candidate summary."""
@@ -266,6 +289,7 @@ class ProductionDataContractCandidate:
             "source_binding_id": self.source_binding_id,
             "source_contract_ref": self.source_contract_ref,
             "present_facets": list(self.present_facets),
+            "artifact_integrity": dict(self.artifact_integrity),
         }
 
 
@@ -281,6 +305,7 @@ class ProductionDataContractIndex:
         source_bindings_path: Path | None,
         source_contracts_path: Path | None,
         candidates: Sequence[ProductionDataContractCandidate],
+        bundle_artifact_integrity: Mapping[str, Mapping[str, Any]],
     ) -> None:
         self.root = root
         self.manifest = manifest
@@ -288,34 +313,93 @@ class ProductionDataContractIndex:
         self.source_bindings_path = source_bindings_path
         self.source_contracts_path = source_contracts_path
         self.candidates = tuple(candidates)
+        self.bundle_artifact_integrity = {
+            role: dict(integrity) for role, integrity in bundle_artifact_integrity.items()
+        }
 
     @classmethod
     def load(cls, root: Path | str) -> ProductionDataContractIndex:
         """Load the read-only contract index rooted at a production_data directory."""
 
         resolved_root = Path(root).expanduser()
-        manifest = _load_mapping(resolved_root / "manifest.json")
+        manifest_path = _regular_file(
+            root=resolved_root,
+            candidate=resolved_root / "manifest.json",
+        )
+        manifest = _load_mapping(root=resolved_root, path=manifest_path).payload
         bundles = _manifest_bundles(manifest)
+        curated_role, curated_bundle = _curated_bundle(bundles)
         curated_root = _curated_root(resolved_root, bundles)
-        data_contracts_path = curated_root / "data_contracts.json" if curated_root else None
-        source_bindings_path = curated_root / "source_bindings.json" if curated_root else None
+        curated_directory = _bundle_directory(resolved_root, curated_bundle)
+        data_contracts_path = (
+            _regular_file(
+                root=resolved_root,
+                candidate=curated_directory / "data_contracts.json",
+            )
+            if curated_directory is not None
+            else None
+        )
+        source_bindings_path = (
+            _regular_file(
+                root=resolved_root,
+                candidate=curated_directory / "source_bindings.json",
+            )
+            if curated_directory is not None
+            else None
+        )
         source_contracts_path = _source_contracts_path(
             root=resolved_root,
             curated_root=curated_root,
             bundles=bundles,
         )
-        contracts_payload = _load_mapping(data_contracts_path) if data_contracts_path else {}
-        bindings_payload = _load_mapping(source_bindings_path) if source_bindings_path else {}
-        source_contracts_payload = (
-            _load_mapping(source_contracts_path) if source_contracts_path else {}
+        base_available = {
+            role: row
+            for role, row in bundles.items()
+            if _required_files_available(resolved_root, row)
+        }
+        contracts_read = _load_mapping(root=resolved_root, path=data_contracts_path)
+        bindings_read = _load_mapping(root=resolved_root, path=source_bindings_path)
+        source_contracts_read = _load_mapping(
+            root=resolved_root,
+            path=source_contracts_path,
         )
-        source_contracts = _source_contract_index(source_contracts_payload)
+        curated_artifacts: dict[str, tuple[Path, _MappingRead]] = {}
+        for name, path, result in (
+            ("data_contracts.json", data_contracts_path, contracts_read),
+            ("source_bindings.json", source_bindings_path, bindings_read),
+            ("source_contracts_v2.json", source_contracts_path, source_contracts_read),
+        ):
+            if path is not None:
+                curated_artifacts[name] = (path, result)
+        selected_artifacts = {curated_role: curated_artifacts} if curated_role is not None else {}
+        bundle_artifact_integrity = {
+            role: _bundle_artifact_integrity(
+                root=resolved_root,
+                bundle=bundle,
+                bundle_directory=_bundle_directory(resolved_root, bundle),
+                selected_artifacts=selected_artifacts.get(role, {}),
+            )
+            for role, bundle in bundles.items()
+        }
+        available = {
+            role: row
+            for role, row in base_available.items()
+            if bundle_artifact_integrity.get(role, {}).get("status") != "failed"
+        }
+        curated_available = curated_root is not None and (
+            curated_role is None or curated_role in available
+        )
+        source_contracts = (
+            _source_contract_index(source_contracts_read.payload) if curated_available else {}
+        )
         candidates = _build_candidates(
             root=resolved_root,
-            bundles=bundles,
-            contracts=_rows(contracts_payload, "contracts"),
-            source_bindings=_rows(bindings_payload, "bindings"),
+            bundles=available,
+            contracts=_rows(contracts_read.payload, "contracts") if curated_available else (),
+            source_bindings=_rows(bindings_read.payload, "bindings") if curated_available else (),
             source_contracts=source_contracts,
+            bundle_artifact_integrity=bundle_artifact_integrity,
+            curated_role=curated_role,
         )
         return cls(
             root=resolved_root,
@@ -324,6 +408,7 @@ class ProductionDataContractIndex:
             source_bindings_path=source_bindings_path,
             source_contracts_path=source_contracts_path,
             candidates=candidates,
+            bundle_artifact_integrity=bundle_artifact_integrity,
         )
 
     def build_scenario_binding_report(
@@ -452,6 +537,9 @@ class ProductionDataContractIndex:
             "rule_version_refs": list(rule_version_refs),
             "input_content_hash": input_content_hash,
             "authority_eligible": False,
+            "bundle_artifact_integrity": {
+                role: dict(integrity) for role, integrity in self.bundle_artifact_integrity.items()
+            },
             "root": str(self.root),
             "manifest_path": str(self.root / "manifest.json"),
             "data_contracts_path": str(self.data_contracts_path)
@@ -524,6 +612,7 @@ class ProductionDataContractIndex:
                 "rejected_refs": [],
                 "limitation_refs": [],
                 "source_contract_validation": _source_contract_missing_validation(None),
+                "artifact_integrity": {},
                 "openlineage_facets": {},
                 "rejected_candidate_source_families": sorted(
                     {
@@ -586,6 +675,7 @@ class ProductionDataContractIndex:
             "source_binding_id": candidate.source_binding_id,
             "source_contract_ref": candidate.source_contract_ref,
             "source_contract_validation": source_contract_validation,
+            "artifact_integrity": dict(candidate.artifact_integrity),
             "selected_refs": [candidate.candidate_ref] if status == "satisfied" else [],
             "rejected_refs": [] if status == "satisfied" else [candidate.candidate_ref],
             "limitation_refs": limitation_refs,
@@ -768,6 +858,7 @@ def _candidate_for_data_requirement_adapter(
         "source_family": candidate.source_family,
         "present_facets": list(candidate.present_facets),
         "source_contract_validation": dict(candidate.source_contract_validation),
+        "artifact_integrity": dict(candidate.artifact_integrity),
     }
 
 
@@ -778,12 +869,15 @@ def _build_candidates(
     contracts: Sequence[Mapping[str, Any]],
     source_bindings: Sequence[Mapping[str, Any]],
     source_contracts: Mapping[str, Mapping[str, Any]],
+    bundle_artifact_integrity: Mapping[str, Mapping[str, Any]],
+    curated_role: str | None,
 ) -> tuple[ProductionDataContractCandidate, ...]:
     contracts_by_id = {
         contract_id: contract for contract in contracts if (contract_id := _contract_id(contract))
     }
     emitted: dict[str, ProductionDataContractCandidate] = {}
-    curated_bundle = bundles.get("curated") or {}
+    actual_curated_role, curated_bundle = _curated_bundle(bundles)
+    curated_role = curated_role or actual_curated_role
 
     for binding in source_bindings:
         contract_id = _contract_id(binding)
@@ -795,6 +889,7 @@ def _build_candidates(
             contract=contract,
             source_binding=binding,
             source_contracts=source_contracts,
+            artifact_integrity=bundle_artifact_integrity.get(curated_role or "curated", {}),
         )
         if candidate is not None:
             emitted[candidate.candidate_ref] = candidate
@@ -810,13 +905,14 @@ def _build_candidates(
             contract=contract,
             source_binding={},
             source_contracts=source_contracts,
+            artifact_integrity=bundle_artifact_integrity.get(curated_role or "curated", {}),
         )
         if candidate is not None:
             emitted[candidate.candidate_ref] = candidate
 
     has_curated_rows = bool(contracts or source_bindings)
     for role, bundle in sorted(bundles.items()):
-        if has_curated_rows and str(role).casefold() == "curated":
+        if has_curated_rows and role == curated_role:
             continue
         candidate = _candidate_from_rows(
             root=root,
@@ -824,7 +920,13 @@ def _build_candidates(
             bundle=bundle,
             contract={},
             source_binding={},
-            source_contracts=source_contracts,
+            source_contracts=(
+                source_contracts
+                if bundle_artifact_integrity.get(curated_role or "curated", {}).get("status")
+                == "verified"
+                else {}
+            ),
+            artifact_integrity=bundle_artifact_integrity.get(str(role), {}),
         )
         if candidate is not None:
             emitted.setdefault(candidate.candidate_ref, candidate)
@@ -839,6 +941,7 @@ def _candidate_from_rows(
     contract: Mapping[str, Any],
     source_binding: Mapping[str, Any],
     source_contracts: Mapping[str, Mapping[str, Any]],
+    artifact_integrity: Mapping[str, Any],
 ) -> ProductionDataContractCandidate | None:
     rows = (source_binding, contract, bundle)
     source_family = (
@@ -871,6 +974,14 @@ def _candidate_from_rows(
         rows=rows,
         source_contracts=source_contracts,
     )
+    integrity_status = artifact_integrity.get("status")
+    if source_contract_validation.get("status") == "pass" and integrity_status != "verified":
+        source_contract_validation = {
+            **source_contract_validation,
+            "status": "blocked",
+            "reason_code": "source_contract_artifact_unverified",
+            "artifact_integrity_status": integrity_status,
+        }
     if _text(source_contract_validation.get("status")).casefold() != "pass":
         facet_refs.pop("source_contract_ref", None)
     return ProductionDataContractCandidate(
@@ -888,6 +999,7 @@ def _candidate_from_rows(
         raw_bundle=bundle,
         source_contract_ref=source_contract_ref,
         source_contract_validation=source_contract_validation,
+        artifact_integrity=dict(artifact_integrity),
     )
 
 
@@ -1140,8 +1252,8 @@ def _source_contract_blocker_code(validation: Mapping[str, Any]) -> str | None:
     reason_code = _text(validation.get("reason_code"))
     if status == "pass":
         return None
-    if reason_code == "source_contract_not_active":
-        return "source_contract_not_active"
+    if reason_code in {"source_contract_not_active", "source_contract_artifact_unverified"}:
+        return reason_code
     if reason_code:
         return "source_contract_missing"
     return None
@@ -1237,7 +1349,11 @@ def _facet_ref(
     for alias in _FACET_ALIASES[facet]:
         for row in rows:
             value = _deep_get(row, alias)
-            if _path_alias_exists(root=root, alias=alias, value=value) or _present(value):
+            if alias.endswith("_path"):
+                if _path_alias_exists(root=root, alias=alias, value=value):
+                    return value
+                continue
+            if _present(value):
                 return value
     return None
 
@@ -1245,10 +1361,7 @@ def _facet_ref(
 def _path_alias_exists(*, root: Path, alias: str, value: object) -> bool:
     if not alias.endswith("_path") or not isinstance(value, str) or not value.strip():
         return False
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = root / path
-    return path.exists()
+    return _regular_file(root=root, candidate=root / value) is not None
 
 
 def _source_family(row: Mapping[str, Any]) -> str:
@@ -1286,33 +1399,306 @@ def _binding_id(row: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _required_files_available(root: Path, bundle: Mapping[str, Any]) -> bool:
+    """Require every declared bundle directory and every required regular file."""
+
+    required = bundle.get("required_files", [])
+    if not isinstance(required, list):
+        return False
+    declared_paths = _bundle_path_values(bundle)
+    if declared_paths is None:
+        return False
+    if not declared_paths:
+        return False
+    directories = [_contained_directory(root=root, candidate=root / raw) for raw in declared_paths]
+    if any(directory is None for directory in directories):
+        return False
+    if not required:
+        return True
+    directory = directories[0]
+    if directory is None:
+        return False
+    return all(
+        relative_input_path(name) is not None
+        and _regular_file(root=directory, candidate=directory / name) is not None
+        for name in required
+    )
+
+
+def _bundle_path_values(bundle: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """Return all explicitly declared bundle paths, or None for malformed selectors."""
+
+    keys = ("path", "component_path")
+    declared = [key for key in keys if key in bundle]
+    values: list[str] = []
+    for key in declared:
+        value = bundle.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        values.append(value.strip())
+    return tuple(values)
+
+
+def _bundle_directory(root: Path, bundle: Mapping[str, Any]) -> Path | None:
+    """Resolve the primary declared bundle directory after validating every alias."""
+
+    values = _bundle_path_values(bundle)
+    if not values:
+        return None
+    directories = [_contained_directory(root=root, candidate=root / raw) for raw in values]
+    if any(directory is None for directory in directories):
+        return None
+    return directories[0]
+
+
 def _source_contracts_path(
     *,
     root: Path,
     curated_root: Path | None,
     bundles: Mapping[str, Mapping[str, Any]],
 ) -> Path | None:
-    candidates: list[Path] = []
-    if curated_root is not None:
-        candidates.append(curated_root / "source_contracts_v2.json")
-    candidates.append(root / "source_contracts_v2.json")
+    """Resolve only the curated bundle's source-contract selector."""
 
-    for bundle in bundles.values():
-        for key in (
-            "source_contracts_v2_path",
-            "source_contracts_path",
-            "source_contract_snapshot_path",
+    _, curated_bundle = _curated_bundle(bundles)
+    selector_keys = (
+        "source_contracts_v2_path",
+        "source_contracts_path",
+        "source_contract_snapshot_path",
+    )
+    declared = [key for key in selector_keys if key in curated_bundle]
+    if declared:
+        values = [curated_bundle.get(key) for key in declared]
+        if (
+            any(not isinstance(value, str) or not value.strip() for value in values)
+            or len({str(value).strip() for value in values}) != 1
         ):
-            raw = _text(bundle.get(key))
-            if not raw:
-                continue
-            path = Path(raw).expanduser()
-            candidates.append(path if path.is_absolute() else root / path)
+            return None
+        return _regular_file(root=root, candidate=root / str(values[0]).strip())
+    if curated_root is not None:
+        path = curated_root / "source_contracts_v2.json"
+        if path.exists() or path.is_symlink():
+            return _regular_file(root=root, candidate=path)
+    return _regular_file(root=root, candidate=root / "source_contracts_v2.json")
 
-    for path in candidates:
-        if path.exists():
-            return path
-    return None
+
+def _bundle_artifact_integrity(
+    *,
+    root: Path,
+    bundle: Mapping[str, Any],
+    bundle_directory: Path | None,
+    selected_artifacts: Mapping[str, tuple[Path, _MappingRead]],
+) -> dict[str, Any]:
+    """Check declared digests for parsed JSON and small required metadata only."""
+
+    raw_checksums = bundle.get("artifact_checksums")
+    checksums_invalid = raw_checksums is not None and not isinstance(raw_checksums, Mapping)
+    checksums: Mapping[Any, Any] = raw_checksums if isinstance(raw_checksums, Mapping) else {}
+    records: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    selected_path_keys: set[str] = set()
+    for label, (path, result) in selected_artifacts.items():
+        resolved_key = _path_key(path)
+        selected_path_keys.add(resolved_key)
+        if result.error is not None:
+            failures.append(
+                {"code": "artifact_read_failed", "artifact": label, "reason": result.error}
+            )
+        records.append(
+            {
+                "artifact": label,
+                "path": str(path),
+                "observed_sha256": result.sha256,
+                "size_bytes": result.size_bytes,
+                "metadata_read": True,
+            }
+        )
+    required = bundle.get("required_files", [])
+    if isinstance(required, list) and bundle_directory is not None:
+        for name in required:
+            if relative_input_path(name) is None:
+                continue
+            path = _regular_file(
+                root=bundle_directory,
+                candidate=bundle_directory / name,
+            )
+            if path is None or _path_key(path) in selected_path_keys:
+                continue
+            try:
+                size_bytes = path.stat().st_size
+            except OSError:
+                size_bytes = None
+            is_small_metadata = (
+                path.suffix.casefold() in _SMALL_METADATA_SUFFIXES
+                and size_bytes is not None
+                and size_bytes <= _MAX_SMALL_METADATA_BYTES
+            )
+            records.append(
+                {
+                    "artifact": name,
+                    "path": str(path),
+                    "observed_sha256": None,
+                    "size_bytes": size_bytes,
+                    "metadata_read": is_small_metadata,
+                }
+            )
+
+    verified: list[str] = []
+    unverified: list[dict[str, Any]] = []
+    artifacts: list[dict[str, Any]] = []
+    if checksums_invalid:
+        failures.append(
+            {
+                "code": "artifact_checksums_invalid",
+                "message": "Bundle artifact_checksums must be a path-to-SHA-256 mapping.",
+            }
+        )
+
+    # Resolve aliases once. Unsafe or duplicate entries must not look undeclared.
+    declarations: dict[str, list[tuple[str, Any]]] = {}
+    for key, value in checksums.items():
+        candidate = (
+            bundle_checksum_path(root, bundle_directory, key)
+            if bundle_directory is not None
+            else None
+        )
+        if (
+            candidate is None
+            or bundle_directory is None
+            or contained_path(bundle_directory, candidate) is None
+        ):
+            failures.append({"code": "artifact_checksum_path_invalid", "checksum_key": str(key)})
+            continue
+        entries = declarations.setdefault(_path_key(candidate), [])
+        if entries:
+            failures.append({"code": "artifact_checksum_path_duplicate", "checksum_key": str(key)})
+        entries.append((str(key), value))
+
+    for record in records:
+        path = Path(str(record["path"]))
+        matches = declarations.get(_path_key(path), [])
+        if not matches:
+            unverified.append(
+                {
+                    "artifact": record["artifact"],
+                    "code": "artifact_digest_not_declared",
+                }
+            )
+            artifacts.append(
+                {
+                    **record,
+                    "declared_sha256": None,
+                    "status": "unverified",
+                }
+            )
+            continue
+
+        observed_digest = record["observed_sha256"]
+        size_bytes = record["size_bytes"]
+        can_hash = bool(record["metadata_read"])
+        if observed_digest is None and can_hash:
+            try:
+                size_bytes, observed_digest = hash_regular_file(path)
+            except (OSError, ValueError):
+                observed_digest = None
+        if observed_digest is None:
+            failures.append(
+                {
+                    "code": "artifact_digest_unverified",
+                    "artifact": record["artifact"],
+                }
+            )
+            artifacts.append(
+                {
+                    **record,
+                    "size_bytes": size_bytes,
+                    "declared_sha256": [str(value) for _, value in matches],
+                    "observed_sha256": None,
+                    "status": "unverified_declared_digest",
+                }
+            )
+            continue
+
+        artifact_ok = True
+        declared_values: list[str | None] = []
+        for key, raw_digest in matches:
+            expected_digest = normalized_sha256(raw_digest)
+            declared_values.append(expected_digest)
+            if expected_digest is None:
+                artifact_ok = False
+                failures.append(
+                    {
+                        "code": "artifact_checksum_invalid",
+                        "artifact": record["artifact"],
+                        "checksum_key": key,
+                    }
+                )
+            elif expected_digest != observed_digest:
+                artifact_ok = False
+                failures.append(
+                    {
+                        "code": "artifact_checksum_mismatch",
+                        "artifact": record["artifact"],
+                        "checksum_key": key,
+                        "expected_sha256": expected_digest,
+                        "observed_sha256": observed_digest,
+                    }
+                )
+        status = "verified" if artifact_ok else "mismatch"
+        if artifact_ok:
+            verified.append(str(record["artifact"]))
+        artifacts.append(
+            {
+                **record,
+                "size_bytes": size_bytes,
+                "declared_sha256": declared_values,
+                "observed_sha256": observed_digest,
+                "status": status,
+            }
+        )
+
+    if failures:
+        status = "failed"
+    elif not records:
+        status = "not_applicable"
+    elif unverified:
+        status = "partial" if verified else "not_declared"
+    else:
+        status = "verified"
+    limitations = list(unverified)
+    if status == "failed":
+        limitations.extend(failures)
+    return {
+        "status": status,
+        "authority_eligible": False,
+        "verified_artifacts": verified,
+        "unverified_artifacts": unverified,
+        "failures": failures,
+        "limitations": limitations,
+        "artifacts": artifacts,
+    }
+
+
+def _path_key(path: Path) -> str:
+    try:
+        return str(path.resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        return str(path.absolute())
+
+
+def _curated_bundle(
+    bundles: Mapping[str, Mapping[str, Any]],
+) -> tuple[str | None, Mapping[str, Any]]:
+    """Find the manifest bundle that owns the curated catalog."""
+
+    if "curated" in bundles:
+        return "curated", bundles["curated"]
+    for role, bundle in bundles.items():
+        role_text = str(role).casefold()
+        bundle_role = _text(bundle.get("role")).casefold()
+        path_text = _text(bundle.get("path")).casefold()
+        if "curated" in {role_text, bundle_role} or "curated" in path_text:
+            return str(role), bundle
+    return None, {}
 
 
 def _source_contract_index(payload: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -1348,22 +1734,8 @@ def _curated_root(
     root: Path,
     bundles: Mapping[str, Mapping[str, Any]],
 ) -> Path | None:
-    bundle = bundles.get("curated")
-    if bundle is None:
-        for role, candidate in bundles.items():
-            role_text = str(role).casefold()
-            bundle_role = _text(candidate.get("role")).casefold()
-            path_text = _text(candidate.get("path")).casefold()
-            if "curated" in {role_text, bundle_role} or "curated" in path_text:
-                bundle = candidate
-                break
-    if bundle is None:
-        return None
-    raw = _text(bundle.get("path") or bundle.get("component_path"))
-    if not raw:
-        return None
-    path = Path(raw).expanduser()
-    return path if path.is_absolute() else root / path
+    _, bundle = _curated_bundle(bundles)
+    return _bundle_directory(root, bundle)
 
 
 def _manifest_bundles(manifest: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -1373,14 +1745,68 @@ def _manifest_bundles(manifest: Mapping[str, Any]) -> dict[str, Mapping[str, Any
     return {str(role): bundle for role, bundle in bundles.items() if isinstance(bundle, Mapping)}
 
 
-def _load_mapping(path: Path | None) -> Mapping[str, Any]:
-    if path is None:
-        return {}
+def _regular_file(*, root: Path, candidate: Path | None) -> Path | None:
+    if candidate is None:
+        return None
+    confined = contained_path(root, candidate)
+    if confined is None:
+        return None
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return payload if isinstance(payload, Mapping) else {}
+        return confined if confined.is_file() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def _contained_directory(*, root: Path, candidate: Path) -> Path | None:
+    confined = contained_path(root, candidate)
+    if confined is None:
+        return None
+    try:
+        return confined if confined.is_dir() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def _load_mapping(*, root: Path, path: Path | None) -> _MappingRead:
+    safe_path = _regular_file(root=root, candidate=path)
+    if safe_path is None:
+        return _MappingRead(payload={}, sha256=None, size_bytes=None, error="unavailable")
+    try:
+        with safe_path.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            raw = stream.read()
+            after = os.fstat(stream.fileno())
+        current = safe_path.stat()
+        identities = (
+            file_identity(before),
+            file_identity(after),
+            file_identity(current),
+        )
+        if identities[0] != identities[1] or identities[1] != identities[2]:
+            return _MappingRead(
+                payload={},
+                sha256="sha256:" + hashlib.sha256(raw).hexdigest(),
+                size_bytes=len(raw),
+                error="file_changed_during_read",
+            )
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _MappingRead(
+                payload={},
+                sha256=digest,
+                size_bytes=len(raw),
+                error="invalid_json",
+            )
+    except OSError:
+        return _MappingRead(payload={}, sha256=None, size_bytes=None, error="unavailable")
+    return _MappingRead(
+        payload=payload if isinstance(payload, Mapping) else {},
+        sha256=digest,
+        size_bytes=len(raw),
+        error=None if isinstance(payload, Mapping) else "json_not_mapping",
+    )
 
 
 def _rows(payload: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:

@@ -1,5 +1,6 @@
 # Local data and fixtures
-data/**
+# Match files at every depth while keeping Hatch directory traversal possible.
+data/**/*
 !data/**/
 !data/**/*.md
 !data/academic_gold/claim_gold.jsonl

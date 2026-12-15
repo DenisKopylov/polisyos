@@ -124,11 +124,28 @@ def _sdist(root: Path) -> tuple[Path, dict[str, str]]:
 def test_sdist_workspace_links_do_not_hide_canonical_members(tmp_path: Path) -> None:
     """An ignored pnpm link must not claim the real package before Hatch visits it."""
     member = "packages/atlas-ui/README.md"
-    for name in ("pyproject.toml", "hatch.toml", ".gitignore", "LICENSE", "README.md", member):
+    catalog = "data/dataset_catalog/metrics_map.yaml"
+    for name in (
+        "pyproject.toml",
+        "hatch.toml",
+        ".gitignore",
+        "LICENSE",
+        "README.md",
+        member,
+        catalog,
+    ):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
+    private = "data/dataset_catalog/docs/local.json"
+    (tmp_path / private).parent.mkdir()
+    (tmp_path / private).write_text("{}")
+    local_notes = "data/dataset_catalog/docs/README.md"
+    (tmp_path / local_notes).write_text("Local only")
     _, clean = _sdist(tmp_path)
+    assert clean[catalog] == hashlib.sha256((ROOT / catalog).read_bytes()).hexdigest()
+    assert private not in clean
+    assert local_notes not in clean
     assert clean[member] == hashlib.sha256((ROOT / member).read_bytes()).hexdigest()
     link = tmp_path / "apps/runtime-dashboard/node_modules/@polisyos/atlas-ui"
     link.parent.mkdir(parents=True)

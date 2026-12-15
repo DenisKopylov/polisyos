@@ -76,6 +76,11 @@ include = [
 
 # Historical campaigns and replay inputs require the pinned Git checkout.
 exclude = [
+  # README.md matches below every directory. Ship only the public data guides.
+  "/data/**/*.md",
+  "!/data/README.md",
+  "!/data/academic_gold/README.md",
+  "!/data/policy-engine-local/README.md",
   "/docs/archive/*.zip",
   "/docs/plans/active/agent-packages/PolicyOS_E02R2/",
   "/docs/plans/active/agent-packages/PolicyOS_E02_Combined_Agent_Package/PolicyOS_Combined_Remediation_E02_Agent_Bundles.md",

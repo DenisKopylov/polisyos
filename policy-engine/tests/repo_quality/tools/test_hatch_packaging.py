@@ -121,6 +121,22 @@ def _sdist(root: Path) -> tuple[Path, dict[str, str]]:
     return archive_path, content
 
 
+def test_sdist_workspace_links_do_not_hide_canonical_members(tmp_path: Path) -> None:
+    """An ignored pnpm link must not claim the real package before Hatch visits it."""
+    member = "packages/atlas-ui/README.md"
+    for name in ("pyproject.toml", "hatch.toml", ".gitignore", "LICENSE", "README.md", member):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+    _, clean = _sdist(tmp_path)
+    assert clean[member] == hashlib.sha256((ROOT / member).read_bytes()).hexdigest()
+    link = tmp_path / "apps/runtime-dashboard/node_modules/@polisyos/atlas-ui"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "packages/atlas-ui", target_is_directory=True)
+    _, installed = _sdist(tmp_path)
+    assert installed == clean
+
+
 @pytest.fixture(scope="module")
 def contexts(tmp_path_factory):
     scratch = tmp_path_factory.mktemp("hatch-contexts")

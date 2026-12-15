@@ -31,6 +31,8 @@ packages = ["src/polisyos", "tools"]
 directory = "_build/dist"
 
 [build.targets.sdist]
+# Do not traverse ignored pnpm links before the canonical workspace directories.
+skip-excluded-dirs = true
 include = [
   "data/dataset_catalog/seed_variable_alignments.yaml",
   "data/dataset_catalog/proxy_metric_alignments.yaml",

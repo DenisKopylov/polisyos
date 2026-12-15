@@ -299,6 +299,9 @@ _ASYMPTOTIC_METHOD_BASES = {
     "bayesian_linear_regression": "asymptotic_sampler_runtime_diagnostics",
     "bayesian_nuts_regression": "asymptotic_sampler_runtime_diagnostics",
 }
+_SBI_RUNTIME_CALIBRATION_METHODS = frozenset(
+    {"simulation_based_npe", "simulation_based_nle", "simulation_based_nre"}
+)
 _APPROXIMATE_METHOD_BASES = {
     "affine_normalizing_flow": "flow_approximation_without_runtime_calibration",
     "bayesian_gaussian_mixture": "mixture_plugin_posterior_without_reference_calibration",
@@ -575,7 +578,7 @@ def _sbi_support_threshold(metadata: Mapping[str, Any], key: str, default: float
 
 def _sbi_status_override(payload: Mapping[str, Any]) -> tuple[str | None, str | None]:
     method_name = str(payload.get("method_name", "")).strip()
-    if method_name not in {"simulation_based_npe", "simulation_based_nle", "simulation_based_nre"}:
+    if method_name not in _SBI_RUNTIME_CALIBRATION_METHODS:
         return None, None
     metadata = payload.get("metadata", {}) or {}
     if not isinstance(metadata, Mapping):
@@ -1201,6 +1204,9 @@ def _infer_sbi_evidence(
         and not structural_misspecification,
     }
     downgrade_reasons = list(benchmark_reasons)
+    if "simulation_prior_declaration" in metadata:
+        assumptions_checked["simulation_prior_declaration_verified"] = False
+        downgrade_reasons.append("simulation_prior_declaration_unverified")
     if regime_required and not observed_regime_present:
         downgrade_reasons.append("observed_regime_missing")
     if regime_required and simulator_ref is None:
@@ -1488,7 +1494,7 @@ def _infer_truthfulness_evidence(payload: Mapping[str, Any]) -> TruthfulnessEvid
         return _infer_svgd_evidence(diagnostics=diagnostics, metadata=metadata)
     if method_name == "affine_normalizing_flow":
         return _infer_flow_evidence(diagnostics=diagnostics, metadata=metadata)
-    if method_name in {"simulation_based_npe", "simulation_based_nle", "simulation_based_nre"}:
+    if method_name in _SBI_RUNTIME_CALIBRATION_METHODS:
         return _infer_sbi_evidence(diagnostics=diagnostics, metadata=metadata)
     if method_name in {"bayesian_gaussian_mixture", "dirichlet_process_mixture"}:
         return _infer_mixture_evidence(diagnostics=diagnostics, metadata=metadata)
@@ -1532,6 +1538,76 @@ def _ensure_prior_sensitivity_payload(payload: Mapping[str, Any]) -> dict[str, A
         else "not_declared",
     ).model_dump(mode="python")
     return updated
+
+
+_SBI_PRIOR_LIMITATION_REASON = "simulation_prior_declaration_unverified"
+
+
+def _has_unverified_sbi_simulation_prior(method_name: Any, metadata: Any) -> bool:
+    """Return whether an SBI posterior carries a caller declaration without verification."""
+    return (
+        str(method_name or "").strip() in _SBI_RUNTIME_CALIBRATION_METHODS
+        and isinstance(metadata, Mapping)
+        and "simulation_prior_declaration" in metadata
+    )
+
+
+def _limit_sbi_prior_receipt(value: Any) -> TruthfulnessReceipt | None:
+    """Reconcile a public receipt with an unverified SBI simulation-prior declaration."""
+    receipt = validate_truthfulness_receipt(value)
+    if receipt is None:
+        return None
+    reasons = list(receipt.degradation_reasons)
+    if _SBI_PRIOR_LIMITATION_REASON not in reasons:
+        reasons.append(_SBI_PRIOR_LIMITATION_REASON)
+    diagnostics = dict(receipt.diagnostics)
+    diagnostics["simulation_prior_declaration_verified"] = False
+    return TruthfulnessReceipt(
+        declared_truthfulness_tier=receipt.declared_truthfulness_tier,
+        runtime_truthfulness_tier=ReceiptTruthfulnessTier.UNVERIFIED,
+        truthfulness_scope=receipt.truthfulness_scope,
+        diagnostics=diagnostics,
+        degradation_reasons=tuple(reasons),
+        evidence_ref=receipt.evidence_ref,
+        certificate_version=receipt.certificate_version,
+    )
+
+
+def _limit_unverified_sbi_prior_truthfulness(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep public SBI truthfulness below calibration while its prior is only asserted."""
+    if not _has_unverified_sbi_simulation_prior(
+        payload.get("method_name"), payload.get("metadata")
+    ):
+        return payload
+
+    limited = dict(payload)
+    evidence = TruthfulnessEvidence.model_validate(limited.get("truthfulness", {}))
+    assumptions = dict(evidence.assumptions_checked)
+    assumptions["simulation_prior_declaration_verified"] = False
+    reasons = list(evidence.downgrade_reasons)
+    if _SBI_PRIOR_LIMITATION_REASON not in reasons:
+        reasons.append(_SBI_PRIOR_LIMITATION_REASON)
+    evidence = evidence.model_copy(
+        update={
+            "tier": TruthfulnessTier.APPROXIMATE_UNCALIBRATED,
+            "assumptions_checked": assumptions,
+            "downgrade_reasons": reasons,
+        }
+    )
+    limited["truthfulness"] = evidence
+    limited["truthfulness_tier"] = evidence.tier
+
+    if limited.get("truthfulness_receipt") is not None:
+        limited["truthfulness_receipt"] = _limit_sbi_prior_receipt(limited["truthfulness_receipt"])
+    metadata = limited.get("metadata")
+    if isinstance(metadata, Mapping):
+        metadata = dict(metadata)
+        if metadata.get("truthfulness_receipt") is not None:
+            metadata["truthfulness_receipt"] = _limit_sbi_prior_receipt(
+                metadata["truthfulness_receipt"]
+            )
+        limited["metadata"] = metadata
+    return limited
 
 
 class PosteriorResult(BaseModel):
@@ -1589,7 +1665,7 @@ class PosteriorResult(BaseModel):
             evidence = TruthfulnessEvidence.model_validate(payload["truthfulness"])
             payload["truthfulness"] = evidence
             payload["truthfulness_tier"] = evidence.tier
-            return payload
+            return _limit_unverified_sbi_prior_truthfulness(payload)
         if "truthfulness_tier" in payload and "truthfulness" not in payload:
             raw_tier = payload["truthfulness_tier"]
             tier = (
@@ -1602,7 +1678,7 @@ class PosteriorResult(BaseModel):
                 tier=tier,
                 basis="explicit_truthfulness_tier_assignment",
             )
-            return payload
+            return _limit_unverified_sbi_prior_truthfulness(payload)
         if "truthfulness" in payload and "truthfulness_tier" in payload:
             raw_tier = payload["truthfulness_tier"]
             payload["truthfulness_tier"] = (
@@ -1610,12 +1686,15 @@ class PosteriorResult(BaseModel):
                 if isinstance(raw_tier, TruthfulnessTier)
                 else TruthfulnessTier(str(raw_tier))
             )
-            payload["truthfulness"] = TruthfulnessEvidence.model_validate(payload["truthfulness"])
-            return payload
+            evidence = TruthfulnessEvidence.model_validate(payload["truthfulness"])
+            if payload["truthfulness_tier"] is not evidence.tier:
+                raise ValueError("truthfulness_tier must match truthfulness.tier")
+            payload["truthfulness"] = evidence
+            return _limit_unverified_sbi_prior_truthfulness(payload)
         evidence = _infer_truthfulness_evidence(payload)
         payload["truthfulness_tier"] = evidence.tier
         payload["truthfulness"] = evidence
-        return payload
+        return _limit_unverified_sbi_prior_truthfulness(payload)
 
     @model_validator(mode="after")
     def _validate_truthfulness_consistency(self) -> PosteriorResult:
@@ -1633,10 +1712,13 @@ class PosteriorResult(BaseModel):
         }[tier]
 
     def to_truthfulness_receipt(self) -> TruthfulnessReceipt | None:
-        if self.truthfulness_receipt is not None:
+        unverified_sbi_prior = _has_unverified_sbi_simulation_prior(self.method_name, self.metadata)
+        candidate = self.truthfulness_receipt or self.metadata.get("truthfulness_receipt")
+        if unverified_sbi_prior and candidate is not None:
+            return _limit_sbi_prior_receipt(candidate)
+        if not unverified_sbi_prior and self.truthfulness_receipt is not None:
             return self.truthfulness_receipt
-        candidate = self.metadata.get("truthfulness_receipt")
-        if candidate is not None:
+        if not unverified_sbi_prior and candidate is not None:
             return validate_truthfulness_receipt(candidate)
         return TruthfulnessReceipt(
             runtime_truthfulness_tier=self._receipt_tier_from_posterior_tier(

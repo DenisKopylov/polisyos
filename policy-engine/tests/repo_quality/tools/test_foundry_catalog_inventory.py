@@ -128,3 +128,51 @@ def test_inventory_cli_rejects_stale_freeze(capsys: pytest.CaptureFixture[str]) 
         == 1
     )
     assert json.loads(capsys.readouterr().out)["code"] == "source_freeze_mismatch"
+
+
+def test_application_closes_live_requirements_and_exposes_missing_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    status, result = catalog.inventory(_ROOT, _PURPOSE, _FREEZE, application=True)
+    assert status == 0, (result["issues"][:5], result.get("profile_error"))
+    body = result["inventory"]
+    assert result["authority_admission"] == "forbidden"
+    assert body["profile_id"] != body["source_profile_id"]
+    assert body["purpose"] != body["source_purpose"]
+    assert body["selected_extras"] == ("method-catalog",)
+    rows = body["methods"]
+    assert [row["fqn"] for row in rows] == body["denominator"]
+    assert not any(row["outside_profile"] for row in rows)
+    by_fqn = {row["fqn"]: row for row in rows}
+    for fqn in (
+        "causal.inference.dowhy_identify_estimate@2.0.0",
+        "causal.structural.gcm_fit@1.0.0",
+    ):
+        assert by_fqn[fqn]["default_worker_profile"] == "dowhy-014"
+    assert by_fqn["causal.inference.dowhy_identify_estimate@1.0.0"]["default_profile_limitation"]
+    assert by_fqn["causal.refutation.dowhy_refute@1.0.0"]["default_profile_limitation"]
+    pins = body["resolved_distributions"]
+    assert all(set(row["required"]) <= pins.keys() for row in rows)
+    bart = next(
+        row for row in rows if row["fqn"].startswith("bayesian.nonparametric.bart_regression@")
+    )
+    assert {"pymc", "pymc-bart"} <= set(bart["required"])
+    assert bart["input_slots"] and all(slot[0] and slot[1] for slot in bart["input_slots"])
+    assert any("sbi" in row["required"] for row in rows)
+    # Omit an actual edge while retaining the package in the lock and the profile label.
+    decode = catalog.tomllib.loads
+
+    def omit_sbi(data: str, **kwargs: Any) -> dict[str, Any]:
+        parsed = decode(data, **kwargs)
+        for package in parsed.get("package", []):
+            if package["name"] == "policy-engine":
+                edges = package["optional-dependencies"]["method-catalog"]
+                edges[:] = [edge for edge in edges if edge["name"] != "sbi"]
+        return parsed
+
+    monkeypatch.setattr(catalog.tomllib, "loads", omit_sbi)
+    code, broken = catalog.inventory(_ROOT, _PURPOSE, _FREEZE, application=True)
+    assert code == 1 and broken["status"] == "rejected"
+    assert broken["inventory"]["denominator"] == body["denominator"]
+    affected = {row["fqn"] for row in broken["inventory"]["methods"] if row["outside_profile"]}
+    assert affected == {row["fqn"] for row in rows if "sbi" in row["required"]}

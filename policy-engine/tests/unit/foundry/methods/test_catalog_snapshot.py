@@ -1190,3 +1190,43 @@ def test_registry_refusal_names_unbound_predicate_when_input_reasons_are_empty(
             registry,
             require_bound_discovery_manifest=True,
         )
+
+
+def test_worker_outage_blocks_default_break_detection_but_not_unrelated_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("POLISYOS_RUPTURES_WORKER_PYTHON", raising=False)
+    ensure_all_methods_registered()
+    snapshot = build_method_catalog_snapshot(run_id="absent_break_worker")
+    entries = {entry.fqn: entry for entry in snapshot.entries}
+    for name in ("econometrics.timeseries.change_point", "econometrics.panel.nonstationary_garch"):
+        entry = entries[f"{name}@1.0.0"]
+        assert not entry.runnable
+        assert "worker_unavailable:ruptures-1110" in entry.disabled_reasons
+        assert entry.capability_matrix["worker_available"] is False
+    assert entries["survey.weighting.horvitz_thompson@1.0.0"].runnable
+
+
+def test_worker_backed_causal_defaults_fail_closed_and_legacy_paths_are_distinct(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("POLISYOS_DOWHY_WORKER_PYTHON", raising=False)
+    ensure_all_methods_registered()
+    snapshot = build_method_catalog_snapshot(run_id="causal_defaults")
+    entries = {entry.fqn: entry for entry in snapshot.entries}
+    for fqn in (
+        "causal.inference.dowhy_identify_estimate@2.0.0",
+        "causal.structural.gcm_fit@1.0.0",
+    ):
+        entry = entries[fqn]
+        assert not entry.runnable
+        assert "worker_unavailable:dowhy-014" in entry.disabled_reasons
+        assert entry.capability_matrix["default_worker_profile"] == "dowhy-014"
+    for fqn, reason in (
+        ("causal.inference.dowhy_identify_estimate@1.0.0", "unsupported_worker_input:graph_gml"),
+        ("causal.refutation.dowhy_refute@1.0.0", "unsupported_python:dowhy-0.14:py314"),
+    ):
+        entry = entries[fqn]
+        assert not entry.runnable and reason in entry.disabled_reasons
+        assert "default_worker_profile" not in entry.capability_matrix
+    assert entries["survey.weighting.horvitz_thompson@1.0.0"].runnable

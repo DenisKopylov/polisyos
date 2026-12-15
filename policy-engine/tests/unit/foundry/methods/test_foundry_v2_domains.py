@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
 from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
 from polisyos.foundry.methods.catalog import ensure_all_methods_registered
+from polisyos.foundry.methods.catalog.econometrics import _ruptures_worker
 from polisyos.foundry.methods.econometrics import PanelData
 from polisyos.foundry.methods.exceptions import MethodNotFoundError
 from polisyos.foundry.methods.registry import MethodRegistry
@@ -206,7 +209,9 @@ def test_foundry_v2_forecasting_validation_and_sensitivity_methods_dispatch() ->
 
 def test_foundry_v2_nonstationary_garch_dispatch() -> None:
     pytest.importorskip("arch")
-    pytest.importorskip("ruptures")
+    if "POLISYOS_RUPTURES_WORKER_PYTHON" not in os.environ:
+        pytest.skip("requires configured Python 3.12 ruptures worker")
+    assert _ruptures_worker.worker_available()
 
     ensure_all_methods_registered()
     registry = MethodRegistry.get_instance()

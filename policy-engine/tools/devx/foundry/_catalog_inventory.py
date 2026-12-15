@@ -43,6 +43,10 @@ class MethodDependency:
     implementation: str | None
     source_sha256: str | None
     backend: str
+    input_slots: tuple[tuple[str, str, str | None, str | None], ...]
+    parameter_names: tuple[str, ...]
+    default_worker_profile: str | None
+    default_profile_limitation: str | None
     declared_required: tuple[str, ...]
     module_required: tuple[str, ...]
     unresolved_module_imports: tuple[str, ...]
@@ -159,7 +163,7 @@ def _registry_rows(
         if not report.matches_snapshot(snapshot):
             issues.append("registered content changed after discovery")
         for entry in entries:
-            target = digest = error = None
+            target = digest = error = worker = limitation = None
             stack: tuple[str, ...] = ()
             declared = required = tuple(sorted(entry.metadata.required_deps))
             module_required: set[str] = set()
@@ -176,6 +180,8 @@ def _registry_rows(
                 target = ":".join(actual)
                 digest = source_hash(actual[0])
                 stack = runtime_stack_for(implementation)
+                worker = getattr(implementation, "default_worker_profile", None)
+                limitation = getattr(implementation, "default_profile_limitation", None)
                 direct, nested = imports[actual[0]]
                 for package in direct:
                     owners = {_distribution(owner) for owner in installed.get(package, ())}
@@ -200,6 +206,13 @@ def _registry_rows(
                     implementation=target,
                     source_sha256=digest,
                     backend=entry.signature.execution_backend.value,
+                    input_slots=tuple(
+                        (slot.name, slot.slot_type.value, slot.contract_id, slot.contract_owner)
+                        for slot in sorted(entry.signature.input_slots, key=lambda item: item.name)
+                    ),
+                    parameter_names=tuple(sorted(item.name for item in entry.signature.parameters)),
+                    default_worker_profile=worker,
+                    default_profile_limitation=limitation,
                     declared_required=declared,
                     module_required=tuple(sorted(module_required)),
                     unresolved_module_imports=tuple(sorted(unresolved)),
@@ -226,7 +239,12 @@ def _registry_rows(
 
 
 def inventory(
-    root: Path, purpose: str, source_freeze: str, *, compare: Path | None = None
+    root: Path,
+    purpose: str,
+    source_freeze: str,
+    *,
+    compare: Path | None = None,
+    application: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Measure one installed registry, optionally checking a prior inventory.
 
@@ -235,6 +253,7 @@ def inventory(
         purpose: Selected purpose in the existing authority registry.
         source_freeze: Checkout commit, checked by the command owner.
         compare: Optional saved JSON output of this command.
+        application: Observe the local CPU application extra under a separate diagnostic ID.
 
     Returns:
         Exit code and a local, non-authoritative inventory including its read boundary.
@@ -267,6 +286,12 @@ def inventory(
                 authority_registry_bytes=authority_bytes,
                 authority_purpose=purpose,
             )
+            owner_id = declaration.profile_id
+            if application:
+                # Never substitute this local selection for the owner-authorized N8 profile.
+                declaration = declaration.model_copy(
+                    update={"profile_id": "local-method-catalog-cpu", "extras": ("method-catalog",)}
+                )
             env = {**default_environment(), "extra": ""}
             selected = resolve_dependency_discriminant(
                 declaration,
@@ -299,9 +324,13 @@ def inventory(
             pins = {row.name: row.version for row in selected.resolved_distributions}
             dependencies = sorted({dep for row in rows for dep in (*row.required, *row.optional)})
             body = {
-                "schema_version": "polisyos.foundry.method-dependencies.v1",
+                "schema_version": "polisyos.foundry.method-dependencies.v2",
+                "source_profile_id": owner_id,
+                "input_slot_fields": ("name", "type", "contract_id", "contract_owner"),
+                "selection": "local_cpu_application" if application else "owner_profile",
                 "source_freeze": source_freeze,
-                "purpose": purpose,
+                "purpose": "local_application_inventory" if application else purpose,
+                "source_purpose": purpose,
                 "profile_id": selected.profile_id,
                 "profile_ref": selected.discriminant_ref.value,
                 "selected_extras": selected.extras,
@@ -326,6 +355,11 @@ def inventory(
                     for name in dependencies
                 },
             }
+            if application:
+                body["resolved_distributions"] = pins
+                for row in rows:
+                    if row.outside_profile or row.unresolved_module_imports:
+                        issues.append(f"{row.fqn}: incomplete application dependency coverage")
             output["inventory"] = body
             if compare is not None:
                 previous = json.loads(measured_read_bytes(compare))

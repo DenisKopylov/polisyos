@@ -1,0 +1,15 @@
+[project]
+name = "polisyos-ruptures-worker"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["ruptures==1.1.10"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+extend = "../../ruff.toml"
+target-version = "py312"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_worker_protocol.py" = ["S101"]

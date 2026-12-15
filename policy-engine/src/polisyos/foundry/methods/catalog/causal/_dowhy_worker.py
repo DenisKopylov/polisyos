@@ -13,6 +13,7 @@ import math
 import os
 import signal
 import subprocess
+import sys
 import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -27,6 +28,30 @@ _MAX_BYTES = 8 * 1024 * 1024
 _TIMEOUT_S = 60.0
 _REQUEST_SCHEMA = "polisyos.dowhy.request.v1"
 _RESPONSE_SCHEMA = "polisyos.dowhy.response.v1"
+PROFILE_ID: Final[str] = "dowhy-014"
+_READINESS_TIMEOUT_S: Final[float] = 8.0
+_READINESS_OUTPUT_MAX_BYTES: Final[int] = 64 * 1024
+_READINESS_PROBE_CODE: Final[str] = """
+import contextlib
+import importlib.metadata
+import json
+import platform
+import sys
+
+with contextlib.redirect_stdout(sys.stderr):
+    import dowhy
+    import networkx
+    import numpy
+    import pandas
+    from dowhy import gcm
+    from dowhy.gcm.ml import create_linear_regressor
+
+print(json.dumps({
+    "python": platform.python_version(),
+    "platform": sys.platform,
+    "versions": {d.metadata["Name"]: d.version for d in importlib.metadata.distributions()},
+}, sort_keys=True, separators=(",", ":")))
+"""
 _WORKER_PROFILE_REQUIRED_ASSETS: Final[frozenset[str]] = frozenset(
     {"worker.py", "protocol.py", "pyproject.toml", "uv.lock", ".python-version", "README.md"}
 )
@@ -108,6 +133,64 @@ def _worker_directory() -> Path:
     raise WorkerUnavailableError("selected DoWhy profile assets unavailable in this installation")
 
 
+def worker_available() -> bool:
+    """Return whether the configured Linux DoWhy 0.14 profile passes a read-only probe.
+
+    The probe imports the locked backend and verifies the installed distribution inventory.
+    It accepts no caller data and does not establish job admission or scientific authority.
+    """
+    if sys.platform != "linux":
+        return False
+    executable = Path(os.environ.get("POLISYOS_DOWHY_WORKER_PYTHON", ""))
+    if not executable.is_absolute() or not executable.is_file():
+        return False
+    try:
+        directory = _worker_directory()
+        lock = tomllib.loads((directory / "uv.lock").read_text(encoding="utf-8"))
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("POLISYOS_") and key != "PYTHONPATH"
+        }
+        process = subprocess.Popen(  # noqa: S603 -- fixed probe, configured absolute interpreter
+            [str(executable), "-I", "-B", "-c", _READINESS_PROBE_CODE],
+            cwd=directory,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=_READINESS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            return False
+        if (
+            process.returncode != 0
+            or len(stdout) > _READINESS_OUTPUT_MAX_BYTES
+            or len(stderr) > _READINESS_OUTPUT_MAX_BYTES
+        ):
+            return False
+        response = json.loads(
+            stdout,
+            object_pairs_hook=_reject_duplicates,
+            parse_constant=lambda value: (_ for _ in ()).throw(WorkerBindingError(value)),
+        )
+        if not isinstance(response, dict) or set(response) != {"python", "platform", "versions"}:
+            return False
+        if response["platform"] != "linux":
+            return False
+        _validate_locked_worker_inventory(response["python"], response["versions"], lock)
+        return True
+    except Exception:
+        return False
+
+
 def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     value: dict[str, Any] = {}
     for key, item in pairs:
@@ -143,6 +226,27 @@ def _finite_json_number(value: Any) -> bool:
         return False
 
 
+def _validate_locked_worker_inventory(
+    python_version: Any, versions: Any, lock: Mapping[str, Any]
+) -> None:
+    """Require the selected Python 3.12/DoWhy 0.14 lock inventory exactly."""
+    if not isinstance(python_version, str) or not python_version.startswith("3.12."):
+        raise WorkerBindingError("worker Python/DoWhy version mismatch")
+    if not isinstance(versions, Mapping) or any(not isinstance(name, str) for name in versions):
+        raise WorkerBindingError("worker distribution inventory is malformed")
+    if not isinstance(lock.get("package"), list):
+        raise WorkerBindingError("selected worker lock has no distribution inventory")
+    installed = {name.lower().replace("_", "-"): version for name, version in versions.items()}
+    locked = {package["name"]: package["version"] for package in lock["package"]}
+    required = set(locked) - {"polisyos-dowhy-worker", "colorama", "tzdata"}
+    if installed.get("dowhy") != "0.14":
+        raise WorkerBindingError("worker Python/DoWhy version mismatch")
+    if any(locked.get(name) != version for name, version in installed.items()):
+        raise WorkerBindingError("worker distributions do not match the selected lock")
+    if set(installed) != required:
+        raise WorkerBindingError("worker installed Linux distribution inventory is incomplete")
+
+
 def _validate_reply_fields(
     response: Any, request: Mapping[str, Any], lock: Mapping[str, Any]
 ) -> None:
@@ -165,7 +269,7 @@ def _validate_reply_fields(
         raise WorkerBindingError("unexpected worker response fields")
     bound = {
         "schema": _RESPONSE_SCHEMA,
-        "profile": "dowhy-014",
+        "profile": PROFILE_ID,
         "request_id": request["request_id"],
         "request_sha256": request["request_sha256"],
         "operation": request["operation"],
@@ -177,16 +281,7 @@ def _validate_reply_fields(
     }
     if any(response.get(key) != value for key, value in bound.items()):
         raise WorkerBindingError("worker response source/request/content binding mismatch")
-    versions = response["versions"]
-    installed = {k.lower().replace("_", "-"): v for k, v in versions.items()}
-    locked = {p["name"]: p["version"] for p in lock["package"]}
-    required = set(locked) - {"polisyos-dowhy-worker", "colorama", "tzdata"}
-    if not str(response["python"]).startswith("3.12.") or installed.get("dowhy") != "0.14":
-        raise WorkerBindingError("worker Python/DoWhy version mismatch")
-    if any(locked.get(name) != version for name, version in installed.items()):
-        raise WorkerBindingError("worker distributions do not match the selected lock")
-    if set(installed) != required:
-        raise WorkerBindingError("worker installed Linux distribution inventory is incomplete")
+    _validate_locked_worker_inventory(response["python"], response["versions"], lock)
     if request["operation"] != "linear_ate":
         return  # GCM owner validates the fitted mechanism schema and its consumer.
     result = response["result"]
@@ -276,7 +371,7 @@ def _bound_request(
     graph["sha256"] = _digest(graph["payload"])
     request = {
         "schema": _REQUEST_SCHEMA,
-        "profile": "dowhy-014",
+        "profile": PROFILE_ID,
         "operation": operation,
         "source": {
             "artifact_ref": context.source_ref.model_dump(mode="json"),

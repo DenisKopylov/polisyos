@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from polisyos.calibration import load_continuous_evaluation, to_validation_repor
 from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
+from polisyos.foundry.methods.catalog.econometrics import _ruptures_worker
 from polisyos.foundry.methods.catalog.econometrics.advanced import (
     _build_nonstationary_uncertainty_bundle,
     _summarize_interval_diagnostics,
@@ -411,9 +413,9 @@ def test_fitted_garch_keeps_holdout_transitions_within_each_entity() -> None:
         (
             "econometrics.panel.nonstationary_garch@1.0.0",
             {"p": 1, "q": 1, "max_breaks": 1, "min_segment_length": 12},
-            ("arch", "ruptures"),
+            ("arch",),
         ),
-        ("econometrics.timeseries.change_point@1.0.0", {"penalty": 4.0}, ("ruptures",)),
+        ("econometrics.timeseries.change_point@1.0.0", {"penalty": 4.0}, ()),
     ],
 )
 def test_advanced_estimators_run(
@@ -423,6 +425,11 @@ def test_advanced_estimators_run(
 ) -> None:
     for package in required_packages:
         pytest.importorskip(package)
+
+    if "change_point" in fqn or "nonstationary_garch" in fqn:
+        if "POLISYOS_RUPTURES_WORKER_PYTHON" not in os.environ:
+            pytest.skip("requires configured Python 3.12 ruptures worker")
+        assert _ruptures_worker.worker_available()
 
     ensure_econometric_methods_registered()
     registry = MethodRegistry.get_instance()
@@ -444,7 +451,14 @@ def test_advanced_estimators_run(
     )
 
     assert result.output["result"].method_name
+    if "change_point" in fqn:
+        receipt = result.output["result"].model_info["break_worker"]
+        assert receipt["operation"] == "pelt"
+        assert receipt["versions"]["ruptures"] == "1.1.10"
+        assert receipt["candidate_only"] is True
     if "nonstationary_garch" in fqn:
+        receipts = result.output["result"].model_info["break_workers"]
+        assert receipts and all(row["operation"] == "binseg" for row in receipts)
         assert result.output["result"].nonstationary_volatility is not None
         assert result.output["forecasting_uncertainty_bundle"] is not None
         assert "policy_risk_benchmark" in result.output["result"].diagnostics
@@ -552,3 +566,13 @@ def test_cointegration_and_forecast_backtest_run() -> None:
         seed=31,
     )
     assert backtest_result.output["result"].overall_rmse >= 0.0
+
+
+def test_selected_break_estimator_does_not_change_algorithm_on_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("POLISYOS_RUPTURES_WORKER_PYTHON", raising=False)
+    ensure_econometric_methods_registered()
+    method = MethodRegistry.get_instance().get("econometrics.timeseries.change_point@1.0.0")
+    with pytest.raises(_ruptures_worker.WorkerUnavailableError):
+        method.pure_step(_make_time_series(), {})

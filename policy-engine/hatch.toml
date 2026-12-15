@@ -21,6 +21,11 @@ packages = ["src/polisyos", "tools"]
 "workers/dowhy-014/uv.lock" = "polisyos/foundry/methods/catalog/causal/_dowhy_profile/uv.lock"
 "workers/dowhy-014/.python-version" = "polisyos/foundry/methods/catalog/causal/_dowhy_profile/.python-version"
 "workers/dowhy-014/README.md" = "polisyos/foundry/methods/catalog/causal/_dowhy_profile/README.md"
+"workers/ruptures-1110/worker.py" = "polisyos/foundry/methods/catalog/econometrics/_ruptures_profile/worker.py"
+"workers/ruptures-1110/pyproject.toml" = "polisyos/foundry/methods/catalog/econometrics/_ruptures_profile/pyproject.toml"
+"workers/ruptures-1110/uv.lock" = "polisyos/foundry/methods/catalog/econometrics/_ruptures_profile/uv.lock"
+"workers/ruptures-1110/.python-version" = "polisyos/foundry/methods/catalog/econometrics/_ruptures_profile/.python-version"
+"workers/ruptures-1110/README.md" = "polisyos/foundry/methods/catalog/econometrics/_ruptures_profile/README.md"
 
 [build]
 directory = "_build/dist"
@@ -60,6 +65,11 @@ include = [
   "workers/dowhy-014/uv.lock",
   "workers/dowhy-014/.python-version",
   "workers/dowhy-014/README.md",
+  "workers/ruptures-1110/worker.py",
+  "workers/ruptures-1110/pyproject.toml",
+  "workers/ruptures-1110/uv.lock",
+  "workers/ruptures-1110/.python-version",
+  "workers/ruptures-1110/README.md",
 ]
 
 # Historical campaigns and replay inputs require the pinned Git checkout.

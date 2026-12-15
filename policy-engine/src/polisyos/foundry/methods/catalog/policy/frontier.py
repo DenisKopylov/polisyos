@@ -620,6 +620,7 @@ class FoundationModelPolicyAnalysisEstimator:
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "sentence-transformers")
+    required_deps: ClassVar[tuple[str, ...]] = ("numpy",)
 
     signature: ClassVar[MethodSignature] = MethodSignature(
         name="foundation_model_policy_analysis",

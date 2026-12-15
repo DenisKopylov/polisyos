@@ -1997,6 +1997,7 @@ class BayesianHierarchicalRegressionEstimator:
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "numpyro", "jax", "jaxlib")
+    required_deps: ClassVar[tuple[str, ...]] = ("numpy",)
     optional_deps: ClassVar[tuple[str, ...]] = ("arviz", "numpyro", "jax", "jaxlib")
     method_variant: ClassVar[str] = "hierarchical"
 
@@ -2285,6 +2286,7 @@ class BayesianHMCRegressionEstimator:
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "numpyro", "jax", "jaxlib")
+    required_deps: ClassVar[tuple[str, ...]] = ("numpy",)
     optional_deps: ClassVar[tuple[str, ...]] = ("arviz", "numpyro", "jax", "jaxlib")
     method_variant: ClassVar[str] = "hmc"
 
@@ -2586,6 +2588,7 @@ class BayesianNUTSRegressionEstimator:
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "numpyro", "jax", "jaxlib")
+    required_deps: ClassVar[tuple[str, ...]] = ("numpy",)
     optional_deps: ClassVar[tuple[str, ...]] = ("arviz", "numpyro", "jax", "jaxlib")
     method_variant: ClassVar[str] = "nuts"
 

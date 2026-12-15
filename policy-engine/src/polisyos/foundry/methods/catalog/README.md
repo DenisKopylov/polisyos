@@ -79,3 +79,45 @@ by domain family and registered into the shared `MethodRegistry`.
   request-bound receipt store is `absent/unallocated`.
 - Runtime-subtree cutoff authority is `absent/unallocated`; two matching walks
   would remain candidate observations rather than an authority-grade cutoff.
+
+## Local CPU application and change-point worker
+
+Run `uv sync --locked --no-default-groups --extra method-catalog` in a dedicated
+application environment. The extra selects the runtime and Python dependencies
+for the CPU catalog. An optional native driver or model download still requires
+its own configuration. The read-only inventory command can compare this selection
+with the live registry from the product root.
+
+```sh
+python -m tools.devx.foundry.sync_dependency_profile inventory --application \
+  --authority-purpose n8_method_catalog_reconstruction \
+  --tracked-source-root "$PWD" --source-freeze "$(git rev-parse HEAD)"
+```
+
+The source purpose identifies the checked manifest and lock. The application
+projection has its own diagnostic ID and confers no N8 runtime authority. A
+missing dependency, an unavailable worker and an unverified numerical result
+are distinct limitations. Declared input slots and parameter names describe
+caller inputs. They do not establish provenance or grant access to datasets.
+
+`ruptures==1.1.10` excludes Python 3.14. Configure the
+[isolated Python 3.12 profile](../../../../../workers/ruptures-1110/README.md)
+for change-point detection and the default break screening in nonstationary
+GARCH. A missing worker disables those defaults. Explicitly selecting
+`break_detection_method="none"` skips screening in GARCH. Successful
+calls record the actual worker and request in the result's model information.
+
+The [DoWhy profile](../../../../../workers/dowhy-014/README.md) supplies the
+default DOT identification/estimation and GCM fit routes. A readiness probe
+cannot certify the graph, source or scientific assumptions of any request.
+The GML v1 contract cannot use the DOT-only worker. In-process refutation
+requires a DoWhy distribution incompatible with the supported Python 3.14
+application. Both remain visible with explicit default profile limitations.
+An explicit legacy request never substitutes for a missing worker.
+
+SBI likelihood and ratio estimation require an explicit `simulation_prior` with
+`family="box_uniform"`, finite per-dimension `low` and `high` bounds, and a
+nonempty `source_ref`. The training draws must fit the half-open support at the
+backend's precision. Bounds do not prove the sampling law. The posterior and
+receipt retain that limitation even when local calibration diagnostics pass.
+Direct posterior estimation can still run without a prior declaration.

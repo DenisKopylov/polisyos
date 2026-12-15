@@ -106,6 +106,11 @@ def _parser() -> argparse.ArgumentParser:
         "inventory", help="Observe live method dependencies without granting runtime authority"
     )
     _add_purpose_and_source_arguments(census)
+    census.add_argument(
+        "--application",
+        action="store_true",
+        help="Check the local method-catalog application extra",
+    )
     census.add_argument("--compare", type=Path, help="Compare a previously saved JSON inventory")
 
     regenerate = commands.add_parser(
@@ -412,7 +417,11 @@ def main(argv: list[str] | None = None) -> int:
         from tools.devx.foundry._catalog_inventory import inventory
 
         code, result = inventory(
-            root, args.authority_purpose, args.source_freeze, compare=args.compare
+            root,
+            args.authority_purpose,
+            args.source_freeze,
+            compare=args.compare,
+            application=args.application,
         )
         observed_sources = tuple(
             Path(row["path"])

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 import numpy as np
@@ -88,6 +88,95 @@ def _sbi_output_slots() -> frozenset[SlotSpec]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _BoxUniformSimulationPrior:
+    """Hold a caller-declared BoxUniform prior after strict shape checks."""
+
+    low: tuple[float, ...]
+    high: tuple[float, ...]
+    source_ref: str
+
+    def as_declaration(self) -> dict[str, Any]:
+        """Return the exact JSON-shaped declaration used by this run."""
+        return {
+            "family": "box_uniform",
+            "low": list(self.low),
+            "high": list(self.high),
+            "source_ref": self.source_ref,
+        }
+
+
+def _coerce_sbi_simulation_prior(
+    raw: Any,
+    *,
+    parameters: np.ndarray,
+    required: bool,
+) -> _BoxUniformSimulationPrior | None:
+    """Validate a caller's BoxUniform declaration against the simulated draws."""
+    if raw is None:
+        if required:
+            raise ValueError("simulation_prior_required_for_sbi_nle_nre")
+        return None
+    if not isinstance(raw, Mapping) or set(raw) != {"family", "low", "high", "source_ref"}:
+        raise ValueError("simulation_prior_must_match_box_uniform_declaration")
+    if raw.get("family") != "box_uniform":
+        raise ValueError("simulation_prior_family_must_be_box_uniform")
+    if parameters.ndim != 2 or parameters.shape[1] < 1:
+        raise ValueError("simulation_prior_requires_a_nonempty_parameter_matrix")
+
+    low_raw = raw.get("low")
+    high_raw = raw.get("high")
+    if not isinstance(low_raw, list) or not isinstance(high_raw, list):
+        raise ValueError("simulation_prior_bounds_must_be_numeric_lists")
+    dimension = parameters.shape[1]
+    if len(low_raw) != dimension or len(high_raw) != dimension:
+        raise ValueError("simulation_prior_bounds_must_match_parameter_dimension")
+    if any(type(value) not in (int, float) for value in (*low_raw, *high_raw)):
+        raise ValueError("simulation_prior_bounds_must_contain_non_boolean_numbers")
+    source_ref = raw.get("source_ref")
+    if not isinstance(source_ref, str) or not source_ref.strip():
+        raise ValueError("simulation_prior_source_ref_must_be_nonempty")
+
+    try:
+        with np.errstate(over="ignore", invalid="ignore"):
+            low = np.asarray(low_raw, dtype=np.float32)
+            high = np.asarray(high_raw, dtype=np.float32)
+            draws = np.asarray(parameters, dtype=np.float32)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError("simulation_prior_and_draws_must_fit_float32") from exc
+    if not np.all(np.isfinite(low)) or not np.all(np.isfinite(high)):
+        raise ValueError("simulation_prior_bounds_must_be_finite_float32")
+    if not np.all(np.isfinite(draws)):
+        raise ValueError("simulation_parameter_draws_must_be_finite_float32")
+    if not np.all(low < high):
+        raise ValueError("simulation_prior_bounds_must_be_strictly_ordered_in_float32")
+    if not np.all((draws >= low) & (draws < high)):
+        raise ValueError("simulation_prior_bounds_must_contain_draws_with_exclusive_upper_bound")
+
+    return _BoxUniformSimulationPrior(
+        low=tuple(float(value) for value in low),
+        high=tuple(float(value) for value in high),
+        source_ref=source_ref.strip(),
+    )
+
+
+def _record_sbi_prior_declaration(
+    metadata: Mapping[str, Any],
+    simulation_prior: _BoxUniformSimulationPrior | None,
+) -> dict[str, Any]:
+    """Attach a caller declaration as unverified candidate metadata without overwriting."""
+    result = dict(metadata)
+    if simulation_prior is None:
+        return result
+    if "simulation_prior_declaration" in result:
+        raise ValueError("sbi_simulation_prior_metadata_conflict")
+    result["simulation_prior_declaration"] = {
+        "status": "caller_declared_unverified",
+        "declaration": simulation_prior.as_declaration(),
+    }
+    return result
+
+
 def _prediction_output_slots() -> frozenset[SlotSpec]:
     return frozenset(
         {
@@ -154,13 +243,19 @@ def _sbi_infer(
     num_posterior_samples: int,
     num_training_epochs: int,
     seed: int,
+    simulation_prior: Mapping[str, Any] | None = None,
 ) -> np.ndarray:
     _require_numpy_finite("parameters", parameters)
     _require_numpy_finite("simulations", simulations)
     _require_numpy_finite("observed_summary", observed_summary)
+    declared_prior = _coerce_sbi_simulation_prior(
+        simulation_prior,
+        parameters=parameters,
+        required=algorithm in {"nle", "nre"},
+    )
     try:
         import torch
-        from sbi.inference import SNLE, SNPE, SNRE
+        from sbi.inference import NLE, NPE, NRE
     except Exception as exc:  # pragma: no cover - optional runtime dependency
         raise RuntimeError("SBI runtime requires installed 'sbi' and 'torch' packages") from exc
 
@@ -168,9 +263,17 @@ def _sbi_infer(
     theta = torch.as_tensor(parameters, dtype=torch.float32)
     x = torch.as_tensor(simulations, dtype=torch.float32)
     observed = torch.as_tensor(observed_summary, dtype=torch.float32)
-    inference_cls = {"npe": SNPE, "nle": SNLE, "nre": SNRE}[algorithm]
+    inference_cls = {"npe": NPE, "nle": NLE, "nre": NRE}[algorithm]
     try:
-        inference = inference_cls(prior=None)
+        prior = None
+        if declared_prior is not None:
+            from sbi.utils import BoxUniform
+
+            prior = BoxUniform(
+                low=torch.as_tensor(declared_prior.low, dtype=torch.float32),
+                high=torch.as_tensor(declared_prior.high, dtype=torch.float32),
+            )
+        inference = inference_cls(prior=prior)
         estimator = inference.append_simulations(theta, x).train(
             max_num_epochs=max(1, int(num_training_epochs)),
             show_train_summary=False,
@@ -1462,7 +1565,8 @@ class FactorGraphBeliefPropagationEstimator:
 class _SBIBase:
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("sbi", "torch", "numpy")
-    optional_deps: ClassVar[tuple[str, ...]] = ("sbi", "torch")
+    required_deps: ClassVar[tuple[str, ...]] = ("numpy", "sbi", "torch")
+    optional_deps: ClassVar[tuple[str, ...]] = ()
 
     signature: ClassVar[MethodSignature] = MethodSignature(
         name="sbi_base",
@@ -1513,6 +1617,15 @@ class _SBIBase:
             ParameterSpec(name="num_training_epochs", default=64),
             ParameterSpec(name="num_posterior_samples", default=256),
             ParameterSpec(name="credible_mass", default=0.9),
+            ParameterSpec(
+                name="simulation_prior",
+                default=None,
+                description=(
+                    "Caller declaration exactly shaped as "
+                    '{"family":"box_uniform","low":[...],"high":[...],"source_ref":"..."}; '
+                    "required for NLE/NRE and never inferred from draws."
+                ),
+            ),
         ),
         fidelity=FidelityLevel.HIGH,
         complexity=ComplexityClass.O_N2,
@@ -1528,6 +1641,11 @@ class _SBIBase:
     ) -> dict[str, Any]:
         _require_backend(params, "sbi", method_variant=algorithm)
         parameter_draws, simulations, observed_summary = _coerce_sbi_payload(state)
+        simulation_prior = _coerce_sbi_simulation_prior(
+            params.get("simulation_prior"),
+            parameters=parameter_draws,
+            required=algorithm in {"nle", "nre"},
+        )
         num_training_epochs = max(1, int(params.get("num_training_epochs", 64)))
         num_posterior_samples = max(32, int(params.get("num_posterior_samples", 256)))
         credible_mass = min(max(float(params.get("credible_mass", 0.9)), 0.5), 0.99)
@@ -1565,6 +1683,9 @@ class _SBIBase:
             num_posterior_samples=num_posterior_samples,
             num_training_epochs=num_training_epochs,
             seed=int(params.get("__seed__", 0)),
+            simulation_prior=(
+                None if simulation_prior is None else simulation_prior.as_declaration()
+            ),
         )
         parameter_names = [
             str(item)
@@ -1606,6 +1727,7 @@ class _SBIBase:
             metadata=metadata,
             sources=(state, params),
         )
+        metadata = _record_sbi_prior_declaration(metadata, simulation_prior)
         if "simulator_diagnostic" in metadata and simulator_diagnostic_ref is None:
             simulator_diagnostic_ref, simulator_diagnostic, simulator_diagnostic_hash = (
                 canonical_simulator_diagnostic_artifact(metadata["simulator_diagnostic"])
@@ -1834,7 +1956,8 @@ class BayesianBARTRegressorEstimator:
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("pymc", "pymc-bart", "arviz", "numpy")
-    optional_deps: ClassVar[tuple[str, ...]] = ("pymc", "pymc-bart", "arviz")
+    required_deps: ClassVar[tuple[str, ...]] = ("numpy", "pymc", "pymc-bart")
+    optional_deps: ClassVar[tuple[str, ...]] = ("arviz",)
     method_variant: ClassVar[str] = "bart"
 
     signature: ClassVar[MethodSignature] = MethodSignature(

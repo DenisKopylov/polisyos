@@ -212,6 +212,7 @@ def _compute_effect_ratio(*, original: float, refuted: float) -> float:
 class DoWhyRefute:
     """Run DoWhy refutation tests for graph-based observational estimates."""
 
+    default_profile_limitation: ClassVar[str] = "unsupported_python:dowhy-0.14:py314"
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
 
     signature: ClassVar[MethodSignature] = MethodSignature(

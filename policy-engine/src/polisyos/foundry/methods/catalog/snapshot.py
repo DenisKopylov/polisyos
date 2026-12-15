@@ -113,6 +113,7 @@ def _build_method_catalog_snapshot_from_admitted_registry(
     available_backends = _available_execution_backends()
     signatures = reg.list_all()
     entries: list[MethodCatalogEntry] = []
+    worker_probes: dict[str, bool] = {}
     for sig in signatures:
         entry = reg.get_entry(sig.fqn)
         method_cls = reg.get(sig.fqn)
@@ -151,6 +152,22 @@ def _build_method_catalog_snapshot_from_admitted_registry(
             )
         if not runtime_posture.available:
             disabled_reasons.append(f"runtime_posture_unavailable:{sig.execution_backend.value}")
+        profile_limitation = getattr(method_cls, "default_profile_limitation", None)
+        if profile_limitation:
+            disabled_reasons.append(profile_limitation)
+        worker_profile = getattr(method_cls, "default_worker_profile", None)
+        if worker_profile is not None:
+            from .causal import _dowhy_worker
+            from .econometrics import _ruptures_worker
+
+            if worker_profile not in worker_probes:
+                probe = {
+                    _ruptures_worker.PROFILE_ID: _ruptures_worker.worker_available,
+                    _dowhy_worker.PROFILE_ID: _dowhy_worker.worker_available,
+                }.get(worker_profile)
+                worker_probes[worker_profile] = probe is not None and probe()
+            if not worker_probes[worker_profile]:
+                disabled_reasons.append(f"worker_unavailable:{worker_profile}")
         requirements = _causal_requirements_for_method(sig.fqn)
         if contract is None or not requirements:
             causal_available = True if requirements else None
@@ -169,6 +186,8 @@ def _build_method_catalog_snapshot_from_admitted_registry(
         runnable = (
             backend_available
             and not dependency_posture["missing_required"]
+            and not profile_limitation
+            and (worker_profile is None or worker_probes[worker_profile])
             and causal_available is not False
         )
         shape_semantics = _shape_semantics(sig)
@@ -196,6 +215,14 @@ def _build_method_catalog_snapshot_from_admitted_registry(
             "kind": sig.kind.value,
             "execution_backend": sig.execution_backend.value,
             "runtime_stack": list(runtime_stack),
+            **(
+                {
+                    "default_worker_profile": worker_profile,
+                    "worker_available": worker_probes[worker_profile],
+                }
+                if worker_profile is not None
+                else {}
+            ),
             "fidelity_tier": sig.fidelity_tier.name.lower(),
             "data_modalities": sorted(sig.data_modalities),
             "supports_jit": bool(sig.supports_jit),

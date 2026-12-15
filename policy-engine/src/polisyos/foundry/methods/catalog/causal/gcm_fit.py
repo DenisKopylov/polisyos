@@ -903,6 +903,7 @@ def validate_persisted_gcm_spec(
 class HybridSCMFit:
     """Selected actual GCM fit, or an explicit native hybrid research profile."""
 
+    default_worker_profile: ClassVar[str] = "dowhy-014"
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
 
     signature: ClassVar[MethodSignature] = MethodSignature(

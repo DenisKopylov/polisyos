@@ -49,6 +49,7 @@ from polisyos.ir.analytics.forecasting_uncertainty import (
     evaluate_interval_coverage_tests,
 )
 
+from . import _ruptures_worker
 from .protocols import (
     EconometricResult,
     NonstationaryVolatilitySummary,
@@ -292,41 +293,27 @@ def _detect_group_breaks(
     max_breaks: int,
     min_segment_length: int,
     penalty: float,
+    receipts: list[dict[str, Any]],
 ) -> list[int]:
     if method is VolatilityBreakDetectionMethod.NONE or max_breaks <= 0:
         return []
     if proxy.shape[0] < 2 * max(min_segment_length, 1):
         return []
-
-    try:
-        import ruptures as rpt
-    except ModuleNotFoundError:
-        candidate_scores: list[tuple[float, int]] = []
-        for breakpoint in range(min_segment_length, proxy.shape[0] - min_segment_length + 1):
-            score = _break_detection_score(proxy, breakpoint, min_segment_length)
-            if score is not None:
-                candidate_scores.append((float(score), int(breakpoint)))
-        chosen: list[int] = []
-        for _, breakpoint in sorted(candidate_scores, reverse=True):
-            if any(abs(breakpoint - existing) < min_segment_length for existing in chosen):
-                continue
-            chosen.append(int(breakpoint))
-            if len(chosen) >= max_breaks:
-                break
-        return sorted(chosen)
-
-    signal = np.log(np.maximum(np.asarray(proxy, dtype=float), 1e-8)).reshape(-1, 1)
-    if method is VolatilityBreakDetectionMethod.BINSEG_LOG_VARIANCE:
-        algo = rpt.Binseg(model="l2", min_size=max(min_segment_length, 2)).fit(signal)
-        candidates = algo.predict(n_bkps=max_breaks)
-    else:
-        algo = rpt.Pelt(model="l2", min_size=max(min_segment_length, 2)).fit(signal)
-        candidates = algo.predict(pen=float(penalty))
-
+    signal = np.log(np.maximum(np.asarray(proxy, dtype=float), 1e-8))
+    binary = method is VolatilityBreakDetectionMethod.BINSEG_LOG_VARIANCE
+    candidates, receipt = _ruptures_worker.run_breaks(
+        signal.tolist(),
+        operation="binseg" if binary else "pelt",
+        model="l2",
+        min_size=max(min_segment_length, 2),
+        penalty=1.0 if binary else penalty,
+        breaks=max_breaks if binary else 0,
+    )
+    receipts.append(receipt)
     return [
-        int(breakpoint)
-        for breakpoint in candidates[:-1]
-        if min_segment_length <= int(breakpoint) <= signal.shape[0] - min_segment_length
+        breakpoint
+        for breakpoint in candidates
+        if min_segment_length <= breakpoint <= signal.shape[0] - min_segment_length
     ][:max_breaks]
 
 
@@ -663,6 +650,7 @@ def _evaluate_panel_volatility_scenario(
     sequence_lengths: list[int] = []
     evaluation_modes: set[str] = set()
     total_breaks = 0
+    break_receipts: list[dict[str, Any]] = []
     total_regimes = 0
 
     for group_label in ordered_groups:
@@ -676,6 +664,7 @@ def _evaluate_panel_volatility_scenario(
             max_breaks=max_breaks,
             min_segment_length=min_segment_length,
             penalty=break_penalty,
+            receipts=break_receipts,
         )
         selected_breaks, _ = _select_group_breaks_by_bic(
             group_returns,
@@ -725,6 +714,7 @@ def _evaluate_panel_volatility_scenario(
             "n_groups": len(ordered_groups),
             "n_regimes": total_regimes,
             "break_count": total_breaks,
+            "break_workers": break_receipts,
         }
 
     diagnostics = _summarize_interval_diagnostics(
@@ -741,6 +731,7 @@ def _evaluate_panel_volatility_scenario(
         "n_groups": len(ordered_groups),
         "n_regimes": total_regimes,
         "break_count": total_breaks,
+        "break_workers": break_receipts,
         "sample_count": int(diagnostics["y_true"].size),
         "coverage_semantics": (
             "blocked_holdout"
@@ -1349,7 +1340,8 @@ class NonstationaryGARCHEstimator:
     """Estimate observed-group GARCH regimes with finite structural breaks and coverage-aware diagnostics."""
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
-    runtime_stack: ClassVar[tuple[str, ...]] = ("arch", "ruptures", "numpy")
+    runtime_stack: ClassVar[tuple[str, ...]] = ("arch", "numpy")
+    default_worker_profile: ClassVar[str] = _ruptures_worker.PROFILE_ID
 
     signature: ClassVar[MethodSignature] = MethodSignature(
         name="nonstationary_garch",
@@ -1507,6 +1499,7 @@ class NonstationaryGARCHEstimator:
         next_means: list[float] = []
         global_evaluation_modes: set[str] = set()
 
+        break_receipts: list[dict[str, Any]] = []
         for group_label in ordered_groups:
             group_entity_indices = [
                 idx for idx, entity in enumerate(entity_list) if group_map[entity] == group_label
@@ -1519,6 +1512,7 @@ class NonstationaryGARCHEstimator:
                 max_breaks=max_breaks,
                 min_segment_length=min_segment_length,
                 penalty=break_penalty,
+                receipts=break_receipts,
             )
             breakpoints, selection_metadata = _select_group_breaks_by_bic(
                 group_returns,
@@ -1932,7 +1926,8 @@ class NonstationaryGARCHEstimator:
                 "policy_risk_benchmark": benchmark_scenarios,
             },
             model_info={
-                "library": "arch+ruptures",
+                "library": "arch+ruptures" if break_receipts else "arch",
+                "break_workers": break_receipts,
                 "estimator": "ObservedGroupStructuralBreakGARCH",
                 "distribution": distribution,
                 "loss_family": loss_family.value,
@@ -1958,7 +1953,8 @@ class ChangePointEstimator:
     """Detect structural breaks in a time series; avoid using it as a causal effect estimator without an intervention design."""
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
-    runtime_stack: ClassVar[tuple[str, ...]] = ("ruptures", "numpy")
+    runtime_stack: ClassVar[tuple[str, ...]] = ("numpy",)
+    default_worker_profile: ClassVar[str] = _ruptures_worker.PROFILE_ID
 
     signature: ClassVar[MethodSignature] = MethodSignature(
         name="change_point",
@@ -2005,14 +2001,16 @@ class ChangePointEstimator:
     def pure_step(
         state: TimeSeriesData | Mapping[str, Any], params: Mapping[str, Any]
     ) -> dict[str, Any]:
-        import ruptures as rpt
-
         data = state if isinstance(state, TimeSeriesData) else TimeSeriesData.model_validate(state)
         y = np.asarray(data.endog, dtype=float)
         if y.ndim != 1:
             raise ValueError("change_point requires 1D endog")
-        algo = rpt.Pelt(model=str(params.get("model", "l2"))).fit(y)
-        breakpoints = [int(bp) for bp in algo.predict(pen=float(params.get("penalty", 3.0)))[:-1]]
+        breakpoints, receipt = _ruptures_worker.run_breaks(
+            y.tolist(),
+            operation="pelt",
+            model=str(params.get("model", "l2")),
+            penalty=float(params.get("penalty", 3.0)),
+        )
         means = []
         start = 0
         for bp in breakpoints + [y.shape[0]]:
@@ -2022,7 +2020,7 @@ class ChangePointEstimator:
             method_name="change_point",
             params={f"break_{idx}": bp for idx, bp in enumerate(breakpoints)},
             diagnostics={"breakpoints": breakpoints, "segment_means": means},
-            model_info={"library": "ruptures", "estimator": "Pelt"},
+            model_info={"library": "ruptures", "estimator": "Pelt", "break_worker": receipt},
             n_obs=y.shape[0],
             n_periods=y.shape[0],
         )

@@ -538,6 +538,7 @@ def _run_dowhy(
 class DoWhyIdentifyEstimateV1:
     """Legacy DoWhy identify/estimate contract using `graph_gml`."""
 
+    default_profile_limitation: ClassVar[str] = "unsupported_worker_input:graph_gml"
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.LIBRARY_DETERMINISTIC
     signature: ClassVar[MethodSignature] = _base_signature()
     metadata: ClassVar[MethodMetadata] = _BASE_METADATA
@@ -566,6 +567,7 @@ class DoWhyIdentifyEstimateV1:
 class DoWhyIdentifyEstimate:
     """Primary DoWhy identify/estimate contract using `graph_dot`."""
 
+    default_worker_profile: ClassVar[str] = "dowhy-014"
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.LIBRARY_DETERMINISTIC
     signature: ClassVar[MethodSignature] = _base_signature()
     metadata: ClassVar[MethodMetadata] = _BASE_METADATA

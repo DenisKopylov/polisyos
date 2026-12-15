@@ -8,5 +8,5 @@ extras = ["analytics", "bayesian", "ml", "optimization-advanced", "solvers"]
 python_constraint = ">=3.14,<3.15"
 resolver_name = "uv"
 resolver_version = "0.9.21"
-pyproject_sha256 = "sha256:b93235a123ae8769a4aa454c2c5c01d52c07d6524146fe9cba1720a49b0938c2"
-uv_lock_sha256 = "sha256:6bb4b03180343997c94474bc3582435919d3291d14b032d719878e4975d689fa"
+pyproject_sha256 = "sha256:4b3d340bd10f9c0c6fb80ab154f5a7712b0e466c32159c5a661ffb206f7c5951"
+uv_lock_sha256 = "sha256:13bb4d074f9a046b682e7a748c044127c490856aedfeacde402d7a8c6e193733"

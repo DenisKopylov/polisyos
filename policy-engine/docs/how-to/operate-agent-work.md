@@ -72,6 +72,12 @@ Before resuming, derive the checkout, identity, scope, resources and environment
 - Serialize the contended resource only. Measure suite wall time before setting timeouts. Rereview the delta and report changes in state.
 - Retain complete deciding gate and removal-probe output. Reference tracked bytes by path and commit, and cite the delta between revisions. Keep derived views with the tool that recomputes them. Keep oversized raw evidence in a gitignored `raw/` next to the receipt and cite it there. A forced addition requires a stated reason in the commit message.
 
+### Trace a failing check
+
+Before editing, pin the full base, branch, command, environment and the complete input set read by that check. For a failure, reopen the original bytes from that exact base, replay only the affected command with the same environment and compare its inputs with the entire change list, including new files. Keep the assignment and index intact. Use a synthetic repository for Git behavior.
+
+An inherited failure requires an identical red replay and disjoint inputs. A passing replay followed by a reproducible failure on the changed input identifies a regression. Record `not_established` when history, dependencies or inputs are unavailable or drifted, even if the error text is unchanged. Include the deciding output and input identities with the existing task evidence. A neighboring pass cannot settle another check ([P41](../reference/policy-design-case-failure-patterns.md)).
+
 ## Use the local toolchain
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md) owns bootstrap and verification. Use `corepack pnpm` and a frozen-lockfile install in a fresh checkout before relying on TypeScript owner scanners that resolve workspace packages. Edit governed JSON surgically. Use `.venv/bin/python -m ruff` where installed. Start searches with `rg` or `rg --files` and quote ripgrep glob arguments in zsh. Missing platform tools are setup outcomes. Worktree data can be linked read-only and dependencies provisioned offline when available. A validator requiring an isolation-local `.venv` must be checked in that environment.

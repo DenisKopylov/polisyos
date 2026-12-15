@@ -59,6 +59,10 @@ Return `ID | base/result ref or digest | changed paths | command/outcome | artif
 
 For a pause record the exact base, actual changed paths and result identity, last confirmed effect, unresolved risk and next safe action in the same task record. The receiving worker verifies the live ref, result and diff, skips the completed effect and runs the remainder once. The orchestrator rereads the output before integration.
 
+For local changes follow the [workspace checkpoint procedure](../../tools/devx/workspace/README.md#checkpoint-a-local-assignment). Use one external record for the assignment, with its last digest held separately by the coordinator. Include the exact command and exit code, outstanding checks (`--pending`), known limits (`--limitation`) and next action. Keep the program journal as the status owner. Use the [platform handoff guide](../reference/operations/handoff-and-platform-review.md) for changes in long-term operational ownership.
+
+Before resuming, derive the checkout, identity, scope, resources and environment from the record. Match them against the live checkout using `workspace task resume --expect …`. A mismatch or missing history leaves the evidence in place for a coordinator decision. A matching result can be projected with `--summary`. Never replay a reported command as a shell script. Verify the last effect independently.
+
 ## Preserve work and verify delivery
 
 - Commit owned work at each clean boundary. Use a stash only as short-lived isolation and finish any revert/stash trial before excluding a failure (P34).

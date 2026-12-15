@@ -257,6 +257,13 @@ polisyos-tools workspace task resume "${scope[@]}" --expect "$SAVED"
 polisyos-tools workspace task finish "${scope[@]}" --expect "$SAVED"
 ```
 
+Pass `--pending` and `--limitation` to preserve outstanding checks and known
+gaps. Use `resume --summary` for a short handoff. Its result names a file
+relative to the admitted directory and reports the latest observed command,
+its exit code (if run) and the checked tool versions. The detailed local record
+stays with the coordinator. The summary omits raw paths to assignment files,
+patch contents, diagnostics and arbitrary payloads.
+
 Run the check independently and record the actual command and exit code. Those
 fields report the writer's observation. The reviewer reruns the deciding check.
 Keep credentials, raw logs and private inputs out of this record. Only assign

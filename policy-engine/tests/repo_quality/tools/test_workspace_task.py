@@ -140,6 +140,7 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         checkout: Path = root,
         command: str | None = None,
         exit_code: int = 0,
+        summary: bool = False,
     ) -> tuple[dict[str, Any], int]:
         argv = [
             "workspace",
@@ -160,6 +161,8 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
             *(part for name in files for part in ("--allow", name)),
             *(part for resource in resources for part in ("--resource", resource)),
         ]
+        if summary:
+            argv.append("--summary")
         if expected is not None:
             argv.extend(("--expect", expected))
         if command is not None:
@@ -250,6 +253,21 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         resources=("sqlite",),
     )
 
+    # Same interpreter and version, different executable path. Fail with a
+    # usable local diagnosis even when the replacement passes the doctor.
+    alias_bin = tmp_path / "alternative-bin"
+    alias_bin.symlink_to(Path(sys.prefix) / "bin", target_is_directory=True)
+    with monkeypatch.context() as changed:
+        changed.setenv("PATH", f"{alias_bin}:{os.environ['PATH']}")
+        refuse(
+            "resume",
+            "first",
+            ("alpha.txt",),
+            str(alias_bin / "python"),
+            expected=first["sha256"],
+            resources=("sqlite",),
+        )
+
     first_path = output / "first.json"
     original_record = first_path.read_bytes()
     first_path.write_bytes(original_record + b" ")
@@ -300,6 +318,43 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         "provenance": "consumer_asserted",
     }
 
+    summary, code = invoke(
+        "resume",
+        "first",
+        ("alpha.txt",),
+        expected=checkpoint["sha256"],
+        resources=("sqlite",),
+        summary=True,
+    )
+    assert code == 0
+    fields = summary["data"]
+    assert fields["command"] == "git diff --check"
+    assert fields["command_exit"] == diff_check_exit
+    assert fields["command_provenance"] == "consumer_asserted"
+    assert fields["python"] and fields["uv"]
+    assert output / fields["record_file"] == first_path
+    assert all(type(v) in (int, str) and len(str(v)) <= 512 for v in fields.values())
+    assert "assignment" not in fields and "changed" not in fields
+    raw = first_path.read_bytes()
+    for override in (
+        {"output_dir": str(root / "foreign.txt")},
+        {"next": {"raw": "PRIVATE"}},
+        {"next": "PRIVATE" * 100},
+    ):
+        injected = json.dumps({**record, **override}).encode()
+        first_path.write_bytes(injected)
+        refused, code = invoke(
+            "resume",
+            "first",
+            ("alpha.txt",),
+            expected=hashlib.sha256(injected).hexdigest(),
+            resources=("sqlite",),
+            summary=True,
+        )
+        assert code == 1 and refused["data"] == {}
+        assert "PRIVATE" not in str(refused) and str(root) not in str(refused)
+        assert first_path.read_bytes() == injected
+    first_path.write_bytes(raw)
     patch_path.write_bytes(patch + b"\n# altered after checkpoint\n")
     refuse(
         "resume",

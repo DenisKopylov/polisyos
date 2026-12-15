@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.lib.fs import atomic_write_bytes, external_output_directory
+from tools.lib.output import ToolResult, format_tool_result
 
 from . import doctor
 
@@ -119,6 +120,15 @@ def _changes(root: Path, files: list[str]) -> tuple[list[str], bytes]:
 
 
 def _validate_continuation(record: dict[str, Any], binding: dict[str, Any]) -> None:
+    profile = binding["assignment"]
+    previous = record["assignment"]
+    if isinstance(previous, dict) and any(
+        previous.get(k) != profile[k] for k in ("tools", "node_executable")
+    ):
+        raise ValueError(
+            f"changed assignment environment: actual Node={profile['node_executable']}, "
+            f"actual tools={profile['tools']}"
+        )
     if record["state"] != "active" or any(record[k] != v for k, v in binding.items()):
         raise ValueError("closed or changed assignment, environment or repository")
     fields = {"state", "commands", "next", "pending", "limitation", "changed", "patch_sha256"}
@@ -169,7 +179,13 @@ def _handoff(args: argparse.Namespace) -> dict[str, Any]:
     requested = doctor.Assignment(args.base, _text(args.owner, 128), tuple(files), args.node)
     code, report = doctor.admission_report("resume", args.branch, args.root, requested)
     if code:
-        raise ValueError(str(report["findings"] or report["unresolved_inputs"]))
+        details = report["findings"] or report["unresolved_inputs"]
+        observed = report.get("assignment", {})
+        tools = observed.get("tools", {})
+        failed = [t["detail"] for t in tools.values() if not t["ok"]]
+        if "node" in tools and not tools["node"]["ok"]:
+            failed.append(f"actual Node={observed['node_executable']}")
+        raise ValueError(str([*details, *failed]))
     root = Path(args.root)
     directory = external_output_directory(args.output_dir, source_root=root, require_empty=False)
     if not directory.is_dir():
@@ -261,6 +277,32 @@ def _handoff(args: argparse.Namespace) -> dict[str, Any]:
     return {"status": status[args.action], "sha256": _digest(data), "record": record}
 
 
+def _summary(result: dict[str, Any]) -> ToolResult:
+    """Project a verified local checkpoint onto bounded, flat transfer fields."""
+    record = result["record"]
+    assignment = record["assignment"]
+    data = {
+        "id": _text(record["id"], 80),
+        "base": _text(assignment["base"], 64),
+        "sha256": _text(result["sha256"], 64),
+        "record_file": f"{record['id']}.json",
+        "next": _text(record["next"]),
+        "recovery": _text(result["recovery"], 64),
+    }
+    for name in ("python", "uv", "node"):
+        if name in assignment["tools"]:
+            data[name] = _text(assignment["tools"][name]["detail"])
+    if record["commands"]:
+        observation = record["commands"][-1]
+        data["command"] = _text(observation["command"])
+        data["command_provenance"] = observation["provenance"]
+        code = observation["exit_code"]
+        if not -(2**31) <= code < 2**31:
+            raise ValueError("exit code outside signed 32-bit range")
+        return ToolResult.ok("workspace.task", "resumed", **data, command_exit=code)
+    return ToolResult.ok("workspace.task", "resumed", **data)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Check a workspace assignment or save a bounded, externally held handoff."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -277,9 +319,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--limitation", help="Known limit on this handoff")
     parser.add_argument("--command")
     parser.add_argument("--exit-code", type=int)
+    parser.add_argument("--summary", action="store_true", help="Return only short resume fields")
     args = parser.parse_args(argv)
+    if args.summary and args.action != "resume":
+        parser.error("--summary requires resume")
     try:
         result = _handoff(args)
+        if args.summary:
+            print(format_tool_result(_summary(result), "json"), end="")
+            return 0
     except (
         ValueError,
         OSError,
@@ -288,6 +336,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         RuntimeError,
         subprocess.SubprocessError,
     ) as exc:
+        if args.summary:
+            failure = ToolResult.failed("workspace.task", "Local checkpoint refused")
+            print(format_tool_result(failure, "json"), end="")
+            return 1
         print(
             json.dumps(
                 {

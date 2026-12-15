@@ -215,7 +215,6 @@ afterward. A failed pair requires explicit re-commissioning and a fresh check of
 both changed selectors. Ordinary doctor behavior remains available without the
 admission flags.
 
-
 ### Main-checkout assignments
 
 From the product root, pin the full commit supplied by the coordinator. Use

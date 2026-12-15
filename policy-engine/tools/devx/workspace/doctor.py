@@ -397,6 +397,13 @@ def admission_report(
             },
         ],
     }
+    if assignment is not None:
+        report["requested"]["assignment"] = {
+            "base": assignment.base,
+            "owner": assignment.owner,
+            "files": list(assignment.files),
+            "node": assignment.node,
+        }
     code = 2
     try:
         if not branch or not raw_path or not Path(raw_path).is_absolute():

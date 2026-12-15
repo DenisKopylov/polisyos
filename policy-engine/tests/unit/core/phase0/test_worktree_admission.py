@@ -285,7 +285,15 @@ def test_pinned_main_checkout_preserves_unknown_files_and_rejects_drift(
     assert code == 0 and report["assignment"]["head"] == base
     assert report["assignment"]["files"] == ["seed"]
     assert not report["registrations"][1]["path_state"]["exists"]
-    assert pinned("0" * 40)[1]["findings"][0]["code"] == "base_mismatch"
+    _, refused = pinned("0" * 40)
+    assert refused["findings"][0]["code"] == "base_mismatch"
+    assert refused["requested"]["assignment"] == {
+        "base": "0" * 40,
+        "owner": "worker",
+        "files": ["seed"],
+        "node": False,
+    }
+    assert "assignment" not in refused
     assert pinned(path=checkout.parent)[0] == 1
     assert pinned(branch="codex/active")[0] == 1
     for unsafe in ("../foreign", ".git/index", ".venv/bin/python", ".", "/tmp/out"):

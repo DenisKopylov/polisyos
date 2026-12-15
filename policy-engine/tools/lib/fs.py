@@ -77,6 +77,101 @@ def normalize_filesystem_path(
     return path
 
 
+def external_output_directory(
+    path: Path,
+    *,
+    source_root: Path,
+    require_empty: bool = True,
+) -> Path:
+    """Admit an empty output directory outside the source tree and its Git worktree.
+
+    Args:
+        path: Existing directory reserved for this run's output.
+        source_root: Existing directory containing the inputs this run will read.
+        require_empty: Whether the directory must be empty before admission.
+
+    Returns:
+        The canonical physical path to the admitted output directory.
+
+    Raises:
+        ValueError: The paths are invalid, overlap a protected checkout, or the
+            output directory is not empty when ``require_empty`` is true.
+        OSError: The source or output directory cannot be inspected.
+        RuntimeError: Git cannot identify the worktree containing ``source_root``.
+    """
+    raw_output = os.fspath(path)
+    if not raw_output or "\x00" in raw_output:
+        raise ValueError("output directory must be a non-empty path without NUL bytes")
+
+    source = Path(source_root).expanduser().resolve(strict=True)
+    if not source.is_dir():
+        raise ValueError(f"source root must be a directory: {source}")
+
+    git_environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    git_environment["GIT_OPTIONAL_LOCKS"] = "0"
+
+    def git_worktree_for(root: Path) -> Path:
+        """Resolve the containing worktree without ambient Git path overrides."""
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--show-toplevel"],
+                cwd=root,
+                capture_output=True,
+                check=False,
+                env=git_environment,
+                text=True,
+            )
+        except OSError as error:
+            raise RuntimeError(
+                "cannot identify the Git worktree containing a protected root"
+            ) from error
+        if result.returncode != 0 or not result.stdout.strip():
+            raise RuntimeError("cannot identify the Git worktree containing a protected root")
+        return Path(result.stdout.strip()).resolve(strict=True)
+
+    try:
+        source_git_root = git_worktree_for(source)
+        helper_checkout = Path(__file__).resolve().parents[3]
+        helper_git_root = git_worktree_for(helper_checkout)
+    except RuntimeError as error:
+        raise RuntimeError(
+            "cannot identify the Git worktree containing a protected root"
+        ) from error
+
+    output = Path(raw_output).expanduser().resolve(strict=True)
+    if not output.is_dir():
+        raise ValueError(f"output directory must be an existing directory: {output}")
+
+    protected_roots = (
+        (source, "source root"),
+        (source_git_root, "source Git worktree"),
+        (helper_checkout, "active checkout"),
+        (helper_git_root, "active Git worktree"),
+    )
+    checked_roots: set[Path] = set()
+    for protected_root, label in protected_roots:
+        if protected_root in checked_roots:
+            continue
+        checked_roots.add(protected_root)
+        if output == protected_root or output.is_relative_to(protected_root):
+            raise ValueError(f"output directory must be outside the {label}: {output}")
+        if protected_root.is_relative_to(output):
+            raise ValueError(f"output directory must not contain the {label}: {output}")
+
+    if require_empty:
+        try:
+            with os.scandir(output) as entries:
+                if next(entries, None) is not None:
+                    raise ValueError(
+                        f"output directory must be empty and dedicated to this run: {output}"
+                    )
+        except OSError as error:
+            raise OSError(f"cannot inspect output directory: {output}") from error
+    return output
+
+
 def _cleanup_failed_atomic_write(
     tmp_path: Path | None, tmp_identity: tuple[int, int] | None, error: BaseException
 ) -> None:

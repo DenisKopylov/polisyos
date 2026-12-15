@@ -6,15 +6,23 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
 from polisyos.runtime.quality.proving_ground import bounded_request_agent as g6
-from tools.lib.fs import atomic_write_text
+from tools.lib.fs import (
+    SecureOutputRoot,
+    active_secure_output_root,
+    atomic_write_text,
+    bind_secure_output_root,
+    external_output_directory,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 POLICY_DESIGN_CASE_DIR = Path("architecture/policy_design_case")
@@ -299,12 +307,71 @@ def _facet_value(facet: object) -> str:
     return str(enum_value)
 
 
-def validate_layer3_g6_readiness(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
-    """Build a Layer 3 G6 readiness report from runtime and persisted artifacts."""
+def _admit_output_directory(path: Path, *, source_root: Path) -> Path:
+    """Admit an empty output directory outside both source and running checkouts."""
+    output_root = external_output_directory(path, source_root=source_root)
+    return external_output_directory(output_root, source_root=REPO_ROOT)
+
+
+def validate_layer3_g6_readiness(
+    repo_root: Path,
+    *,
+    write: bool = False,
+    output_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Build a Layer 3 G6 readiness report from runtime and persisted artifacts.
+
+    Generated artifacts are written only to an empty, admitted directory outside
+    both the supplied source tree and the checkout containing this validator.
+    """
 
     root = Path(repo_root).resolve()
+    active_output = active_secure_output_root()
+    if not write:
+        if output_dir is not None:
+            raise ValueError("output_dir is available only when write=True")
+        output_scope = nullcontext(None)
+        admitted_output = None
+    else:
+        if output_dir is None:
+            if active_output is None:
+                raise ValueError("write=True requires an external output_dir")
+            requested_output = active_output.root
+        else:
+            requested_output = output_dir
+        admitted_output = _admit_output_directory(requested_output, source_root=root)
+        if active_output is not None:
+            if active_output.root != admitted_output:
+                raise ValueError("output_dir differs from the active pinned output root")
+            output_scope = nullcontext(active_output)
+        else:
+            output_scope = SecureOutputRoot(admitted_output)
+
+    with output_scope as output_root:
+        if output_root is None:
+            return _build_readiness_report(root, write=False, output_root=None)
+        with bind_secure_output_root(output_root):
+            return _build_readiness_report(
+                root,
+                write=True,
+                output_root=admitted_output,
+            )
+
+
+def _build_readiness_report(
+    root: Path,
+    *,
+    write: bool,
+    output_root: Path | None,
+) -> dict[str, Any]:
+    """Build the readiness report, keeping source checks on their input tree."""
     bundle = _build_runtime_bundle(root)
-    written_artifact_paths = _write_artifacts(root, bundle) if write else []
+    if write:
+        if output_root is None:
+            raise ValueError("write=True requires an admitted output directory")
+        written_artifact_paths = _write_artifacts(output_root, bundle)
+    else:
+        written_artifact_paths = []
     drift_keys = _manifest_runtime_drift_keys(root, bundle)
     registration_statuses = _registration_statuses(root)
     issues: list[dict[str, str]] = []
@@ -339,15 +406,74 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--artifact-output-dir", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--output-format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
 
-    report = validate_layer3_g6_readiness(args.repo_root, write=args.write)
-    rendered = _json_dumps(report) if args.output_format == "json" else _render_text_report(report)
-    if args.output is not None:
-        output_path = _resolve_repo_path(Path(args.repo_root).resolve(), args.output)
-        atomic_write_text(output_path, rendered)
+    source_root = Path(args.repo_root).resolve()
+    artifact_output_root: Path | None = None
+    report_output_root: Path | None = None
+    output_path: Path | None = None
+    if args.write:
+        if args.artifact_output_dir is not None:
+            artifact_output_root = _admit_output_directory(
+                args.artifact_output_dir,
+                source_root=source_root,
+            )
+        elif args.output is not None:
+            requested_report = _resolve_repo_path(source_root, args.output)
+            artifact_output_root = _admit_output_directory(
+                requested_report.parent,
+                source_root=source_root,
+            )
+        else:
+            parser.error("--write requires --artifact-output-dir or an external --output path")
+        report_output_root = artifact_output_root
+        if args.output is not None:
+            requested_report = (
+                _resolve_repo_path(source_root, args.output)
+                if args.artifact_output_dir is None or args.output.is_absolute()
+                else artifact_output_root / args.output
+            )
+            lexical_report = Path(os.path.abspath(requested_report))
+            try:
+                relative_report = lexical_report.relative_to(artifact_output_root)
+            except ValueError as error:
+                raise ValueError("--output must stay beneath --artifact-output-dir") from error
+            if not relative_report.parts or any(
+                part in {".", ".."} for part in relative_report.parts
+            ):
+                raise ValueError("--output must name a file beneath --artifact-output-dir")
+            if relative_report in EXPECTED_ARTIFACT_PATHS:
+                raise ValueError("--output must not replace a generated G6 artifact")
+            output_path = artifact_output_root / relative_report
+    else:
+        if args.artifact_output_dir is not None:
+            parser.error("--artifact-output-dir requires --write")
+        if args.output is not None:
+            requested_report = _resolve_repo_path(source_root, args.output)
+            report_output_root = _admit_output_directory(
+                requested_report.parent,
+                source_root=source_root,
+            )
+            output_path = report_output_root / requested_report.name
+
+    active_root = artifact_output_root if args.write else report_output_root
+    if active_root is None:
+        report = validate_layer3_g6_readiness(source_root, write=False)
+        rendered = (
+            _json_dumps(report) if args.output_format == "json" else _render_text_report(report)
+        )
+    else:
+        with SecureOutputRoot(active_root) as output_scope, bind_secure_output_root(output_scope):
+            report = validate_layer3_g6_readiness(source_root, write=args.write)
+            rendered = (
+                _json_dumps(report) if args.output_format == "json" else _render_text_report(report)
+            )
+            if output_path is not None:
+                atomic_write_text(output_path, rendered)
+
     sys.stdout.write(rendered)
     return 0 if report["status"] == "pass" else 1
 
@@ -447,7 +573,23 @@ def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
     return bundle
 
 
-def _write_artifacts(repo_root: Path, bundle: Mapping[str, Any]) -> list[str]:
+def _write_artifacts(output_dir: Path, bundle: Mapping[str, Any]) -> list[str]:
+    """Materialize the artifact bundle into one admitted external directory."""
+    output_root = _admit_output_directory(output_dir, source_root=REPO_ROOT)
+    active_output = active_secure_output_root()
+    if active_output is not None:
+        if active_output.root != output_root:
+            raise ValueError("output_dir differs from the active pinned output root")
+        return _write_artifacts_in_scope(output_root, bundle)
+    with SecureOutputRoot(output_root) as output_scope, bind_secure_output_root(output_scope):
+        return _write_artifacts_in_scope(output_root, bundle)
+
+
+def _write_artifacts_in_scope(
+    output_root: Path,
+    bundle: Mapping[str, Any],
+) -> list[str]:
+    """Write artifact leaves using the already-admitted pinned output root."""
     payloads: dict[Path, Any] = {
         DEPENDENCY_READINESS_SNAPSHOT_PATH: bundle["dependency_readiness_snapshot"],
         REQUEST_ENVELOPE_PATH: bundle["request_envelope"],
@@ -486,7 +628,7 @@ def _write_artifacts(repo_root: Path, bundle: Mapping[str, Any]) -> list[str]:
     }
     written: list[str] = []
     for path in EXPECTED_ARTIFACT_PATHS:
-        resolved = _resolve_repo_path(repo_root, path)
+        resolved = _resolve_repo_path(output_root, path)
         if path == HEALTH_METRIC_DELTA_PATH:
             _write_health_metric_delta(resolved, _mapping(bundle["health_metric_delta"]))
         elif path == AGENT_ROUTE_CONTRACT_REGISTRY_PATH:
@@ -631,14 +773,13 @@ def _manifest_runtime_drift_keys(
     except (OSError, json.JSONDecodeError):
         return ["readiness_manifest_unreadable"]
     runtime_summary = _summary(repo_root, bundle, (), _registration_statuses(repo_root))
-    persisted_summary = {
-        **_mapping(persisted.get("summary")),
-        **{key: persisted.get(key) for key in EXPECTED_MANIFEST_DRIFT_KEYS if key in persisted},
-    }
+    persisted_summary = _mapping(persisted.get("summary"))
     return [
         key
         for key in EXPECTED_MANIFEST_DRIFT_KEYS
-        if persisted_summary.get(key) != runtime_summary.get(key)
+        if not (key in persisted_summary or key in persisted)
+        or (key in persisted_summary and persisted_summary[key] != runtime_summary.get(key))
+        or (key in persisted and persisted[key] != runtime_summary.get(key))
     ]
 
 

@@ -447,7 +447,7 @@ uv run python tools/quality/validation/check_policy_design_case_layer3_g5_readin
 Canonical regeneration commands:
 
 ```bash
-uv run python tools/quality/validation/check_policy_design_case_layer3_g6_readiness.py --repo-root . --write --output-format json
+uv run python tools/quality/validation/check_policy_design_case_layer3_g6_readiness.py --repo-root . --write --artifact-output-dir "$G6_OUTPUT_DIR" --output-format json
 ```
 
 ## `Policy Design Case Layer 3 G7 region-widening artifacts`

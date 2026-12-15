@@ -17,10 +17,15 @@ authority.
 
 Surface id: `layer3_g6_bounded_agent_surface`
 
-Readiness CLI:
+Create an empty directory outside the checkout for each generation. Set
+`G6_OUTPUT_DIR` to its absolute path. Without `--write`, the validator only
+reads the existing source artifacts. With `--write`, it still checks those same
+inputs and reports drift even if the new candidate is valid. Review the
+candidate before integrating any generated files. Keep the original run time
+when replaying a public projection from its persisted run record.
 
 ```bash
-uv run python tools/quality/validation/check_policy_design_case_layer3_g6_readiness.py --repo-root . --write --output-format json
+uv run python tools/quality/validation/check_policy_design_case_layer3_g6_readiness.py --repo-root . --write --artifact-output-dir "$G6_OUTPUT_DIR" --output-format json
 ```
 
 ## Authority Boundary

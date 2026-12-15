@@ -953,7 +953,7 @@
       "redacted_path_count": 28,
       "redaction_policy_ref": "redaction-policy/public-export-v1",
       "strangle_receipt": {
-        "default_after": "public export redacts through the canonical SecretAndPIIScanReport emitter and every artifact is admitted through authority_surface_decision",
+        "default_after": "public export scans artifact inputs before semantic derivation and scans the complete returned bundle after authority projections and runtime truth are added; every artifact is also admitted through authority_surface_decision",
         "default_before": "public export used a parallel deny-list sanitizer",
         "disposition": "deleted_live_path_default_flipped_to_composed_gate",
         "predecessor_ref": "runtime.quality.public_export._FORBIDDEN_*_TOKENS._sanitize_public_payload",
@@ -1089,6 +1089,21 @@
           "artifact_key": "g6_summary_authority_preservation",
           "decision": {
             "authority_boundary_ref": null,
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": null,
+                "authority_result": "not_applicable",
+                "basis": "base_surface",
+                "blocking": false,
+                "consumed_authority_boundary": false,
+                "may_not_use_for": [],
+                "reason": "authority_surface_signal_missing",
+                "resolution_error": null,
+                "status": "downgraded",
+                "transition_disposition": null,
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "not_applicable",
             "blocking": false,
             "candidate_firewall_issue_codes": [],
@@ -1118,6 +1133,21 @@
           "artifact_key": "g6_summary_authority_preservation",
           "decision": {
             "authority_boundary_ref": null,
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": null,
+                "authority_result": "not_applicable",
+                "basis": "base_surface",
+                "blocking": false,
+                "consumed_authority_boundary": false,
+                "may_not_use_for": [],
+                "reason": "authority_surface_signal_missing",
+                "resolution_error": null,
+                "status": "downgraded",
+                "transition_disposition": null,
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "not_applicable",
             "blocking": false,
             "candidate_firewall_issue_codes": [],
@@ -1169,11 +1199,20 @@
           "negative_fixture_result": "clean",
           "redaction_applied": false,
           "scope": "dashboard/public/export packets"
+        },
+        {
+          "artifact_ref_or_route": "public-export://complete-bundle",
+          "authority_surface_blocked": false,
+          "detector_version": "polisyos.core.llm.sanitization.v1",
+          "finding_kind": "none",
+          "negative_fixture_result": "clean",
+          "redaction_applied": false,
+          "scope": "dashboard/public/export packets"
         }
       ],
       "strangle_receipts": [
         {
-          "default_after": "public export redacts through the canonical SecretAndPIIScanReport emitter and every artifact is admitted through authority_surface_decision",
+          "default_after": "public export scans artifact inputs before semantic derivation and scans the complete returned bundle after authority projections and runtime truth are added; every artifact is also admitted through authority_surface_decision",
           "default_before": "public export used a parallel deny-list sanitizer",
           "disposition": "deleted_live_path_default_flipped_to_composed_gate",
           "predecessor_ref": "runtime.quality.public_export._FORBIDDEN_*_TOKENS._sanitize_public_payload",

@@ -373,7 +373,7 @@ outputs = [
   "architecture/policy_design_case/layer3_g6_readiness_manifest.json",
 ]
 regenerate_commands = [
-  "uv run python tools/quality/validation/check_policy_design_case_layer3_g6_readiness.py --repo-root . --write --output-format json",
+  "uv run python tools/quality/validation/check_policy_design_case_layer3_g6_readiness.py --repo-root . --write --artifact-output-dir \"$G6_OUTPUT_DIR\" --output-format json",
 ]
 commit_policy = "committed_after_task10_write"
 freshness_rule = "Regenerate and commit whenever the Layer 3 G6 bounded-agent runtime builder, prompt/tool/compression ledger owner policy, validator, route registry, public projection refs, G5 bridge, or orchestration-choice audit rules change."

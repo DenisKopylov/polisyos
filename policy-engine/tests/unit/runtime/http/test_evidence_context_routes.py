@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from datetime import UTC, date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -137,6 +139,29 @@ def authenticated_runtime(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             "cell_registry": registry,
             "opa_client": _LocalPolicy(),
         },
+    )
+
+
+def test_http_startup_does_not_require_the_pinned_proving_ground_case(tmp_path: Path) -> None:
+    """A clean interpreter must load the service without opening replay-only inputs."""
+    probe = """
+import sys
+
+def deny_pinned_request(event, args):
+    if event == "open" and str(args[0]).endswith("layer3_gx_pinned_request.json"):
+        raise AssertionError("HTTP startup attempted to read the pinned G5 replay")
+
+sys.addaudithook(deny_pinned_request)
+from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.services.control.model_context import produce_context_candidate
+assert callable(create_runtime_api_app) and callable(produce_context_candidate)
+"""
+    subprocess.run(
+        [sys.executable, "-B", "-c", probe],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        check=True,
+        timeout=90,
     )
 
 

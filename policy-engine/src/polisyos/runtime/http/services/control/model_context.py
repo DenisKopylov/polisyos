@@ -37,10 +37,9 @@ from polisyos.runtime.quality.prompt_tool_ledger import (
     CompressionMaterialSet,
     OrchestrationChoiceContext,
     PromptToolLedgerError,
+    build_compression_loss_receipt,
+    build_orchestration_authority_deltas,
     validate_compression_loss_receipt,
-)
-from polisyos.runtime.quality.proving_ground.bounded_request_agent import (
-    build_g6_context_choice_receipt,
 )
 from polisyos.scientist import GatewayLLMConfig, create_traced_gateway_client
 
@@ -473,8 +472,16 @@ def _g6_context_receipt(
         choice("counterevidence-selection", selected, rejected, source_refs),
         choice("compression", retained_items, (), (source_ref, summary_ref)),
     )
-    return build_g6_context_choice_receipt(
-        source_ref=source_ref, summary_ref=summary_ref, material=material, choices=choices
+    deltas = build_orchestration_authority_deltas(choices)
+    return build_compression_loss_receipt(
+        receipt_id=f"{summary_ref}/loss",
+        source_ref=source_ref,
+        summary_ref=summary_ref,
+        source_material=material,
+        candidate_summary=material,
+        authority_deltas=deltas.deltas,
+        authority_delta_completeness=deltas.completeness,
+        orchestration_choice_contexts=choices,
     )
 
 

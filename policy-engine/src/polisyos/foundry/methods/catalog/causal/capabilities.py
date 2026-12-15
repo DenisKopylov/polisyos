@@ -41,7 +41,9 @@ def build_causal_capability_contract() -> CausalCapabilityContract:
                 else []
             ),
             notes=[
-                "operation_api_available:y0_direct_id_and_trso",
+                "operation_api_available:y0_direct_id_and_trso"
+                if y0_ok
+                else "operation_api_unavailable:y0_direct_id_and_trso",
                 "direct_id and trso operations; trso requires explicit population profile",
                 "availability does not establish per-query identification or evidence authority",
             ],
@@ -68,12 +70,11 @@ def build_causal_capability_contract() -> CausalCapabilityContract:
     ]
 
     supported_families = {
-        CausalIdentificationFamily.DIRECT,
-        CausalIdentificationFamily.TRSO,
-        CausalIdentificationFamily.BOUNDS_MANSKI,
+        family for backend in backends if backend.available for family in backend.supported_families
     }
     disabled_families: dict[str, str] = {}
-    symbolic_reason = _symbolic_disabled_reason(y0_ok, y0_reason, r_ok, r_reason)
+    if CausalIdentificationFamily.TRSO not in supported_families:
+        disabled_families[CausalIdentificationFamily.TRSO.value] = y0_reason or "y0_unavailable"
     for family in _UNSUPPORTED_FAMILIES:
         disabled_families[family.value] = "symbolic_family_execution_not_established"
 
@@ -106,8 +107,9 @@ def build_causal_capability_contract() -> CausalCapabilityContract:
         "r_causaleffect_execution_adapter_not_implemented",
         "simplified_legacy_requires_explicit_opt_in",
     ]
-    if symbolic_reason:
-        notes.append(f"symbolic_unavailable:{symbolic_reason}")
+    if not y0_ok:
+        reason = disabled_families[CausalIdentificationFamily.TRSO.value]
+        notes.append(f"symbolic_unavailable:{reason}")
 
     return CausalCapabilityContract(
         dependency_fingerprint=fingerprint,
@@ -163,16 +165,6 @@ def main() -> int:
     contract = build_causal_capability_contract()
     sys.stdout.write(json.dumps(contract.model_dump(mode="json"), indent=2, sort_keys=True) + "\n")
     return 0
-
-
-def _symbolic_disabled_reason(
-    y0_ok: bool,
-    y0_reason: str | None,
-    r_ok: bool,
-    r_reason: str | None,
-) -> str:
-    del y0_ok, y0_reason, r_ok, r_reason
-    return "symbolic_family_execution_not_established"
 
 
 __all__ = [

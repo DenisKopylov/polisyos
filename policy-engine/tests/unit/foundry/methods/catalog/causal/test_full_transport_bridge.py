@@ -129,6 +129,31 @@ def test_capability_family_claims_do_not_follow_import_availability(monkeypatch)
         )
 
 
+def test_absent_y0_limits_transport_without_disabling_bounds(monkeypatch) -> None:
+    from polisyos.foundry.methods.catalog.causal import capabilities
+    from polisyos.ir.analytics.causal_capabilities import CausalIdentificationFamily
+
+    monkeypatch.setattr(
+        capabilities,
+        "probe_backend_availability",
+        lambda name: (False, "y0_required_api_missing:identify_target_outcomes")
+        if name == "y0"
+        else (True, None),
+    )
+    contract = capabilities.build_causal_capability_contract()
+    transport = CausalIdentificationFamily.TRSO
+    bounds = CausalIdentificationFamily.BOUNDS_MANSKI
+    assert not contract.supports_family(transport)
+    assert contract.supports_family(bounds)
+    assert contract.supports_family(CausalIdentificationFamily.DIRECT)
+    projection = {row["key"]: row for row in capabilities.project_capability_features(contract)}
+    assert projection[f"causal_family_{transport.value}"]["enabled"] is False
+    assert projection[f"causal_family_{transport.value}"]["disabled_reason"] == (
+        "y0_required_api_missing:identify_target_outcomes"
+    )
+    assert projection[f"causal_family_{bounds.value}"]["enabled"] is True
+
+
 def test_y0_profile_is_deeply_immutable_after_admission() -> None:
     raw = {
         "schema_version": "policyos.y0.surrogate-data-profile.v1",

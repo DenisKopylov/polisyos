@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import builtins
 import sys
 import types
+from typing import Any
 
 import numpy as np
+import pytest
 
-from polisyos.foundry.methods.catalog.causal.causal_bcf import CausalBCF, _fit_stochtree_bcf
+from polisyos.foundry.methods.catalog.causal.causal_bcf import (
+    CausalBCF,
+    _fit_stochtree_bcf,
+    _fit_two_stage_linear_bcf,
+)
 from polisyos.ir.analytics.causal import CausalMethod
 
 
@@ -204,6 +211,8 @@ def test_bcf_requested_stochtree_fallback_reports_actual_backend(monkeypatch):
             np.zeros(state["covariates"].shape[1], dtype=float),
             [],
             lambda X_new: np.zeros(X_new.shape[0], dtype=float),
+            "sklearn",
+            "sklearn.ensemble.GradientBoostingRegressor",
         ),
     )
 
@@ -213,3 +222,53 @@ def test_bcf_requested_stochtree_fallback_reports_actual_backend(monkeypatch):
     )
 
     assert result["hte_result"].metadata["backend_used"] == "sklearn"
+
+
+def test_causal_bcf_uses_numpy_ridge_when_requested_optional_backends_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert CausalBCF.runtime_stack == ("numpy", "scikit-learn", "stochtree")
+    assert CausalBCF.metadata.required_deps == ("numpy",)
+    assert CausalBCF.metadata.optional_deps == ("scikit-learn", "stochtree")
+
+    attempted: set[str] = set()
+    real_import = builtins.__import__
+
+    def import_without_optional_backends(
+        name: str,
+        globals: dict[str, Any] | None = None,
+        locals: dict[str, Any] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> Any:
+        package = name.split(".", maxsplit=1)[0]
+        if package in {"sklearn", "stochtree"}:
+            attempted.add(package)
+            raise ModuleNotFoundError(f"No module named {package!r}", name=package)
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_optional_backends)
+    state = _make_hte_data(n=120, seed=31)
+    common_params = {"backend": "stochtree", "__seed__": 31, "bootstrap_runs": 20}
+    default_result = CausalBCF.pure_step(state, {**common_params, "ridge_alpha": 1.0})
+    result = CausalBCF.pure_step(state, {**common_params, "ridge_alpha": 25.0})
+
+    hte_result = result["hte_result"]
+    default_hte_result = default_result["hte_result"]
+    report = result["report"]
+    warnings = hte_result.metadata["warnings"]
+    assert attempted == {"sklearn", "stochtree"}
+    assert hte_result.metadata["backend_used"] == "numpy_ridge"
+    assert hte_result.econml_params["backend"] == "numpy_ridge"
+    assert default_hte_result.econml_params["ridge_alpha"] == 1.0
+    assert hte_result.econml_params["ridge_alpha"] == 25.0
+    assert not np.allclose(default_hte_result.cate_values, hte_result.cate_values)
+    assert hte_result.econml_estimator_class == (
+        f"{_fit_two_stage_linear_bcf.__module__}.{_fit_two_stage_linear_bcf.__qualname__}"
+    )
+    assert report.inference_method == "bcf_numpy_ridge"
+    assert report.method_params["backend"] == "numpy_ridge"
+    assert report.metadata["backend_used"] == "numpy_ridge"
+    assert "stochtree backend unavailable, using numpy_ridge fallback" in warnings
+    assert any("sklearn fallback unavailable" in warning for warning in warnings)
+    assert np.isfinite(hte_result.ate)

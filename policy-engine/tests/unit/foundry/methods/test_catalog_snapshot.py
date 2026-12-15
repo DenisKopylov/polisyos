@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import importlib.util
 import subprocess
 import tomllib
 from dataclasses import replace
@@ -46,8 +45,6 @@ from polisyos.foundry.methods.catalog.snapshot import (
 )
 from polisyos.foundry.methods.selection import reachable_value_method_fqns
 from polisyos.foundry.methods.selection.registry import MethodRegistry, registry_scope
-
-_Y0_INSTALLED = importlib.util.find_spec("y0") is not None
 
 
 def test_persist_method_catalog_snapshot_returns_exact_write_selected_profile(
@@ -829,11 +826,17 @@ def test_value_projection_and_joint_simulation_output_axes_compose() -> None:
     )
 
 
-@pytest.mark.skipif(
-    _Y0_INSTALLED,
-    reason="y0 is installed — symbolic_identify reports causal_available=True",
-)
-def test_method_catalog_snapshot_carries_causal_capability_posture() -> None:
+def test_method_catalog_snapshot_carries_causal_capability_posture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.foundry.methods.catalog.causal import capabilities
+
+    # R presence cannot replace the missing Y0 operation used by this method.
+    monkeypatch.setattr(
+        capabilities,
+        "probe_backend_availability",
+        lambda name: (False, "y0_unavailable") if name == "y0" else (True, None),
+    )
     ensure_all_methods_registered()
     snapshot = build_method_catalog_snapshot(run_id="R_catalog")
 
@@ -845,7 +848,8 @@ def test_method_catalog_snapshot_carries_causal_capability_posture() -> None:
     )
     assert symbolic_entry.causal_capability_requirements
     assert symbolic_entry.causal_available is False
-    assert symbolic_entry.causal_disabled_reasons
+    assert "y0_unavailable" in symbolic_entry.causal_disabled_reasons
+    assert not symbolic_entry.runnable
 
 
 def test_method_catalog_snapshot_includes_non_causal_families() -> None:

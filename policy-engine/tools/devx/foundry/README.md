@@ -31,6 +31,38 @@
 - **Depended on by:** Foundry public-surface reviews, signature compatibility
   tests, release closeout, and manual ABI-drift investigations.
 
+## Installed method dependencies
+
+Run from the product root in the selected installed environment. Write the JSON
+to a fresh file outside the checkout. Reuse the same command with
+`--compare /absolute/path/to/saved.json` to check the saved observations.
+
+```sh
+python -I -B -m tools.devx.foundry.sync_dependency_profile inventory \
+  --tracked-source-root "$PWD" --source-freeze "$(git rev-parse HEAD)" \
+  --authority-purpose n8_method_catalog_reconstruction
+```
+
+The denominator comes from live component discovery, the registry bridge and
+the frozen registry entries. Each versioned method records its import target,
+module digest, declared dependencies, optional roles and observed package versions.
+The dependency index distinguishes the base lock, the selected lock and direct
+optional groups. Missing packages, out-of-profile requirements, overlapping
+declarations and version mismatches remain visible even for importable methods.
+Direct module imports are reconciled against installed distribution owners, including
+for methods without dependency declarations. Ambiguous imports remain unresolved.
+Nested or conditional imports are leads from the whole module. They do not establish
+a package requirement for every method or every execution branch.
+
+An observed inventory describes the installed interpreter. Its exit status covers
+reconciliation of registrations and an optional prior inventory. It grants no
+execution or publication authority. It does not run a method, check all imports,
+certify an isolated build, or attest to a plugin's complete sources. The commit
+check covers the profile inputs, command and registry owners, and measured Python
+sources under `src/` or `tools/`. External plugins can leave discovery unbound,
+as shown by `discovery_bound` and `unbound_discovery_inputs`. The report additionally hashes
+the loaded registration and implementation files it explicitly reads.
+
 ## Common Commands
 
 The generator renders the complete `OUTPUT_MAP` before writing or comparing.

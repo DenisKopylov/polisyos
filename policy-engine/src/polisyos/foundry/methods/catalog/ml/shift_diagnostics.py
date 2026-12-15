@@ -1744,7 +1744,7 @@ class ShiftDiagnosticEstimator:
     """Build a calibrated shift report; do not use as a label-free proof of concept drift."""
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
-    runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "scipy?", "scikit-learn?")
+    runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "scipy", "scikit-learn")
 
     signature: ClassVar[MethodSignature] = MethodSignature(
         name="shift_diagnostic",
@@ -1789,6 +1789,8 @@ class ShiftDiagnosticEstimator:
             "Calibrated distribution-shift diagnostic ensemble producing "
             "ShiftDiagnosticReport readiness evidence."
         ),
+        required_deps=("numpy",),
+        optional_deps=("scipy", "scikit-learn"),
         tags=frozenset({"ml", "diagnostics", "distribution-shift", "phase-5"}),
         citations=(
             "Rabanser et al. (2019). Failing Loudly: An Empirical Study of Methods for Detecting Dataset Shift.",

@@ -804,15 +804,7 @@ def _admit_catalog_registry(
         raise MethodCatalogDiscoveryProvenanceError(
             "catalog_registry_admission_membership_mismatch"
         )
-    from polisyos.foundry.extensions.registry import (
-        _method_registry_snapshot_binding_sha256,
-    )
-
-    if (
-        registry_report.registry_binding_sha256 is None
-        or _method_registry_snapshot_binding_sha256(current_snapshot)
-        != registry_report.registry_binding_sha256
-    ):
+    if not registry_report.matches_snapshot(current_snapshot):
         raise MethodCatalogDiscoveryProvenanceError("catalog_registry_admission_content_mismatch")
     if require_bound_discovery:
         manifest = registry_report.discovery_manifest

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import builtins
+from typing import Any
+
 import numpy as np
 import pytest
 
 from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
 from polisyos.foundry.methods.catalog.ml.shift_diagnostics import (
+    ShiftDiagnosticEstimator,
     ShiftDiagnosticInput,
     build_shift_diagnostic_report,
     build_shift_reference_comparison_reports,
@@ -191,3 +195,57 @@ def test_schema_break_maps_to_blocked_readiness() -> None:
     assert report.global_verdict == "schema_shift"
     assert report.schema_shift.severity_bucket == "severe"
     assert report.readiness_impact.resulting_readiness == "blocked"
+
+
+def test_shift_diagnostic_optional_dependencies_fall_back_when_imports_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert ShiftDiagnosticEstimator.runtime_stack == ("numpy", "scipy", "scikit-learn")
+    assert ShiftDiagnosticEstimator.metadata.required_deps == ("numpy",)
+    assert ShiftDiagnosticEstimator.metadata.optional_deps == ("scipy", "scikit-learn")
+
+    attempted: set[str] = set()
+    real_import = builtins.__import__
+
+    def import_without_optional_backends(
+        name: str,
+        globals: dict[str, Any] | None = None,
+        locals: dict[str, Any] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> Any:
+        package = name.split(".", maxsplit=1)[0]
+        if package in {"scipy", "sklearn"}:
+            attempted.add(package)
+            raise ModuleNotFoundError(f"No module named {package!r}", name=package)
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_optional_backends)
+    rng = np.random.default_rng(606)
+    reference = np.column_stack(
+        [
+            rng.normal(size=96),
+            rng.choice(["legacy", "standard"], size=96, p=[0.7, 0.3]),
+        ]
+    ).astype(object)
+    current = np.column_stack(
+        [
+            rng.normal(loc=0.8, size=96),
+            rng.choice(["standard", "new-code"], size=96, p=[0.55, 0.45]),
+        ]
+    ).astype(object)
+
+    report = build_shift_diagnostic_report(
+        {
+            **_base_metadata(),
+            "reference_features": reference,
+            "current_features": current,
+            "feature_names": ("income", "program_code"),
+            "feature_types": ("numeric", "categorical"),
+        },
+        params={"mmd_permutations": 3, "random_state": 19},
+    )
+
+    assert attempted == {"scipy", "sklearn"}
+    assert report.schema_version == "foundry.shift_diagnostic.v1"
+    assert report.feature_diagnostics

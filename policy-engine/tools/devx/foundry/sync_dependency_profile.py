@@ -3,7 +3,8 @@
 
 ``sync`` preserves the production cutoff-first refusal and performs no write.
 ``diagnose`` recomputes the dependency-only discriminant and observes the
-current interpreter read-only. ``regenerate-owner`` is the sole surgical owner
+current interpreter read-only. ``inventory`` resolves live catalog declarations.
+``regenerate-owner`` is the sole surgical owner
 mechanism for rebinding tracked dependency bytes to the purpose admission.
 """
 
@@ -58,6 +59,16 @@ _DEPENDENCY_SOURCE_PATHS = (
     Path("src/polisyos/foundry/methods/catalog/dependency_evidence.py"),
     Path("tools/devx/foundry/sync_dependency_profile.py"),
 )
+_INVENTORY_SOURCE_PATHS = (
+    Path("tools/devx/foundry/_catalog_inventory.py"),
+    Path("src/polisyos/foundry/extensions/registry.py"),
+    Path("src/polisyos/foundry/extensions/discovery.py"),
+    Path("src/polisyos/foundry/methods/catalog/__init__.py"),
+    Path("src/polisyos/foundry/methods/catalog/snapshot.py"),
+    Path("src/polisyos/foundry/methods/components/bridge.py"),
+    Path("src/polisyos/foundry/methods/selection/registry.py"),
+    Path("src/polisyos/foundry/methods/backends/runtime_fingerprint.py"),
+)
 
 
 def _add_purpose_and_source_arguments(parser: argparse.ArgumentParser) -> None:
@@ -91,6 +102,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_purpose_and_source_arguments(diagnose)
 
+    census = commands.add_parser(
+        "inventory", help="Observe live method dependencies without granting runtime authority"
+    )
+    _add_purpose_and_source_arguments(census)
+    census.add_argument("--compare", type=Path, help="Compare a previously saved JSON inventory")
+
     regenerate = commands.add_parser(
         "regenerate-owner",
         help="rebind the owner declaration and purpose row to tracked bytes",
@@ -110,16 +127,34 @@ def _parser() -> argparse.ArgumentParser:
 
 def _normalized_argv(argv: list[str] | None) -> list[str]:
     raw = list(sys.argv[1:] if argv is None else argv)
-    modes = {"sync", "diagnose", "regenerate-owner"}
+    modes = {"sync", "diagnose", "regenerate-owner", "inventory"}
     if not raw or raw[0] not in modes:
         return ["sync", *raw]
     return raw
 
 
-def _source_freeze_matches(root: Path, source_freeze: str) -> bool:
+def _source_freeze_matches(
+    root: Path, source_freeze: str, *, inventory_sources: tuple[Path, ...] | None = None
+) -> bool:
     if _GIT_BIN is None or re.fullmatch(r"[0-9a-f]{40}", source_freeze) is None:
         return False
+    paths = _DEPENDENCY_SOURCE_PATHS
     try:
+        if inventory_sources is not None:
+            paths = (*paths, *_INVENTORY_SOURCE_PATHS, *inventory_sources)
+            subprocess.run(  # noqa: S603
+                [
+                    _GIT_BIN,
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--error-unmatch",
+                    "--",
+                    *(path.as_posix() for path in paths),
+                ],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
         observed = subprocess.run(  # noqa: S603
             [_GIT_BIN, "rev-parse", "HEAD"],
             cwd=root,
@@ -130,11 +165,12 @@ def _source_freeze_matches(root: Path, source_freeze: str) -> bool:
         subprocess.run(  # noqa: S603
             [
                 _GIT_BIN,
+                "--literal-pathspecs",
                 "diff",
                 "--quiet",
                 source_freeze,
                 "--",
-                *(path.as_posix() for path in _DEPENDENCY_SOURCE_PATHS),
+                *(path.as_posix() for path in paths),
             ],
             cwd=root,
             check=True,
@@ -356,16 +392,39 @@ def main(argv: list[str] | None = None) -> int:
             the cutoff-first ``sync`` behavior.
 
     Returns:
-        Zero only for a successful read-only diagnosis, a current/regenerated
+        Zero only for a reconciled inventory, successful diagnosis, current/regenerated
         owner row, or a proposal. Refusals and stale/corrupt checks return one.
     """
 
     args = _parser().parse_args(_normalized_argv(argv))
-    mode: Literal["sync", "diagnose", "regenerate-owner"] = args.mode
+    mode: Literal["sync", "diagnose", "regenerate-owner", "inventory"] = args.mode
     if mode == "sync":
         return _run_sync(args)
     if mode == "diagnose":
         return _run_diagnose(args)
+    if mode == "inventory":
+        root = args.tracked_source_root.resolve()
+        if root != _PRODUCT_ROOT.resolve() or not _source_freeze_matches(
+            root, args.source_freeze, inventory_sources=()
+        ):
+            print(json.dumps({"status": "rejected", "code": "source_freeze_mismatch"}))
+            return 1
+        from tools.devx.foundry._catalog_inventory import inventory
+
+        code, result = inventory(
+            root, args.authority_purpose, args.source_freeze, compare=args.compare
+        )
+        observed_sources = tuple(
+            Path(row["path"])
+            for row in result["measurement"]["inputs"]
+            if row["path"].startswith(("src/", "tools/")) and row["path"].endswith(".py")
+        )
+        if not _source_freeze_matches(root, args.source_freeze, inventory_sources=observed_sources):
+            result["status"] = "rejected"
+            result["issues"].append("source_freeze_mismatch")
+            code = 1
+        print(json.dumps(result, sort_keys=True))
+        return code
     return _run_regenerate_owner(args)
 
 

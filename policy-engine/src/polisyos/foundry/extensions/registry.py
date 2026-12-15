@@ -50,6 +50,13 @@ class FoundryExtensionRegistryReport:
     registry_binding_sha256: str | None = None
     registry_cache_status: Literal["hit", "refreshed", "unavailable"] | None = None
 
+    def matches_snapshot(self, snapshot: RegistrySnapshot) -> bool:
+        """Check the current registrations against the bridge's original content digest."""
+        return (
+            self.registry_binding_sha256 is not None
+            and _method_registry_snapshot_binding_sha256(snapshot) == self.registry_binding_sha256
+        )
+
     @property
     def success(self) -> bool:
         return not self.errors and not self.discovery_errors

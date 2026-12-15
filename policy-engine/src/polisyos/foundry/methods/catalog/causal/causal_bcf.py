@@ -250,6 +250,7 @@ def _fit_sklearn_pseudo_bcf(
     bootstrap_runs: int,
     num_trees_mu: int,
     num_trees_tau: int,
+    ridge_alpha: float,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -257,6 +258,8 @@ def _fit_sklearn_pseudo_bcf(
     np.ndarray,
     list[str],
     Callable[[np.ndarray], np.ndarray] | None,
+    str,
+    str,
 ]:
     warnings: list[str] = []
     try:  # pragma: no cover - optional dependency
@@ -342,10 +345,22 @@ def _fit_sklearn_pseudo_bcf(
         predict_tau = lambda X_new: np.asarray(
             tau_model.predict(np.asarray(X_new, dtype=float)), dtype=float
         ).ravel()
-        return mu_hat, tau_hat, tau_std, np.asarray(coef, dtype=float), warnings, predict_tau
+        implementation_identity = f"{type(tau_model).__module__}.{type(tau_model).__qualname__}"
+        return (
+            mu_hat,
+            tau_hat,
+            tau_std,
+            np.asarray(coef, dtype=float),
+            warnings,
+            predict_tau,
+            "sklearn",
+            implementation_identity,
+        )
     except Exception as exc:  # pragma: no cover - optional dependency
         warnings.append(f"sklearn fallback unavailable: {exc}")
-        mu_hat, tau_hat, mu_beta, tau_beta = _fit_two_stage_linear_bcf(X, T, Y, ridge_alpha=1.0)
+        mu_hat, tau_hat, mu_beta, tau_beta = _fit_two_stage_linear_bcf(
+            X, T, Y, ridge_alpha=ridge_alpha
+        )
         tau_std = np.full(
             X.shape[0], float(np.std(tau_hat, ddof=1) / np.sqrt(max(len(tau_hat), 1)))
         )
@@ -353,7 +368,19 @@ def _fit_sklearn_pseudo_bcf(
         predict_tau = lambda X_new: np.asarray(
             _ridge_predict(np.asarray(X_new, dtype=float), tau_beta), dtype=float
         ).ravel()
-        return mu_hat, tau_hat, tau_std, coef, warnings, predict_tau
+        implementation_identity = (
+            f"{_fit_two_stage_linear_bcf.__module__}.{_fit_two_stage_linear_bcf.__qualname__}"
+        )
+        return (
+            mu_hat,
+            tau_hat,
+            tau_std,
+            coef,
+            warnings,
+            predict_tau,
+            "numpy_ridge",
+            implementation_identity,
+        )
 
 
 def _fit_stochtree_bcf(
@@ -475,6 +502,7 @@ class CausalBCF:
     """Bayesian Causal Forest with backend fallback chain."""
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
+    runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "scikit-learn", "stochtree")
 
     signature: ClassVar[MethodSignature] = MethodSignature(
         name="causal_bcf",
@@ -526,8 +554,10 @@ class CausalBCF:
     metadata: ClassVar[MethodMetadata] = MethodMetadata(
         description=(
             "Bayesian Causal Forest for heterogeneous treatment effects with a "
-            "backend fallback chain: stochtree → sklearn pseudo-BCF → numpy/pymc fallback."
+            "backend fallback chain: stochtree → scikit-learn pseudo-BCF → NumPy ridge fallback."
         ),
+        required_deps=("numpy",),
+        optional_deps=("scikit-learn", "stochtree"),
         tags=frozenset({"causal", "hte", "bayesian-causal-forest", "bcf"}),
         citations=(
             "Hahn, P.R., Murray, J.S. & Carvalho, C.M. (2020). Bayesian Regression Tree Models for Causal Inference: Regularization, Confounding, and Heterogeneous Effects.",
@@ -573,7 +603,8 @@ class CausalBCF:
         heterogeneity_threshold = max(0.0, float(params.get("heterogeneity_threshold", 1e-8)))
         ridge_alpha = float(params.get("ridge_alpha", 1.0))
 
-        backend_used = "numpy"
+        backend_used: str
+        implementation_identity: str
         warnings: list[str] = []
 
         stochtree_result: (
@@ -589,13 +620,20 @@ class CausalBCF:
             )
             if stochtree_result is not None:
                 backend_used = "stochtree"
+                implementation_identity = "stochtree.BCFModel"
                 warnings.extend(stochtree_result[4])
 
         if stochtree_result is None:
-            if backend == "stochtree":
-                warnings.append("stochtree backend unavailable; using sklearn pseudo-BCF fallback")
-            backend_used = "sklearn"
-            mu_hat, tau_hat, tau_std, coef, fit_warnings, predict_tau = _fit_sklearn_pseudo_bcf(
+            (
+                mu_hat,
+                tau_hat,
+                tau_std,
+                coef,
+                fit_warnings,
+                predict_tau,
+                backend_used,
+                implementation_identity,
+            ) = _fit_sklearn_pseudo_bcf(
                 hte.x,
                 hte.t,
                 hte.y,
@@ -603,7 +641,10 @@ class CausalBCF:
                 bootstrap_runs=max(20, bootstrap_runs),
                 num_trees_mu=int(params.get("num_trees_mu", 200)),
                 num_trees_tau=int(params.get("num_trees_tau", 50)),
+                ridge_alpha=ridge_alpha,
             )
+            if backend == "stochtree":
+                warnings.append(f"stochtree backend unavailable, using {backend_used} fallback")
             warnings.extend(fit_warnings)
         else:
             mu_hat, tau_hat, tau_std, coef, fit_warnings, predict_tau = stochtree_result
@@ -675,9 +716,7 @@ class CausalBCF:
             n_control=int(np.sum(hte.t == 0)),
             n_features=int(hte.x.shape[1]),
             feature_names=feature_names,
-            econml_estimator_class=f"{backend_used}.BCFModel"
-            if backend_used == "stochtree"
-            else f"{backend_used}.PseudoBCF",
+            econml_estimator_class=implementation_identity,
             econml_params={
                 "backend": backend_used,
                 "bootstrap_runs": bootstrap_runs,

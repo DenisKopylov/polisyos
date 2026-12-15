@@ -245,6 +245,8 @@ def _install_dependency_source_freeze_fixture(tmp_path: Path) -> tuple[Path, str
         Path("pyproject.toml"),
         Path("uv.lock"),
         *_DIAGNOSE_PRODUCER_RELATIVE_PATHS,
+        *dependency_profile_tool._INVENTORY_SOURCE_PATHS,
+        Path("src/polisyos/foundry/methods/catalog/extra_impl.py"),
         Path("docs/unrelated.md"),
     )
     for index, relative_path in enumerate(source_paths):
@@ -281,6 +283,30 @@ def test_diagnose_source_freeze_ignores_unrelated_tracked_path(tmp_path: Path) -
     unrelated.write_text("changed outside producer closure\n", encoding="utf-8")
 
     assert dependency_profile_tool._source_freeze_matches(repo_root, source_freeze)
+
+
+def test_inventory_source_freeze_rechecks_registry_and_loaded_files(tmp_path: Path) -> None:
+    root, commit = _install_dependency_source_freeze_fixture(tmp_path)
+    implementation = Path("src/polisyos/foundry/methods/catalog/extra_impl.py")
+    inspected = (implementation,)
+    matches = dependency_profile_tool._source_freeze_matches
+    (root / "docs/unrelated.md").write_text("outside selection")
+    assert matches(root, commit, inventory_sources=inspected)
+    untracked = implementation.with_name("unknown.py")
+    (root / untracked).write_text("untracked implementation")
+    assert not matches(root, commit, inventory_sources=(*inspected, untracked))
+    for relative in (
+        implementation,
+        Path("src/polisyos/foundry/extensions/registry.py"),
+        Path("src/polisyos/foundry/methods/catalog/__init__.py"),
+        Path("src/polisyos/foundry/methods/catalog/snapshot.py"),
+    ):
+        target = root / relative
+        original = target.read_bytes()
+        target.write_bytes(original + b"changed")
+        assert not matches(root, commit, inventory_sources=inspected)
+        target.write_bytes(original)
+    assert matches(root, commit, inventory_sources=inspected)
 
 
 def _install_clean_source_fixture(

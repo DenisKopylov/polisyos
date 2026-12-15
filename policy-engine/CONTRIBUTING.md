@@ -6,6 +6,13 @@ The supported contributor baseline is Python 3.14.x, Node 22.x, with `uv 0.9.21`
 Python environment manager. `.python-version`, `pyproject.toml`, CI, and contributor docs are
 expected to stay aligned to that single baseline.
 
+In an existing checkout, share one `.venv` and the installed frontend modules.
+Use `UV_NO_SYNC=1` during verification. Only the coordinator changes dependencies
+or the index. Give a mutable database, cache, port or generator one writer at
+a time. Independent tasks can run with separate outputs. Check the actual
+[assignment and environment](tools/devx/workspace/README.md#main-checkout-assignments)
+before writing. A missing profile is a setup failure.
+
 ```bash
 polisyos-tools workspace bootstrap
 polisyos-tools workspace doctor

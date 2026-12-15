@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,7 @@ def _git(root: Path, *args: str) -> str:
 
 
 @pytest.fixture
-def repository(tmp_path, monkeypatch):
+def checkout(tmp_path, monkeypatch):
     root = tmp_path.resolve() / "repository"
     root.mkdir()
     _git(root, "init", "-b", "main")
@@ -45,6 +46,11 @@ def repository(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(doctor, "PRODUCT_ROOT", root)
 
+    return root
+
+
+@pytest.fixture
+def repository(checkout, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("admission entered normal doctor or dependency checks")
 
@@ -58,7 +64,7 @@ def repository(tmp_path, monkeypatch):
         "_check_optional_surfaces",
     ):
         monkeypatch.setattr(doctor, name, forbidden)
-    return root
+    return checkout
 
 
 def _linked(root: Path, branch: str = "codex/active", name: str = "active") -> Path:
@@ -234,3 +240,71 @@ def test_unresolvable_symlink_emits_incomplete_receipt(repository, capsys):
     assert report["complete_verdict"] is False
     assert report["unresolved_inputs"]
     assert any(row.get("status") == "unreadable" for row in report["filesystem_reads"])
+
+
+def test_pinned_main_checkout_preserves_unknown_files_and_rejects_drift(
+    checkout, capsys, monkeypatch
+):
+    stale = _linked(checkout)
+    stale.rename(stale.with_name("unregistered"))
+    (checkout / ".venv").symlink_to(sys.prefix, target_is_directory=True)
+    (checkout / "foreign").write_text("unowned\n")
+    monkeypatch.setenv("PATH", f"{sys.prefix}/bin:{os.environ['PATH']}")
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    # Exercise the live Python environment without requiring uv in a unit-test installation.
+    monkeypatch.setattr(doctor, "_check_uv", lambda: doctor.CheckResult("uv", True, "test uv"))
+    monkeypatch.setattr(doctor, "uv_command", lambda: (sys.executable,))
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name: sys.executable if name == "uv" else which(name)
+    )
+    monkeypatch.setattr(doctor, "_check_node", lambda: pytest.fail("unexpected Node check"))
+    base = _git(checkout, "rev-parse", "HEAD")
+
+    def pinned(commit=base, path=checkout, branch="main", target="seed"):
+        code = doctor.main(
+            [
+                "--worktree-admission",
+                "resume",
+                "--branch",
+                branch,
+                "--path",
+                str(path),
+                "--base",
+                commit,
+                "--owner",
+                "worker",
+                "--allow",
+                target,
+            ]
+        )
+        return code, json.loads(capsys.readouterr().out)
+
+    before = _state(checkout)
+    code, report = pinned()
+    assert code == 0 and report["assignment"]["head"] == base
+    assert report["assignment"]["files"] == ["seed"]
+    assert not report["registrations"][1]["path_state"]["exists"]
+    assert pinned("0" * 40)[1]["findings"][0]["code"] == "base_mismatch"
+    assert pinned(path=checkout.parent)[0] == 1
+    assert pinned(branch="codex/active")[0] == 1
+    for unsafe in ("../foreign", ".git/index", ".venv/bin/python", ".", "/tmp/out"):
+        assert pinned(target=unsafe)[0] == 2
+    monkeypatch.setenv("VIRTUAL_ENV", str(checkout / "other"))
+    code, failure = pinned()
+    assert code == 2 and "setup_error" in failure["unresolved_inputs"][0]["detail"]
+    assert _state(checkout) == before
+    monkeypatch.delenv("VIRTUAL_ENV")
+    _git(
+        checkout,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=a@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "same files, different HEAD",
+    )
+    assert pinned()[1]["findings"][0]["code"] == "base_mismatch"
+    assert (checkout / "foreign").read_text() == "unowned\n"

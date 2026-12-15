@@ -214,3 +214,24 @@ reruns admission immediately before it, and checks the exact pair with `resume`
 afterward. A failed pair requires explicit re-commissioning and a fresh check of
 both changed selectors. Ordinary doctor behavior remains available without the
 admission flags.
+
+
+### Main-checkout assignments
+
+From the product root, pin the full commit supplied by the coordinator. Use
+the shared Python 3.14 virtual environment and put the pinned uv on PATH.
+Add `--node` only for work requiring Node 22 and the existing modules.
+
+```sh
+python -B -m tools.cli workspace doctor --worktree-admission resume \
+  --branch "$BRANCH" --path "$GIT_ROOT" --base "$BASE" \
+  --owner "$WRITER" --allow policy-engine/tools/devx/workspace/doctor.py
+```
+
+Repeat `--allow` for each exact Git-relative file. The receipt compares the
+main attachment and live HEAD with the assignment, and reports actual tool
+paths. A missing tool or different environment is a setup error. The owner and
+file list are declared scope. This read-only check reserves no resource.
+The coordinator owns the index, dependency changes and any shared mutable
+database, cache, port or generator. Independent tasks share installed packages
+and use distinct external output directories.

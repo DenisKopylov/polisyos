@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -67,6 +68,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--path", help="Exact absolute worktree root, not its product subdirectory."
     )
+    parser.add_argument("--base", help="Full expected HEAD for a main-checkout assignment.")
+    parser.add_argument("--owner", help="Writer of the assigned files.")
+    parser.add_argument("--allow", action="append", help="Exact Git-relative file, repeatable.")
+    parser.add_argument("--node", action="store_true", help="Require the shared Node profile.")
     parser.add_argument(
         "--surface",
         action="append",
@@ -285,7 +290,74 @@ def _admission_registry(
             raise ValueError(f"live_admin_mismatch: {path}")
 
 
-def _worktree_admission(mode: str, branch: str | None, raw_path: str | None) -> int:
+@dataclass(frozen=True, slots=True)
+class Assignment:
+    """Expected writer and exact file scope supplied by the coordinator."""
+
+    base: str
+    owner: str
+    files: tuple[str, ...]
+    node: bool = False
+
+
+def _assignment_profile(root: Path, assignment: Assignment) -> dict[str, Any]:
+    if not assignment.owner.strip() or not assignment.files or not assignment.base:
+        raise ValueError("base_owner_and_files_required")
+    for name in assignment.files:
+        relative = Path(name)
+        target = root / relative
+        if (
+            not relative.parts
+            or relative.is_absolute()
+            or name != relative.as_posix()
+            or ".." in relative.parts
+            or any(part.casefold() == ".git" for part in relative.parts)
+            or target.resolve() != target
+            or (target.exists() and (not target.is_file() or target.stat().st_nlink != 1))
+        ):
+            raise ValueError(f"unsafe_assignment_path: {name!r}")
+    venv = (PRODUCT_ROOT / ".venv").resolve()
+    active = Path(sys.prefix).resolve()
+    python = shutil.which("python")
+    uv = shutil.which("uv")
+    checks = [_check_python(), _check_uv()]
+    module_root = PRODUCT_ROOT / "node_modules"
+    if assignment.node:
+        checks.append(_check_node())
+    declared = os.environ.get("VIRTUAL_ENV")
+    checks.extend(
+        [
+            CheckResult(
+                "shared_python",
+                active == venv
+                and sys.prefix != sys.base_prefix
+                and (not declared or Path(declared).resolve() == active)
+                and python is not None
+                and Path(python).parent.resolve() == venv / "bin",
+                f"prefix={active}, PATH={python}, VIRTUAL_ENV={declared}, expected={venv}",
+            ),
+            CheckResult("shared_uv", uv is not None and uv_command()[0] == uv, f"PATH={uv}"),
+        ]
+    )
+    if assignment.node:
+        checks.append(CheckResult("node_modules", module_root.is_dir(), str(module_root.resolve())))
+    return {
+        "base": assignment.base,
+        "owner": assignment.owner,
+        "files": sorted(assignment.files),
+        "root": str(root),
+        "product_root": str(PRODUCT_ROOT),
+        "node": assignment.node,
+        "node_executable": shutil.which("node") if assignment.node else None,
+        "tools": {c.name: {"ok": c.ok, "detail": c.message} for c in checks},
+    }
+
+
+def admission_report(
+    mode: str, branch: str | None, raw_path: str | None, assignment: Assignment | None = None
+) -> tuple[int, dict[str, Any]]:
+    """Reconcile a requested Git attachment and optional local assignment."""
+
     evidence = _AdmissionEvidence()
     report: dict[str, Any] = {
         "schema_version": "polisyos.workspace.worktree-admission.v1",
@@ -396,6 +468,26 @@ def _worktree_admission(mode: str, branch: str | None, raw_path: str | None) -> 
             findings.append(
                 {"code": "resume_attachment_mismatch", "branch": branch, "path": raw_path}
             )
+        if assignment is not None:
+            if mode != "resume":
+                raise ValueError("assignments_require_resume")
+            if not findings:
+                live = matching[0]["live"]
+                if "admin_dir" in matching[0] or not PRODUCT_ROOT.is_relative_to(path):
+                    findings.append({"code": "main_checkout_required"})
+                if live["head"] != assignment.base:
+                    findings.append(
+                        {
+                            "code": "base_mismatch",
+                            "actual": live["head"],
+                            "expected": assignment.base,
+                        }
+                    )
+            if not findings:
+                profile = _assignment_profile(path, assignment)
+                report["assignment"] = {**profile, "head": live["head"], "branch": branch}
+                if not all(check["ok"] for check in profile["tools"].values()):
+                    raise ValueError("setup_error: shared environment mismatch")
         final = evidence.git(PRODUCT_ROOT, "worktree", "list", "--porcelain", "-z").stdout
         if final != initial:
             raise ValueError("worktree_registrations_changed_during_observation")
@@ -404,8 +496,7 @@ def _worktree_admission(mode: str, branch: str | None, raw_path: str | None) -> 
     except (OSError, ValueError, UnicodeError) as exc:
         report["unresolved_inputs"].append({"code": "observation_incomplete", "detail": str(exc)})
     report["finished_at"] = datetime.now(UTC).isoformat()
-    print(json.dumps(report, indent=2, sort_keys=True))
-    return code
+    return code, report
 
 
 def _print_surfaces() -> int:
@@ -573,8 +664,15 @@ def _check_optional_surfaces(surfaces: list[str]) -> list[CheckResult]:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    assignment = None
+    if any(value is not None for value in (args.base, args.owner, args.allow)) or args.node:
+        if args.worktree_admission != "resume" or not (args.base and args.owner and args.allow):
+            parser.error("assignment requires --worktree-admission resume --base --owner --allow")
+        assignment = Assignment(args.base, args.owner, tuple(args.allow), args.node)
     if args.worktree_admission:
-        return _worktree_admission(args.worktree_admission, args.branch, args.path)
+        code, report = admission_report(args.worktree_admission, args.branch, args.path, assignment)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return code
     if args.branch is not None or args.path is not None:
         parser.error("--branch and --path require --worktree-admission")
     if args.list_surfaces:

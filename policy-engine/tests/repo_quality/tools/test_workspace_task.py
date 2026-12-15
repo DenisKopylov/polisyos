@@ -106,6 +106,9 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
     root = (tmp_path / "repository").resolve()
     root.mkdir()
     base = _commit_fixture(root, originals)
+    # An unrelated owner's uncommitted input must survive the whole exercise.
+    foreign_bytes = b"unpublished foreign edit\n"
+    (root / "foreign.txt").write_bytes(foreign_bytes)
 
     stale = tmp_path / "stale-worktree"
     _git(root, "worktree", "add", "--no-checkout", "-b", "codex/stale", str(stale))
@@ -128,6 +131,34 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
     output = tmp_path / "handoffs"
     output.mkdir()
     runner = CliRunner()
+    admission = runner.invoke(
+        unified_cli.cli,
+        [
+            "workspace",
+            "doctor",
+            "--worktree-admission",
+            "resume",
+            "--path",
+            str(root),
+            "--branch",
+            "main",
+            "--base",
+            base,
+            "--owner",
+            "first",
+            "--allow",
+            "alpha.txt",
+        ],
+        standalone_mode=False,
+    )
+    assert admission.return_value == 0, admission.output
+    receipt = json.loads(admission.output)
+    assert receipt["status"] == "admitted"
+    assert any(
+        row["worktree"] == str(stale) and not row["path_state"]["exists"]
+        for row in receipt["registrations"]
+    )
+    print(json.dumps({"admission": receipt, "initial": _tree_state(root)}))
 
     def invoke(
         action: str,
@@ -141,6 +172,7 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         command: str | None = None,
         exit_code: int = 0,
         summary: bool = False,
+        proposal: str | None = None,
     ) -> tuple[dict[str, Any], int]:
         argv = [
             "workspace",
@@ -157,12 +189,14 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
             "--base",
             base_ref,
             "--owner",
-            "coordinator",
+            task_id,
             *(part for name in files for part in ("--allow", name)),
             *(part for resource in resources for part in ("--resource", resource)),
         ]
         if summary:
             argv.append("--summary")
+        if proposal is not None:
+            argv.extend(("--proposal-sha256", proposal))
         if expected is not None:
             argv.extend(("--expect", expected))
         if command is not None:
@@ -170,7 +204,9 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         result = runner.invoke(unified_cli.cli, argv, standalone_mode=False)
         assert result.exception is None, result.exception
         try:
-            return json.loads(result.output), result.return_value
+            payload = json.loads(result.output)
+            print(json.dumps({"argv": argv, "exit": result.return_value, "result": payload}))
+            return payload, result.return_value
         except json.JSONDecodeError as exc:
             raise AssertionError(result.output) from exc
 
@@ -195,7 +231,8 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         base_ref: str = base,
         resources: tuple[str, ...] = (),
         checkout: Path = root,
-    ) -> None:
+        proposal: str | None = None,
+    ) -> dict[str, Any]:
         protected = {root, checkout}
         before = {path: (_tree_state(path), _git_state(path)) for path in protected}
         output_before = _tree_state(output)
@@ -207,11 +244,16 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
             base_ref=base_ref,
             resources=resources,
             checkout=checkout,
+            proposal=proposal,
         )
         assert code == 1 and payload["status"] == "refused"
         assert reason.casefold() in payload["reason"].casefold(), payload
+        assert payload["root"] == str(checkout)
+        if checkout == root:
+            assert payload["head"] == before[root][1][0]
         assert {path: (_tree_state(path), _git_state(path)) for path in protected} == before
         assert _tree_state(output) == output_before
+        return payload
 
     refuse("start", "wrong-base", ("alpha.txt",), "base_mismatch", base_ref="0" * 40)
 
@@ -231,18 +273,39 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
     first_record = first["record"]
     assert first_record["assignment"]["base"] == base
     assert first_record["assignment"]["root"] == str(root)
-    assert first_record["assignment"]["owner"] == "coordinator"
+    assert first_record["assignment"]["owner"] == "first"
     assert first_record["assignment"]["files"] == ["alpha.txt"]
     assert first_record["resources"] == ["sqlite"]
 
-    second = success("start", "second", ("beta.txt",), "started", resources=("build-cache",))
+    second = success("start", "second", ("beta.txt",), "started", resources=("generator:docs",))
     refuse("start", "overlap", ("alpha.txt",), "path conflict")
+    candidate = (
+        b"diff --git a/alpha.txt b/alpha.txt\n--- a/alpha.txt\n+++ b/alpha.txt\n"
+        b"@@ -1 +1 @@\n-alpha original\n+alternate candidate\n"
+    )
+    proposed_sha = hashlib.sha256(candidate).hexdigest()
+    proposed_path = output / f"overlap-{proposed_sha}.patch"
+    proposed_path.write_bytes(candidate)
+    refused = refuse("start", "overlap", ("alpha.txt",), "path conflict", proposal=proposed_sha)
+    assert refused["proposal"] == {
+        "path": str(proposed_path.resolve()),
+        "sha256": proposed_sha,
+        "author": "overlap",
+        "files": ["alpha.txt"],
+    }
+    assert refused["base"] == refused["head"] == base
+    _git(root, "apply", "--check", "-", input_data=proposed_path.read_bytes())
+    refuse("start", "overlap", ("beta.txt",), "patch paths differ", proposal=proposed_sha)
+    refuse("start", "overlap", ("foreign.txt",), "conflicting start", proposal=proposed_sha)
+    proposed_path.write_bytes(candidate + b" ")
+    refuse("start", "overlap", ("alpha.txt",), "patch digest", proposal=proposed_sha)
+    proposed_path.write_bytes(candidate)
     refuse(
         "start",
         "shared-resource",
         ("foreign.txt",),
         "shared resource",
-        resources=("build-cache",),
+        resources=("generator:docs",),
     )
     refuse(
         "checkpoint",
@@ -355,6 +418,25 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         assert "PRIVATE" not in str(refused) and str(root) not in str(refused)
         assert first_path.read_bytes() == injected
     first_path.write_bytes(raw)
+    refuse(
+        "resume",
+        "first",
+        ("alpha.txt",),
+        "base_mismatch",
+        expected=checkpoint["sha256"],
+        base_ref="1" * 40,
+        resources=("sqlite",),
+    )
+    destination, output = output, alias
+    refuse(
+        "resume",
+        "first",
+        ("alpha.txt",),
+        "output directory",
+        expected=checkpoint["sha256"],
+        resources=("sqlite",),
+    )
+    output = destination
     patch_path.write_bytes(patch + b"\n# altered after checkpoint\n")
     refuse(
         "resume",
@@ -366,6 +448,15 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
     )
     patch_path.write_bytes(patch)
 
+    alpha.write_bytes(b"someone else's edit\n")
+    refuse(
+        "resume",
+        "first",
+        ("alpha.txt",),
+        "working changes differ",
+        expected=checkpoint["sha256"],
+        resources=("sqlite",),
+    )
     alpha.write_bytes(originals["alpha.txt"])
     before = (_tree_state(root), _tree_state(output))
     resumed = success(
@@ -408,7 +499,7 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         ("beta.txt",),
         "checkpointed",
         expected=second["sha256"],
-        resources=("build-cache",),
+        resources=("generator:docs",),
         command="git diff --check",
         exit_code=second_diff_check_exit,
     )
@@ -419,7 +510,7 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         ("beta.txt",),
         "finished",
         expected=second_checkpoint["sha256"],
-        resources=("build-cache",),
+        resources=("generator:docs",),
     )
 
     new_start = success(
@@ -452,7 +543,7 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
         resources=("temporary-files",),
     )
 
-    drift = success("start", "head-drift", ("foreign.txt",), "started")
+    drift = success("start", "head-drift", ("empty.txt",), "started")
     _git(
         root,
         "-c",
@@ -467,17 +558,18 @@ def test_registered_workspace_task_lifecycle_fails_closed(tmp_path, monkeypatch)
     refuse(
         "checkpoint",
         "head-drift",
-        ("foreign.txt",),
+        ("empty.txt",),
         "base_mismatch",
         expected=drift["sha256"],
     )
+    print(json.dumps({"final": _tree_state(root), "handoffs": _tree_state(output)}))
     assert not (tmp_path / "cli-timing.jsonl").exists()
     assert _tree_state(moved_stale) == stale_state
     assert _tree_state(root) == {
         "alpha.txt": ("file", hashlib.sha256(b"alpha repaired\n").hexdigest()),
         "beta.txt": ("file", hashlib.sha256(b"beta repaired\n").hexdigest()),
         "new.txt": ("file", hashlib.sha256(new_file.read_bytes()).hexdigest()),
-        "foreign.txt": ("file", hashlib.sha256(originals["foreign.txt"]).hexdigest()),
+        "foreign.txt": ("file", hashlib.sha256(foreign_bytes).hexdigest()),
         ".venv": ("symlink", sys.prefix),
         "escape": ("symlink", str(outside)),
     }

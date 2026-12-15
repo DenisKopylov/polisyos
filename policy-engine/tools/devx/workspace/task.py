@@ -60,7 +60,7 @@ def _path_key(name: str) -> str:
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def _check_peers(directory: Path, name: str, files: list[str], resources: list[str]) -> None:
+def _check_peers(directory: Path, name: str, files: list[str], resources: list[str]) -> str | None:
     """Inspect the coordinator's current records, without reserving or locking Git."""
     requested = {_path_key(f) for f in files}
     for peer in directory.glob("*.json"):
@@ -77,9 +77,10 @@ def _check_peers(directory: Path, name: str, files: list[str], resources: list[s
             for a in requested
             for b in other
         ):
-            raise ValueError(f"path conflict with {peer.stem}: return proposal without writing")
+            return peer.stem
         if set(resources).intersection(record["resources"]):
             raise ValueError(f"shared resource in use by {peer.stem}")
+    return None
 
 
 def _changes(root: Path, files: list[str]) -> tuple[list[str], bytes]:
@@ -178,6 +179,14 @@ def _handoff(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("duplicate file scope")
     requested = doctor.Assignment(args.base, _text(args.owner, 128), tuple(files), args.node)
     code, report = doctor.admission_report("resume", args.branch, args.root, requested)
+    args.observed_head = next(
+        (
+            row.get("live", {}).get("head")
+            for row in report["registrations"]
+            if row.get("worktree") == args.root
+        ),
+        None,
+    )
     if code:
         details = report["findings"] or report["unresolved_inputs"]
         observed = report.get("assignment", {})
@@ -220,7 +229,29 @@ def _handoff(args: argparse.Namespace) -> dict[str, Any]:
             raise ValueError("expected the last coordinator-held record digest")
         record = json.loads(raw)
         _validate_continuation(record, binding)
-    _check_peers(directory, path.name, files, resources)
+    peer = _check_peers(directory, path.name, files, resources)
+    if args.proposal_sha256 is not None:
+        if args.action != "start" or peer is None:
+            raise ValueError("a proposal requires a conflicting start request")
+        # The author supplied these bytes outside the checkout. Return their
+        # identity for review without creating an assignment or applying them.
+        proposal = {**record, "patch_sha256": args.proposal_sha256, "changed": files}
+        _saved_patch(directory, args.id, proposal)
+        return {
+            "status": "refused",
+            "reason": f"path conflict with {peer}",
+            "root": str(root),
+            "base": args.base,
+            "head": profile["head"],
+            "proposal": {
+                "path": str(directory / f"{args.id}-{args.proposal_sha256}.patch"),
+                "sha256": args.proposal_sha256,
+                "author": profile["owner"],
+                "files": files,
+            },
+        }
+    if peer is not None:
+        raise ValueError(f"path conflict with {peer}: return proposal without writing")
     previous = _saved_patch(directory, args.id, record)
     changed, patch = _changes(root, files)
     if args.action == "start" and changed:
@@ -314,6 +345,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--resource", action="append", default=[])
     parser.add_argument("--node", action="store_true")
     parser.add_argument("--expect")
+    parser.add_argument("--proposal-sha256", help="Identify a submitted, unapplied conflict patch")
     parser.add_argument("--next")
     parser.add_argument("--pending", help="Checks still outstanding")
     parser.add_argument("--limitation", help="Known limit on this handoff")
@@ -347,13 +379,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "reason": str(exc),
                     "root": args.root,
                     "base": args.base,
+                    "head": getattr(args, "observed_head", None),
                     "record_path": str(args.output_dir / f"{args.id}.json"),
                 }
             )
         )
         return 1
     print(json.dumps(result, ensure_ascii=False))
-    return 0
+    return 1 if result["status"] == "refused" else 0
 
 
 if __name__ == "__main__":

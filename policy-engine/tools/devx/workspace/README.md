@@ -270,6 +270,14 @@ Keep credentials, raw logs and private inputs out of this record. Only assign
 clean, exact files. On overlap return a proposal to the coordinator without
 touching the path. A refusal leaves ownership unchanged.
 
+A competing writer can submit an existing external diff for review. Put it in
+the handoff directory as `<ID>-<sha256>.patch` under a fresh task ID. Repeat
+the conflicting `start` with `--proposal-sha256 <sha256>` and the exact proposed
+file list. The command checks the digest and Git-reported paths. It exits 1
+and returns the proposal location without creating a grant or applying the
+diff. An uncontested start cannot consume a proposal. Review the complete
+diff and recheck applicability separately before any coordinator decision.
+
 The latest record names the files and SHA-256 of a Git binary patch. Keep the
 record digest separately from the editable directory. `resume` only checks the
 saved state. If it reports `coordinator_apply_required`, the coordinator verifies

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -164,12 +165,15 @@ def test_debug_cost_readers_preserve_exact_selected_profile(
     selected_proposal_record = None
     if reader_name == "_agent_steps_from_n4_candidate_proposal":
         from polisyos.runtime.quality import generation_source
+        from tests._helpers.lane01_candidate_problem import labor_candidate_problem
 
+        problem = labor_candidate_problem()
         payload = to_canonical_bytes({"candidate": "same-bytes"}, generation_source._SOURCE_CANON)
 
         def proposal_record(tenant_id: str, cell_id: str) -> SimpleNamespace:
             return SimpleNamespace(
                 run_id="run-selected",
+                problem=problem,
                 core_run_id="run-selected",
                 job_id="job-selected",
                 tenant_id=tenant_id,
@@ -285,7 +289,12 @@ def test_governance_debug_prefers_governance_report(runtime_api_env) -> None:
 
     payload = response.json()["debug"]
     assert payload["verdict"] == "reject"
-    assert payload["issue_summary"] == {"blocker_count": 1, "warning_count": 0, "info_count": 0}
+    assert payload["issue_summary"] == {
+        "blocker_count": 1,
+        "warning_count": 0,
+        "info_count": 0,
+        "unknown_count": 0,
+    }
     assert payload["legal_executed"] is None
     assert payload["links"]["legal_report_ref"]["kind"] == "lex.legal_report"
     assert payload["transport_summary"]["status"] == "blocked"
@@ -297,25 +306,103 @@ def test_governance_debug_prefers_governance_report(runtime_api_env) -> None:
 
 
 @pytest.mark.parametrize(
-    ("source", "report", "expected"),
+    (
+        "source",
+        "report",
+        "profile_case",
+        "expected_blocker",
+        "expected_unknown",
+        "expected_verdict",
+    ),
     [
-        ("absent", None, None),
-        ("packet", {"issues": []}, None),
-        ("packet", {"issues": [None, {"severity": "blocker"}]}, 1),
-        ("other", {"issues": []}, None),
-        ("report", {"issues": []}, 0),
-        ("report", {"issues": [{"severity": "blocker"}]}, 1),
-        ("report", {}, None),
-        ("report", {"issues": [None]}, None),
-        ("report", {"issues": [{"severity": "unknown"}]}, None),
-        ("report", {"issues": [{"severity": "warning"}]}, 0),
-        ("report", {"issues": [{"severity": "blocker"}, None]}, 1),
+        ("absent", None, "canonical", None, None, None),
+        ("packet", {"issues": []}, "canonical", None, None, "needs_revision"),
+        (
+            "packet",
+            {"issues": [None, {"severity": "blocker"}]},
+            "canonical",
+            1,
+            None,
+            "needs_revision",
+        ),
+        ("other", {"issues": []}, "canonical", None, None, None),
+        ("report", {"issues": []}, "canonical", 0, 0, "needs_revision"),
+        (
+            "report",
+            {"issues": [{"severity": "blocker"}]},
+            "canonical",
+            1,
+            0,
+            "needs_revision",
+        ),
+        ("report", {}, "canonical", None, None, "needs_revision"),
+        ("report", {"issues": [None]}, "canonical", None, None, None),
+        (
+            "report",
+            {"issues": [{"severity": "unknown"}]},
+            "canonical",
+            None,
+            1,
+            "needs_revision",
+        ),
+        (
+            "report",
+            {"issues": [{}]},
+            "canonical",
+            None,
+            1,
+            "needs_revision",
+        ),
+        (
+            "report",
+            {"issues": [{"severity": "unknown"}, {"severity": "blocker"}]},
+            "canonical",
+            1,
+            1,
+            "needs_revision",
+        ),
+        (
+            "report",
+            {"issues": [{"severity": "warning"}]},
+            "canonical",
+            0,
+            0,
+            "needs_revision",
+        ),
+        (
+            "report",
+            {"issues": [{"severity": "blocker"}, None]},
+            "canonical",
+            1,
+            None,
+            None,
+        ),
+        ("report", {"issues": []}, "foreign_schema", None, None, None),
+        ("report", {"issues": []}, "unsupported_schema", None, None, None),
+        (
+            "report",
+            {"schema_version": "2.0", "issues": []},
+            "canonical",
+            None,
+            None,
+            None,
+        ),
+        ("report", {"issues": []}, "selected_profile_conflict", None, None, None),
     ],
 )
 def test_governance_summary_requires_an_observed_count(
-    simulation_result_api_env, source: str, report: dict[str, object] | None, expected: int | None
+    simulation_result_api_env,
+    source: str,
+    report: dict[str, object] | None,
+    profile_case: str,
+    expected_blocker: int | None,
+    expected_unknown: int | None,
+    expected_verdict: str | None,
 ) -> None:
-    """Only a reported, readable issue list can attest to zero blockers."""
+    """Only owner-validated, explicitly reported issue rows can attest to zeroes."""
+    from pydantic import ValidationError
+
+    from polisyos.scientist.governance.report import GovernanceReport
     from tests._helpers.runtime_http import (
         _finalize_fixture_run,
         _record_fixture_owner,
@@ -335,19 +422,44 @@ def test_governance_summary_requires_an_observed_count(
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         if source in {"report", "other"}:
             assert report is not None
+            report_payload = {"schema_version": "1.0", "verdict": "needs_revision", **report}
+            schema_name = "polisyos.scientist.GovernanceReport"
+            schema_version = "1.0"
+            if profile_case == "foreign_schema":
+                schema_name = "polisyos.scientist.UnrelatedReport"
+                schema_version = "9.9"
+            elif profile_case == "unsupported_schema":
+                schema_version = "9.9"
+            try:
+                typed_report = GovernanceReport.model_validate(report_payload)
+            except ValidationError:
+                persisted_report: object = report_payload
+            else:
+                # Serializing model defaults would turn an omitted issues field into [].
+                persisted_report = (
+                    typed_report
+                    if profile_case == "canonical" and "issues" in report_payload
+                    else report_payload
+                )
             report_ref = store.put_json(
-                {"schema_version": "1.0", "verdict": "needs_revision", **report},
+                persisted_report,
                 PutOptions(
                     kind="scientist.governance_report"
                     if source == "report"
                     else "scientist.other_report",
                     media_type="application/json",
-                    schema=SchemaInfo(name="polisyos.scientist.GovernanceReport", version="1.0"),
+                    schema=SchemaInfo(name=schema_name, version=schema_version),
                     tenant_context=tenant,
                 ),
                 return_selected_profile=True,
             )
             _record_fixture_owner(store, report_ref, tenant_id=tenant_id, cell_id=cell_id)
+            if "issues" not in report_payload:
+                assert "issues" not in json.loads(store.get_bytes(report_ref))
+            if profile_case == "selected_profile_conflict":
+                report_ref = report_ref.model_copy(
+                    update={"manifest_profile_sha256": "sha256:" + "0" * 64}
+                )
             reports["governance_report_ref"] = report_ref.model_dump(mode="json")
         state = store.put_json(
             {"schema_version": "1.3", "run_id": run_id, "reports_index": reports},
@@ -398,10 +510,37 @@ def test_governance_summary_requires_an_observed_count(
     assert response.status_code == 200
     payload = response.json()["debug"]
     assert payload["run_id"] == run_id
-    assert (payload.get("report_ref") is not None) == (source == "report")
+    expected_report_ref = (
+        source == "report"
+        and profile_case == "canonical"
+        and report is not None
+        and report.get("schema_version", "1.0") == "1.0"
+    )
+    assert (payload.get("report_ref") is not None) == expected_report_ref
     assert payload["fallback_from_decision_packet"] == (source == "packet")
-    assert payload.get("verdict") == (None if source in {"absent", "other"} else "needs_revision")
-    assert (payload.get("issue_summary") or {}).get("blocker_count") == expected
+    assert payload.get("verdict") == expected_verdict
+    summary = payload.get("issue_summary") or {}
+    assert summary.get("blocker_count") == expected_blocker
+    assert summary.get("unknown_count") == expected_unknown
+    if (
+        source == "report"
+        and profile_case == "canonical"
+        and expected_verdict is not None
+        and report is not None
+        and isinstance(report.get("issues"), list)
+    ):
+        if expected_unknown == 0:
+            assert set(payload["issue_summary"]) == {
+                "blocker_count",
+                "warning_count",
+                "info_count",
+                "unknown_count",
+            }
+        else:
+            assert payload["issue_summary"]["unknown_count"] == expected_unknown
+            assert all(count > 0 for count in payload["issue_summary"].values())
+    if expected_verdict is None and expected_blocker is None:
+        assert payload.get("issue_summary") is None
 
 
 def test_governance_fallback_keeps_known_packet_blockers(simulation_result_api_env) -> None:

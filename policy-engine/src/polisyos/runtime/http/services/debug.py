@@ -67,6 +67,10 @@ from polisyos.ir.analytics import (
     DataViewRequest as AnalyticsDataViewRequest,
 )
 from polisyos.ir.model_layer.queries import DataViewRequest as QueryDataViewRequest
+from polisyos.scientist.governance.report import (
+    GOVERNANCE_REPORT_OWNER_PROFILE,
+    load_governance_report_artifact,
+)
 from polisyos.scientist.orchestration.engine import (
     BudgetLedgerProducerRunBinding,
     BudgetMiddleware,
@@ -813,27 +817,89 @@ class DebugService:
             report_ref = _extract_report_ref(state_payload, _GOVERNANCE_REPORT_KEY)
 
         report_manifest = self._load_manifest(report_ref)
-        if report_manifest is None or report_manifest.kind != "scientist.governance_report":
+        if (
+            report_manifest is None
+            or report_manifest.kind != GOVERNANCE_REPORT_OWNER_PROFILE.kind
+            or report_manifest.media_type != GOVERNANCE_REPORT_OWNER_PROFILE.media_type
+        ):
             report_ref = None
-        report_missing: list[bool] = []
+            report_manifest = None
+
         report_payload: dict[str, Any] = {}
+        report_issue_summary: dict[str, int] | None = None
+        report_payload_degraded = False
         if report_ref is not None:
-            report_payload = self._load_json_artifact(
-                report_ref,
-                on_missing=lambda: report_missing.append(True),
-            )
-            if report_missing:
+            try:
+                report = load_governance_report_artifact(self._store, report_ref)
+            except ValidationError as exc:
+                # A bad row must not erase a known blocker, but it cannot attest to
+                # zeroes or supply verdict, links, or other report fields.
+                try:
+                    raw_report_payload = self._load_json_artifact(report_ref)
+                except (OSError, TypeError, ValueError) as raw_exc:
+                    logger.debug(
+                        "Unable to inspect invalid governance report %s: %s",
+                        report_ref.artifact_id,
+                        raw_exc,
+                    )
+                    report_ref = None
+                    report_manifest = None
+                else:
+                    if _governance_report_owner_profile_matches(
+                        report_manifest,
+                        raw_report_payload,
+                    ):
+                        report_payload_degraded = True
+                        report_issue_summary = _summarize_issue_counts(
+                            raw_report_payload.get("issues"),
+                            reported=False,
+                        )
+                        logger.debug(
+                            "Governance report %s failed typed validation: %s",
+                            report_ref.artifact_id,
+                            exc,
+                        )
+                    else:
+                        logger.debug(
+                            "Governance report %s failed owner-profile admission after typed "
+                            "validation: %s",
+                            report_ref.artifact_id,
+                            exc,
+                        )
+                        report_ref = None
+                        report_manifest = None
+            except (OSError, TypeError, ValueError) as exc:
+                logger.debug(
+                    "Governance report %s is unavailable: %s",
+                    report_ref.artifact_id,
+                    exc,
+                )
                 report_ref = None
+                report_manifest = None
+            else:
+                report_payload = report.model_dump(mode="json")
+                if "issues" in report.model_fields_set:
+                    report_issue_summary = _summarize_issue_counts(
+                        report.issues,
+                        reported=True,
+                    )
         if report_ref is not None:
-            verdict = _as_str(report_payload.get("verdict"))
-            issues = _as_list_of_dicts(report_payload.get("issues"))
-            notes = _as_list_of_strings(report_payload.get("notes"))
-            links = _governance_links_from_payload(report_payload)
-            issue_summary = _summarize_issue_counts(report_payload.get("issues"), reported=True)
+            if report_payload_degraded:
+                verdict = None
+                issues = []
+                notes = ["governance_report_payload_incomplete"]
+                links = None
+                legal_report_payload: dict[str, Any] = {}
+            else:
+                verdict = _as_str(report_payload.get("verdict"))
+                issues = _as_list_of_dicts(report_payload.get("issues"))
+                notes = _as_list_of_strings(report_payload.get("notes"))
+                links = _governance_links_from_payload(report_payload)
+                legal_report_payload = report_payload
             legal_executed = self._legal_execution_status_from_selected_workflow(
                 run,
                 state_payload,
-                report_payload,
+                legal_report_payload,
             )
             packet_payload = self._load_json_artifact(run.decision_packet_ref)
             decision_validity = self._decision_validity_summary(
@@ -845,7 +911,7 @@ class DebugService:
                 source_kind=run.source_kind,
                 verdict=verdict,
                 issues=issues,
-                issue_summary=issue_summary,
+                issue_summary=report_issue_summary,
                 notes=notes,
                 report_ref=report_ref,
                 report_kind=report_manifest.kind if report_manifest is not None else None,
@@ -4424,20 +4490,63 @@ def _dedupe_strings(values: list[str]) -> list[str]:
     return result
 
 
+def _governance_report_owner_profile_matches(
+    manifest: object | None,
+    payload: dict[str, Any],
+) -> bool:
+    """Check the finite report ABI before retaining degraded positive diagnostics."""
+    if (
+        manifest is None
+        or getattr(manifest, "kind", None) != GOVERNANCE_REPORT_OWNER_PROFILE.kind
+        or getattr(manifest, "media_type", None) != GOVERNANCE_REPORT_OWNER_PROFILE.media_type
+    ):
+        return False
+    schema = getattr(manifest, "artifact_schema", None)
+    if schema is None:
+        schema_key: tuple[str, str] | str = "absent"
+    else:
+        schema_name = getattr(schema, "name", None)
+        schema_version = getattr(schema, "version", None)
+        if type(schema_name) is not str or type(schema_version) is not str:
+            return False
+        schema_key = (schema_name, schema_version)
+    payload_rules = GOVERNANCE_REPORT_OWNER_PROFILE.payload_schema_version_by_manifest
+    if not isinstance(payload_rules, tuple):
+        return False
+    expected_payload_version = dict(payload_rules).get(schema_key)
+    # The owner model defaults an omitted historical v1 payload version to 1.0.
+    actual_payload_version = payload.get("schema_version", "1.0")
+    return (
+        type(expected_payload_version) is str
+        and type(actual_payload_version) is str
+        and actual_payload_version == expected_payload_version
+    )
+
+
 def _summarize_issue_counts(raw: object, *, reported: bool) -> dict[str, int] | None:
-    """Keep known issues while reserving a zero count for a complete report."""
+    """Count unknown severities only for a fully owner-validated report."""
     if not isinstance(raw, list):
         return None
-    counts = {"blocker_count": 0, "warning_count": 0, "info_count": 0}
+    counts = {
+        "blocker_count": 0,
+        "warning_count": 0,
+        "info_count": 0,
+        "unknown_count": 0,
+    }
     complete = reported
     for issue in raw:
         severity = _as_str(issue.get("severity")) if isinstance(issue, dict) else None
         key = f"{(severity or '').strip().lower()}_count"
-        if key not in counts:
-            complete = False
+        if key not in {"blocker_count", "warning_count", "info_count"}:
+            if reported:
+                counts["unknown_count"] += 1
+            else:
+                complete = False
             continue
         counts[key] += 1
     if complete:
+        if counts["unknown_count"]:
+            return {key: count for key, count in counts.items() if count} or None
         return counts
     return {key: count for key, count in counts.items() if count} or None
 

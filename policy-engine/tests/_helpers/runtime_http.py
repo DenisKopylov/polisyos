@@ -1423,17 +1423,27 @@ def build_runtime_api_env(
         },
         kind="scientist.decision_card",
     )
-    governance_json = {
-        "schema_version": "1.0",
-        "verdict": "reject",
-        "issues": [{"code": "GOV001", "message": "Policy blocker", "severity": "blocker"}],
-        "notes": ["manual review required"],
-        "links": {
-            "legal_report_ref": legal_ref.model_dump(mode="json"),
-            "quality_report_ref": quality_ref.model_dump(mode="json"),
-        },
-    }
-    governance_ref = _put_json(store, governance_json, kind="scientist.governance_report")
+    from polisyos.core.contracts.lex import LegalReportRef
+    from polisyos.scientist.governance.report import GovernanceReport, GovernanceReportLinks
+
+    governance_report = GovernanceReport(
+        schema_version="1.0",
+        verdict="reject",
+        issues=[{"code": "GOV001", "message": "Policy blocker", "severity": "blocker"}],
+        notes=["manual review required"],
+        links=GovernanceReportLinks(
+            legal_report_ref=LegalReportRef.model_validate(legal_ref.model_dump(mode="json")),
+        ),
+    )
+    governance_ref = store.put_json(
+        governance_report,
+        PutOptions(
+            kind="scientist.governance_report",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.GovernanceReport", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
     normative_ref = _put_json(
         store,
         {

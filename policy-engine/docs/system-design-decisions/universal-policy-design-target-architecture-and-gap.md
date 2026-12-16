@@ -2644,6 +2644,17 @@ is laundering past success.
 
 ## Recommendation Summary
 
+**Decision Status Map**
+
+D0 accepts B-on-A as a strategic direction. The target-architecture document remains marked `draft design decision`. Changing a heading or status field cannot ratify a proposal. Implementation needs separate evidence from a working path.
+
+| Standing | Position | Owner and source | Revisit trigger |
+| --- | --- | --- | --- |
+| **Binding** | PolicyOS identity, custody, four-way scope rulings, and the sixteen Stage-0 invariants. Their ratifications establish no shared status lattice. | The human principal ratified the identity/custody record (2026-07-20, amended through 2026-09-17) and Stage-0 kernel (2026-08-02). `team-architecture` maintains both. [Identity and custody](policyos-identity-and-custody-boundary.md) §§5, 9, 11 and [Stage-0](stage0-custody-kernel-ratification.md) §§1, 7, 9. | A named falsifier in the source record. Change by dated owner decision with supporting evidence. |
+| **Direction** | B-on-A, shadow-first. A is the nearest release gate. B is the product ambition and stays advisory until A grounds real cases. | `team-architecture`, D0 decision and success criteria above. | Reassess against those criteria and observed real-case evidence. |
+| **Open** | D2–D4 remain drafts. The [causal-OS North Star](policy-design-causal-operating-system-north-star.md) and [organizing rules](universal-policy-design-system-vision-and-organizing-rules.md) are both proposed. No runtime capability is established by these proposals. | `team-architecture`, D0 success criteria and D1 gap matrix. | Reassess when evidence or a D0 premise changes. Keep unverified links and assumptions explicit. |
+| **Rejected** | C, the assurance-only engine as the final product target. A remains a milestone within B-on-A. | `team-architecture`, D0 Target System Options and Decision above. | Reopen if held-out evidence invalidates D0's design criteria or the owner records a changed product ambition. |
+
 1. **B-on-A is accepted** as the north star, operated **shadow-first**: A is the
    release gate, B is the product ambition; B runs advisory/shadow until the
    A-substrate grounds real cases.

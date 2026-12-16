@@ -299,6 +299,18 @@ def test_ready_profile_reaches_the_selected_child_and_cannot_be_reused(workspace
         "    assert (root/'manifest.json').is_file()\n",
         encoding="utf-8",
     )
+    alias = workspace.parent / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    refused = _run(
+        workspace,
+        "redirectable",
+        test,
+        production_root=alias,
+        dataset_version="datasets-v1",
+        dataset_id="fixture-dataset",
+    )
+    assert refused["status"] == "unrun" and refused["unrun_reason"] == "root_unavailable"
+    assert not (workspace.parent / "redirectable" / "process").exists()
     result = _run(
         workspace,
         "selected",

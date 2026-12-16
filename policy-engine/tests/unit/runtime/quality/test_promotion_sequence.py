@@ -96,11 +96,14 @@ from polisyos.runtime.quality.generation_cycle import (
     _apply_promotion_to_summaries,
 )
 from polisyos.runtime.quality.grounding_bind import (
+    GroundingAdmissionStrangleReceipt,
     GroundingBindGate,
     GroundingDecisionCertificate,
+    GroundingRiskLedger,
     recompute_grounding_decision_content_hash,
 )
 from polisyos.runtime.quality.grounding_relation import GroundingRelationEngine
+from polisyos.runtime.quality.grounding_risk import GroundingRunAdmission
 from polisyos.runtime.quality.open_world_risk import (
     OpenWorldRiskPromotionGate,
     PromotionRuntime,
@@ -425,6 +428,10 @@ def test_current_input_rejects_legacy_caller_gate_predicates(legacy_field: str) 
 
 def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow() -> None:
     promotion_input = _promotion_input()
+    grounding_decision = promotion_input.grounding_decision_certificate
+    assert grounding_decision is not None
+    assert grounding_decision.synthetic is True
+    assert grounding_decision.production_promotable is False
     session = _ledger_session(binding=promotion_input.design_problem_binding)
     receipt = run_canonical_promotion_sequence(
         promotion_input,
@@ -7431,17 +7438,23 @@ def _value_receipt(
     )
 
 
-def _cg2_contract_bind(
-    reference: CredalReference | None = None,
-) -> tuple[CredalReference, object]:
-    reference = reference or _credal_reference()
+def _cg2_contract_source(reference: CredalReference) -> GroundingDecisionCertificate:
     engine = GroundingRelationEngine(reference)
     cg1 = engine.certificate_for(_pure_synonym_probe(engine), proposal_id="n9-cg2-bind")
-    decision = GroundingBindGate.for_contract_testing(
+    return GroundingBindGate.for_contract_testing(
         reference,
         calibration_seed_anchor=True,
     ).certificate_for(cg1)
+
+
+def _cg2_contract_bind(
+    reference: CredalReference | None = None,
+) -> tuple[CredalReference, GroundingDecisionCertificate]:
+    reference = reference or _credal_reference()
+    decision = _cg2_contract_source(reference)
     payload = decision.model_dump(mode="json")
+    # This constructed bind is a contract-testing stimulus, not evidence that the
+    # source relation's detailed obligation rows are closed.
     safe_candidate = next(
         item
         for item in payload["safe_t"]["candidates"]
@@ -7478,9 +7491,53 @@ def _cg2_contract_bind(
             },
         }
     )
+    admission = GroundingRunAdmission.model_validate(payload["run_admission"])
+    risk = GroundingRiskLedger.model_validate(payload["risk_ledger"])
+    payload["admission_strangle"] = GroundingAdmissionStrangleReceipt.recompute(
+        decision=payload["decision"],
+        risk=risk,
+        admission=admission,
+    ).model_dump(mode="json")
     payload["content_hash"] = recompute_grounding_decision_content_hash(payload)
     payload["certificate_id"] = f"cg2_cert_{payload['content_hash'].removeprefix('sha256:')[:16]}"
     return reference, GroundingDecisionCertificate.model_validate(payload)
+
+
+def test_cg2_contract_bind_rejects_stale_and_rehashed_strangle_receipts() -> None:
+    reference, certificate = _cg2_contract_bind()
+    source = _cg2_contract_source(reference)
+    assert source.decision == "abstain"
+    assert set(source.open_obligations) == {"admissibility_closed", "l3_l6_consistency"}
+    assert source.admission_strangle is not None
+    assert certificate.obligations == source.obligations
+    assert certificate.authority_scope == "contract_testing"
+    assert certificate.synthetic is True
+    assert certificate.production_promotable is False
+    assert certificate.run_admission is not None
+    expected = GroundingAdmissionStrangleReceipt.recompute(
+        decision=certificate.decision,
+        risk=certificate.risk_ledger,
+        admission=certificate.run_admission,
+    )
+    assert certificate.admission_strangle == expected
+
+    def rehash(payload: dict[str, Any]) -> None:
+        payload["content_hash"] = recompute_grounding_decision_content_hash(payload)
+        payload["certificate_id"] = (
+            f"cg2_cert_{payload['content_hash'].removeprefix('sha256:')[:16]}"
+        )
+
+    stale = deepcopy(certificate.model_dump(mode="json"))
+    stale["admission_strangle"] = source.admission_strangle.model_dump(mode="json")
+    rehash(stale)
+    with pytest.raises(ValueError, match="grounding_admission_strangle_drift"):
+        GroundingDecisionCertificate.model_validate(stale)
+
+    inconsistent = deepcopy(certificate.model_dump(mode="json"))
+    inconsistent["admission_strangle"]["observed_attempt_charge"] = 0.01
+    rehash(inconsistent)
+    with pytest.raises(ValueError, match="grounding_admission_strangle_drift"):
+        GroundingDecisionCertificate.model_validate(inconsistent)
 
 
 def _boundary(*, grade: str = "decision_admissible") -> AuthorityBoundary:

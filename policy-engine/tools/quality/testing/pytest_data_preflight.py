@@ -265,17 +265,16 @@ def _result(
     dataset_id: str,
     expected_version: str,
     inputs: list[DataPreflightInput],
-    **values: object,
+    bundle_version: str | None = None,
 ) -> DataPreflight:
     return DataPreflight(
         status,
         root,
         dataset_id,
         expected_version,
-        values.pop("bundle_version", None),
+        bundle_version,
         tuple(item.path for item in inputs),
         tuple(inputs),
-        **values,
     )
 
 
@@ -325,13 +324,8 @@ def check_data_profile(*, root: Path, expected_version: str, dataset_id: str) ->
         readback_sha256: str | None = None,
         reason_code: str | None = None,
     ) -> DataPreflight:
-        return _result(
-            status,
-            selected_root,
-            dataset_id,
-            expected_version,
-            inputs,
-            bundle_version=bundle_version,
+        return replace(
+            _result(status, selected_root, dataset_id, expected_version, inputs, bundle_version),
             manifest_schema_version=schema_version,
             manifest_kind=manifest_kind,
             root_layout=root_layout,

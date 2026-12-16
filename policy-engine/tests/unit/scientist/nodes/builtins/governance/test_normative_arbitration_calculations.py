@@ -2,14 +2,20 @@ from __future__ import annotations
 
 import logging
 
+from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.contracts.foundry import Metrics
+from polisyos.core.governance.passes.base import IssueSeverity, PassContext
+from polisyos.core.governance.profiles import ValidationProfile
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.ir.analytics.normative_arbitration import (
     ArbitrationOption,
     NormativeAuditStatus,
     NormativeModelCompleteness,
+    NormativeProvenance,
+    load_normative_arbitration_result,
+    persist_normative_arbitration_result,
 )
 from polisyos.ir.governance.problem_frame import (
     ConstraintSpec,
@@ -25,6 +31,9 @@ from polisyos.ir.governance.problem_frame import (
     UtilityDirection,
 )
 from polisyos.ir.model_layer.types import EntityType
+from polisyos.scientist.governance.passes.normative_arbitration_pass import (
+    NormativeArbitrationPass,
+)
 from polisyos.scientist.nodes.builtins.governance.normative_arbitration_calculations import (
     _audit_hard_constraints,
     _audit_rights,
@@ -32,6 +41,9 @@ from polisyos.scientist.nodes.builtins.governance.normative_arbitration_calculat
     _evaluate_policies,
     _resolve_binding_values,
     _resolve_model_completeness,
+)
+from polisyos.scientist.nodes.builtins.governance.run_normative_arbitration import (
+    calculate_normative_arbitration,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 
@@ -276,3 +288,174 @@ def test_calculations_preserve_utility_rights_and_unevaluated_status_mix(tmp_pat
         if item.policy == NormativeArbitrationPolicy.LEXICOGRAPHIC_RIGHTS
     )
     assert soft_only_lexicographic.selected_option == ArbitrationOption.PROPOSAL
+
+
+def test_hard_cap_weight_boundary_preserves_pairwise_options_through_persisted_pass(
+    tmp_path,
+) -> None:
+    cas_store = FileSystemCAS(tmp_path)
+    store = ensure_ir_artifact_store(cas_store)
+
+    def evaluate(*, hard_limit: int, worker_weight: int):
+        # This explicit frame is a synthetic comparison input, not an issuer mandate.
+        normative_frame = NormativeFrame(
+            enabled_policies=[
+                NormativeArbitrationPolicy.LEXICOGRAPHIC_RIGHTS,
+                NormativeArbitrationPolicy.WEIGHTED_WELFARE,
+                NormativeArbitrationPolicy.PARETO_FILTER,
+            ],
+            stakeholder_bindings=[
+                StakeholderOutcomeBinding(
+                    binding_id="worker_outcome",
+                    stakeholder_id="workers",
+                    channel=NormativeOutcomeChannel.SIMULATION_METRIC,
+                    outcome_key="worker_impact",
+                ),
+                StakeholderOutcomeBinding(
+                    binding_id="owner_outcome",
+                    stakeholder_id="owners",
+                    channel=NormativeOutcomeChannel.SIMULATION_METRIC,
+                    outcome_key="owner_impact",
+                ),
+            ],
+            utility_terms=[
+                StakeholderUtilityTerm(
+                    term_id="worker_utility",
+                    stakeholder_id="workers",
+                    binding_refs=["worker_outcome"],
+                    direction=UtilityDirection.MAXIMIZE,
+                    welfare_weight=worker_weight,
+                ),
+                StakeholderUtilityTerm(
+                    term_id="owner_utility",
+                    stakeholder_id="owners",
+                    binding_refs=["owner_outcome"],
+                    direction=UtilityDirection.MAXIMIZE,
+                    welfare_weight=3,
+                ),
+            ],
+            rights_catalog=[
+                StakeholderRightSpec(
+                    right_id="worker_non_loss_floor",
+                    stakeholder_id="workers",
+                    binding_ref="worker_outcome",
+                    operator=">=",
+                    threshold=-3,
+                )
+            ],
+            hard_constraint_refs=["budget_limit"],
+        )
+        problem_frame = ProblemFrame(
+            problem_id="normative_decision_problem",
+            domain=ProblemDomain.SOCIAL,
+            stakeholders=[
+                StakeholderSpec(stakeholder_id="workers", entity_type=EntityType.AGENT),
+                StakeholderSpec(stakeholder_id="owners", entity_type=EntityType.AGENT),
+            ],
+            hard_constraints=[
+                ConstraintSpec(
+                    constraint_id="budget_limit",
+                    value=hard_limit,
+                    slot_id="budget",
+                    operator="<=",
+                )
+            ],
+            normative_frame=normative_frame,
+        )
+        return calculate_normative_arbitration(
+            problem_frame=problem_frame,
+            provenance=NormativeProvenance(),
+            ctx=None,
+            metrics=Metrics(values={"worker_impact": -2.0, "owner_impact": 6.0, "budget": 11.0}),
+            simulation_result=None,
+            simulation_result_ref=None,
+            distributional_report=None,
+        )
+
+    def policy_outcome(result, policy):
+        return next(item for item in result.policy_outcomes if item.policy == policy)
+
+    def selected(result, policy):
+        return policy_outcome(result, policy).selected_option
+
+    def pairwise_outcomes(result):
+        return {item.option: item.binding_values for item in result.option_matrix}
+
+    expected_pairwise = {
+        ArbitrationOption.BASELINE: {"worker_outcome": 0.0, "owner_outcome": 0.0},
+        ArbitrationOption.PROPOSAL: {"worker_outcome": -2.0, "owner_outcome": 6.0},
+    }
+    over_cap = evaluate(hard_limit=10, worker_weight=1)
+    assert over_cap.model_completeness == NormativeModelCompleteness.COMPLETE
+    assert over_cap.selected_option == ArbitrationOption.BASELINE
+    assert selected(over_cap, NormativeArbitrationPolicy.WEIGHTED_WELFARE) == (
+        ArbitrationOption.PROPOSAL
+    )
+    assert selected(over_cap, NormativeArbitrationPolicy.PARETO_FILTER) == (
+        ArbitrationOption.BASELINE
+    )
+    assert pairwise_outcomes(over_cap) == expected_pairwise
+    assert over_cap.rights_audit[0].status == NormativeAuditStatus.SATISFIED
+    assert (
+        policy_outcome(over_cap, NormativeArbitrationPolicy.WEIGHTED_WELFARE).metrics[
+            "weighted_delta"
+        ]
+        == 16.0
+    )
+    assert over_cap.hard_constraint_audit[0].status == NormativeAuditStatus.VIOLATED
+    assert over_cap.hard_constraint_audit[0].threshold == 10
+    assert over_cap.hard_constraint_audit[0].proposal_value == 11
+
+    result_ref = persist_normative_arbitration_result(store, over_cap)
+    reloaded = load_normative_arbitration_result(store, result_ref)
+    assert reloaded == over_cap
+    pass_context = PassContext(
+        ir=None,
+        state={
+            "_store": cas_store,
+            "artifacts_index": {"normative_arbitration_result_ref": result_ref},
+        },
+        registry_bundle=None,
+        profile=ValidationProfile.strict(),
+        run_id="R_normative_decision",
+    )
+    issues = NormativeArbitrationPass().validate(pass_context)
+    assert [
+        (item.code, item.severity) for item in issues if item.severity is IssueSeverity.BLOCKER
+    ] == [("NORMATIVE_HARD_CONSTRAINT_VIOLATION", IssueSeverity.BLOCKER)]
+
+    at_limit = evaluate(hard_limit=11, worker_weight=1)
+    assert at_limit.hard_constraint_audit[0].status == NormativeAuditStatus.SATISFIED
+    assert (
+        at_limit.hard_constraint_audit[0].threshold
+        == at_limit.hard_constraint_audit[0].proposal_value
+    )
+    assert at_limit.selected_option == ArbitrationOption.PROPOSAL
+    assert selected(at_limit, NormativeArbitrationPolicy.PARETO_FILTER) == (
+        ArbitrationOption.BASELINE
+    )
+    assert pairwise_outcomes(at_limit) == expected_pairwise
+
+    weight_tie = evaluate(hard_limit=11, worker_weight=9)
+    assert weight_tie.selected_option == ArbitrationOption.INDETERMINATE
+    assert selected(weight_tie, NormativeArbitrationPolicy.WEIGHTED_WELFARE) == (
+        ArbitrationOption.INDETERMINATE
+    )
+    assert (
+        policy_outcome(weight_tie, NormativeArbitrationPolicy.WEIGHTED_WELFARE).metrics[
+            "weighted_delta"
+        ]
+        == 0.0
+    )
+    assert selected(weight_tie, NormativeArbitrationPolicy.PARETO_FILTER) == (
+        ArbitrationOption.BASELINE
+    )
+    assert pairwise_outcomes(weight_tie) == expected_pairwise
+
+    # Moving one unit above the crossing reverses the conditional score.
+    above = evaluate(hard_limit=11, worker_weight=10)
+    assert pairwise_outcomes(above) == expected_pairwise
+    assert above.selected_option == ArbitrationOption.BASELINE
+    weighted = policy_outcome(above, NormativeArbitrationPolicy.WEIGHTED_WELFARE)
+    assert weighted.metrics["weighted_delta"] == -2.0
+    assert weighted.selected_option == ArbitrationOption.BASELINE

@@ -1,0 +1,25 @@
+id = "forward-migration-before-activation"
+title = "Require an explicit migration path before activating a generation"
+type = "changed"
+component = "migrations"
+owner = "team-platform"
+summary = "Use a single serving generation for databases, local state, API schemas and stored artifacts. Check the registered migration route before writing an output."
+change_class = "runtime-state-format"
+surface_classification = "operator tooling and release admission"
+compatibility = "Internal drafts carry no reader window. Keep immutable originals for audit. Translate previous published formats only through the registered offline owner before upgrading the runtime."
+migration = "Verify the copy, rehearse the forward migration, reconcile content and references and test restart and restore before activation. Hold partial, incompatible or ambiguous results."
+migration_docs = ["ops/migrations/runtime_state/README.md", "tools/ops_runners/migrations/README.md"]
+runbook_docs = ["docs/runbooks/migration-release-promotion.md"]
+evidence = ["ops/migrations/migration-contracts.toml", "tests/unit/remediation/test_migration_dispatch_contract.py"]
+limitations = "Local dispatch checks alone cannot establish estate coverage, production restore or deployment readiness."
+
+[[compatibility_change]]
+id = "forward-only-generation-admission"
+change_class = "runtime-state-format"
+impact = "breaking"
+surface = "Operational migration input and activation policy"
+owner = "team-platform"
+version_owner = "team-platform"
+deprecation_window = "No runtime reader window for unpublished drafts."
+release_note = "Bind one owner and a deterministic forward route before updating the runtime. Keep previously published versions available to the offline migrator."
+generated_client_compatibility = "not_applicable"

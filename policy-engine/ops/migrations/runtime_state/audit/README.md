@@ -2,6 +2,6 @@
 
 Owner: `team-platform`
 
-Audit-state migrations must keep N-1 manifest readers or export reviewed
-evidence before cleanup. Raw audit bundles remain local unless a redacted
-summary is promoted.
+Preserve the original manifest and its evidence for historical verification.
+Reconcile the selected generation against a verified copy before activation.
+Raw audit bundles stay local. Only a reviewed redacted summary may be promoted.

@@ -64,13 +64,13 @@ def register_migration(
     )
 
 
-def migrate_policy_ir(
+def validate_policy_ir_versions(
     data: dict[str, object],
     target_version: str | None = None,
     *,
     allow_major: bool = False,
-) -> dict[str, object]:
-    """Migrate canonical Trinity payload versions."""
+) -> tuple[str, str]:
+    """Check the Trinity version boundary without running a conversion."""
     if "schema_version" not in data:
         raise ValueError("Missing schema_version for policy IR")
 
@@ -87,6 +87,19 @@ def migrate_policy_ir(
             f"Major version change requires allow_major=True: {current_version} -> {target}"
         )
 
+    return current_version, target
+
+
+def migrate_policy_ir(
+    data: dict[str, object],
+    target_version: str | None = None,
+    *,
+    allow_major: bool = False,
+) -> dict[str, object]:
+    """Migrate canonical Trinity payload versions."""
+    current_version, target = validate_policy_ir_versions(
+        data, target_version, allow_major=allow_major
+    )
     if current_version == target:
         # The shared engine returns its no-op result before looking up edges.
         # Validate the canonical payload at this public boundary before

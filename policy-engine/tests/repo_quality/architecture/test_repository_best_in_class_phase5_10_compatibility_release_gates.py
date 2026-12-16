@@ -1285,3 +1285,71 @@ def test_current_unreleased_public_api_review_findings_are_preserved(tmp_path: P
         ]
         == "not_established"
     )
+
+
+@pytest.mark.parametrize("impact", ["breaking", "additive"])
+def test_strict_release_checks_only_the_selected_migration_candidate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], impact: str
+) -> None:
+    """A real breaking fragment needs verified generation evidence even with valid docs."""
+    root = tmp_path / "candidate"
+    root.mkdir()
+    name = "migration-candidate.toml"
+    source = """
+id = "migration-candidate"
+title = "Migrate state"
+type = "changed"
+component = "migrations"
+owner = "team-platform"
+summary = "Migrate the candidate generation."
+change_class = "runtime-state-format"
+migration_docs = ["ops/migrations/runtime_state/README.md"]
+runbook_docs = ["docs/runbooks/migration-release-promotion.md"]
+evidence = ["ops/migrations/migration-contracts.toml"]
+
+[[compatibility_change]]
+id = "state-update"
+change_class = "runtime-state-format"
+impact = "breaking"
+surface = "Local state"
+owner = "team-platform"
+version_owner = "team-platform"
+deprecation_window = "offline forward migration only"
+release_note = "Reconcile state before activation."
+generated_client_compatibility = "not_applicable"
+"""
+    (root / name).write_text(source.replace('impact = "breaking"', f'impact = "{impact}"'))
+    # An unselected breaking change elsewhere cannot block an additive candidate.
+    (tmp_path / name).write_text(source)
+    result = gates.main(["--fragments-dir", str(root), "--fail-on-contract-errors"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["fragment_count"] == 1
+    holds = [x for x in report["contract_errors"] if x["check"] == "migration-promotion"]
+    if impact == "breaking":
+        assert result == 1
+        assert len(holds) == 1
+        assert "source_provenance" in holds[0]["detail"]
+        assert "content_bound_receipt" in holds[0]["detail"]
+        assert "restore" in holds[0]["detail"]
+        assert name in holds[0]["subject"]
+    else:
+        assert not holds
+        assert result == 0, report["contract_errors"]
+
+
+@pytest.mark.parametrize("profile", ["missing", "empty", "malformed"])
+def test_strict_release_cannot_treat_unreadable_snapshot_as_additive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], profile: str
+) -> None:
+    """Without a readable selected snapshot, the strict gate cannot classify a change."""
+    root = tmp_path / "candidate"
+    if profile != "missing":
+        root.mkdir()
+    if profile == "malformed":
+        (root / "broken.toml").write_text("[[compatibility_change")
+    assert gates.main(["--fragments-dir", str(root), "--fail-on-contract-errors"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    errors = [e for e in report["contract_errors"] if e["check"] == "fragment-snapshot"]
+    assert len(errors) == 1
+    assert errors[0]["subject"] == str(root)
+    assert ("unreadable" in errors[0]["message"]) == (profile == "malformed")

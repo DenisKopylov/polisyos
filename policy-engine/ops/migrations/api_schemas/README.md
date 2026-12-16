@@ -19,8 +19,10 @@ consumers.
 
 - Additive: existing consumers keep working and generated clients can be
   refreshed after the OpenAPI snapshot lands.
-- Compatible-breaking: readers keep dual-read or fallback behavior during the
-  migration window, and release notes name the operator action.
+- Compatible-breaking changes require an explicit consumer upgrade sequence
+  before activation. Draft formats have no aliases or fallback. Apply the
+  [release decision table](../../../docs/runbooks/migration-release-promotion.md#admission-before-and-after-first-publication)
+  before serving the selected client and server generation.
 - Breaking: release promotion requires migration-guide/runbook evidence before
   staging can advance to production.
 

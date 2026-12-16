@@ -2,5 +2,6 @@
 
 Owner: `team-platform`
 
-Provider-verification migrations must keep N-1 release-gate evidence support and
-promote only reviewed gate summaries.
+Preserve historical evidence under its original rule. Recheck release
+eligibility against the selected generation before promotion. Only reviewed
+gate summaries may leave local storage.

@@ -16,9 +16,9 @@ cleanup_tool = "tools/ops_runners/runtime/runtime_state_cleanup.py"
 compatibility_release_gate = "architecture/gates/compatibility_release.toml#runtime-state-migration-readers"
 compatibility_class = "runtime-state-format"
 version_owner = "team-ops"
-deprecation_window = "1 major release"
+deprecation_window = "No draft reader window. Published transitions require an owner-approved offline forward migration before activation."
 release_fragment_change_class = "runtime-state-format"
-reader_policy = "Runtime-state readers keep N-1 compatibility or publish an export/cleanup runbook before promotion."
+reader_policy = "Only the selected generation serves reads and writes. Migrate previous generations offline and prove restore before activation."
 breaking_change_requires_fragment = true
 runbook_docs_required = true
 
@@ -688,7 +688,7 @@ id = "audit"
 class = "runtime_state"
 target_path = "ops/migrations/runtime_state/audit"
 owner = "team-platform"
-compatibility_policy = "readers keep N-1 audit manifest support; breaking migrations require export and runbook review"
+compatibility_policy = "retain original audit manifests for historical verification and admit only reconciled current profiles to the serving generation"
 
 [[migration_slot]]
 id = "artifact_cas"
@@ -723,7 +723,7 @@ id = "provider_verification"
 class = "runtime_state"
 target_path = "ops/migrations/runtime_state/provider_verification"
 owner = "team-platform"
-compatibility_policy = "provider verification readers keep N-1 release-gate evidence support"
+compatibility_policy = "preserve previous provider evidence for audit and independently verify release eligibility against the current profile"
 
 [[migration_slot]]
 id = "idempotency"

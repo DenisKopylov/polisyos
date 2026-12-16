@@ -6,6 +6,13 @@ This directory owns database schema and role/grant migrations that operators
 must understand before staging or production promotion. Current DB migrations
 target PostgreSQL tenant isolation and row-level security.
 
+## Generation boundary
+
+Run the sequence against a verified copy first. Use the
+[release decision table](../../../docs/runbooks/migration-release-promotion.md#admission-before-and-after-first-publication)
+to reconcile the source and target before opening a single serving generation.
+A database copy command alone does not verify a schema migration.
+
 ## Forward Order
 
 1. `001_tenant_columns.sql`
@@ -24,6 +31,11 @@ target PostgreSQL tenant isolation and row-level security.
   `003_rls_enable.sql`.
 - Attach dry-run/backfill evidence to the release candidate before production
   promotion.
+
+The `database_copy` binding selects the separate DuckDB to PostgreSQL data
+copy. Its ordered SQL files are prerequisites for the operator. The copy
+runner never applies that sequence and its success cannot attest to schema
+installation, rollback or recovery.
 
 ## Release Gate
 

@@ -4,7 +4,7 @@ owner = "team-platform"
 mode = "fail_closed"
 source_of_truth = "ops/migrations/db/*.sql, ops/migrations/*/README.md, Python migration helper bindings, and src/polisyos/core/security/db_backend.py"
 version_owner = "team-platform"
-deprecation_window = "1 major release for incompatible storage or runtime-state reader changes"
+deprecation_window = "none without an explicit bounded decision for published data"
 release_fragment_change_class = "runtime-state-format"
 database = "postgresql"
 tenant_context_setting = "app.current_tenant"
@@ -32,6 +32,24 @@ preconditions = [
   "application role does not have BYPASSRLS or SUPERUSER",
   "rollback is emergency-only and reviewed by team-platform",
 ]
+runtime_version_policy = "single_published_version"
+runtime_draft_policy = "reject"
+runtime_published_legacy_policy = "offline_forward_migrator_before_runtime_update"
+dual_read_write = false
+provenance_gap_policy = "block_promotion"
+required_promotion_evidence = [
+  "source_provenance",
+  "database_sequence_precondition",
+  "deterministic_transform",
+  "content_bound_receipt",
+  "verified_copy",
+  "dry_run",
+  "reconciliation",
+  "idempotent_repeat",
+  "recovery",
+  "restore",
+]
+
 baseline_checks = [
   "manual review: verify forward sequence order before production migration",
   "manual review: verify relrowsecurity and relforcerowsecurity after 003_rls_enable.sql",
@@ -48,20 +66,26 @@ required_operator_docs = [
 
 [[migration_class]]
 id = "db"
+runtime_policy = "published_current_only"
+draft_policy = "offline_forward_migrator_only"
+legacy_policy = "forward_migrator_before_runtime_update"
 owner = "team-platform"
 target_path = "ops/migrations/db"
 current_paths = ["ops/migrations/db/*.sql"]
 format = "sql"
 applies_to = ["postgresql tenant/RLS schema", "database roles and grants"]
-compatibility_policy = "forward-only by default; rollback scripts are emergency-only and owner-reviewed"
+compatibility_policy = "published current sequence only; prior data migrates forward before runtime update"
 version_owner = "team-platform"
-deprecation_window = "operator-reviewed rollout window"
+deprecation_window = "none without an explicit bounded decision for published data"
 release_fragment_change_class = "runtime-state-format"
 release_gate = "ops/release/promotion-gates.toml#db_migration_review"
 operator_docs = ["ops/migrations/db/README.md", "docs/runbooks/migration-release-promotion.md"]
 
 [[migration_class]]
 id = "runtime_state"
+runtime_policy = "published_current_only"
+draft_policy = "offline_forward_migrator_only"
+legacy_policy = "forward_migrator_before_runtime_update"
 owner = "team-ops"
 target_path = "ops/migrations/runtime_state"
 current_paths = ["architecture/runtime_state_layout.toml", "architecture/local_runtime_state.toml"]
@@ -76,9 +100,9 @@ applies_to = [
   ".polisyos security/key/control-plane slots",
   "future persisted local state",
 ]
-compatibility_policy = "runtime-state readers keep N-1 compatibility or publish an export/cleanup runbook before promotion"
+compatibility_policy = "runtime reads and writes the published current version only; drafts and prior published versions use the offline forward migrator"
 version_owner = "team-ops"
-deprecation_window = "1 major release"
+deprecation_window = "none without an explicit bounded decision for published data"
 release_fragment_change_class = "runtime-state-format"
 release_gate = "ops/release/promotion-gates.toml#runtime_state_migration_review"
 slot_roots = [
@@ -109,6 +133,9 @@ operator_docs = [
 
 [[migration_class]]
 id = "api_schemas"
+runtime_policy = "published_current_only"
+draft_policy = "offline_forward_migrator_only"
+legacy_policy = "forward_migrator_before_runtime_update"
 owner = "team-runtime"
 target_path = "ops/migrations/api_schemas"
 current_paths = [
@@ -124,9 +151,9 @@ applies_to = [
   "dashboard API types",
   "common persisted artifact manifests consumed by API or data-plane operators",
 ]
-compatibility_policy = "schema changes must declare additive, compatible-breaking, or breaking behavior and generated-client impact"
+compatibility_policy = "runtime and generated clients use the published current schema only; prior stored records migrate forward before runtime update"
 version_owner = "team-runtime"
-deprecation_window = "2 minor releases"
+deprecation_window = "none without an explicit bounded decision for published clients"
 release_fragment_change_class = "schema-openapi-abi"
 generated_client_compatibility = "required"
 release_gate = "ops/release/promotion-gates.toml#api_schema_compatibility"
@@ -139,14 +166,17 @@ operator_docs = [
 
 [[migration_class]]
 id = "ir"
+runtime_policy = "published_current_only"
+draft_policy = "offline_forward_migrator_only"
+legacy_policy = "forward_migrator_before_runtime_update"
 owner = "team-ir"
 target_path = "ops/migrations/ir"
 current_paths = ["src/polisyos/ir/migrations/**", "schemas/snapshots/ir/**"]
 format = "python migration helpers plus manifest metadata"
 applies_to = ["Policy IR", "Trinity bundle", "persisted artifact schemas"]
-compatibility_policy = "IR migrations must be deterministic, schema-versioned, and covered by compatibility fixtures"
+compatibility_policy = "runtime reads and writes the published current IR only; prior records use a registered deterministic forward route"
 version_owner = "team-ir"
-deprecation_window = "2 minor releases"
+deprecation_window = "none without an explicit bounded decision for published clients"
 release_fragment_change_class = "persisted-artifact-format"
 release_gate = "ops/release/promotion-gates.toml#ir_migration_review"
 operator_docs = [
@@ -158,6 +188,12 @@ operator_docs = [
 
 [[helper_binding]]
 artifact = "policy_ir"
+owner = "team-ir"
+version_owner = "team-ir"
+route_kind = "versioned"
+deterministic = true
+source_version_field = "schema_version"
+version_pairs = [["1.0", "1.0"]]
 cli = "polisyos-tools migrations migrate policy_ir"
 migration_class = "ir"
 implementation = "polisyos.ir.migrations.migrate_policy_ir"
@@ -167,6 +203,12 @@ operator_docs = ["ops/migrations/ir/README.md", "docs/runbooks/migration-release
 
 [[helper_binding]]
 artifact = "dataset_manifest"
+owner = "team-fabric"
+version_owner = "team-fabric"
+route_kind = "versioned"
+deterministic = true
+source_version_field = "schema_version"
+version_pairs = [["0.9", "1.0"], ["1.0", "1.0"]]
 cli = "polisyos-tools migrations migrate dataset_manifest"
 migration_class = "api_schemas"
 implementation = "polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0"
@@ -176,6 +218,10 @@ operator_docs = ["ops/migrations/api_schemas/README.md", "docs/runbooks/migratio
 
 [[helper_binding]]
 artifact = "run_manifest"
+owner = "team-runtime"
+version_owner = "team-runtime"
+route_kind = "path_only"
+deterministic = true
 cli = "polisyos-tools migrations migrate run_manifest"
 migration_class = "runtime_state"
 implementation = "polisyos.runtime.manifest_migrations.migrate_run_manifest_paths"
@@ -185,6 +231,14 @@ operator_docs = ["ops/migrations/runtime_state/README.md", "docs/runbooks/migrat
 
 [[helper_binding]]
 artifact = "duckdb_to_postgresql"
+owner = "team-platform"
+version_owner = "team-platform"
+route_kind = "database_copy"
+deterministic = true
+source_system = "duckdb"
+target_system = "postgresql"
+sequence_ref = "forward_sequence"
+sequence_role = "prerequisite_only"
 cli = "polisyos-tools migrations migrate-duckdb-to-pg"
 migration_class = "db"
 implementation = "tools.ops_runners.migrations.migrate_duckdb_to_pg"

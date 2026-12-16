@@ -53,11 +53,13 @@ and Markdown operational bindings. External command wrappers, FQN consumers and
 original historical command inputs are not supplied and are not counted as absent.
 A successful current helper never retroactively validates a historical output.
 
-The contract already assigns a one-major-release runtime-state reader window and a
-two-minor-release IR/API-schema window; these class policies are not an approved
-retirement date for the retained Python adapters. Keep their existing interfaces
-until a separate owner-approved change supplies the affected caller/input set and
-migration path. See [Common adapter support](../../../src/polisyos/common/migrations/README.md)
+The helpers are offline operator interfaces. Before first publication,
+translate the whole prepared set and admit one generation. After publication,
+route prior versions only through the registered forward converter before
+upgrading the serving application. Apply the
+[release decision table](../../../docs/runbooks/migration-release-promotion.md#admission-before-and-after-first-publication)
+to every outcome. These rules do not silently retire Python call sites.
+See [Common adapter support](../../../src/polisyos/common/migrations/README.md)
 and [IR callback support](../../../src/polisyos/ir/migrations/README.md).
 The shared noneditable installed I06-E run remains a separate qualification; the
 source/native corpus and installed-shaped resolver test do not establish it.
@@ -83,6 +85,12 @@ source/native corpus and installed-shaped resolver test do not establish it.
 uv run polisyos-tools migrations migrate-duckdb-to-pg --duckdb-path integration.duckdb --pg-dsn postgresql://... --tenant-id 11111111-1111-1111-1111-111111111111 --dry-run
 uv run polisyos-tools migrations migrate policy_ir input.json output.json --to 1.0
 ```
+
+For a read-only check of publication prerequisites, run
+`uv run polisyos-tools migrations migrate dataset_manifest --require-promotion-ready`.
+Pass the family alone, without input, output or a target version. A missing
+generation verifier or incomplete evidence must return a failure. This command
+does not migrate records, authorize a release or activate a generation.
 
 ## Known Limitations
 

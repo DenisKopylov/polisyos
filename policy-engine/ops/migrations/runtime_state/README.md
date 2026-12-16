@@ -29,8 +29,10 @@ persisted state require owner approval before destructive cleanup.
 
 - Read `architecture/runtime_state_layout.toml` before changing a slot path,
   retention class, cleanup command, or promotion rule.
-- Keep N-1 readers for state that affects replay, audit, idempotency, decision
-  validity, or production snapshots.
+- Move replay, audit, idempotency, validity and snapshot inputs through
+  the owner-approved offline path. Check the previous copy can be restored.
+  Use only the selected generation in the serving runtime. Apply the
+  [release decision table](../../../docs/runbooks/migration-release-promotion.md#admission-before-and-after-first-publication).
 - Export or summarize state before a breaking migration; raw local state remains
   ignored unless a reviewed redacted evidence file is promoted.
 - Destructive cleanup requires the owning slot README, a dry-run inventory, and

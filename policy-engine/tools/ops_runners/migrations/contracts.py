@@ -1,9 +1,9 @@
-"""Operational migration contract loader for migration helper CLIs."""
+"""Executable owner and route checks for operational migrations."""
 
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -12,6 +12,24 @@ from typing import Any
 from tools.lib.imports import repo_root_from
 
 CONTRACT_PATH = Path("ops/migrations/migration-contracts.toml")
+_REQUIRED_CLASSES = frozenset({"db", "runtime_state", "api_schemas", "ir"})
+_REQUIRED_BINDINGS = frozenset(
+    {"policy_ir", "dataset_manifest", "run_manifest", "duckdb_to_postgresql"}
+)
+_REQUIRED_PROMOTION_EVIDENCE = frozenset(
+    {
+        "source_provenance",
+        "database_sequence_precondition",
+        "deterministic_transform",
+        "content_bound_receipt",
+        "verified_copy",
+        "dry_run",
+        "reconciliation",
+        "idempotent_repeat",
+        "recovery",
+        "restore",
+    }
+)
 
 
 def _workspace_layout(root: Path) -> bool:
@@ -46,7 +64,7 @@ def resolve_contract_root(
 
 @dataclass(frozen=True)
 class HelperBinding:
-    """Binding between an operator helper artifact and an ops migration class."""
+    """Binding between an operator artifact, its owner, and one route."""
 
     artifact: str
     cli: str
@@ -54,6 +72,34 @@ class HelperBinding:
     implementation: str
     contract_path: str
     release_gate: str
+    owner: str
+    version_owner: str
+    route_kind: str
+    deterministic: bool
+    source_version_field: str | None
+    version_pairs: tuple[tuple[str, str], ...]
+    source_system: str | None
+    target_system: str | None
+    sequence_ref: str | None
+    sequence_role: str | None
+
+
+@dataclass(frozen=True)
+class PromotionDecision:
+    """Readiness result for the evidence required before migration promotion."""
+
+    status: str
+    blockers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RouteDecision:
+    """Decision for one declared source and target version pair."""
+
+    status: str
+    source_version: str | None
+    target_version: str | None
+    reason: str | None = None
 
 
 def load_contract(repo_root: Path | None = None) -> dict[str, Any]:
@@ -70,30 +116,281 @@ def helper_binding_for(artifact: str, repo_root: Path | None = None) -> HelperBi
     return _binding_from_contract(artifact, load_contract(repo_root))
 
 
+def _required_text(raw: Mapping[str, Any], key: str, *, label: str) -> str:
+    value = raw.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} requires a non-empty {key}")
+    return value
+
+
 def _binding_from_contract(artifact: str, contract: dict[str, Any]) -> HelperBinding:
-    matches = [raw for raw in contract.get("helper_binding", []) if raw.get("artifact") == artifact]
+    raw_bindings = contract.get("helper_binding")
+    if not isinstance(raw_bindings, list):
+        raise ValueError("migration contract requires helper_binding records")
+    matches = [
+        raw for raw in raw_bindings if isinstance(raw, dict) and raw.get("artifact") == artifact
+    ]
     if len(matches) != 1:
         raise ValueError(f"expected exactly one helper_binding for migration artifact: {artifact}")
     raw = matches[0]
+    label = f"helper_binding for {artifact!r}"
+    pairs_raw = raw.get("version_pairs", [])
+    if not isinstance(pairs_raw, list):
+        raise ValueError(f"{label} version_pairs must be a list")
+    pairs: list[tuple[str, str]] = []
+    for pair in pairs_raw:
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(not isinstance(value, str) or not value.strip() for value in pair)
+        ):
+            raise ValueError(f"{label} version_pairs must contain source/target string pairs")
+        pairs.append((pair[0], pair[1]))
+    source_field = raw.get("source_version_field")
+    if source_field is not None and (not isinstance(source_field, str) or not source_field.strip()):
+        raise ValueError(f"{label} source_version_field must be a non-empty string")
+    deterministic = raw.get("deterministic")
+    if not isinstance(deterministic, bool):
+        raise ValueError(f"{label} requires an explicit deterministic boolean")
+    optional_text: dict[str, str | None] = {}
+    for key in ("source_system", "target_system", "sequence_ref", "sequence_role"):
+        value = raw.get(key)
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f"{label} {key} must be a non-empty string when supplied")
+        optional_text[key] = value
     return HelperBinding(
-        artifact=str(raw["artifact"]),
-        cli=str(raw["cli"]),
-        migration_class=str(raw["migration_class"]),
-        implementation=str(raw["implementation"]),
-        contract_path=str(raw["contract_path"]),
-        release_gate=str(raw["release_gate"]),
+        artifact=_required_text(raw, "artifact", label=label),
+        cli=_required_text(raw, "cli", label=label),
+        migration_class=_required_text(raw, "migration_class", label=label),
+        implementation=_required_text(raw, "implementation", label=label),
+        contract_path=_required_text(raw, "contract_path", label=label),
+        release_gate=_required_text(raw, "release_gate", label=label),
+        owner=_required_text(raw, "owner", label=label),
+        version_owner=_required_text(raw, "version_owner", label=label),
+        route_kind=_required_text(raw, "route_kind", label=label),
+        deterministic=deterministic,
+        source_version_field=source_field,
+        version_pairs=tuple(pairs),
+        source_system=optional_text["source_system"],
+        target_system=optional_text["target_system"],
+        sequence_ref=optional_text["sequence_ref"],
+        sequence_role=optional_text["sequence_role"],
     )
 
 
-def validate_helper_binding(artifact: str, repo_root: Path | None = None) -> HelperBinding:
-    """Fail closed if a helper artifact is not backed by a live ops contract."""
+def _validate_publication_contract(contract: dict[str, Any]) -> dict[str, Any]:
+    policy = contract.get("migration_contracts")
+    if not isinstance(policy, dict) or policy.get("mode") != "fail_closed":
+        raise ValueError("migration contract must declare fail_closed mode")
+    _required_text(policy, "owner", label="migration_contracts")
+    _required_text(policy, "version_owner", label="migration_contracts")
+    required_policy = {
+        "runtime_version_policy": "single_published_version",
+        "runtime_draft_policy": "reject",
+        "runtime_published_legacy_policy": "offline_forward_migrator_before_runtime_update",
+        "provenance_gap_policy": "block_promotion",
+        "dual_read_write": False,
+    }
+    for key, expected in required_policy.items():
+        if type(policy.get(key)) is not type(expected) or policy[key] != expected:
+            raise ValueError(f"migration contract has unsupported publication policy {key!r}")
+    classes = contract.get("migration_class")
+    if not isinstance(classes, list):
+        raise ValueError("migration contract requires migration_class records")
+    ids = [item.get("id") for item in classes if isinstance(item, dict)]
+    if set(ids) != _REQUIRED_CLASSES or len(ids) != len(_REQUIRED_CLASSES):
+        raise ValueError(
+            "migration contract must declare exactly one class for each migration plane"
+        )
+    for item in classes:
+        if not isinstance(item, dict):
+            raise ValueError("migration_class entries must be objects")
+        label = f"migration_class {item.get('id')!r}"
+        _required_text(item, "owner", label=label)
+        _required_text(item, "version_owner", label=label)
+        if item.get("runtime_policy") != "published_current_only":
+            raise ValueError(f"{label} is not current-version-only")
+        if item.get("draft_policy") != "offline_forward_migrator_only":
+            raise ValueError(f"{label} does not reject runtime drafts")
+        if item.get("legacy_policy") != "forward_migrator_before_runtime_update":
+            raise ValueError(f"{label} allows a runtime legacy fallback")
+    required_evidence = policy.get("required_promotion_evidence")
+    if (
+        not isinstance(required_evidence, list)
+        or len(required_evidence) != len(_REQUIRED_PROMOTION_EVIDENCE)
+        or set(required_evidence) != _REQUIRED_PROMOTION_EVIDENCE
+    ):
+        raise ValueError(
+            "migration contract promotion evidence requirements are missing or ambiguous"
+        )
+    if "promotion_evidence" in policy:
+        raise ValueError("unverified promotion status flags cannot authorize migration release")
+    return policy
+
+
+def _validate_implementation_owner(binding: HelperBinding) -> None:
+    """Require the declared callable or runner module to match its named owner."""
+    if binding.owner != binding.version_owner:
+        raise ValueError(
+            f"{binding.artifact} owner {binding.owner!r} disagrees with version owner "
+            f"{binding.version_owner!r}"
+        )
+    if binding.route_kind == "database_copy":
+        module_parts = binding.implementation.split(".")
+        if not binding.implementation.startswith("tools.ops_runners.migrations.") or any(
+            not part.isidentifier() for part in module_parts
+        ):
+            raise ValueError(
+                f"{binding.artifact} runner module {binding.implementation!r} is outside "
+                "registered owner namespace 'tools.ops_runners.migrations.'"
+            )
+        return
+    module_name, separator, attribute_name = binding.implementation.rpartition(".")
+    if not separator or not module_name or not attribute_name or not attribute_name.isidentifier():
+        raise ValueError(f"{binding.artifact} implementation is not a qualified callable")
+    if binding.owner.startswith("team-"):
+        namespace = f"polisyos.{binding.owner.removeprefix('team-').replace('-', '_')}."
+    else:
+        raise ValueError(f"{binding.artifact} owner has no registered module namespace")
+    if not module_name.startswith(namespace):
+        raise ValueError(
+            f"{binding.artifact} implementation {binding.implementation!r} is outside "
+            f"registered owner namespace {namespace!r}"
+        )
+
+
+def _validate_route(binding: HelperBinding, contract: dict[str, Any]) -> None:
+    """Validate a single declared route without inventing a version discriminator."""
+    label = f"migration route for {binding.artifact!r}"
+    _validate_implementation_owner(binding)
+    if not binding.deterministic:
+        raise ValueError(f"{label} must declare deterministic=true")
+    if binding.route_kind == "versioned":
+        if not binding.source_version_field or not binding.version_pairs:
+            raise ValueError(f"{label} requires a source version field and exact version pairs")
+        if binding.source_version_field != "schema_version":
+            raise ValueError(
+                f"{label} source field {binding.source_version_field!r} disagrees with the "
+                "selected owner route field 'schema_version'"
+            )
+        if len(binding.version_pairs) != len(set(binding.version_pairs)):
+            raise ValueError(f"{label} has ambiguous duplicate source/target version pairs")
+        if any(not source or not target for source, target in binding.version_pairs):
+            raise ValueError(f"{label} contains an empty source/target version pair")
+        if any(
+            value is not None
+            for value in (
+                binding.source_system,
+                binding.target_system,
+                binding.sequence_ref,
+                binding.sequence_role,
+            )
+        ):
+            raise ValueError(f"{label} mixes versioned and non-versioned route fields")
+        return
+    if binding.route_kind == "path_only":
+        if binding.source_version_field is not None or binding.version_pairs:
+            raise ValueError(f"{label} path-only route must not invent a schema version pair")
+        if any(
+            value is not None
+            for value in (
+                binding.source_system,
+                binding.target_system,
+                binding.sequence_ref,
+                binding.sequence_role,
+            )
+        ):
+            raise ValueError(f"{label} mixes path-only and database route fields")
+        return
+    if binding.route_kind == "database_copy":
+        if (
+            binding.migration_class != "db"
+            or binding.sequence_ref != "forward_sequence"
+            or binding.sequence_role != "prerequisite_only"
+        ):
+            raise ValueError(f"{label} must declare the database sequence as a prerequisite only")
+        if binding.source_version_field is not None or binding.version_pairs:
+            raise ValueError(f"{label} database sequence must not invent numeric versions")
+        if binding.source_system != "duckdb" or binding.target_system != "postgresql":
+            raise ValueError(f"{label} requires the registered duckdb -> postgresql systems")
+        policy = contract["migration_contracts"]
+        sequence = policy.get(binding.sequence_ref)
+        sequence_root = policy.get("sequence_root")
+        if not isinstance(sequence, list) or not sequence or not isinstance(sequence_root, str):
+            raise ValueError(f"{label} references a missing database sequence")
+        return
+    raise ValueError(f"{label} has unsupported route_kind {binding.route_kind!r}")
+
+
+def _route_structure_blockers(contract: dict[str, Any]) -> tuple[str, ...]:
+    """Check all four helper identities before a release gate can be complete."""
+    raw_bindings = contract.get("helper_binding")
+    if not isinstance(raw_bindings, list):
+        return ("helper_binding records are missing",)
+    artifacts = [item.get("artifact") for item in raw_bindings if isinstance(item, dict)]
+    blockers: list[str] = []
+    if set(artifacts) != _REQUIRED_BINDINGS or len(artifacts) != len(_REQUIRED_BINDINGS):
+        blockers.append("helper artifact owner/route census is incomplete or ambiguous")
+    implementations: set[str] = set()
+    for artifact in sorted(_REQUIRED_BINDINGS):
+        try:
+            binding = _binding_from_contract(artifact, contract)
+            _validate_route(binding, contract)
+            if binding.implementation in implementations:
+                raise ValueError("ambiguous duplicate implementation binding")
+            implementations.add(binding.implementation)
+            classes = [
+                item
+                for item in contract.get("migration_class", [])
+                if isinstance(item, dict) and item.get("id") == binding.migration_class
+            ]
+            if len(classes) != 1:
+                raise ValueError("binding does not select exactly one migration class")
+        except (KeyError, TypeError, ValueError) as exc:
+            blockers.append(f"{artifact}: {exc}")
+    return tuple(blockers)
+
+
+def evaluate_promotion_gate(contract: dict[str, Any]) -> PromotionDecision:
+    """Block promotion until a per-generation evidence verifier is available."""
+    policy = _validate_publication_contract(contract)
+    blockers = [
+        f"{name}: no bound per-generation verifier is available"
+        for name in policy["required_promotion_evidence"]
+    ]
+    route_blockers = _route_structure_blockers(contract)
+    blockers.extend(route_blockers)
+    if any("ambiguous" in blocker for blocker in route_blockers):
+        status = "ambiguous"
+    elif route_blockers:
+        status = "incompatible"
+    else:
+        status = "blocked"
+    return PromotionDecision(status=status, blockers=tuple(blockers))
+
+
+def validate_helper_binding(
+    artifact: str,
+    repo_root: Path | None = None,
+    *,
+    expected_implementation: str | None = None,
+    expected_route_kind: str | None = None,
+    require_promotion_ready: bool = False,
+) -> HelperBinding:
+    """Fail closed if a helper artifact lacks one owner and an executable route."""
     root = resolve_contract_root(repo_root)
     contract = load_contract(root)
+    _validate_publication_contract(contract)
+    structure_blockers = _route_structure_blockers(contract)
+    if structure_blockers:
+        raise ValueError(
+            "migration contract has invalid owner routes: " + "; ".join(structure_blockers)
+        )
     binding = _binding_from_contract(artifact, contract)
     classes = [
         item
         for item in contract.get("migration_class", [])
-        if item.get("id") == binding.migration_class
+        if isinstance(item, dict) and item.get("id") == binding.migration_class
     ]
     if len(classes) != 1:
         raise ValueError(
@@ -101,6 +398,17 @@ def validate_helper_binding(artifact: str, repo_root: Path | None = None) -> Hel
             f"{binding.migration_class!r}"
         )
     migration_class = classes[0]
+    _validate_route(binding, contract)
+    if expected_implementation is not None and binding.implementation != expected_implementation:
+        raise ValueError(
+            f"helper_binding for {artifact!r} selects implementation "
+            f"{binding.implementation!r}, expected runner identity {expected_implementation!r}"
+        )
+    if expected_route_kind is not None and binding.route_kind != expected_route_kind:
+        raise ValueError(
+            f"helper_binding for {artifact!r} selects route {binding.route_kind!r}, "
+            f"expected {expected_route_kind!r}"
+        )
 
     contract_path = (root / binding.contract_path).resolve()
     if not contract_path.is_relative_to(root):
@@ -110,15 +418,95 @@ def validate_helper_binding(artifact: str, repo_root: Path | None = None) -> Hel
             f"helper_binding for {artifact!r} references missing contract path: "
             f"{binding.contract_path}"
         )
-
     class_path = (root / str(migration_class["target_path"])).resolve()
+    if not class_path.is_relative_to(root):
+        raise ValueError(f"migration class for {artifact!r} escapes the migration workspace")
     if class_path != contract_path:
         raise ValueError(
             f"helper_binding for {artifact!r} points to {binding.contract_path!r}, "
             f"but migration class {binding.migration_class!r} targets "
             f"{migration_class['target_path']!r}"
         )
+    if binding.route_kind == "database_copy":
+        policy = contract["migration_contracts"]
+        sequence_root = (root / policy["sequence_root"]).resolve()
+        if not sequence_root.is_relative_to(root):
+            raise ValueError(f"{binding.artifact} database sequence escapes the workspace")
+        for item in policy[binding.sequence_ref or ""]:
+            if not isinstance(item, str) or not item:
+                raise ValueError(f"{binding.artifact} database sequence has an invalid SQL path")
+            sequence_path = (sequence_root / item).resolve()
+            if not sequence_path.is_relative_to(sequence_root) or not sequence_path.is_file():
+                raise ValueError(
+                    f"{binding.artifact} database sequence references invalid SQL migration: {item!r}"
+                )
+    if require_promotion_ready:
+        decision = evaluate_promotion_gate(contract)
+        if decision.status != "full":
+            raise ValueError(
+                f"migration promotion gate is {decision.status}: " + ", ".join(decision.blockers)
+            )
     return binding
+
+
+def decide_versioned_route(
+    binding: HelperBinding,
+    payload: Mapping[str, Any],
+    requested_target: str | None = None,
+) -> RouteDecision:
+    """Return full, partial, incompatible, or ambiguous for one versioned input."""
+    if binding.route_kind != "versioned" or binding.source_version_field is None:
+        return RouteDecision("incompatible", None, requested_target, "route is not versioned")
+    source = payload.get(binding.source_version_field)
+    targets = {target for _, target in binding.version_pairs}
+    declared_target = requested_target
+    if declared_target is None and len(targets) == 1:
+        declared_target = next(iter(targets))
+    if source is None or source == "":
+        return RouteDecision(
+            "partial", None, declared_target, "source version provenance is missing"
+        )
+    if not isinstance(source, str):
+        return RouteDecision(
+            "incompatible", repr(source), declared_target, "source version must be a string"
+        )
+    if requested_target is not None:
+        candidates = [
+            target
+            for start, target in binding.version_pairs
+            if start == source and target == requested_target
+        ]
+    else:
+        candidates = [target for start, target in binding.version_pairs if start == source]
+    if not candidates:
+        return RouteDecision(
+            "incompatible",
+            source,
+            declared_target,
+            "no registered owner route for this exact pair",
+        )
+    if len(candidates) != 1:
+        return RouteDecision(
+            "ambiguous", source, requested_target, "multiple registered routes match this source"
+        )
+    return RouteDecision("full", source, candidates[0])
+
+
+def versioned_target(
+    binding: HelperBinding,
+    payload: Mapping[str, Any],
+    requested_target: str | None = None,
+) -> str:
+    """Select one exact registered source/target pair or explain the denial."""
+    decision = decide_versioned_route(binding, payload, requested_target)
+    if decision.status != "full" or decision.target_version is None:
+        source = decision.source_version or "<missing>"
+        target = decision.target_version or requested_target or "<declared target>"
+        raise ValueError(
+            f"{binding.artifact} migration {decision.status}: source version {source!r} -> "
+            f"target version {target!r}: {decision.reason}"
+        )
+    return decision.target_version
 
 
 def resolve_helper_implementation(binding: HelperBinding) -> Callable[..., Any]:
@@ -141,9 +529,14 @@ def resolve_helper_implementation(binding: HelperBinding) -> Callable[..., Any]:
 __all__ = [
     "CONTRACT_PATH",
     "HelperBinding",
+    "PromotionDecision",
+    "RouteDecision",
+    "decide_versioned_route",
+    "evaluate_promotion_gate",
     "helper_binding_for",
     "load_contract",
     "resolve_contract_root",
     "resolve_helper_implementation",
     "validate_helper_binding",
+    "versioned_target",
 ]

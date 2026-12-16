@@ -166,9 +166,11 @@ evidence.
 
 The complete slot IDs, target paths, migration classes, compatibility rules,
 and owners are defined by the `[[migration_slot]]` entries in
-`architecture/runtime_state_layout.toml`. Runtime-state readers must preserve
-N-1 compatibility or publish an export/cleanup procedure before promotion;
-breaking state-format changes require the declared release fragment. The
+`architecture/runtime_state_layout.toml`. Apply the
+[release decision table](../runbooks/migration-release-promotion.md#admission-before-and-after-first-publication)
+before promotion. Translate prior state offline and verify recovery before
+the reader and writer activate a single matching generation. Breaking
+state-format changes require the declared release fragment. The
 runtime-state reader gate is linked from
 `architecture/gates/compatibility_release.toml`.
 

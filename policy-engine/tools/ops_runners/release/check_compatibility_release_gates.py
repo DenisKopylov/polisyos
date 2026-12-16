@@ -23,6 +23,7 @@ from tools.lib.fs import (
     write_scoped_report_text,
 )
 from tools.lib.imports import repo_root_from
+from tools.ops_runners.migrations.contracts import evaluate_promotion_gate
 from tools.ops_runners.release.build_release_notes import (
     SECTION_TITLES,
     load_fragments,
@@ -31,6 +32,9 @@ from tools.ops_runners.release.build_release_notes import (
 
 REPO_ROOT = repo_root_from(__file__)
 DEFAULT_POLICY = REPO_ROOT / "architecture" / "gates" / "compatibility_release.toml"
+_MIGRATION_CHANGE_CLASSES = frozenset(
+    {"runtime-state-format", "schema-openapi-abi", "persisted-artifact-format"}
+)
 PUBLIC_SURFACE_REVIEW_FIELD = "public_surface_inventory_reviewed"
 
 
@@ -58,6 +62,7 @@ def build_report(
     policy_path: Path = DEFAULT_POLICY,
     fragments_dir: Path | None = None,
     breaking_classes: tuple[str, ...] = (),
+    enforce_promotion: bool = False,
 ) -> dict[str, Any]:
     repo_root = repo_root.resolve()
     policy_path = _resolve(repo_root, policy_path)
@@ -80,11 +85,32 @@ def build_report(
     contract_errors.extend(_validate_extension_points(repo_root, header))
     contract_errors.extend(_validate_generated_artifacts(repo_root, policy, header))
     contract_errors.extend(_validate_runtime_state(repo_root, header))
-    contract_errors.extend(_validate_migrations(repo_root, header))
     contract_errors.extend(_validate_schema_manifests(repo_root, header))
     contract_errors.extend(_validate_release_template(repo_root, policy, header))
 
-    fragments = load_fragments(fragments_dir) if fragments_dir.exists() else []
+    try:
+        fragments = load_fragments(fragments_dir)
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+        fragments = []
+        contract_errors.append(
+            Finding(
+                "fragment-snapshot",
+                "error",
+                str(fragments_dir),
+                "unreadable release snapshot",
+                str(exc),
+            )
+        )
+    else:
+        if enforce_promotion and not fragments:
+            contract_errors.append(
+                Finding(
+                    "fragment-snapshot",
+                    "error",
+                    str(fragments_dir),
+                    "no release fragments available for promotion",
+                )
+            )
     fragment_errors, fragment_findings = _validate_fragments(
         repo_root,
         policy,
@@ -95,6 +121,11 @@ def build_report(
     findings.extend(fragment_findings)
 
     changes = structured_compatibility_changes(fragments)
+    contract_errors.extend(
+        _validate_migrations(
+            repo_root, header, changes_to_promote=changes if enforce_promotion else []
+        )
+    )
     return {
         "phase": "repository-best-in-class-phase-5.10",
         "mode": "report_only",
@@ -1010,7 +1041,12 @@ def _validate_runtime_state(repo_root: Path, header: dict[str, Any]) -> list[Fin
     return errors
 
 
-def _validate_migrations(repo_root: Path, header: dict[str, Any]) -> list[Finding]:
+def _validate_migrations(
+    repo_root: Path,
+    header: dict[str, Any],
+    *,
+    changes_to_promote: list[dict[str, object]],
+) -> list[Finding]:
     path = repo_root / str(header["migration_contract"])
     data = _read_toml(path)
     errors: list[Finding] = []
@@ -1030,6 +1066,36 @@ def _validate_migrations(repo_root: Path, header: dict[str, Any]) -> list[Findin
                         str(doc),
                     )
                 )
+    # Use the very same snapshot and contract as the metadata review. A valid
+    # release note cannot stand in for a verified migration of this generation.
+    affected = [
+        change
+        for change in changes_to_promote
+        if str(change.get("change_class", "")).strip() in _MIGRATION_CHANGE_CLASSES
+        and str(change.get("impact", "")).strip().lower() in header["breaking_impacts"]
+    ]
+    if not affected:
+        return errors
+    try:
+        decision = evaluate_promotion_gate(data)
+    except (KeyError, ValueError, TypeError) as exc:
+        errors.append(
+            Finding(
+                "migration-promotion", "error", str(path), "invalid migration contract", str(exc)
+            )
+        )
+        return errors
+    if decision.status != "full":
+        for change in affected:
+            errors.append(
+                Finding(
+                    "migration-promotion",
+                    "error",
+                    f"{change['fragment']}:{change.get('id', '')}",
+                    f"{change['change_class']} promotion is {decision.status}",
+                    f"{_relative(path, repo_root)}: " + ", ".join(decision.blockers),
+                )
+            )
     return errors
 
 
@@ -1628,12 +1694,7 @@ def _validate_fragments(
                             doc,
                         )
                     )
-            if (
-                is_breaking
-                and change_class
-                in {"runtime-state-format", "schema-openapi-abi", "persisted-artifact-format"}
-                and not migration_docs
-            ):
+            if is_breaking and change_class in _MIGRATION_CHANGE_CLASSES and not migration_docs:
                 errors.append(
                     Finding(
                         "fragment-docs",
@@ -1758,6 +1819,7 @@ def main(argv: list[str] | None = None) -> int:
         policy_path=args.policy,
         fragments_dir=args.fragments_dir,
         breaking_classes=tuple(args.breaking_class),
+        enforce_promotion=args.fail_on_contract_errors,
     )
     output = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     if args.json_output is not None:

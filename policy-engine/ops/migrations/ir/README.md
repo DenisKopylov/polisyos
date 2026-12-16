@@ -23,8 +23,9 @@ that release promotion reads.
   fixture evidence.
 - Legacy non-Trinity payloads must fail closed unless a reviewed migration
   contract explicitly reintroduces them.
-- Runtime and data-plane consumers must either read N-1 payloads directly or
-  invoke a declared migration helper before promotion.
+- Only the offline owner may translate an earlier version. Keep the source
+  and its original profile for audit. Admit one version for serving under the
+  [release decision table](../../../docs/runbooks/migration-release-promotion.md#admission-before-and-after-first-publication).
 
 ## Release Gate
 
@@ -75,6 +76,10 @@ population completeness as `not_established` until an owner-bound input and
 bridge supply and reconcile it.
 
 ### B111 rollout and promotion state
+
+These are existing technical dependencies for historical replay. The
+current multi-version reader blocks first publication until serving and
+replay are separated. No draft compatibility window is granted.
 
 Before the first v3 write, every consumer of either artifact kind must be
 confirmed able to read v1 and v3. Use a reader-only compatible release or a

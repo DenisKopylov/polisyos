@@ -15,6 +15,7 @@ from tools.ops_runners.migrations.contracts import (
     resolve_contract_root,
     resolve_helper_implementation,
     validate_helper_binding,
+    versioned_target,
 )
 
 
@@ -37,18 +38,50 @@ except ImportError:
 from polisyos.common.migrations import (
     migrate_artifact as migrate_common_artifact,
 )
-from polisyos.ir.migrations import POLICY_IR_CURRENT_VERSION
+from polisyos.ir.migrations import POLICY_IR_CURRENT_VERSION, validate_policy_ir_versions
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate object keys instead of accepting the parser's last value."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate mapping key {key!r}")
+        result[key] = value
+    return result
+
+
+def _load_yaml_without_duplicates(raw: str) -> Any:
+    """Parse YAML mappings while rejecting duplicate keys, including aliases."""
+    if yaml is None:
+        raise RuntimeError("PyYAML is not installed; only JSON is supported.")
+
+    class UniqueKeySafeLoader(yaml.SafeLoader):
+        pass
+
+    def construct_unique_mapping(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
+        loader.flatten_mapping(node)
+        result: dict[Any, Any] = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in result:
+                raise ValueError(f"duplicate mapping key {key!r}")
+            result[key] = loader.construct_object(value_node, deep=deep)
+        return result
+
+    UniqueKeySafeLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_unique_mapping
+    )
+    return yaml.load(raw, Loader=UniqueKeySafeLoader)
 
 
 def _load(path: Path) -> tuple[dict[str, Any], str]:
     raw = path.read_text(encoding="utf-8")
     if path.suffix.lower() in {".yaml", ".yml"}:
-        if yaml is None:
-            raise RuntimeError("PyYAML is not installed; only JSON is supported.")
-        payload = yaml.safe_load(raw)
+        payload = _load_yaml_without_duplicates(raw)
         fmt = "yaml"
     else:
-        payload = json.loads(raw)
+        payload = json.loads(raw, object_pairs_hook=_unique_json_object)
         fmt = "json"
     if not isinstance(payload, dict):
         raise ValueError(f"migration input must be a JSON/YAML object: {path}")
@@ -66,38 +99,183 @@ def _dump(path: Path, data: dict[str, Any], fmt: str) -> None:
     atomic_write_text(path, json.dumps(data, ensure_ascii=True, indent=2) + "\n")
 
 
+def _contract_error_context(artifact: str, data: dict[str, Any], target: str | None) -> str:
+    """Describe the artifact and source/target when its route contract is invalid."""
+    source = data.get("schema_version", "<no declared schema version>")
+    destination = target if target is not None else "<declared route>"
+    return f"{artifact} migration: source version {source!r} -> target version {destination!r}"
+
+
+def _declared_target(binding: Any) -> str:
+    """Return the sole declared target version, or a label requiring explicit selection."""
+    targets = {target for _, target in binding.version_pairs}
+    if len(targets) == 1:
+        return next(iter(targets))
+    return "<required --to>"
+
+
+def _validate_versioned_output(
+    artifact: str,
+    data: dict[str, Any],
+    migrated: object,
+    *,
+    version_field: str,
+    target: str,
+) -> dict[str, Any]:
+    """Reject an invalid converter output before replacing the destination."""
+    if not isinstance(migrated, dict):
+        raise TypeError("migration output must be a JSON/YAML object")
+    observed = migrated.get(version_field)
+    if observed != target:
+        source = data.get(version_field, "<missing>")
+        raise ValueError(
+            f"{artifact} migration incompatible: source version {source!r} -> "
+            f"target version {target!r}: converter returned {version_field}={observed!r}"
+        )
+    if artifact == "dataset_manifest" and target == "1.0":
+        draft_aliases = sorted({"datasetName", "rawHash"}.intersection(migrated))
+        if draft_aliases:
+            source = data.get(version_field, "<missing>")
+            raise ValueError(
+                f"dataset_manifest migration incompatible: source version {source!r} -> "
+                f"target version {target!r}: converter output retains draft aliases "
+                f"{draft_aliases!r}"
+            )
+    return migrated
+
+
+def _assert_distinct_input_output(input_path: Path, output_path: Path) -> None:
+    """Refuse identical, symlinked, or hard-linked migration source/destination files."""
+    try:
+        source = input_path.resolve(strict=True)
+        destination = output_path.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("cannot safely resolve migration input and output paths") from exc
+    if source == destination:
+        raise ValueError("migration input and output must be separate files")
+    try:
+        if input_path.samefile(output_path):
+            raise ValueError("migration input and output must be separate files")
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise ValueError("cannot verify migration input and output file identity") from exc
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Migrate schema artifacts to target version.")
     parser.add_argument("artifact", choices=["policy_ir", "dataset_manifest", "run_manifest"])
-    parser.add_argument("input", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("input", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--to", dest="target_version")
+    parser.add_argument(
+        "--require-promotion-ready",
+        action="store_true",
+        help="check required release evidence without reading or writing artifact data",
+    )
     args = parser.parse_args(argv)
-    binding = validate_helper_binding(args.artifact, REPO_ROOT)
-    implementation = resolve_helper_implementation(binding)
+
+    if args.require_promotion_ready:
+        if args.input is not None or args.output is not None or args.target_version is not None:
+            parser.error("--require-promotion-ready accepts no input, output, or --to")
+        validate_helper_binding(args.artifact, REPO_ROOT, require_promotion_ready=True)
+        return 0
+    if args.input is None or args.output is None:
+        parser.error("input and output are required unless --require-promotion-ready is used")
+    _assert_distinct_input_output(args.input, args.output)
 
     data, fmt = _load(args.input)
-    if args.artifact == "run_manifest":
-        migrated = implementation(
-            data,
-            manifest_path=args.input,
-            target_version=args.target_version,
+    try:
+        binding = validate_helper_binding(args.artifact, REPO_ROOT)
+    except ValueError as exc:
+        state = (
+            "ambiguous" if "ambiguous" in str(exc) or "exactly one" in str(exc) else "incompatible"
         )
+        raise ValueError(
+            f"{_contract_error_context(args.artifact, data, args.target_version)} {state}: {exc}"
+        ) from exc
+
+    if binding.route_kind == "versioned" and args.artifact in {"policy_ir", "dataset_manifest"}:
+        declared_target = args.target_version or _declared_target(binding)
+        source_version = data.get("schema_version", "<missing>")
+        if binding.source_version_field != "schema_version":
+            raise ValueError(
+                f"{args.artifact} migration incompatible: source version {source_version!r} -> "
+                f"target version {declared_target!r}: registered source field "
+                f"{binding.source_version_field!r} disagrees with selected owner's 'schema_version'"
+            )
+        try:
+            target = versioned_target(binding, data, args.target_version)
+        except ValueError as route_error:
+            if args.artifact == "policy_ir":
+                try:
+                    validate_policy_ir_versions(data, args.target_version)
+                except ValueError as reason:
+                    raise ValueError(f"{route_error}. {reason}") from reason
+            raise
+        if args.artifact == "policy_ir":
+            if target != POLICY_IR_CURRENT_VERSION:
+                raise ValueError(
+                    f"policy_ir migration incompatible: source version {source_version!r} -> "
+                    f"target version {target!r}: route target is not the current IR version"
+                )
+            implementation = resolve_helper_implementation(binding)
+            migrated = implementation(data, target)
+        else:
+            from polisyos.fabric.identity.migrations import MANIFEST_CURRENT_VERSION
+
+            if target != MANIFEST_CURRENT_VERSION:
+                raise ValueError(
+                    f"dataset_manifest migration incompatible: source version {source_version!r} -> "
+                    f"target version {target!r}: route target is not the current manifest version"
+                )
+            if data.get("schema_version") == MANIFEST_CURRENT_VERSION:
+                draft_aliases = sorted({"datasetName", "rawHash"}.intersection(data))
+                if draft_aliases:
+                    raise ValueError(
+                        f"dataset_manifest migration incompatible: source version "
+                        f"{source_version!r} -> target version {target!r}: current-version "
+                        f"identity contains draft aliases {draft_aliases!r}"
+                    )
+            implementation = resolve_helper_implementation(binding)
+            migrated = migrate_common_artifact(
+                data,
+                args.artifact,
+                target,
+                selected_edges={"0.9": ("1.0", implementation)},
+            )
+        output_data = _validate_versioned_output(
+            args.artifact,
+            data,
+            migrated,
+            version_field=binding.source_version_field,
+            target=target,
+        )
+        _dump(args.output, output_data, fmt)
+        return 0
+
+    if binding.route_kind == "path_only" and args.artifact == "run_manifest":
+        if args.target_version is not None:
+            raise ValueError(
+                f"run_manifest migration incompatible: source version <path-only> -> "
+                f"target version {args.target_version!r}: route does not declare schema conversion"
+            )
+        implementation = resolve_helper_implementation(binding)
+        migrated = implementation(data, manifest_path=args.input, target_version=None)
+        if not isinstance(migrated, dict):
+            raise TypeError("migration output must be a JSON/YAML object")
+        if "schema_version" in data and migrated.get("schema_version") != data["schema_version"]:
+            raise ValueError(
+                "run_manifest path-only migration changed schema_version; "
+                "no version conversion is registered"
+            )
         _dump(args.output, migrated, fmt)
         return 0
 
-    if args.artifact == "policy_ir":
-        target = args.target_version or POLICY_IR_CURRENT_VERSION
-        migrated = implementation(data, target)
-    else:
-        from polisyos.fabric.identity.migrations import MANIFEST_CURRENT_VERSION
-
-        target = args.target_version or MANIFEST_CURRENT_VERSION
-        migrated = migrate_common_artifact(
-            data, args.artifact, target, selected_edges={"0.9": ("1.0", implementation)}
-        )
-    _dump(args.output, migrated, fmt)
-    return 0
+    raise ValueError(
+        f"{args.artifact} migration incompatible: unsupported route_kind "
+        f"{binding.route_kind!r} for this CLI"
+    )
 
 
 if __name__ == "__main__":

@@ -455,7 +455,27 @@ def test_finite_format_matrix_separates_conversion_from_registry_admission(
     curated = tmp_path / "curated"
     curated.mkdir()
     output = curated / "baseline_manifest.json"
-    assert canonical_main(["dataset_manifest", str(source), str(output)]) == 0
+    argv = ["dataset_manifest", str(source), str(output)]
+    if profile in {"equal_aliases", "conflicting_aliases"}:
+        from polisyos.common.migrations import migrate_artifact
+        from polisyos.fabric.identity.migrations import migrate_manifest_0_9_to_1_0
+
+        output.write_bytes(b"prior generation")
+        with pytest.raises(ValueError, match="converter output retains draft aliases"):
+            canonical_main(argv)
+        assert output.read_bytes() == b"prior generation"
+        assert source.read_bytes() == before
+        # Replay the historical format-only output against the independent
+        # reader. Existing files must still be rejected without losing either value.
+        historical = migrate_artifact(
+            payload,
+            "dataset_manifest",
+            "1.0",
+            selected_edges={"0.9": ("1.0", migrate_manifest_0_9_to_1_0)},
+        )
+        output.write_text(json.dumps(historical))
+    else:
+        assert canonical_main(argv) == 0
     converted = json.loads(output.read_text())
     assert converted["schema_version"] == "1.0"
     assert ("created_at" in converted) == ("created_at" in payload)

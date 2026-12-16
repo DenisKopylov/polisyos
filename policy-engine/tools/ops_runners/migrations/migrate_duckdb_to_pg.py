@@ -63,7 +63,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv) if argv is not None else parse_args()
-    validate_helper_binding("duckdb_to_postgresql")
+    validate_helper_binding(
+        "duckdb_to_postgresql",
+        expected_implementation="tools.ops_runners.migrations.migrate_duckdb_to_pg",
+        expected_route_kind="database_copy",
+    )
     tenant_id = str(uuid.UUID(args.tenant_id))
     duckdb_path = normalize_filesystem_path(
         Path(args.duckdb_path),

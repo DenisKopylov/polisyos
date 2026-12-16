@@ -11,6 +11,47 @@ Historical validation receipt (as recorded by this page): `2026-05-06` — Phase
 Evidence path: release candidate evidence bundle plus the owning migration class README under `ops/migrations/`.
 Rollback path: hold promotion, keep the previous artifact/config pair active, and use the affected surface runbook for recovery.
 
+## Admission before and after first publication
+
+Apply this rule to the DB, local state, API and stored artifacts. Before the
+first release, migrate the entire prepared set into one generation. Drafts
+do not create a compatibility window. Only the selected version may be
+read or written by the serving application. Verify this with the real
+consumers before activation. A current JSON shape or a helper exit code
+alone cannot establish eligibility.
+
+The release workflow runs the compatibility check with --fail-on-contract-errors
+against the prepared fragment directory. For a structured breaking change to
+runtime state, persisted artifacts or schema ABI, that check also calls the
+migration promotion gate. It reports the selected fragment, change, contract
+and blockers. A generation without a verifier stays blocked. Metadata-only
+inventory reports do not authorize promotion. Changes omitted from the
+prepared snapshot and undeclared impacts need separate source review.
+
+After publication, only the offline forward migrator may take a previously
+published version as migration input. Register one responsible owner, the
+exact pair and a deterministic conversion before upgrading the runtime.
+Keep historical originals available for audit under their original rules.
+A request to serve two versions needs a separate decision covering affected
+clients, the measured overlap and a removal date.
+
+| Translation result | Operator action | Eligible for activation |
+| --- | --- | --- |
+| Complete and uniquely resolved | Reconcile every input, reference and outcome against the verified copy. Replay the same operation and test recovery. | Only after all checks and the release owner's decision. |
+| Partial | Preserve the source and each limitation, identify the missing inputs and rerun from the verified copy. | Hold the generation. |
+| Incompatible or unsupported | Report family, observed version, intended version and reason before writing output. | Hold until an approved path exists. |
+| Ambiguous or missing origin | Retain the alternatives or missing evidence for owner review. Never guess a version, tenant or authority. | Hold until the source and a single path are established. |
+
+A complete translation can faithfully retain a partial or contested
+**source decision**. Translation success never promotes that decision.
+Record input and output content digests, source and target references,
+manifest profiles, owner, rule and converter versions in the migration
+receipt. Verify a separate copy, run a dry run, reconcile identities,
+counts and content, prove an idempotent replay, resume after interruption
+and rehearse restore of the previous coherent generation. Require a
+signature only where the active release owner requires it. A missing
+check keeps the current generation in place.
+
 ## Symptom
 
 - a release candidate changes DB schema, runtime-state format, API schema
@@ -25,8 +66,7 @@ Rollback path: hold promotion, keep the previous artifact/config pair active, an
 - migration implementation landed without updating `ops/migrations/**`;
 - OpenAPI, generated client, or IR snapshot changed without compatibility
   classification;
-- runtime-state cleanup or reader behavior changed without N-1/read/export
-  guidance;
+- runtime-state cleanup or reader behavior changed without a verified forward path;
 - persisted artifacts require a helper run, but release evidence does not tell
   operators when and how to run it.
 
@@ -85,8 +125,8 @@ not establish external consumer adoption or authorize the rollout.
   approval are present.
 - For DB changes, do not run rollback SQL unless `db/README.md` and the release
   incident owner both classify it as emergency rollback.
-- For runtime-state changes, prefer export/dual-read compatibility over
-  destructive cleanup.
+- For runtime-state changes, restore the verified previous generation
+  with its matching application. Preserve the interrupted copy for review.
 - For API/OpenAPI generated clients and IR schema snapshots, roll back those
   generated surfaces together with the code that produced them. This applies
   to generated clients and snapshots; it does not authorize rewriting
@@ -94,6 +134,11 @@ not establish external consumer adoption or authorize the rollout.
   persisted-artifact recovery.
 
 ### B111 Scientist frontier artifact v3
+
+The following constraints describe the existing replay implementation.
+Its two-version reader is an open migration dependency. Until the owner
+provides a single serving format and a separate historical replay path,
+keep the affected generation on hold.
 
 For `PolicyFrontierReport` and `RejectedAlternativesSummary`, follow the
 IR migration guidance in `ops/migrations/ir/README.md`, under “Scientist Frontier

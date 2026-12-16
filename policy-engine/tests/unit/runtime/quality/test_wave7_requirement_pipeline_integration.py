@@ -63,17 +63,26 @@ def test_requirement_spec_pipeline_runs_real_w7_adapters_and_acquisition_bridge(
         participation_records=[_participation_record()],
     )
 
-    assert report["status"] == "pass"
+    # The real Lex owner can locate the norm, but has no independent
+    # claim-to-source proof. Four other bindings must not override that limit.
+    assert report["status"] == "blocked"
     assert report["capability_reality_label"] == "implemented"
     assert report["producer_state_summary"]["final_states"] == {
         "fabric": "emitted_binding",
         "foundry": "emitted_binding",
-        "lex": "emitted_binding",
+        "lex": "blocked",
         "participation": "emitted_binding",
         "scholar": "emitted_binding",
     }
     assert report["compiled_requirement_interfaces"]["fabric"]["summary"]["selected"] == 1
-    assert report["compiled_requirement_interfaces"]["lex"]["summary"]["selected"] >= 1
+    legal = report["compiled_requirement_interfaces"]["lex"]
+    assert legal["summary"]["candidate_norm_count"] == 1
+    assert legal["summary"]["selected_norm_ref_count"] == 0
+    assert legal["legal_relation_refusal"] == {
+        "code": "legal_source_relation_verification_not_established",
+        "status": "verification_missing",
+    }
+    assert legal["legal_authority_records"][0]["reader_effect"] == "claim_legal_authority_blocked"
     foundry_summary = report["compiled_requirement_interfaces"]["foundry"]["summary"]
     assert foundry_summary["selected_method_count"] == 1
     assert report["compiled_requirement_interfaces"]["scholar"]["status"] == "pass"

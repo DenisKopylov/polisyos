@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 ScholarPublicationTier = Literal[
     "grey_literature",
@@ -61,6 +62,21 @@ _PARTICIPATION_USES = frozenset(
         "role_feasibility",
     }
 )
+
+
+# Keep the selected subset aligned with CapabilityBindingStatus without importing
+# runtime capability code into this package and creating a dependency cycle.
+_SCHOLAR_SELECTED_CAPABILITY_STATUSES = frozenset(
+    {
+        "selected_exact",
+        "selected_derived",
+        "selected_proxy_with_limitation",
+        "selected_with_conflict_marker",
+        "selected_context_only",
+        "selected_simulation_only",
+    }
+)
+_SCHOLAR_SUPPORTED_CAPABILITY_STATUSES = frozenset({"selected_exact", "selected_derived"})
 
 
 class ScholarDependentCorpusCollapseRule(BaseModel):
@@ -181,22 +197,53 @@ def build_scholar_capability_requirement_bindings(
 ) -> dict[str, Any]:
     """Bind Scholar support requirements to construct-linked SKG capabilities.
 
-    The adapter consumes the shared capability graph. It keeps Scholar support
-    advisory for claim evidence, but makes causal-edge, transport, contested,
-    parameter, and boundary-condition refs visible to downstream orchestration.
+    Exact requirement and claim bindings take precedence over whole-identifier
+    construct matches. A unique selected binding is required; ranking only orders
+    diagnostics and never resolves competing selected bindings.
     """
 
     requirements = normalize_scholar_support_requirement_specs(scholar_support_requirement_specs)
     bindings = [_payload(binding) for binding in capability_bindings]
+    ranked_bindings = [
+        (_scholar_binding_rank(binding), index, binding) for index, binding in enumerate(bindings)
+    ]
+    ranked_bindings.sort(
+        key=lambda row: (row[0], _capability_ref(row[2]), _text(row[2].get("binding_id")), row[1])
+    )
     support_links: list[dict[str, Any]] = []
     blockers: list[dict[str, Any]] = []
     for requirement in requirements:
-        matches = [
-            binding
-            for binding in bindings
-            if _scholar_binding_matches_requirement(binding, requirement)
-        ]
-        if not matches:
+        exact_matches: list[tuple[int, dict[str, Any]]] = []
+        construct_matches: list[tuple[int, dict[str, Any]]] = []
+        scope_conflict_matches: list[tuple[int, dict[str, Any]]] = []
+        for _, index, binding in ranked_bindings:
+            match_kind = _scholar_binding_match_kind(binding, requirement)
+            if match_kind == "exact":
+                exact_matches.append((index, binding))
+            elif match_kind == "construct":
+                construct_matches.append((index, binding))
+            elif match_kind == "scope_conflict":
+                scope_conflict_matches.append((index, binding))
+
+        if scope_conflict_matches:
+            conflicting_refs = sorted(
+                ref for _, binding in scope_conflict_matches if (ref := _capability_ref(binding))
+            )
+            blockers.append(
+                {
+                    "code": "scholar_capability_binding_scope_conflict",
+                    "severity": "fail",
+                    "requirement_id": requirement.requirement_id,
+                    "claim_id": requirement.claim_id,
+                    "capability_refs": conflicting_refs,
+                    "observed": "explicit_requirement_and_claim_ids_conflict",
+                    "capability_reality_label": "bridge_missing",
+                }
+            )
+            continue
+
+        matched = exact_matches or construct_matches
+        if not matched:
             blockers.append(
                 {
                     "code": "scholar_capability_binding_missing",
@@ -207,11 +254,91 @@ def build_scholar_capability_requirement_bindings(
                 }
             )
             continue
-        selected = sorted(matches, key=_scholar_binding_rank)[0]
-        link = _scholar_support_link_from_capability(selected, requirement)
+
+        matching_basis = "exact" if exact_matches else "construct"
+        selected_matches = [
+            (index, binding) for index, binding in matched if _scholar_binding_is_selected(binding)
+        ]
+        if not selected_matches:
+            refs = sorted(ref for _, binding in matched if (ref := _capability_ref(binding)))
+            blockers.append(
+                {
+                    "code": "scholar_capability_binding_not_selected",
+                    "severity": "fail",
+                    "requirement_id": requirement.requirement_id,
+                    "claim_id": requirement.claim_id,
+                    "matching_basis": matching_basis,
+                    "capability_refs": refs,
+                    "capability_reality_label": "bridge_missing",
+                }
+            )
+            continue
+        if len(selected_matches) > 1:
+            selected_refs = sorted(
+                _text(binding.get("selected_capability_ref")) for _, binding in selected_matches
+            )
+            blockers.append(
+                {
+                    "code": "scholar_capability_binding_ambiguous",
+                    "severity": "fail",
+                    "requirement_id": requirement.requirement_id,
+                    "claim_id": requirement.claim_id,
+                    "matching_basis": matching_basis,
+                    "capability_refs": selected_refs,
+                    "selected_capability_refs": selected_refs,
+                    "capability_reality_label": "bridge_missing",
+                }
+            )
+            continue
+
+        selected_index, selected_binding = selected_matches[0]
+        alternative_refs = {
+            ref
+            for index, binding in (*exact_matches, *construct_matches)
+            if index != selected_index
+            if (ref := _capability_ref(binding))
+        }
+        alternative_refs.update(_rejected_alternative_refs(selected_binding))
+        link, transport_issue, authority_issue = _scholar_support_link_from_capability(
+            selected_binding,
+            requirement,
+            rejected_alternative_refs=sorted(alternative_refs),
+        )
         support_links.append(link)
-        transport_score = float(link.get("transport_score") or 0.0)
-        if transport_score < 0.5:
+        transport_score = link["transport_score"]
+        if authority_issue is not None:
+            blockers.append(
+                {
+                    "code": "scholar_capability_authority_not_admissible",
+                    "severity": "fail",
+                    "requirement_id": requirement.requirement_id,
+                    "claim_id": requirement.claim_id,
+                    "capability_ref": link.get("capability_ref"),
+                    "observed": authority_issue,
+                    "capability_reality_label": "implemented",
+                }
+            )
+        if transport_issue is not None:
+            blockers.append(
+                {
+                    "code": (
+                        "scholar_capability_transport_score_provenance_missing"
+                        if transport_issue == "provenance_missing"
+                        else "scholar_capability_transport_score_unavailable"
+                    ),
+                    "severity": "fail",
+                    "requirement_id": requirement.requirement_id,
+                    "claim_id": requirement.claim_id,
+                    "capability_ref": link.get("capability_ref"),
+                    "construct_ref": link.get("construct_ref"),
+                    "observed": transport_issue,
+                    "required": "ac_skg_transport_score_refs"
+                    if transport_issue == "provenance_missing"
+                    else None,
+                    "capability_reality_label": "implemented",
+                }
+            )
+        elif transport_score is not None and transport_score < 0.5:
             blockers.append(
                 {
                     "code": "scholar_capability_transport_below_floor",
@@ -229,7 +356,7 @@ def build_scholar_capability_requirement_bindings(
             blockers.append(
                 {
                     "code": "scholar_capability_contested_edge_review_required",
-                    "severity": "warning",
+                    "severity": "fail",
                     "requirement_id": requirement.requirement_id,
                     "claim_id": requirement.claim_id,
                     "capability_ref": link.get("capability_ref"),
@@ -414,28 +541,67 @@ class ScholarSupportRequirementCompiler:
 def normalize_scholar_support_requirement_specs(
     value: object,
 ) -> list[ScholarSupportRequirementSpec]:
-    """Normalize mixed requirement-spec payloads into typed specs."""
+    """Normalize supported requirement payload shapes without dropping bad rows."""
 
     if value is None:
         return []
     if isinstance(value, ScholarSupportRequirementCompilationResult):
-        return list(value.requirements)
-    if isinstance(value, ScholarSupportRequirementSpec):
-        return [value]
-    if isinstance(value, Mapping):
+        specs = list(value.requirements)
+    elif isinstance(value, ScholarSupportRequirementSpec):
+        specs = [value]
+    elif isinstance(value, Mapping):
         if "requirements" in value:
-            result = ScholarSupportRequirementCompilationResult.model_validate(value)
-            return list(result.requirements)
-        return [ScholarSupportRequirementSpec.model_validate(value)]
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-        return []
-    specs: list[ScholarSupportRequirementSpec] = []
-    for item in value:
-        if isinstance(item, ScholarSupportRequirementSpec):
-            specs.append(item)
-        elif isinstance(item, Mapping):
-            specs.append(ScholarSupportRequirementSpec.model_validate(item))
+            specs = list(
+                ScholarSupportRequirementCompilationResult.model_validate(value).requirements
+            )
+        else:
+            specs = [ScholarSupportRequirementSpec.model_validate(value)]
+    elif isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        specs = []
+        for index, item in enumerate(value):
+            if isinstance(item, ScholarSupportRequirementSpec):
+                specs.append(item)
+            elif isinstance(item, Mapping):
+                try:
+                    specs.append(ScholarSupportRequirementSpec.model_validate(item))
+                except ValidationError as exc:
+                    raise ValueError(
+                        f"invalid Scholar support requirement at sequence index {index}"
+                    ) from exc
+            else:
+                raise ValueError(
+                    f"unsupported Scholar support requirement at sequence index {index}: "
+                    f"{type(item).__name__}"
+                )
+    else:
+        raise TypeError(
+            "Scholar support requirements must be None, a spec, a result, a mapping, "
+            "or a sequence of specs/mappings"
+        )
+    _validate_unique_requirement_claim_ids(specs)
     return specs
+
+
+def _validate_unique_requirement_claim_ids(
+    specs: Sequence[ScholarSupportRequirementSpec],
+) -> None:
+    seen_claim_ids: dict[str, int] = {}
+    seen_requirement_ids: dict[str, int] = {}
+    for index, spec in enumerate(specs):
+        previous_claim_index = seen_claim_ids.get(spec.claim_id)
+        if previous_claim_index is not None:
+            raise ValueError(
+                f"duplicate claim_id {spec.claim_id!r} in Scholar requirements "
+                f"at indexes {previous_claim_index} and {index}"
+            )
+        previous_requirement_index = seen_requirement_ids.get(spec.requirement_id)
+        if previous_requirement_index is not None:
+            raise ValueError(
+                f"duplicate requirement_id {spec.requirement_id!r} in Scholar requirements "
+                f"at indexes {previous_requirement_index} and {index}"
+            )
+        seen_claim_ids[spec.claim_id] = index
+        seen_requirement_ids[spec.requirement_id] = index
 
 
 def requirement_specs_by_claim(
@@ -443,6 +609,7 @@ def requirement_specs_by_claim(
 ) -> dict[str, ScholarSupportRequirementSpec]:
     """Index Scholar requirement specs by claim id."""
 
+    _validate_unique_requirement_claim_ids(specs)
     return {spec.claim_id: spec for spec in specs}
 
 
@@ -512,46 +679,103 @@ def _default_collapse_rules() -> list[ScholarDependentCorpusCollapseRule]:
 def _scholar_support_link_from_capability(
     binding: Mapping[str, Any],
     requirement: ScholarSupportRequirementSpec,
-) -> dict[str, Any]:
+    *,
+    rejected_alternative_refs: Sequence[str],
+) -> tuple[dict[str, Any], str | None, str | None]:
     metadata = _mapping(binding.get("metadata"))
-    capability_ref = _text(binding.get("selected_capability_ref") or binding.get("capability_ref"))
-    transport_score = _float(metadata.get("transport_score"))
-    if transport_score is None:
-        transport_score = _float(binding.get("transport_score"))
-    transport_score = 1.0 if transport_score is None else transport_score
-    degraded = transport_score < 0.5
-    return {
-        "link_id": f"scholar-capability:{_slug(requirement.requirement_id)}",
-        "support_link_ref": f"scholar-support-ref:{requirement.requirement_id}",
-        "requirement_id": requirement.requirement_id,
-        "claim_id": requirement.claim_id,
-        "claim_text": requirement.claim_text,
-        "capability_ref": capability_ref,
-        "construct_ref": _text(binding.get("construct_ref")),
-        "capability_index_ref": _text(binding.get("capability_index_ref")),
-        "construct_registry_ref": _text(binding.get("construct_registry_ref")),
-        "authority_composition_rule_ref": _text(
-            binding.get("authority_composition_rule_ref") or binding.get("rule_version_ref")
-        ),
-        "authority_envelope_result": "limited" if degraded else "advisory",
-        "support_status": "limited" if degraded else "supported",
-        "support_score": _float(metadata.get("support_score")) or 0.0,
-        "transport_score": transport_score,
-        "authority_degradation_reason": "transport_score_below_0_5" if degraded else None,
-        "ac_skg_edge_refs": _text_list(metadata.get("ac_skg_edge_refs")),
-        "ac_skg_transport_score_refs": _text_list(metadata.get("ac_skg_transport_score_refs")),
-        "ac_skg_contested_edge_refs": _text_list(metadata.get("ac_skg_contested_edge_refs")),
-        "ac_parameter_estimate_refs": _text_list(metadata.get("ac_parameter_estimate_refs")),
-        "ac_boundary_condition_refs": _text_list(metadata.get("ac_boundary_condition_refs")),
-        "limitations": _text_list(binding.get("limitations")),
-        "metadata": metadata,
-    }
+    capability_ref = _capability_ref(binding)
+    transport_score, transport_issue = _validated_transport_score(binding, metadata)
+    authority_issue = _capability_authority_issue(binding)
+    contested_edge_refs = _text_list(metadata.get("ac_skg_contested_edge_refs"))
+    degraded = (
+        authority_issue is not None
+        or transport_issue is not None
+        or transport_score is None
+        or transport_score < 0.5
+        or bool(contested_edge_refs)
+    )
+    if transport_issue == "provenance_missing":
+        degradation_reason = "transport_score_provenance_missing"
+    elif transport_issue is not None:
+        degradation_reason = "transport_score_unavailable"
+    elif transport_score is None or transport_score < 0.5:
+        degradation_reason = "transport_score_below_0_5"
+    elif authority_issue is not None:
+        degradation_reason = authority_issue
+    elif contested_edge_refs:
+        degradation_reason = "contested_edge_review_required"
+    else:
+        degradation_reason = None
+    rejected_alternatives = binding.get("rejected_alternatives") or []
+    if isinstance(rejected_alternatives, str | bytes | bytearray):
+        rejected_alternatives = [rejected_alternatives]
+    elif not isinstance(rejected_alternatives, Sequence):
+        rejected_alternatives = []
+    return (
+        {
+            "link_id": f"scholar-capability:{_slug(requirement.requirement_id)}",
+            "support_link_ref": f"scholar-support-ref:{requirement.requirement_id}",
+            "requirement_id": requirement.requirement_id,
+            "claim_id": requirement.claim_id,
+            "claim_text": requirement.claim_text,
+            "capability_ref": capability_ref,
+            "construct_ref": _text(binding.get("construct_ref")),
+            "capability_index_ref": _text(binding.get("capability_index_ref")),
+            "construct_registry_ref": _text(binding.get("construct_registry_ref")),
+            "authority_composition_rule_ref": _text(
+                binding.get("authority_composition_rule_ref") or binding.get("rule_version_ref")
+            ),
+            "authority_envelope_result": "limited" if degraded else "advisory",
+            "support_status": "limited" if degraded else "supported",
+            "support_score": _float(metadata.get("support_score")) or 0.0,
+            "transport_score": transport_score,
+            "transport_score_state": transport_issue or "valid",
+            "authority_degradation_reason": degradation_reason,
+            "capability_binding_status": _text(binding.get("status")),
+            "capability_authority_envelope_result": binding.get("authority_envelope_result"),
+            "capability_satisfies_claim_evidence": binding.get("satisfies_claim_evidence"),
+            "ac_skg_edge_refs": _text_list(metadata.get("ac_skg_edge_refs")),
+            "ac_skg_transport_score_refs": _text_list(metadata.get("ac_skg_transport_score_refs")),
+            "ac_skg_contested_edge_refs": contested_edge_refs,
+            "ac_parameter_estimate_refs": _text_list(metadata.get("ac_parameter_estimate_refs")),
+            "ac_boundary_condition_refs": _text_list(metadata.get("ac_boundary_condition_refs")),
+            "limitations": _text_list(binding.get("limitations")),
+            "rejected_alternative_refs": list(rejected_alternative_refs),
+            "rejected_alternatives": list(rejected_alternatives),
+            "metadata": metadata,
+        },
+        transport_issue,
+        authority_issue,
+    )
 
 
-def _scholar_binding_matches_requirement(
+def _validated_transport_score(
+    binding: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+) -> tuple[float | None, Literal["missing", "invalid", "provenance_missing"] | None]:
+    if "transport_score" in metadata:
+        raw_score = metadata["transport_score"]
+    else:
+        raw_score = binding.get("transport_score")
+    if raw_score is None or (isinstance(raw_score, str) and not raw_score.strip()):
+        return None, "missing"
+    if isinstance(raw_score, bool):
+        return None, "invalid"
+    try:
+        score = float(raw_score)
+    except (OverflowError, TypeError, ValueError):
+        return None, "invalid"
+    if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+        return None, "invalid"
+    if not _text_list(metadata.get("ac_skg_transport_score_refs")):
+        return score, "provenance_missing"
+    return score, None
+
+
+def _scholar_binding_match_kind(
     binding: Mapping[str, Any],
     requirement: ScholarSupportRequirementSpec,
-) -> bool:
+) -> Literal["exact", "construct", "scope_conflict"] | None:
     modalities = {item.casefold() for item in _text_list(binding.get("modality"))}
     mode = _text(binding.get("evidence_mode")).casefold()
     metadata = _mapping(binding.get("metadata"))
@@ -560,34 +784,118 @@ def _scholar_binding_matches_requirement(
         or mode == "scholarly_causal_support"
         or metadata.get("ac_skg_edge_refs")
     ):
-        return False
-    if _text(binding.get("requirement_id")) == requirement.requirement_id:
-        return True
-    claim_refs = set(_text_list(binding.get("target_claim_ids")))
-    if requirement.claim_id in claim_refs:
-        return True
-    construct = _text(binding.get("construct_ref")).removeprefix("construct:")
-    if not construct:
-        return False
-    return any(construct in ref.removeprefix("concept:") for ref in requirement.concept_spine_refs)
+        return None
+    binding_requirement_id = _text(binding.get("requirement_id"))
+    direct_claim_id = _text(binding.get("claim_id"))
+    target_claim_ids = set(_text_list(binding.get("target_claim_ids")))
+    requirement_matches = binding_requirement_id == requirement.requirement_id
+    direct_claim_matches = direct_claim_id == requirement.claim_id
+    target_claim_matches = requirement.claim_id in target_claim_ids
+    target_claims_are_foreign = bool(target_claim_ids) and not target_claim_matches
+
+    if requirement_matches and (direct_claim_id and not direct_claim_matches):
+        return "scope_conflict"
+    if requirement_matches and target_claims_are_foreign:
+        return "scope_conflict"
+    if binding_requirement_id and not requirement_matches:
+        if direct_claim_matches or target_claim_matches:
+            return "scope_conflict"
+        return None
+    if direct_claim_id and not direct_claim_matches:
+        if requirement_matches or target_claim_matches:
+            return "scope_conflict"
+        return None
+    if target_claims_are_foreign:
+        if requirement_matches or direct_claim_matches:
+            return "scope_conflict"
+        return None
+    if requirement_matches or direct_claim_matches or target_claim_matches:
+        return "exact"
+    if target_claim_ids:
+        return None
+    construct_id = _canonical_reference_id(
+        binding.get("construct_ref"),
+        prefixes=("construct:", "construct."),
+    )
+    if not construct_id:
+        return None
+    concept_ids = {
+        _canonical_reference_id(ref, prefixes=("concept:", "concept."))
+        for ref in requirement.concept_spine_refs
+    }
+    return "construct" if construct_id in concept_ids else None
+
+
+def _canonical_reference_id(value: object, *, prefixes: tuple[str, ...]) -> str:
+    text = _text(value)
+    for prefix in prefixes:
+        if text.startswith(prefix):
+            return text[len(prefix) :].strip()
+    return text
+
+
+def _scholar_binding_is_selected(binding: Mapping[str, Any]) -> bool:
+    return _text(binding.get("status")) in _SCHOLAR_SELECTED_CAPABILITY_STATUSES and bool(
+        _text(binding.get("selected_capability_ref"))
+    )
+
+
+def _capability_authority_issue(binding: Mapping[str, Any]) -> str | None:
+    status = _text(binding.get("status"))
+    if status not in _SCHOLAR_SUPPORTED_CAPABILITY_STATUSES:
+        return "capability_status_not_admissible"
+    if "authority_envelope_result" not in binding:
+        return "authority_envelope_missing"
+    if binding.get("authority_envelope_result") != "admissible":
+        return "authority_envelope_not_admissible"
+    if "satisfies_claim_evidence" not in binding:
+        return "claim_evidence_attestation_missing"
+    satisfies = binding.get("satisfies_claim_evidence")
+    # A scholar-only capability is deliberately ineligible for claim closeout.
+    # Its admissible use here is advisory method support.
+    if (
+        satisfies is False
+        and binding.get("evidence_mode") == "scholarly_causal_support"
+        and set(_text_list(binding.get("modality"))) == {"scholar_claim"}
+    ):
+        return None
+    if satisfies is not True:
+        return "claim_evidence_not_satisfied"
+    return None
+
+
+def _capability_ref(binding: Mapping[str, Any]) -> str:
+    return _text(binding.get("selected_capability_ref") or binding.get("capability_ref"))
+
+
+def _rejected_alternative_refs(binding: Mapping[str, Any]) -> set[str]:
+    alternatives = binding.get("rejected_alternatives")
+    if not isinstance(alternatives, Sequence) or isinstance(alternatives, str | bytes | bytearray):
+        return set()
+    refs = {
+        _capability_ref(row)
+        for row in alternatives
+        if isinstance(row, Mapping) and _capability_ref(row)
+    }
+    return refs
 
 
 def _scholar_binding_rank(binding: Mapping[str, Any]) -> tuple[int, str]:
-    status = _text(binding.get("status"))
-    selected_rank = 0 if status.startswith("selected_") else 1
-    return (selected_rank, _text(binding.get("selected_capability_ref")))
+    """Order matched rows deterministically; rank never settles ambiguity."""
+
+    selected_rank = 0 if _scholar_binding_is_selected(binding) else 1
+    return (selected_rank, _capability_ref(binding))
 
 
 def _payload(value: object) -> dict[str, Any]:
-    if value is None:
-        return {}
     if isinstance(value, Mapping):
         return dict(value)
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
         dumped = model_dump(mode="json", exclude_none=True)
-        return dict(dumped) if isinstance(dumped, Mapping) else {}
-    return {}
+        if isinstance(dumped, Mapping):
+            return dict(dumped)
+    raise TypeError("capability binding must be a mapping or a model with mapping model_dump")
 
 
 def _mapping(value: object) -> dict[str, Any]:

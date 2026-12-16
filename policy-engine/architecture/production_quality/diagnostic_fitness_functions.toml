@@ -640,10 +640,10 @@ negative_tests = [
   "tests/unit/runtime/quality/test_scorecard.py::test_scorecard_rejects_barrier_profile_foreign_to_terminal_owner_binding",
   "tests/unit/runtime/http/test_nl_pipeline_materialization.py::test_nl_pipeline_refuses_legacy_job_without_admitted_execution_scope",
 ]
-next_diagnostic_commands = ["uv run pytest tests/unit/runtime/quality/test_run_state.py tests/unit/runtime/quality/test_scorecard.py -q"]
+next_diagnostic_commands = ["uv run pytest tests/unit/runtime/quality/test_run_state.py tests/unit/runtime/quality/test_scorecard.py tests/unit/runtime/http/test_nl_pipeline_materialization.py -q"]
 proof_sources = [
   "tests/unit/runtime/http/test_nl_pipeline_materialization.py::test_nl_pipeline_updates_control_job_progress",
-  "tests/unit/runtime/quality/test_scorecard.py::test_scorecard_reads_terminal_owner_binding_and_keeps_missing_time_blocking",
+  "tests/unit/runtime/quality/test_scorecard.py::test_scorecard_keeps_matching_owner_mapping_candidate",
 ]
 
 [[scorecard_gates]]
@@ -772,4 +772,16 @@ invariant_id = "HDS-MCG-020"
 
 [[scorecard_gates]]
 gate_name = "execution_completed"
+invariant_id = "HDS-MCG-021"
+
+[[scorecard_gates]]
+gate_name = "serious_phase_barriers_closed"
+invariant_id = "HDS-MCG-021"
+
+[[scorecard_gates]]
+gate_name = "serious_phase_barrier_owner_scope"
+invariant_id = "HDS-MCG-021"
+
+[[scorecard_gates]]
+gate_name = "serious_phase_barrier_intent_binding"
 invariant_id = "HDS-MCG-021"

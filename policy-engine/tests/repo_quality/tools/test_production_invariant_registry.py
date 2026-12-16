@@ -128,6 +128,28 @@ def test_registry_rejects_duplicate_minimum_closeout_gate_without_policy() -> No
     assert "invariant_minimum_closeout_gate_duplicate" in _issue_codes(result.as_dict())
 
 
+def test_phase_barrier_registry_rejects_each_unrecognized_gate() -> None:
+    payload = _actual_registry_payload()
+    row = next(item for item in payload["invariants"] if item["invariant_id"] == "HDS-MCG-021")
+    gates = row["scorecard_gate_names"]
+    assert set(gates) == {
+        "execution_completed",
+        "serious_phase_barriers_closed",
+        "serious_phase_barrier_owner_scope",
+        "serious_phase_barrier_intent_binding",
+    }
+    for index, name in enumerate(gates):
+        unknown = f"{name}_unverified"
+        row["scorecard_gate_names"] = [*gates[:index], unknown, *gates[index + 1 :]]
+
+        result = validate_invariant_registry_payload(payload, repo_root=REPO_ROOT)
+
+        assert result.status == "fail"
+        assert [(issue.code, issue.invariant_id, issue.value) for issue in result.issues] == [
+            ("invariant_scorecard_gate_unknown", "HDS-MCG-021", unknown)
+        ]
+
+
 def test_registry_rejects_unknown_reader_and_enforcer_mappings() -> None:
     row = _valid_row()
     row["scorecard_gate_names"] = ["not_a_scorecard_gate"]

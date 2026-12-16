@@ -203,6 +203,9 @@ KNOWN_SCORECARD_GATES = frozenset(
         "resilience_matrix_present",
         "scientist_workflow_report_passed",
         "security_assurance_report_passed",
+        "serious_phase_barriers_closed",
+        "serious_phase_barrier_intent_binding",
+        "serious_phase_barrier_owner_scope",
     }
 )
 KNOWN_READINESS_CHECKS = frozenset(

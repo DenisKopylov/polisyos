@@ -687,6 +687,12 @@ def test_phase_barrier_n9_mirrors_owner_and_intent_scorecard_gates() -> None:
 
     assert required_gates <= set(invariant["scorecard_gate_names"])
     assert required_gates <= set(fitness["scorecard_gates"])
+    assert {
+        row["gate_name"]
+        for row in fitness_doc["scorecard_gates"]
+        if row["invariant_id"] == invariant["invariant_id"]
+    } == set(invariant["scorecard_gate_names"])
+    assert invariant["next_diagnostic_command"] in fitness["next_diagnostic_commands"]
     assert required_blockers <= set(invariant["non_overridable_blockers"])
     assert {
         "tests/unit/runtime/quality/test_scorecard.py::test_scorecard_rejects_barrier_profile_foreign_to_terminal_owner_binding",

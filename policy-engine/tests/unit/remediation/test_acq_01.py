@@ -69,6 +69,7 @@ from polisyos.runtime.quality.substrate_registry import (
     SubstrateCoverage,
     SubstrateLayer,
     SubstrateRegistration,
+    SubstrateRegistry,
     SubstrateSchemaRegime,
     SubstrateTrustTier,
     build_substrate_registry,
@@ -401,24 +402,40 @@ def test_n7_without_cycle_bound_source_gap_never_calls_owner_gateway(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    controller = GenerationCycleController(
-        repo_root=tmp_path,
-        authority_scope="contract_testing",
-        measurement_root_execution_binding=_contract_testing_measurement_root_binding(tmp_path),
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_substrate_route_inputs,
+        complete_candidate_cycle_catalog_source,
+    )
+
+    inputs = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "unbound-source", include_owner_slot_manifest=True
     )
     problem = _problem()
 
     def unexpected_gateway(_problem: DesignProblem) -> object:
         raise AssertionError("an unbound request must fail before owner use")
 
-    monkeypatch.setattr(controller, "_n7_owner_gateway", unexpected_gateway)
     cycle = SimpleNamespace(
+        selected_candidate_ref="unbound-candidate",
         terminal_kind="acquisition_required",
         cycle_index=0,
         revision_request=SimpleNamespace(strategy_payload={"acquisition_request": {}}),
     )
 
-    assert controller._run_n7_acquisition_if_requested(problem, cycle=cycle) is None
+    with complete_candidate_cycle_catalog_source(inputs.root, monkeypatch) as prepared:
+        _, source, _ = prepared
+        controller = GenerationCycleController(
+            repo_root=inputs.root,
+            catalog_serving_source=source,
+            artifact_store=FileSystemCAS(tmp_path / "unbound-request-cas"),
+            authority_scope="contract_testing",
+            measurement_root_execution_binding=_contract_testing_measurement_root_binding(tmp_path),
+        )
+        monkeypatch.setattr(controller, "_n7_owner_gateway", unexpected_gateway)
+        planned = controller._plan_n7_requirement_gap_if_requested(problem, cycle=cycle)
+        assert planned is not None and planned.report.status == "blocked"
+        assert planned.report.acquisition_records == ()
+        assert controller._run_n7_acquisition_if_requested(problem, cycle=cycle) is None
 
 
 def test_n7_typed_gap_and_spec_aliases_cannot_replace_compiler_output() -> None:
@@ -1191,14 +1208,43 @@ def _published_worldbank_owner(
         publisher_patch.setattr(graph_builder, "build_graph", build_graph_with_normalized_wdi)
         publisher = _build_full_published_catalog_fixture(publisher_root, publisher_patch)
         try:
-            with monkeypatch.context() as fetch_patch:
+            from contextlib import closing
+
+            from polisyos.data_forge.read_api.catalog import DatasetCatalogGraph
+            from polisyos.runtime.quality.substrate_registry import (
+                CatalogServingSourceSelection,
+                require_catalog_serving_graph_binding,
+                resolve_catalog_serving_source,
+            )
+
+            selection = CatalogServingSourceSelection(
+                snapshot_root=publisher.snapshot_root,
+                source_owner_root=publisher_root,
+                catalog_run_profile="prod_full",
+            )
+            source = resolve_catalog_serving_source(
+                publisher_root,
+                selection=selection,
+                requested_profile=selection.catalog_run_profile,
+            )
+            with (
+                closing(
+                    DatasetCatalogGraph(
+                        source.database_path,
+                        source.index_dir,
+                        overlay_path=source.overlay_path,
+                    )
+                ) as graph,
+                monkeypatch.context() as fetch_patch,
+            ):
+                require_catalog_serving_graph_binding(graph, source)
                 # The publisher fixture controls its fetch edge while building.
                 # Reentry exercises the real connector with its own recorded edge.
                 fetch_patch.setattr(WorldBankConnector, "fetch", actual_fetch)
                 with build_worldbank_fetch_owner(
                     tmp_path / "worldbank-transport", artifact_store=artifact_store
                 ) as transport:
-                    rows = publisher.producer_graph._store._con.execute(
+                    rows = graph._store._con.execute(
                         "SELECT DISTINCT country_code, year, value FROM ds_observations "
                         "WHERE raw_variable = ? ORDER BY country_code, year",
                         ["NY.GDP.PCAP.PP.CD"],
@@ -1290,7 +1336,7 @@ def _published_worldbank_owner(
                     service = RetrievalService(
                         curated_dir=tmp_path,
                         artifact_store=artifact_store,
-                        dataset_catalog=publisher.producer_graph,
+                        dataset_catalog=graph,
                         providers=transport.providers,
                     )
                     need = DataNeed(
@@ -1334,7 +1380,7 @@ def _published_worldbank_owner(
                     if default_countries and need.geography not in default_countries:
                         raise AssertionError("published_wdi_default_country_scope_mismatch")
                     plan = plan.model_copy(update={"filters": {"country": [need.geography]}})
-                    publisher.producer_graph.bind_fetch_target(
+                    graph.bind_fetch_target(
                         metric_id=plan.metric_id,
                         connector_id=plan.connector_id,
                         request_dataset_id=plan.dataset_id,
@@ -1342,8 +1388,9 @@ def _published_worldbank_owner(
                         filters=plan.filters,
                     )
                     yield SimpleNamespace(
+                        catalog_source=source,
                         service=service,
-                        graph=publisher.producer_graph,
+                        graph=graph,
                         providers=transport.providers,
                         store=artifact_store,
                         plan=plan,
@@ -1785,6 +1832,7 @@ def _real_acq01_route(
             world_build=world_build,
             context=context,
             catalog=owner.graph,
+            catalog_source=getattr(owner, "catalog_source", None),
             providers=owner.providers,
         )
 
@@ -2118,6 +2166,7 @@ def _real_acq01_before_context(
     problem: DesignProblem,
     *,
     artifact_store: Any | None = None,
+    selected_registry: SubstrateRegistry | None = None,
     additional_policy_slot_ids: tuple[str, ...] = (),
     world_model_scope: Mapping[str, str] | None = None,
 ) -> Any:
@@ -2137,8 +2186,10 @@ def _real_acq01_before_context(
         owner_root,
         artifact_store=artifact_store,
     )
-    registry = _substrate_registry()
-    if additional_policy_slot_ids or world_model_scope:
+    from polisyos.runtime.quality.substrate_registry import persist_substrate_registry
+
+    registry = selected_registry if selected_registry is not None else _substrate_registry()
+    if additional_policy_slot_ids or world_model_scope or selected_registry is not None:
         prior = world_build.record
         scope = world_model_scope or {}
         world_build = build_world_model_record(
@@ -2170,7 +2221,11 @@ def _real_acq01_before_context(
             required_substrate_families=tuple(
                 dict.fromkeys(entry.family_id for entry in registry.entries)
             ),
-            substrate_registry_artifact_ref=prior.substrate_registry_ref.registry_artifact_ref,
+            substrate_registry_artifact_ref=(
+                prior.substrate_registry_ref.registry_artifact_ref
+                if selected_registry is None
+                else persist_substrate_registry(store, registry)
+            ),
             registry_bundle_artifact_ref=registry_bundle_ref,
             _loaded_substrate_registry=registry,
         )
@@ -2226,6 +2281,8 @@ def _real_acq01_macro_context_case(
     *,
     problem_id: str = "acq_01_real_ports",
     artifact_store: Any | None = None,
+    scope_in_request: bool = False,
+    selected_registry: SubstrateRegistry | None = None,
 ) -> Any:
     """Build the employment case with a compiler-grounded nominal-GDP context need."""
 
@@ -2262,6 +2319,7 @@ def _real_acq01_macro_context_case(
             "system_dynamics_params": {"dt": 1.0},
         },
     }
+    request_scope = runtime_hints.pop("n7_scope_profile") if scope_in_request else None
     problem = _problem(
         problem_id=problem_id,
         statement=(
@@ -2323,9 +2381,12 @@ def _real_acq01_macro_context_case(
         capability_resolver=resolver,
         repo_root=REPO_ROOT,
     )
+    acquisition_request: dict[str, Any] = {"driver": f"acquire_data:{source_family}"}
+    if request_scope is not None:
+        acquisition_request["scope_profile"] = request_scope
     compiled_basis = compiler_controller._n7_data_requirement_basis_with_report(
         problem,
-        acquisition_request={"driver": f"acquire_data:{source_family}"},
+        acquisition_request=acquisition_request,
     )
     if (
         compiled_basis.unbound_input_fields
@@ -2356,6 +2417,7 @@ def _real_acq01_macro_context_case(
         tmp_path / "nominal-gdp-before",
         problem,
         artifact_store=artifact_store,
+        selected_registry=selected_registry,
         additional_policy_slot_ids=("global.tax_rate",),
         world_model_scope={
             "region_or_jurisdiction": "US",
@@ -2415,6 +2477,7 @@ def _real_acq01_macro_context_case(
         problem=problem,
         data_spec=data_spec,
         compiler_report=compiled_basis.compilation_report,
+        request_scope=request_scope,
         capability_resolver=resolver,
         before_context=before_context,
         candidate=candidate,
@@ -2664,6 +2727,8 @@ def _build_acq01_real_route_controller(
     capability_resolver: Any | None = None,
     context_owner: Any | None = None,
     verified_scope: Any | None = None,
+    revision_policy: generation_cycle_module.RevisionPolicy | None = None,
+    proxy_score: float = 0.2,
 ) -> GenerationCycleController:
     class _RouteGenerationPort:
         async def __call__(self, current: DesignProblem, *, cycle_index: int) -> Any:
@@ -2675,7 +2740,7 @@ def _build_acq01_real_route_controller(
                 surrogate_rankings=(
                     SimpleNamespace(
                         candidate_id=case.candidate.candidate_id,
-                        score=0.2,
+                        score=proxy_score,
                         voi_estimate=0.2,
                     ),
                 ),
@@ -2700,6 +2765,7 @@ def _build_acq01_real_route_controller(
     family = case.data_spec.required_data_families[0]
     controller = GenerationCycleController(
         generation_port=_RouteGenerationPort(),
+        revision_policy=revision_policy,
         grounding_port=grounding_port
         or _FixtureAcquisitionGrounding(issue_code=f"acquire_data:{family}"),
         simulation_port=simulation,
@@ -3692,58 +3758,111 @@ async def test_n7_acq01_reentry_rebuilds_fresh_context_before_n5_and_n7(
         assert run.cycles[0].simulation.k_world_ref_before == after[1]
 
 
+@contextmanager
+def _published_macro_context_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    scope_in_request: bool = False,
+    historical_unranked: bool = False,
+) -> Iterator[tuple[Any, Any, Any]]:
+    """Admit the publisher's exact read sources for the pre-write and grown world."""
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+
+    initial_case = _real_acq01_macro_context_case(
+        tmp_path / "initial-problem",
+        scope_in_request=scope_in_request,
+    )
+    from polisyos.runtime.quality.substrate_registry import (
+        build_substrate_registry_from_existing_catalogs,
+        require_catalog_source_registry_binding,
+    )
+    from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
+
+    with (
+        _acq01_verified_job_execution(tmp_path, initial_case.problem) as job,
+        _published_worldbank_owner(
+            tmp_path / "published-worldbank-owner",
+            monkeypatch,
+            artifact_store=job.store,
+            geography="US",
+            metric="gdp",
+            time_start="2022",
+            time_end="2022",
+        ) as selected_owner,
+    ):
+        source = selected_owner.catalog_source
+        _write_substrate_catalog_fixture(source.repo_root)
+        with catalog_serving_source_scope(source):
+            registry = build_substrate_registry_from_existing_catalogs(source.repo_root)
+            require_catalog_source_registry_binding(source.repo_root, registry, source)
+        case = _real_acq01_macro_context_case(
+            tmp_path / "job-scoped-case",
+            artifact_store=job.store,
+            selected_registry=registry,
+            scope_in_request=scope_in_request,
+        )
+        if scope_in_request:
+            assert not any(key.startswith("n7_") for key in case.problem.runtime_hints)
+        assert case.problem.model_dump(mode="json") == initial_case.problem.model_dump(mode="json")
+        assert case.compiler_report.input_content_hash == (
+            initial_case.compiler_report.input_content_hash
+        )
+        assert not {
+            "n7_data_requirement_specs",
+            "data_requirement_specs",
+            "compiled_requirement_specs",
+        }.intersection(case.problem.runtime_hints)
+        assert case.compiler_report.requirement_basis.source == "governed_capability_resolution"
+        assert case.compiler_report.requirement_basis.basis_grade == "recomputed"
+        assert case.data_spec.required_data_families == ("wdi_nominal_gdp_annual",)
+        if historical_unranked:
+            case.candidate.candidate_id = "candidate_" + case.candidate.atom.content_hash[7:23]
+
+        with _real_acq01_route(
+            tmp_path,
+            case.problem,
+            candidate_content_hash=case.candidate.atom.content_hash,
+            candidate_id=case.candidate.candidate_id,
+            target_world_slots=tuple(case.candidate.atom.target_world_slots),
+            requirement_ref=case.data_spec.requirement_id,
+            artifact_store=job.store,
+            execution_scope_binding=job.execution_scope_binding,
+            selected_metric="gdp",
+            selected_owner=selected_owner,
+            prior_context=case.before_context,
+            data_spec_override=case.data_spec,
+            compiled_requirement_family="wdi_nominal_gdp_annual",
+            world_model_scope={
+                "region_or_jurisdiction": "US",
+                "population_scope": "national_economy",
+                "policy_domain": "fiscal_credit",
+                "valid_time_scope": "2022",
+            },
+        ) as route:
+            yield case, route, job
+
+
 def test_acq01_macro_context_compiler_to_planner_preflight(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The actual N7 planner binds the compiler denominator before any physical N5."""
 
-    initial_case = _real_acq01_macro_context_case(tmp_path / "initial-problem")
-    with _acq01_verified_job_execution(tmp_path, initial_case.problem) as job:
-        case = _real_acq01_macro_context_case(
-            tmp_path / "job-scoped-case",
-            artifact_store=job.store,
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+
+    with (
+        _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job),
+        catalog_serving_source_scope(route.catalog_source),
+    ):
+        _assert_acq01_compiler_planner_preflight(
+            case=case,
+            route=route,
+            repo_root=route.catalog_source.repo_root,
+            monkeypatch=monkeypatch,
+            context_owner=job.context_owner,
+            verified_scope=job.verified_scope,
         )
-        assert case.problem.model_dump(mode="json") == initial_case.problem.model_dump(mode="json")
-        with (
-            _published_worldbank_owner(
-                tmp_path / "preflight-worldbank-owner",
-                monkeypatch,
-                artifact_store=job.store,
-                geography="US",
-                metric="gdp",
-                time_start="2022",
-                time_end="2022",
-            ) as selected_owner,
-            _real_acq01_route(
-                tmp_path,
-                case.problem,
-                candidate_content_hash=case.candidate.atom.content_hash,
-                candidate_id=case.candidate.candidate_id,
-                target_world_slots=("global.tax_rate",),
-                requirement_ref=case.data_spec.requirement_id,
-                artifact_store=job.store,
-                execution_scope_binding=job.execution_scope_binding,
-                selected_metric="gdp",
-                selected_owner=selected_owner,
-                data_spec_override=case.data_spec,
-                compiled_requirement_family="wdi_nominal_gdp_annual",
-                world_model_scope={
-                    "region_or_jurisdiction": "US",
-                    "population_scope": "national_economy",
-                    "policy_domain": "fiscal_credit",
-                    "valid_time_scope": "2022",
-                },
-            ) as route,
-        ):
-            _assert_acq01_compiler_planner_preflight(
-                case=case,
-                route=route,
-                repo_root=REPO_ROOT,
-                monkeypatch=monkeypatch,
-                context_owner=job.context_owner,
-                verified_scope=job.verified_scope,
-            )
 
 
 def test_acq01_raw_n5_without_profile_handoff_refuses_before_n7_reentry(

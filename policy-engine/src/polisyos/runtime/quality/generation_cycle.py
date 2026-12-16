@@ -28659,6 +28659,9 @@ def _cycle_with_acquisition_routing_report(
 ) -> GenerationCycleRecord:
     """Attach typed N7 routing evidence and its selected persisted report ref."""
 
+    # A compiler spec or issue code alone cannot bind a planner report to this cycle.
+    if _cycle_acquisition_requirement(cycle.grounding, cycle.value_port) is None:
+        raise GenerationCycleError("n7_planner_report_binding_refused")
     values = {name: getattr(cycle, name) for name in GenerationCycleRecord.model_fields}
     values["acquisition_routing_report"] = report
     values["acquisition_routing_report_ref"] = report_ref

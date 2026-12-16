@@ -26,11 +26,11 @@ from polisyos.core.artifacts import ArtifactRef, ArtifactStore, ArtifactWriteOpt
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.contracts.value_outer_set import DataTrust, ValueOuterSet
 from polisyos.data_requirement import (
+    CapabilityRequirementResolution,
     DataQualityMinimums,
     DataRequirementScope,
     DataRequirementSpec,
 )
-from polisyos.data_requirement.compiler import compile_data_requirements_for_scenario
 from polisyos.ir.kernel.time_semantics import TimeSemantics
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality import confidence_ledger as confidence_ledger_module
@@ -3150,12 +3150,13 @@ def _canonical_strict_world_case() -> tuple[
     fixture; it is never parsed as, or presented as, an owner-issued N4 candidate.
     """
 
+    from functools import partial
+    from tempfile import TemporaryDirectory
+
+    from polisyos.runtime.quality import intervention_substrate
     from polisyos.runtime.quality.design_generation import ShadowGeneratedCandidate
     from polisyos.runtime.quality.intervention_atom_binding import (
         intervention_atom_content_hash,
-    )
-    from polisyos.runtime.quality.intervention_substrate import (
-        production_composed_world_model_record,
     )
     from polisyos.runtime.quality.substrate_registry import (
         build_substrate_registry_from_existing_catalogs,
@@ -3164,7 +3165,18 @@ def _canonical_strict_world_case() -> tuple[
         check_layer3_gy_design_generation_contract as n4_contract,
     )
 
-    n4_result = n4_contract.validate(REPO_ROOT)
+    # Build once for the validator's repeated lookups and this context. The
+    # default workspace persists deterministic snapshots across test processes.
+    with TemporaryDirectory() as workspace, pytest.MonkeyPatch.context() as patch:
+        owner = cache(
+            partial(
+                intervention_substrate.production_composed_world_model_record,
+                workspace_dir=Path(workspace),
+            )
+        )
+        patch.setattr(intervention_substrate, "production_composed_world_model_record", owner)
+        n4_result = n4_contract.validate(REPO_ROOT)
+        world = owner(REPO_ROOT.resolve())
     assert n4_result["status"] == "fail"
     assert n4_result["issues"] == [{"code": "current_wmr_reissue_receipt_owner_projection_drift"}]
     assert n4_result["outputs"] == [n4_contract.OUTPUT_PATH]
@@ -3184,7 +3196,6 @@ def _canonical_strict_world_case() -> tuple[
     )
     assert len(matched) == 1
     problem = matched[0]
-    world = production_composed_world_model_record(REPO_ROOT)
     atom_draft = frozen_candidate.atom.model_copy(
         update={"world_model_record_ref": world.world_model_record_id}
     )
@@ -8852,9 +8863,15 @@ async def test_default_production_n7_without_runtime_store_keeps_typed_limit(
     assert acquisition_calls == 0
     assert cycle.terminal_kind == "acquisition_required"
     assert cycle.candidate_ids
-    assert cycle.counterexample.diagnostic.code == ("n6.acquisition.n7_runtime_store_not_supplied")
+    # Compilation must be preserved before the gateway may run.
+    assert controller._n7_runtime_artifact_store() is None
+    assert cycle.acquisition_routing_report is None
+    assert cycle.acquisition_receipt is None
+    assert cycle.counterexample.diagnostic.code == (
+        "n6.acquisition.n7_compiler_report_persistence_unavailable"
+    )
     assert run.candidate_summaries
-    assert run.schema_version == "policyos.runtime.generation_cycle_controller.v5"
+    assert run.schema_version == generation_cycle_module.GENERATION_CYCLE_SCHEMA_VERSION
     assert run.source_custody_limitation is not None
     assert run.source_custody_limitation.status == "not_established"
     assert run.source_custody_limitation.reason_code == "source_store_unavailable"
@@ -8927,7 +8944,7 @@ async def test_default_production_n7_without_runtime_store_keeps_typed_limit(
     assert run.strangle_receipt.status == "not_established"
     assert run.promotion_port.status == "not_promoted"
     assert run.promotion_port.reason == (
-        "generation_cycle_n6_census_not_established:n6_census_issuer_not_appointed"
+        "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established"
     )
     assert not (tmp_path / ".n7-live-cas").exists()
     assert not (tmp_path / ".polisyos" / "runtime" / "generation_source").exists()
@@ -8982,7 +8999,7 @@ def _assert_n7_reentered_in_candidate_band(
     run: GenerationCycleRun,
     controller: GenerationCycleController,
     original_atom: InterventionAtomBinding,
-    simulation_port: _N7ReentrySimulationPort,
+    simulation_calls: list[dict[str, Any]],
     value_port: _N7ReentryPendingValuePort,
     require_disjoint_source_and_target: bool = False,
 ) -> None:
@@ -9005,7 +9022,7 @@ def _assert_n7_reentered_in_candidate_band(
 
     # These behavioral signals must turn red if code keeps the receipt's
     # same-cycle re-entry markers but skips the dependent N5 callback.
-    assert len(simulation_port.calls) == 2, {
+    assert len(simulation_calls) == 2, {
         "terminal_status": run.terminal_status,
         "blocked_reason": run.blocked_reason,
         "cycle_terminal_kind": cycle.terminal_kind,
@@ -9013,7 +9030,7 @@ def _assert_n7_reentered_in_candidate_band(
         "grounding_rederivations": receipt.get("grounding_rederivations"),
         "affected_region": receipt.get("affected_region"),
     }
-    initial, reentered = simulation_port.calls
+    initial, reentered = simulation_calls
     assert initial["candidate_id"] == reentered["candidate_id"] == cycle.selected_candidate_ref
     assert initial["cycle_index"] == reentered["cycle_index"] == cycle.cycle_index
     assert initial["candidate_content_hash"] == original_atom.content_hash
@@ -9675,6 +9692,22 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
     monkeypatch: pytest.MonkeyPatch,
     historical_unranked: bool,
 ) -> None:
+    _exercise_acq01_same_cycle_reentry(
+        tmp_path,
+        monkeypatch,
+        historical_unranked=historical_unranked,
+    )
+
+
+def _exercise_acq01_same_cycle_reentry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    historical_unranked: bool = False,
+    block_after_reentry: bool = False,
+    scope_in_request: bool = False,
+) -> None:
+    """Exercise the real compiler, publisher, measurement and world-context chain."""
     import asyncio
 
     from polisyos.core.artifacts import (
@@ -9689,14 +9722,12 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
         run_acquisition_closed_loop,
         validate_acquisition_receipt,
     )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from tests.unit.remediation.test_acq_01 import (
-        _acq01_verified_job_execution,
         _Acq01MacroContextGrounding,
         _assert_n7_world_model_record_semantics,
         _build_acq01_real_route_controller,
-        _published_worldbank_owner,
-        _real_acq01_macro_context_case,
-        _real_acq01_route,
+        _published_macro_context_case,
         _WorldBoundSimulation,
     )
 
@@ -9735,69 +9766,43 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
             )
             return super().__call__(**kwargs)
 
-    initial_case = _real_acq01_macro_context_case(tmp_path / "initial-problem")
-    with _acq01_verified_job_execution(tmp_path, initial_case.problem) as job:
-        case = _real_acq01_macro_context_case(
-            tmp_path / "job-scoped-case",
-            artifact_store=job.store,
-        )
-        assert case.problem.model_dump(mode="json") == initial_case.problem.model_dump(mode="json")
-        assert case.compiler_report.input_content_hash == (
-            initial_case.compiler_report.input_content_hash
-        )
-        assert not {
-            "n7_data_requirement_specs",
-            "data_requirement_specs",
-            "compiled_requirement_specs",
-        }.intersection(case.problem.runtime_hints)
-        assert case.compiler_report.requirement_basis.source == "governed_capability_resolution"
-        assert case.compiler_report.requirement_basis.basis_grade == "recomputed"
-        assert case.data_spec.required_data_families == ("wdi_nominal_gdp_annual",)
-        if historical_unranked:
-            case.candidate.candidate_id = "candidate_" + case.candidate.atom.content_hash[7:23]
-
-        with (
-            _published_worldbank_owner(
-                tmp_path / "published-worldbank-owner",
-                monkeypatch,
-                artifact_store=job.store,
-                geography="US",
-                metric="gdp",
-                time_start="2022",
-                time_end="2022",
-            ) as selected_owner,
-            _real_acq01_route(
-                tmp_path,
-                case.problem,
-                candidate_content_hash=case.candidate.atom.content_hash,
-                candidate_id=case.candidate.candidate_id,
-                target_world_slots=tuple(case.candidate.atom.target_world_slots),
-                requirement_ref=case.data_spec.requirement_id,
-                artifact_store=job.store,
-                execution_scope_binding=job.execution_scope_binding,
-                selected_metric="gdp",
-                selected_owner=selected_owner,
-                data_spec_override=case.data_spec,
-                compiled_requirement_family="wdi_nominal_gdp_annual",
-                world_model_scope={
-                    "region_or_jurisdiction": "US",
-                    "population_scope": "national_economy",
-                    "policy_domain": "fiscal_credit",
-                    "valid_time_scope": "2022",
-                },
-            ) as route,
-        ):
+    with _published_macro_context_case(
+        tmp_path,
+        monkeypatch,
+        scope_in_request=scope_in_request,
+        historical_unranked=historical_unranked,
+    ) as (case, route, job):
+        source = route.catalog_source
+        with catalog_serving_source_scope(source):
             grounding = _RecordingMacroContextGrounding(case=case, route=route)
             simulation = _ContextRecordingPendingN5Simulation()
+            value_probe = _N7ReentryPendingValuePort()
+
+            def include_observation_scope(
+                **kwargs: Any,
+            ) -> generation_cycle_module.DesignRevisionRequest:
+                default = kwargs["default_revision"]
+                payload = dict(default.strategy_payload)
+                if "acquisition_request" in payload:
+                    request = dict(payload["acquisition_request"])
+                    assert "scope_profile" not in request
+                    request["scope_profile"] = case.request_scope
+                    payload["acquisition_request"] = request
+                return default.model_copy(update={"strategy_payload": payload})
+
             controller = _build_acq01_real_route_controller(
                 case=case,
                 route=route,
                 simulation=simulation,
-                repo_root=REPO_ROOT,
+                repo_root=source.repo_root,
                 grounding_port=grounding,
                 capability_resolver=case.capability_resolver,
                 context_owner=job.context_owner,
                 verified_scope=job.verified_scope,
+                value_port=value_probe,
+                revision_policy=include_observation_scope if scope_in_request else None,
+                # Preserve the original high-proxy control on the no-hints path.
+                proxy_score=0.93 if scope_in_request else 0.2,
             )
             simulation.controller = controller
 
@@ -9810,7 +9815,7 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
             prior_context = job.context_owner.resolve_for_current_job(
                 context_job_ref,
                 problem=case.problem,
-                repo_root=REPO_ROOT,
+                repo_root=source.repo_root,
                 verified_nl_job_scope=job.verified_scope,
             )
             assert prior_context.context.model_dump(mode="json") == (
@@ -9881,6 +9886,13 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
 
             def record_action_decision(**kwargs: Any) -> Any:
                 decision = decide_next_action(**kwargs)
+                if block_after_reentry:
+                    step = (
+                        {"next_action": "blocked", "reason": "post_n7_blocked"}
+                        if controller.action_decisions
+                        else {"next_action": "advance", "reason": "test_initial_advance"}
+                    )
+                    decision = decision.model_copy(update=step)
                 controller.action_decisions.append(decision)
                 return decision
 
@@ -9930,7 +9942,7 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
                 assert len(simulation.calls) == 1
                 return
 
-            assert len(planned_routes) == 1
+            assert len(planned_routes) == 1, run.cycles[0].counterexample.diagnostic
             planned = planned_routes[0]
             assert planned.basis.unbound_input_fields == ()
             assert planned.basis.routing_limitation_code is None
@@ -10036,25 +10048,40 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
                 **receipt_model.acquisition_request,
                 "context": {"same_ids_different_bytes": "changed"},
             }
-            changed_world = controller._n7_world_snapshot(
-                case.problem,
-                cycle=source_cycle,
-                acquisition_request=changed_request,
-                specs=(typed_spec,),
+            # Hold the exact pre-write world fixed. Changing the current
+            # context after re-entry would mutate a second input to the gate.
+            assert (
+                planned.world_snapshot.world_ref
+                == case.before_context.world_model_record_content_hash
             )
+            binding = planned.report.requirement_basis_binding
+            assert binding is not None
+            original_digest = acquisition_planner_module.n7_planner_input_content_hash(
+                run_id=receipt_model.run_id,
+                acquisition_request=receipt_model.acquisition_request,
+                compiled_requirement_specs=(typed_spec,),
+                world_snapshot=planned.world_snapshot,
+                capability_requirement_resolutions=receipt_model.capability_requirement_resolutions
+                or (),
+                requirement_basis_binding=binding,
+                design_problem=case.problem,
+                generated_at=planned.report.generated_at,
+            )
+            assert original_digest == planned.report.planning_context_hash
             owner_calls_before = len(owner_records)
             with pytest.raises(ValueError, match="acquisition_planner_report_binding_mismatch"):
                 run_acquisition_closed_loop(
                     run_id=receipt_model.run_id,
                     acquisition_request=changed_request,
                     data_requirement_specs=(typed_spec,),
-                    world_snapshot=changed_world,
+                    world_snapshot=planned.world_snapshot,
                     capability_requirement_resolutions=(
                         receipt_model.capability_requirement_resolutions or ()
                     ),
                     design_problem=case.problem,
                     owner_gateway=owner_gateway,
-                    generated_at=receipt_model.generated_at,
+                    generated_at=planned.report.generated_at,
+                    requirement_basis_binding=binding,
                     planner_report=receipt_model.planner_report,
                     planner_report_ref=receipt_model.planner_report_ref,
                     artifact_store=job.store,
@@ -10075,9 +10102,7 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
             rederivation = rederivation_rows[0]
             assert rederivation.source_slots == receipt_model.affected_region.source_slots
             assert rederivation.status == "grounding_unavailable"
-            assert rederivation.issue_codes == (
-                "generation_result_problem_scope_unestablished",
-            )
+            assert rederivation.issue_codes == ("generation_result_problem_scope_unestablished",)
             reentered_grounding = run.cycles[0].grounding
             assert reentered_grounding.status == "grounding_unavailable"
             assert reentered_grounding.issue_codes == rederivation.issue_codes
@@ -10163,6 +10188,44 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
             assert receipt_target_slots
             assert receipt_source_slots.isdisjoint(receipt_target_slots)
 
+            if block_after_reentry:
+                assert len(controller.action_decisions) == 2
+                assert run.cycles[0].voi_decision.next_action == "blocked"
+                assert run.cycles[0].voi_decision.reason == "post_n7_blocked"
+                assert run.terminal_status == "blocked"
+                assert run.blocked_reason == "post_n7_blocked"
+                assert run.cycles[0].refinement_decision.decision == "block_candidate"
+                assert run.cycles[0].search_iteration.status == "blocked_no_retry"
+                assert any(
+                    summary.candidate_id == case.candidate.candidate_id
+                    for summary in run.candidate_summaries
+                )
+                assert (
+                    run.promotion_port.reason
+                    == "generation_cycle_blocked_before_n9:post_n7_blocked"
+                )
+                assert generation_cycle_module.eligible_n9_source_for_run(run) is None
+                assert generation_cycle_terminal_state(run).kind.value == "recursive_blocked"
+            if scope_in_request:
+                assert receipt_model.acquisition_request["scope_profile"] == case.request_scope
+                _assert_n7_reentered_in_candidate_band(
+                    run=run,
+                    controller=controller,
+                    original_atom=case.candidate.atom,
+                    simulation_calls=simulation.calls,
+                    value_port=value_probe,
+                    require_disjoint_source_and_target=True,
+                )
+                summary = run.candidate_summaries[0]
+                assert summary.high_proxy and summary.low_grounding
+                assert summary.front == "quarantine"
+                assert run.fronts.quarantine.candidate_ids == (summary.candidate_id,)
+            elif not block_after_reentry:
+                summary = run.candidate_summaries[0]
+                assert not summary.high_proxy and summary.low_grounding
+                assert summary.front == "research"
+                assert run.fronts.research.candidate_ids == (summary.candidate_id,)
+
             # This is a bounded N7 route/reentry proof. The current planner
             # schedule has no exact wdi_nominal_gdp_annual cost row, so this
             # scenario does not claim a cost estimate or a VOI qualification.
@@ -10215,53 +10278,66 @@ async def test_n7_unmarked_candidate_dispatch_before_unavailable_world(
     )
 
 
-@pytest.mark.asyncio
-async def test_blocked_action_after_n7_reentry_is_terminal_before_n9(
+def test_blocked_action_after_n7_reentry_is_terminal_before_n9(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class _BlockAfterReentryController(GenerationCycleController):
-        def __init__(self, **kwargs: Any) -> None:
-            super().__init__(**kwargs)
-            self.action_decisions = 0
+    _exercise_acq01_same_cycle_reentry(tmp_path, monkeypatch, block_after_reentry=True)
 
-        def decide_next_action(self, **kwargs: Any) -> Any:
-            decision = super().decide_next_action(**kwargs)
-            self.action_decisions += 1
-            if self.action_decisions == 1:
-                return decision.model_copy(
-                    update={"next_action": "advance", "reason": "test_initial_advance"}
-                )
-            return decision.model_copy(
-                update={"next_action": "blocked", "reason": "post_n7_blocked"}
-            )
 
+@_requires_owner_catalog
+def test_acquisition_required_derives_n7_inputs_without_test_hints_and_reenters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _exercise_acq01_same_cycle_reentry(tmp_path, monkeypatch, scope_in_request=True)
+
+
+@pytest.mark.parametrize("spec_hint", [False, True])
+@pytest.mark.asyncio
+async def test_n7_issue_without_observed_gap_cannot_attach_report_or_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spec_hint: bool,
+) -> None:
+    """An available owner and optional spec cannot stand in for a candidate's gap."""
+
+    def unexpected_dispatch(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("an unbound cycle cannot dispatch an acquisition")
+
+    monkeypatch.setattr(RecordedAcquisitionOwnerGateway, "acquire", unexpected_dispatch)
     data_spec = _n7_data_requirement_spec()
-    problem = _problem().model_copy(
-        update={
-            "runtime_hints": {
-                "n7_data_requirement_specs": (data_spec,),
-                "n7_world_snapshot": AcquisitionWorldSnapshot(
-                    world_ref="world://before/n6-n7",
-                    known_slots=("owner_panel_missing",),
-                    dependency_index={"owner_panel_missing": ("candidate_cycle_1",)},
-                    design_revalidation_stages={
-                        "candidate_cycle_1": (
-                            "identification",
-                            "calibration",
-                            "value_set",
-                            "grounding",
-                        )
-                    },
-                    substrate_registry=_n7_substrate_registry().model_dump(mode="json"),
-                ),
-                "n7_useful_design_rate_before": 0.0,
+    problem = (
+        _problem().model_copy(
+            update={
+                "runtime_hints": {
+                    "n7_data_requirement_specs": (data_spec,),
+                    "n7_world_snapshot": AcquisitionWorldSnapshot(
+                        world_ref="world://before/n6-n7",
+                        known_slots=("owner_panel_missing",),
+                        dependency_index={"owner_panel_missing": ("candidate_cycle_1",)},
+                        design_revalidation_stages={
+                            "candidate_cycle_1": (
+                                "identification",
+                                "calibration",
+                                "value_set",
+                                "grounding",
+                            )
+                        },
+                        substrate_registry=_n7_substrate_registry().model_dump(mode="json"),
+                    ),
+                    "n7_useful_design_rate_before": 0.0,
+                }
             }
-        }
+        )
+        if spec_hint
+        else _problem()
     )
+    assert any(key.startswith("n7_") for key in problem.runtime_hints) is spec_hint
     atom = _canonical_n7_test_atom(
         problem,
         candidate_id="candidate_cycle_1",
-        target_world_slot="policy_outcome_slot",
+        target_world_slot="policy_outcome_slot" if spec_hint else "owner_panel_missing",
     )
     payload = _n7_owner_payload(
         acquired_family="owner_panel_missing",
@@ -10291,91 +10367,6 @@ async def test_blocked_action_after_n7_reentry_is_terminal_before_n9(
     )
     simulation_probe = _N7ReentrySimulationPort()
     value_probe = _N7ReentryPendingValuePort()
-    controller = _BlockAfterReentryController(
-        generation_port=_CounterexampleAwareGenerator(first_atom=atom),
-        grounding_port=_AcquisitionGrounding(),
-        simulation_port=simulation_probe,
-        value_port=value_probe,
-        acquisition_owner_gateway=RecordedAcquisitionOwnerGateway(
-            artifacts_by_requirement={data_spec.requirement_id: artifact}
-        ),
-        authority_scope="contract_testing",
-        measurement_root_execution_binding=measurement_execution_binding(tmp_path),
-    )
-
-    run = await controller.run(problem, budget_state=_budget(), max_cycles=1)
-
-    assert controller.action_decisions == 2
-    assert run.cycles[0].acquisition_receipt is not None
-    assert len(simulation_probe.calls) == 2
-    assert (
-        simulation_probe.calls[-1]["world_model_record_ref"]
-        == run.cycles[0].acquisition_receipt["grown_world_after_ref"]
-    )
-    assert run.cycles[0].voi_decision.next_action == "blocked"
-    assert run.cycles[0].voi_decision.reason == "post_n7_blocked"
-    assert run.terminal_status == "blocked"
-    assert run.blocked_reason == "post_n7_blocked"
-    assert run.cycles[0].refinement_decision.decision == "block_candidate"
-    assert run.cycles[0].search_iteration.status == "blocked_no_retry"
-    assert any(summary.candidate_id == "candidate_cycle_1" for summary in run.candidate_summaries)
-    assert run.promotion_port.reason == "generation_cycle_blocked_before_n9:post_n7_blocked"
-    assert run.promotion_port.receipts == ()
-    assert generation_cycle_module.eligible_n9_source_for_run(run) is None
-    assert generation_cycle_terminal_state(run).kind.value == "recursive_blocked"
-
-
-@pytest.mark.asyncio
-@_requires_owner_catalog
-async def test_acquisition_required_derives_n7_inputs_without_test_hints_and_reenters(
-    tmp_path: Path,
-) -> None:
-    compiled = compile_data_requirements_for_scenario(
-        {
-            "scenario_id": "generic_cycle_problem",
-            "text": "Acquire owner_panel_missing to ground the blocked candidate.",
-            "domain": "generic_policy",
-            "expected_evidence_contract": {
-                "admissible_data_source_families": ["owner_panel_missing"]
-            },
-        }
-    )
-    data_spec = compiled.specs[0]
-    problem = _problem()
-    atom = _canonical_n7_test_atom(
-        problem,
-        candidate_id="candidate_cycle_1",
-        target_world_slot="owner_panel_missing",
-    )
-    payload = _n7_owner_payload(
-        acquired_family="owner_panel_missing",
-        source_id="fabric.owner_panel_missing",
-        candidate_id="candidate_cycle_1",
-        candidate_content_hash=atom.content_hash,
-        target_world_slots=atom.target_world_slots,
-    )
-    artifact = AcquisitionOwnerArtifact.from_payload(
-        owner_component="fabric.ingestion",
-        requirement_ref=data_spec.requirement_id,
-        artifact_ref="fabric://recorded/owner-panel-missing",
-        payload=payload,
-        cost_usd=2.0,
-        quality={"capture": "recorded-owner"},
-        rights={"license": "recorded-open"},
-        binding_refs=("candidate_cycle_1",),
-        journal_ref="journal://n7/owner-panel-missing/production-default",
-        capture_provenance=AcquisitionCaptureProvenance.from_owner_response(
-            owner_component="fabric.ingestion",
-            owner_endpoint="fabric.ingestion.acquire",
-            owner_request={"requirement_ref": data_spec.requirement_id},
-            owner_response=payload,
-            captured_at=datetime(2026, 7, 5, tzinfo=UTC),
-            capture_mode="local_substrate_owner",
-        ),
-    )
-    assert not any(key.startswith("n7_") for key in problem.runtime_hints)
-    simulation_probe = _N7ReentrySimulationPort()
-    value_probe = _N7ReentryPendingValuePort()
     controller = GenerationCycleController(
         generation_port=_CounterexampleAwareGenerator(first_atom=atom),
         grounding_port=_AcquisitionGrounding(),
@@ -10390,14 +10381,25 @@ async def test_acquisition_required_derives_n7_inputs_without_test_hints_and_ree
 
     run = await controller.run(problem, budget_state=_budget(), max_cycles=1)
 
-    _assert_n7_reentered_in_candidate_band(
-        run=run,
-        controller=controller,
-        original_atom=atom,
-        simulation_port=simulation_probe,
-        value_port=value_probe,
+    cycle = run.cycles[0]
+    assert cycle.terminal_kind == "acquisition_required"
+    assert cycle.grounding.acquisition_requirement is None
+    assert cycle.value_port.acquisition_requirement is None
+    assert (
+        cycle.counterexample.diagnostic.code == "n6.acquisition.n7_planner_report_binding_refused"
     )
-    assert run.candidate_summaries[0].front == "quarantine"
+    assert cycle.acquisition_routing_report is None
+    assert cycle.acquisition_routing_report_ref is None
+    assert cycle.acquisition_cost_basis_record is None
+    assert cycle.acquisition_receipt is None
+    assert len(simulation_probe.calls) == len(value_probe.calls) == 1
+    assert run.promotion_port.receipts == ()
+    # A completed diagnostic run can supply its candidate, never an N9 approval.
+    candidate = generation_cycle_module.eligible_n9_source_for_run(run)
+    assert candidate is not None
+    assert candidate.run is run
+    assert candidate.promotion_port.status == "not_promoted"
+    assert candidate.promotion_port.receipts == ()
 
 
 @pytest.mark.asyncio
@@ -12231,8 +12233,14 @@ async def test_current_n7_rejects_copied_source_ref_with_conflicting_compiler_fa
                     "source_requirement_refs": (source_ref,),
                 }
             )
-            return report.model_copy(
-                update={"specs": (matching, wrong) if retain_matching else (wrong,)}
+            # Change only the source binding. Recompute the legacy projection so
+            # an unrelated stale family cannot fail readback before routing.
+            return type(report).model_validate(
+                {
+                    **report.model_dump(mode="python"),
+                    "specs": (matching, wrong) if retain_matching else (wrong,),
+                    "legacy_admissible_data_source_families": (),
+                }
             )
 
         with monkeypatch.context() as patched:
@@ -13761,14 +13769,20 @@ async def test_typed_value_world_knowledge_gap_routes_without_renaming_blocker()
 
 
 @pytest.mark.asyncio
-async def test_canonical_n7_route_attaches_exact_owner_cost_basis(tmp_path: Path) -> None:
+async def test_canonical_n7_route_attaches_exact_owner_cost_basis(
+    tmp_path: Path,
+    n7_complete_catalog_source: tuple[Path, Any],
+) -> None:
     """A source-bound typed gap keeps its compiled plan and exact cost basis."""
 
+    source_root, catalog_source = n7_complete_catalog_source
     controller = GenerationCycleController(
         generation_port=_CgfGenerationPort(target_world_slots=("administrative_tax_receipts",)),
         value_port=_CostedDataGapValuePort(),
         authority_scope="contract_testing",
-        repo_root=tmp_path,
+        repo_root=source_root,
+        catalog_serving_source=catalog_source,
+        artifact_store=FileSystemCAS(tmp_path / "cost-basis"),
     )
 
     run = await controller.run(_problem(), budget_state=_budget(), max_cycles=1)
@@ -15081,7 +15095,57 @@ def test_n4_candidate_child_producer_deduplicates_names_and_refuses_foreign_subj
         derive_n4_candidate_child_problems(problem, altered, model_id=result.model_id)
 
 
-def test_n7_profile_only_requirement_reaches_persisted_acquisition_record(
+def _inspect_unresolved_n7_constructs(
+    controller: GenerationCycleController,
+    problem: DesignProblem,
+    cycle: Any,
+    tmp_path: Path,
+) -> tuple[
+    tuple[CapabilityRequirementResolution, ...], acquisition_planner_module.AcquisitionPlannerReport
+]:
+    """Reopen both reports and separate candidate needs from authorized dispatch."""
+    from polisyos.runtime.quality.acquisition_planner import (
+        load_acquisition_planner_report,
+        plan_requirement_gap_acquisition,
+        requirement_gaps_from_compiled_specs,
+        validate_persisted_data_requirement_compilation_report,
+    )
+
+    route = controller._plan_n7_requirement_gap_if_requested(problem, cycle=cycle)
+    assert route is not None
+    fresh = FileSystemCAS.open_existing_read_only(tmp_path / "compiler-and-route")
+    report = load_acquisition_planner_report(fresh, route.report_ref)
+    assert report == route.report
+    assert report.requirement_basis_binding is not None
+    compiled = route.basis.compilation_report
+    assert (
+        validate_persisted_data_requirement_compilation_report(
+            fresh, report.requirement_basis_binding, expected_report=compiled
+        )
+        == ()
+    )
+    assert report.status == "blocked"
+    assert report.basis_limitation_code == "requirement_basis_not_established"
+    assert report.cost_estimation_status == "not_estimated"
+    assert not report.acquisition_records
+    assert (
+        controller._run_n7_acquisition_if_requested(problem, cycle=cycle, planned_route=route)
+        is None
+    )
+    resolutions = compiled.capability_requirement_resolutions
+    assert resolutions
+    # Candidate planning can still display what each unresolved construct needs.
+    gaps = requirement_gaps_from_compiled_specs(
+        data_requirement_specs=compiled.specs,
+        capability_requirement_resolutions=resolutions,
+    )
+    return resolutions, plan_requirement_gap_acquisition(
+        run_id=report.run_id,
+        requirement_gaps=gaps,
+    )
+
+
+def test_n7_profile_only_requirement_persists_blocked_basis_and_exposes_candidate_gaps(
     tmp_path: Path,
 ) -> None:
     from types import SimpleNamespace
@@ -15097,6 +15161,7 @@ def test_n7_profile_only_requirement_reaches_persisted_acquisition_record(
         update={"runtime_hints": {"n7_world_snapshot": world.model_dump(mode="json")}}
     )
     controller = GenerationCycleController(
+        artifact_store=FileSystemCAS(tmp_path / "compiler-and-route"),
         acquisition_owner_gateway=RecordedAcquisitionOwnerGateway(artifacts_by_requirement={}),
         repo_root=tmp_path,
         authority_scope="contract_testing",
@@ -15118,31 +15183,25 @@ def test_n7_profile_only_requirement_reaches_persisted_acquisition_record(
         ),
     )
 
-    receipt = controller._run_n7_acquisition_if_requested(problem, cycle=cycle)
-
-    assert receipt is not None
-    assert receipt.capability_requirement_resolutions is not None
+    resolutions, candidate_plan = _inspect_unresolved_n7_constructs(
+        controller, problem, cycle, tmp_path
+    )
+    assert resolutions is not None
     resolution = next(
-        item
-        for item in receipt.capability_requirement_resolutions
-        if item.query.construct == "scope_only_unique_probe"
+        item for item in resolutions if item.query.construct == "scope_only_unique_probe"
     )
     assert resolution.state == "not_established"
     assert resolution.binding is None
-    assert tuple(item.query.construct for item in receipt.capability_requirement_resolutions) == (
+    assert tuple(item.query.construct for item in resolutions) == (
         "firm_survival",
         "scope_only_unique_probe",
     )
-    assert "candidate_only_future_construct" not in {
-        item.query.construct for item in receipt.capability_requirement_resolutions
-    }
-    assert all(
-        item.state == "not_established" for item in receipt.capability_requirement_resolutions
-    )
+    assert "candidate_only_future_construct" not in {item.query.construct for item in resolutions}
+    assert all(item.state == "not_established" for item in resolutions)
     records_by_requirement = {
-        item.compiled_requirement_ref: item for item in receipt.planner_report.acquisition_records
+        item.compiled_requirement_ref: item for item in candidate_plan.acquisition_records
     }
-    for item in receipt.capability_requirement_resolutions:
+    for item in resolutions:
         record = records_by_requirement[item.query.requirement_id]
         assert record.capability_requirement_resolutions == (item,)
         assert "compiled_data_requirement_spec_missing" in record.missing_requirement_fields
@@ -15155,7 +15214,7 @@ def test_n7_profile_only_requirement_reaches_persisted_acquisition_record(
         ("construct_refs", "direct_construct_ref_unique_probe"),
     ],
 )
-def test_n7_direct_construct_alias_reaches_persisted_acquisition_record(
+def test_n7_direct_construct_alias_persists_blocked_basis_and_exposes_candidate_gaps(
     tmp_path: Path,
     field_name: str,
     construct: str,
@@ -15173,6 +15232,7 @@ def test_n7_direct_construct_alias_reaches_persisted_acquisition_record(
         update={"runtime_hints": {"n7_world_snapshot": world.model_dump(mode="json")}}
     )
     controller = GenerationCycleController(
+        artifact_store=FileSystemCAS(tmp_path / "compiler-and-route"),
         acquisition_owner_gateway=RecordedAcquisitionOwnerGateway(artifacts_by_requirement={}),
         repo_root=tmp_path,
         authority_scope="contract_testing",
@@ -15186,26 +15246,22 @@ def test_n7_direct_construct_alias_reaches_persisted_acquisition_record(
         ),
     )
 
-    receipt = controller._run_n7_acquisition_if_requested(problem, cycle=cycle)
-
-    assert receipt is not None
-    assert receipt.capability_requirement_resolutions is not None
-    resolution = next(
-        item
-        for item in receipt.capability_requirement_resolutions
-        if item.query.construct == construct
+    resolutions, candidate_plan = _inspect_unresolved_n7_constructs(
+        controller, problem, cycle, tmp_path
     )
+    assert resolutions is not None
+    resolution = next(item for item in resolutions if item.query.construct == construct)
     assert resolution.state == "not_established"
     assert resolution.binding is None
     records_by_requirement = {
-        item.compiled_requirement_ref: item for item in receipt.planner_report.acquisition_records
+        item.compiled_requirement_ref: item for item in candidate_plan.acquisition_records
     }
     assert records_by_requirement[
         resolution.query.requirement_id
     ].capability_requirement_resolutions == (resolution,)
 
 
-def test_n7_direct_and_profile_construct_union_reaches_persisted_receipt(
+def test_n7_direct_and_profile_construct_union_persists_without_dispatch_receipt(
     tmp_path: Path,
 ) -> None:
     from types import SimpleNamespace
@@ -15221,6 +15277,7 @@ def test_n7_direct_and_profile_construct_union_reaches_persisted_receipt(
         update={"runtime_hints": {"n7_world_snapshot": world.model_dump(mode="json")}}
     )
     controller = GenerationCycleController(
+        artifact_store=FileSystemCAS(tmp_path / "compiler-and-route"),
         acquisition_owner_gateway=RecordedAcquisitionOwnerGateway(artifacts_by_requirement={}),
         authority_scope="contract_testing",
         measurement_root_execution_binding=measurement_execution_binding(tmp_path),
@@ -15250,11 +15307,11 @@ def test_n7_direct_and_profile_construct_union_reaches_persisted_receipt(
         ),
     )
 
-    receipt = controller._run_n7_acquisition_if_requested(problem, cycle=cycle)
-
-    assert receipt is not None
-    assert receipt.capability_requirement_resolutions is not None
-    queries = tuple(item.query.construct for item in receipt.capability_requirement_resolutions)
+    resolutions, candidate_plan = _inspect_unresolved_n7_constructs(
+        controller, problem, cycle, tmp_path
+    )
+    assert resolutions is not None
+    queries = tuple(item.query.construct for item in resolutions)
     assert set(queries) == {
         "direct_required_unique_probe",
         "direct_ref_unique_probe",
@@ -15264,9 +15321,9 @@ def test_n7_direct_and_profile_construct_union_reaches_persisted_receipt(
     assert "profile_candidate_only" not in queries
     assert "direct_candidate_only" not in queries
     records_by_requirement = {
-        item.compiled_requirement_ref: item for item in receipt.planner_report.acquisition_records
+        item.compiled_requirement_ref: item for item in candidate_plan.acquisition_records
     }
-    for resolution in receipt.capability_requirement_resolutions:
+    for resolution in resolutions:
         record = records_by_requirement[resolution.query.requirement_id]
         assert record.capability_requirement_resolutions == (resolution,)
         assert record.capability_requirement_resolutions[0].state == "not_established"

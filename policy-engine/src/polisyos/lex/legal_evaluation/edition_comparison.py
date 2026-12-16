@@ -62,8 +62,8 @@ if TYPE_CHECKING:
 
 _KIND = "lex.legal_edition_comparison"
 _SCHEMA = "polisyos.lex.LegalEditionComparison"
-_PRODUCER = ProducerInfo(component=__name__, version="1.0")
-_RULE = "lex.edition_comparison.expr_ast.v1"
+_PRODUCER = ProducerInfo(component=__name__, version="1.1")
+_RULE = "lex.edition_comparison.expr_ast.v2"
 _BACKEND = "expr_ast"
 _CASE_KEYS = {"date_iso", "action_id", "group_id", "norm_pack"}
 _ISSUE_WITHOUT_VERDICT = {
@@ -152,7 +152,7 @@ class LegalEditionBinding(_Contract):
 
 
 class LegalEditionComparisonRow(_Contract):
-    """Native outcomes and scope for one case under one interpretation."""
+    """Separate selected-edition status, baseline history, and amendment effect."""
 
     branch_id: str
     case_id: str
@@ -165,29 +165,55 @@ class LegalEditionComparisonRow(_Contract):
     effective_edition: Literal["baseline", "proposed"]
     baseline: LegalCaseEvaluation
     proposed: LegalCaseEvaluation
-    candidate_disposition: _Disposition
-    changed_action_sets: tuple[str, ...]
+    candidate_disposition: _Disposition = Field(
+        description="Disposition of the selected edition, limited by that edition's evidence only."
+    )
+    changed_action_sets: tuple[str, ...] = Field(
+        description="Action changes attributable only when effect_assessment is candidate."
+    )
     baseline_bindings: tuple[LegalEditionBinding, ...]
     proposed_bindings: tuple[LegalEditionBinding, ...]
     open_source_requirements: tuple[str, ...]
-    source_coverage: Literal["complete_candidate", "limited"]
+    source_coverage: Literal["complete_candidate", "limited"] = Field(
+        description="Evidence coverage for the selected edition and case."
+    )
     impact_report_ref: ArtifactRef
+    history_coverage: Literal["complete_candidate", "limited"] = Field(
+        description="Coverage of the baseline used for the amendment comparison."
+    )
+    history_limitations: tuple[str, ...] = Field(
+        description="Reasons baseline source continuity is limited."
+    )
+    semantic_limitations: tuple[str, ...] = Field(
+        description="Reasons the baseline or selected edition evaluation is conditional."
+    )
+    effect_assessment: Literal["not_yet_effective", "candidate", "conditional"] = Field(
+        description="Whether the amendment effect is not active, candidate, or unresolved."
+    )
+    observed_changed_action_sets: tuple[str, ...] = Field(
+        description="Raw modeled action differences, retained without attribution when conditional."
+    )
+    effect_limitations: tuple[str, ...] = Field(
+        description="Reasons the amendment effect cannot be attributed."
+    )
 
 
 class _Record(_Contract):
     ARTIFACT_KIND: ClassVar[str] = _KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = _SCHEMA
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
 
-    schema_version: Literal["1.0"] = "1.0"
-    rule_version: Literal["lex.edition_comparison.expr_ast.v1"] = _RULE
+    schema_version: Literal["1.1"] = "1.1"
+    rule_version: Literal["lex.edition_comparison.expr_ast.v2"] = _RULE
     request: LegalEditionComparisonRequest
     assurance_ref: ArtifactRef
     rows: tuple[LegalEditionComparisonRow, ...]
     compared_count: int
     changed_count: int
     changed_case_ids: tuple[str, ...]
+    conditional_effect_count: int
+    conditional_effect_case_ids: tuple[str, ...]
     authority_purpose: Literal["finite_candidate_interpretation"] = (
         "finite_candidate_interpretation"
     )
@@ -201,7 +227,7 @@ class _Record(_Contract):
 
 
 class LegalEditionComparisonRead(_Record):
-    """Fresh readback of the enacted alternative and its exact source renditions."""
+    """Fresh readback of the selected alternatives and their exact source renditions."""
 
     comparison_ref: ArtifactRef
     assurance: SourceRenditionAssurance
@@ -532,38 +558,83 @@ def _record(
             selected = proposed if after else baseline
             old = evaluate_legal_edition_case(baseline, case)
             new = evaluate_legal_edition_case(selected, case) if after else old
+            selected_bindings = new_bindings if after else old_bindings
+            selected_missing = new_missing if after else old_missing
+            selected_norm_ids = new.applicable_norm_ids
+
+            # The selected edition controls current applicability. A gap in the
+            # old edition belongs to history and the amendment comparison only.
             held = source_scope | {
+                f"{norm}:{reason}" for norm, reason in selected_missing if norm in selected_norm_ids
+            }
+            held.update(
+                item.requirement_id
+                for item in selected_bindings
+                if item.norm_id in selected_norm_ids
+                and item.requirement_id in selected_sources
+                and item.relation_ref
+                not in selected_sources[item.requirement_id].expected_relation_refs
+            )
+            selected_date = date.fromisoformat(str(selected.effective_date))
+            selected_activation = max(
+                (item.effective_from for item in selected_bindings), default=None
+            )
+            if selected_activation != selected_date:
+                held.add("selected_edition_date_unbound")
+
+            history = {
                 f"{norm}:{reason}"
                 for norm, reason in old_missing
                 if norm in old.applicable_norm_ids
             }
             old_date = date.fromisoformat(str(baseline.effective_date))
             if max((item.effective_from for item in old_bindings), default=None) != old_date:
-                held.add("baseline_edition_date_unbound")
-            selected_bindings = new_bindings if after else old_bindings
-            held.update(
-                item.requirement_id
-                for item in selected_bindings
-                if item.norm_id in new.applicable_norm_ids
-                and item.requirement_id in selected_sources
-                and item.relation_ref
-                not in selected_sources[item.requirement_id].expected_relation_refs
+                history.add("baseline_edition_date_unbound")
+            baseline_context_bindings = [
+                binding
+                for candidate_old_key, _, _ in branch_keys.values()
+                if date.fromisoformat(str(packs[candidate_old_key].effective_date)) == old_date
+                for binding in resolved[candidate_old_key][0]
+            ]
+            baseline_case = case.model_copy(update={"date": old_date})
+            baseline_scope, baseline_sources = _case_source_scope(
+                baseline_case, assurance, baseline_context_bindings
             )
-            observed_activation = max((item.effective_from for item in new_bindings), default=None)
-            if after:
-                held.update(
-                    f"{norm}:{reason}"
-                    for norm, reason in new_missing
-                    if norm in new.applicable_norm_ids
-                )
-            if observed_activation != effective and (
-                after or (observed_activation is not None and case.date >= observed_activation)
-            ):
-                held.add("proposed_edition_date_unbound")
+            history.update(baseline_scope)
+            history.update(
+                f"{item.requirement_id}:baseline_relation_not_selected"
+                for item in baseline_context_bindings
+                if item.requirement_id in baseline_sources
+                and item.relation_ref
+                not in baseline_sources[item.requirement_id].expected_relation_refs
+            )
+
             key = branch.branch_id, case.case_id
             impact = _evaluation_report(
                 cas, baseline, selected, case, existing[key] if existing is not None else None
             )
+            observed_changes = changed_actions(
+                _action_profile(case, old), _action_profile(case, new)
+            )
+            semantic_limitations = {
+                f"baseline_evaluation:{reason}" for reason in old.limitations
+            } | {f"selected_evaluation:{reason}" for reason in new.limitations}
+            if old.status == "conditional" and not old.limitations:
+                semantic_limitations.add("baseline_evaluation:conditional")
+            if new.status == "conditional" and not new.limitations:
+                semantic_limitations.add("selected_evaluation:conditional")
+            effect_limitations = history | held | semantic_limitations
+            if not after:
+                effect_assessment: Literal["not_yet_effective", "candidate", "conditional"] = (
+                    "not_yet_effective"
+                )
+                attributed_changes: tuple[str, ...] = ()
+            elif effect_limitations:
+                effect_assessment = "conditional"
+                attributed_changes = ()
+            else:
+                effect_assessment = "candidate"
+                attributed_changes = observed_changes
             rows.append(
                 LegalEditionComparisonRow(
                     branch_id=branch.branch_id,
@@ -578,17 +649,22 @@ def _record(
                     baseline=old,
                     proposed=new,
                     candidate_disposition="conditional" if held else new.status,
-                    changed_action_sets=changed_actions(
-                        _action_profile(case, old), _action_profile(case, new)
-                    ),
+                    changed_action_sets=attributed_changes,
                     baseline_bindings=old_bindings,
                     proposed_bindings=new_bindings,
                     open_source_requirements=tuple(sorted(held)),
                     source_coverage="limited" if held else "complete_candidate",
                     impact_report_ref=impact,
+                    history_coverage="limited" if history else "complete_candidate",
+                    history_limitations=tuple(sorted(history)),
+                    semantic_limitations=tuple(sorted(semantic_limitations)),
+                    effect_assessment=effect_assessment,
+                    observed_changed_action_sets=observed_changes,
+                    effect_limitations=tuple(sorted(effect_limitations)) if after else (),
                 )
             )
     changed = [row for row in rows if row.changed_action_sets]
+    conditional_effects = [row for row in rows if row.effect_assessment == "conditional"]
     return _Record(
         request=request,
         assurance_ref=assurance_ref,
@@ -596,6 +672,8 @@ def _record(
         compared_count=len(rows),
         changed_count=len(changed),
         changed_case_ids=tuple(sorted({row.case_id for row in changed})),
+        conditional_effect_count=len(conditional_effects),
+        conditional_effect_case_ids=tuple(sorted({row.case_id for row in conditional_effects})),
     )
 
 
@@ -630,7 +708,7 @@ def compare_legal_editions(
         PutOptions(
             kind=_KIND,
             media_type="application/json",
-            schema=SchemaInfo(name=_SCHEMA, version="1.0"),
+            schema=SchemaInfo(name=_SCHEMA, version="1.1"),
             producer=_PRODUCER,
             inputs=_inputs(record),
         ),
@@ -641,11 +719,13 @@ def compare_legal_editions(
 def read_legal_edition_comparison(
     cas: FileSystemCAS, ref: ArtifactRef, *, trust: LegalCorpusTrust
 ) -> LegalEditionComparisonRead:
-    """Reconcile the original source, case denominator, and each selected Lex report."""
+    """Reconcile current lineage and replay every selected Lex report."""
     if ref.manifest_profile_sha256 is None:
         raise ValueError("legal_edition_exact_comparison_required")
-    record = validate_core_model_json_artifact(_Record, cas, ref)
     manifest = cas.get_manifest(ref)
+    if manifest.artifact_schema == SchemaInfo(name=_SCHEMA, version="1.0"):
+        raise ValueError("legal_edition_comparison_legacy_reissue_required")
+    record = validate_core_model_json_artifact(_Record, cas, ref)
     if manifest.producer != _PRODUCER or list(manifest.inputs) != _inputs(record):
         raise ValueError("legal_edition_report_lineage_changed")
     assurance = read_source_rendition_assurance(cas, record.assurance_ref, trust=trust)

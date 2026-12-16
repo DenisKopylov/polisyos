@@ -32,7 +32,12 @@ from polisyos.fabric.ingestion.source_rights import SourceHolder, SourceRecipien
 from polisyos.foundry.execute import admit_execution_source, execute
 from polisyos.ir import NormPack, NormRef, NormRule
 from polisyos.ir.loading import CitationRef, DocumentRef
-from polisyos.lex import LegalEditionCase, LegalEditionComparisonRequest, compare_legal_editions
+from polisyos.lex import (
+    LegalEditionCase,
+    LegalEditionComparisonRequest,
+    compare_legal_editions,
+    read_legal_edition_comparison,
+)
 from polisyos.lex.legal_evaluation.edition_comparison import LegalEditionBranch
 from polisyos.lex.normpack.corpus_review import (
     LegalCorpusAction,
@@ -49,6 +54,7 @@ from polisyos.runtime.quality.legal_amendment_search import (
     LegalProjectEdit,
     LegalSearchPriorities,
     ProjectActionEdit,
+    _comparison_source_limitations,
     execute_legal_amendment_search,
     legal_amendment_rule_digest,
     read_legal_amendment_search,
@@ -603,6 +609,38 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
         for hidden in (False, True):
             name = "hidden" if hidden else "selected"
             source, edition, rules = _edition(tmp_path / name, store, hidden=hidden)
+            if not hidden:
+                comparison = read_legal_edition_comparison(store, edition, trust=source.trust)
+                first_row = comparison.rows[0]
+                limited_row = type(first_row).model_validate(
+                    {
+                        **first_row.model_dump(mode="python"),
+                        "history_coverage": "limited",
+                        "history_limitations": ("baseline_relation_missing",),
+                        "open_source_requirements": ("proposed_current_gap",),
+                        "source_coverage": "limited",
+                        "candidate_disposition": "conditional",
+                        "effect_assessment": "conditional",
+                        "changed_action_sets": (),
+                        "observed_changed_action_sets": ("allowed", "forbidden"),
+                        "effect_limitations": ("baseline_relation_missing",),
+                    }
+                )
+                limited_comparison = comparison.model_copy(
+                    update={
+                        "rows": (limited_row, *comparison.rows[1:]),
+                        "conditional_effect_count": 1,
+                        "conditional_effect_case_ids": (first_row.case_id,),
+                    }
+                )
+                baseline_limitations = _comparison_source_limitations(
+                    limited_comparison, "selected_text", "baseline"
+                )
+                proposed_limitations = _comparison_source_limitations(
+                    limited_comparison, "selected_text", "proposed"
+                )
+                assert baseline_limitations[first_row.case_id] == ("baseline_relation_missing",)
+                assert proposed_limitations[first_row.case_id] == ("proposed_current_gap",)
             request = _menu(edition, execution, rules, hidden=hidden)
             request_file = tmp_path / f"{name}-request.json"
             request_file.write_text(request.model_dump_json(), encoding="utf-8")

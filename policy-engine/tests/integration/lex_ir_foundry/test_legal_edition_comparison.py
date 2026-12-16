@@ -14,6 +14,7 @@ from polisyos.core.artifacts import (
     FileSystemCAS,
     PutOptions,
     SchemaInfo,
+    artifact_ref_identity_key,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
@@ -367,8 +368,20 @@ def test_exact_editions_competing_sources_and_scoped_exception_removal(tmp_path:
         1,
         ("boundary",),
     )
+    assert readback.schema_version == "1.1"
+    assert readback.rule_version == "lex.edition_comparison.expr_ast.v2"
+    assert readback.conditional_effect_count == 0
+    assert readback.conditional_effect_case_ids == ()
     assert all(row.source_coverage == "complete_candidate" for row in readback.rows)
     assert all(row.candidate_disposition == row.proposed.status for row in readback.rows)
+    assert all(row.history_coverage == "complete_candidate" for row in readback.rows)
+    for row in readback.rows:
+        if row.case_id == "before":
+            assert row.effect_assessment == "not_yet_effective"
+            assert row.changed_action_sets == row.observed_changed_action_sets == ()
+        else:
+            assert row.effect_assessment == "candidate"
+            assert row.changed_action_sets == row.observed_changed_action_sets
     assert all(
         row.effective_edition == ("baseline" if row.case_id == "before" else "proposed")
         for row in readback.rows
@@ -384,6 +397,57 @@ def test_exact_editions_competing_sources_and_scoped_exception_removal(tmp_path:
     assert readback.assurance.signer is None
     assert readback.assurance.qualified_holders == readback.assurance.trust_roots == ()
     assert readback.assurance.withheld_propositions == ("WP-11", "WP-12")
+    history_only_refs = {
+        artifact_ref_identity_key(versions["baseline-en"].relation_ref),
+        artifact_ref_identity_key(versions["baseline-fr"].relation_ref),
+    }
+    history_only_request = review_request.model_copy(
+        update={
+            "relation_refs": tuple(
+                ref
+                for ref in review_request.relation_refs
+                if artifact_ref_identity_key(ref) not in history_only_refs
+            )
+        }
+    )
+    history_only_corpus = execute_legal_corpus_review(
+        store, history_only_request, trust=source.trust
+    )
+    history_only_ref = compare_legal_editions(
+        store, request.model_copy(update={"corpus_ref": history_only_corpus}), trust=source.trust
+    )
+    history_only = read_legal_edition_comparison(
+        FileSystemCAS(tmp_path / "cas"), history_only_ref, trust=source.trust
+    )
+    assert _oracle(history_only) == expected
+    conditional_effects = [
+        row for row in history_only.rows if row.effect_assessment == "conditional"
+    ]
+    assert history_only.conditional_effect_count == len(conditional_effects)
+    assert history_only.conditional_effect_case_ids == tuple(
+        sorted({row.case_id for row in conditional_effects})
+    )
+    for row in history_only.rows:
+        if row.case_id == "before":
+            continue
+        if row.action_id == "transfer":
+            assert row.effective_edition == "proposed"
+            assert row.candidate_disposition == row.proposed.status
+            assert row.source_coverage == "complete_candidate"
+            assert row.history_coverage == "limited"
+            assert row.history_limitations
+            assert set(row.history_limitations) <= set(row.effect_limitations)
+            assert row.effect_assessment == "conditional"
+            assert row.changed_action_sets == ()
+        else:
+            assert row.candidate_disposition == "candidate_compliant"
+            assert row.history_coverage == "complete_candidate"
+            assert row.effect_assessment == "candidate"
+    strict_boundary = next(
+        row for row in history_only.rows if row.case_id == "boundary" and row.branch_id == "strict"
+    )
+    assert strict_boundary.observed_changed_action_sets == ("allowed", "forbidden")
+
     boundary = {row.branch_id: row for row in readback.rows if row.case_id == "boundary"}
     for branch in branches:
         reading = boundary[branch.branch_id]
@@ -400,6 +464,72 @@ def test_exact_editions_competing_sources_and_scoped_exception_removal(tmp_path:
         assert set(report.report.passes_executed) == {"legal"}
     assert boundary["strict"].changed_action_sets == ("allowed", "forbidden")
     assert boundary["inclusive"].changed_action_sets == ()
+
+    legacy_manifest = store.get_manifest(exact_ref)
+    legacy_payload = load_core_json_artifact(store, exact_ref)
+    legacy_payload["schema_version"] = "1.0"
+    legacy_payload.pop("conditional_effect_count")
+    legacy_payload.pop("conditional_effect_case_ids")
+    for row in legacy_payload["rows"]:
+        for name in (
+            "history_coverage",
+            "history_limitations",
+            "semantic_limitations",
+            "effect_assessment",
+            "observed_changed_action_sets",
+            "effect_limitations",
+        ):
+            row.pop(name)
+    legacy_ref = store.put_json(
+        legacy_payload,
+        PutOptions(
+            kind=legacy_manifest.kind,
+            media_type=legacy_manifest.media_type,
+            schema=SchemaInfo(name="polisyos.lex.LegalEditionComparison", version="1.0"),
+            producer=legacy_manifest.producer.model_copy(update={"version": "1.0"}),
+            inputs=list(legacy_manifest.inputs),
+        ),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="legal_edition_comparison_legacy_reissue_required"):
+        read_legal_edition_comparison(
+            FileSystemCAS(tmp_path / "cas"), legacy_ref, trust=source.trust
+        )
+
+    semantic_request = request.model_copy(
+        update={
+            "branches": tuple(
+                branch.model_copy(
+                    update={
+                        "proposed_pack_ref": _pack(
+                            source, versions, branch.branch_id, "proposed", "fields"
+                        )
+                    }
+                )
+                if branch.branch_id == "strict"
+                else branch
+                for branch in request.branches
+            )
+        }
+    )
+    semantic_ref = compare_legal_editions(store, semantic_request, trust=source.trust)
+    semantic = read_legal_edition_comparison(
+        FileSystemCAS(tmp_path / "cas"), semantic_ref, trust=source.trust
+    )
+    semantic_boundary = next(
+        row for row in semantic.rows if row.branch_id == "strict" and row.case_id == "boundary"
+    )
+    assert semantic_boundary.proposed.status == "conditional"
+    assert semantic_boundary.candidate_disposition == "conditional"
+    assert semantic_boundary.source_coverage == "complete_candidate"
+    assert semantic_boundary.history_coverage == "complete_candidate"
+    assert semantic_boundary.semantic_limitations == (
+        "selected_evaluation:transfer-limit:expression_unresolved",
+    )
+    assert semantic_boundary.effect_assessment == "conditional"
+    assert semantic_boundary.effect_limitations == semantic_boundary.semantic_limitations
+    assert semantic_boundary.observed_changed_action_sets == ("allowed",)
+    assert semantic_boundary.changed_action_sets == ()
 
     incomplete_input = review_request.model_copy(
         update={

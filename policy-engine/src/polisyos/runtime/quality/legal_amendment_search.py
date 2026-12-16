@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
     from polisyos.core.contracts import FoundryExecutionInputBasis
     from polisyos.ir.governance import PolicySpec
-    from polisyos.lex import LegalCorpusTrust
+    from polisyos.lex import LegalCorpusTrust, LegalEditionComparisonRead
 
 _KIND = "runtime.quality.legal_amendment_search"
 _PRODUCER = ProducerInfo(component=__name__, version="1.0")
@@ -314,6 +314,27 @@ def _expressions(rule: NormRule) -> dict[str, str]:
     }
 
 
+def _comparison_source_limitations(
+    comparison: LegalEditionComparisonRead,
+    branch_id: str,
+    source_edition: Literal["baseline", "proposed"],
+) -> dict[str, tuple[str, ...]]:
+    """Carry only limitations relevant to the selected edition into the search."""
+    limitations: dict[str, tuple[str, ...]] = {}
+    for row in comparison.rows:
+        if row.branch_id != branch_id:
+            continue
+        reasons = (
+            list(row.history_limitations)
+            if source_edition == "baseline"
+            else list(row.open_source_requirements)
+        )
+        if source_edition == "proposed" and row.effective_edition != "proposed":
+            reasons.append("selected_proposal_not_effective_on_case_date")
+        limitations[row.case_id] = tuple(dict.fromkeys(reasons))
+    return limitations
+
+
 def _basis(
     store: FileSystemCAS, request: LegalAmendmentSearchRequest, trust: LegalCorpusTrust
 ) -> _Basis:
@@ -377,18 +398,9 @@ def _basis(
         or any(roster != start_roster for roster in rosters.values())
     ):
         raise ValueError("legal_amendment_exact_action_date_denominator_required")
-    source_limitations = {
-        row.case_id: (
-            *row.open_source_requirements,
-            *(
-                ("selected_proposal_not_effective_on_case_date",)
-                if request.source_edition == "proposed" and row.effective_edition != "proposed"
-                else ()
-            ),
-        )
-        for row in comparison.rows
-        if row.branch_id == branch.branch_id
-    }
+    source_limitations = _comparison_source_limitations(
+        comparison, branch.branch_id, request.source_edition
+    )
     edition_row = next(row for row in comparison.rows if row.branch_id == branch.branch_id)
     bindings = (
         edition_row.baseline_bindings

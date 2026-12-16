@@ -20,9 +20,12 @@ import os
 import sys
 import threading
 from collections.abc import Callable
+from json import dumps as _json_dumps
 from pathlib import Path
 from types import CodeType, FrameType, FunctionType, ModuleType
 from typing import Any
+
+from tools.lib.fs import atomic_write_text as _atomic_write_text
 
 
 class ActualCodeCapture:
@@ -563,6 +566,13 @@ if os.environ.get("E02C_OUT") and os.environ.get("E02C_ROOT") and os.environ.get
     CAPTURE.start()
 
     def _finish() -> None:
+        try:
+            _finish_origin_observation()
+        except Exception:
+            with contextlib.suppress(Exception):
+                sys.stderr.write("policyos origin observer receipt was not written\n")
+
+    def _finish_origin_observation() -> None:
         assert CAPTURE is not None
         payload = {
             "pid": os.getpid(),
@@ -576,6 +586,6 @@ if os.environ.get("E02C_OUT") and os.environ.get("E02C_ROOT") and os.environ.get
         target = _OUT / "origins" / f"{_PHASE}-{os.getpid()}.json"
         target.parent.mkdir(parents=True, exist_ok=True)
         # Compact source-generated output; individual deterministic gzip if needed later.
-        target.write_text(json.dumps(payload, sort_keys=True) + "\n")
+        _atomic_write_text(target, _json_dumps(payload, sort_keys=True) + "\n")
 
     atexit.register(_finish)

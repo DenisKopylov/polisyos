@@ -5,12 +5,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from observer_receipt import observer_receipt_status
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--phase", required=True)
@@ -25,7 +29,41 @@ a = ap.parse_args()
 out, scratch = Path(a.out).resolve(), Path(a.scratch).resolve()
 root = Path(os.environ["E02C_ROOT"]).resolve()
 engine = root / "policy-engine"
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a.phase):
+    ap.error("expected a phase key, not a path")
+# Preserve the expected list observed before launching the measured child.
+try:
+    expected_nodes = json.loads((out / "pins.json").read_bytes())["expected_nodes"][a.phase]
+except (OSError, ValueError, TypeError, KeyError, RecursionError):
+    ap.error("missing phase admission")
+if (
+    not isinstance(expected_nodes, list)
+    or not expected_nodes
+    or not all(isinstance(node, str) and node for node in expected_nodes)
+):
+    ap.error("empty or malformed phase admission")
 (out / "commands").mkdir(parents=True, exist_ok=True)
+# The same directory may hold other phases. Never consume a previous PID's files.
+if any(
+    any((out / folder).glob(pattern))
+    for folder, pattern in (
+        # The documented shell has already opened its two wrapper streams.
+        *(
+            ("commands", f"{a.phase}.{suffix}")
+            for suffix in (
+                "started",
+                "stdout",
+                "stderr",
+                "junit.xml",
+                "command.json",
+            )
+        ),
+        ("observations", f"{a.phase}-pytest-*"),
+        ("origins", f"{a.phase}-[0-9]*.json"),
+    )
+):
+    ap.error("phase output already exists")
+(out / "commands" / f"{a.phase}.started").touch(exist_ok=False)
 (scratch / a.phase).mkdir(parents=True, exist_ok=True)
 argv = [
     sys.executable,
@@ -130,12 +168,40 @@ with (
             break
         time.sleep(0.25)
     code = proc.wait()
+observation_path = out / "observations" / f"{a.phase}-pytest-{proc.pid}.json"
+observation_receipt = observer_receipt_status(
+    observation_path, phase=a.phase, pid=proc.pid, exit_code=code, expected_nodes=expected_nodes
+)
+origin_path = out / "origins" / f"{a.phase}-{proc.pid}.json"
+try:
+    origin_stat = origin_path.lstat()
+    origin_receipt = {
+        "status": (
+            "invalid_path"
+            if not stat.S_ISREG(origin_stat.st_mode)
+            else "present"
+            if origin_stat.st_size
+            else "empty"
+        ),
+        "path": str(origin_path),
+        "bytes": origin_stat.st_size,
+    }
+except FileNotFoundError:
+    origin_receipt = {"status": "missing", "path": str(origin_path)}
+except OSError as exc:
+    origin_receipt = {
+        "status": "unreadable",
+        "path": str(origin_path),
+        "error": type(exc).__name__,
+    }
 result = {
     "phase": a.phase,
     "argv": argv,
     "cwd": str(engine),
     "pid": proc.pid,
     "exit_code": code,
+    "observer_receipt": observation_receipt,
+    "origin_output": {**origin_receipt, "source_identity_status": "not_reconciled_by_run_case"},
     "elapsed_seconds": round(time.monotonic() - started, 3),
     "stop_reason": stop_reason,
     "sampled_peak_process_tree_rss_bytes": peak if Path("/proc").is_dir() else None,

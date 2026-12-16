@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import sys
 import threading
+from json import dumps as _json_dumps
 from pathlib import Path
 from types import CodeType, FrameType
 from typing import Any
 
 import pytest
 from sitecustomize import CAPTURE
+
+from tools.lib.fs import atomic_write_text as _atomic_write_text
 
 _ROOT = Path(os.environ["E02C_ROOT"]).resolve()
 _OUT = Path(os.environ["E02C_OUT"])
@@ -227,7 +232,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     }
     if expected != _ITEMS:
         raise pytest.UsageError(
-            "source_collection_mismatch:" + json.dumps(_COLLECTION_COMPARISON, sort_keys=True)
+            "source_collection_mismatch:" + _json_dumps(_COLLECTION_COMPARISON, sort_keys=True)
         )
 
 
@@ -243,8 +248,8 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     )
 
 
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Retain semantic evidence separately from the normal-exit code census."""
+def _write_session_observation(session: pytest.Session, exitstatus: int) -> None:
+    """Persist the bounded normal-exit observation atomically."""
     if CAPTURE is not None:
         CAPTURE.stop()
     config = session.config
@@ -282,5 +287,21 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         "limits": "Bounded local monitoring return callbacks are observational and cover named test/owner/HTTP calls in the pytest PID and existing or subsequently created threads; partial locals on failure are not a passing oracle. No world/provider authority or whole-program readset is claimed.",
     }
     path = _OUT / "observations" / f"{_PHASE}-pytest-{os.getpid()}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    _atomic_write_text(
+        path, _json_dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Write observer output without changing the child test's exit status."""
+    try:
+        _write_session_observation(session, exitstatus)
+    except Exception:
+        # An independent failure marker can only invalidate evidence. If even
+        # this write fails, the parent still refuses absent normal output.
+        with contextlib.suppress(Exception):
+            marker = _OUT / "observations" / f"{_PHASE}-pytest-{os.getpid()}.json.failed"
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch(exist_ok=False)
+        with contextlib.suppress(Exception):
+            sys.stderr.write("policyos cloud observer receipt was not written\n")

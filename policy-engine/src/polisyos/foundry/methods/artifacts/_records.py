@@ -17,7 +17,7 @@ from ._fingerprint import _float_payload
 if TYPE_CHECKING:
     from uuid import UUID
 
-    from ..linker import SlotBinding
+    from ..components.linker import SlotBinding
 
 __all__ = [
     "ChainNodeRecord",

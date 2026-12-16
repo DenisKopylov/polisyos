@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from polisyos.foundry.methods import SlotBinding, SlotBindingRecord
 from polisyos.foundry.methods.base import (
     ComplexityClass,
     FidelityLevel,
@@ -431,6 +432,13 @@ class TestSlotLinkerExplicit:
         assert result.binding_count == 1
         assert result.bindings[0].source_slot == "revenue"
         assert result.bindings[0].target_slot == "income"
+
+        binding = result.bindings[0]
+        assert type(binding) is SlotBinding
+        record = SlotBindingRecord.from_binding(binding)
+        assert record.requires_fx_rate is True
+        assert record.conversion_factor is None
+        assert record.to_dict()["requires_fx_rate"] is True
 
     def test_explicit_invalid_source_raises(self, units):
         producer = make_signature(

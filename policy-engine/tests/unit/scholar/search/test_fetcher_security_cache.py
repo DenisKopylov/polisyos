@@ -20,6 +20,7 @@ from polisyos.scholar.search.fetcher import (
 )
 from polisyos.scholar.search.models import SearchConstraints
 from polisyos.scholar.search.security import sanitize_untrusted_text, validate_fetch_url
+from polisyos.scholar.search.service import ScholarDeepSearchService
 
 
 @pytest.fixture(autouse=True)
@@ -657,3 +658,110 @@ async def test_all_blank_nonempty_mime_allowlist_still_denies_live_and_saved_con
         assert denied.status == "error"
         assert "content type blocked" in (denied.error or "")
         assert denied.text == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "mime", "limit", "expected"),
+    [
+        (b"Selected evidence.", "text/plain", 512, "ok"),
+        (b"Selected evidence. Subscribe to continue", "text/plain", 512, "blocked"),
+        (b"Selected evidence.", "text/plain", 3, "error"),
+        (b"Selected evidence.", "application/octet-stream", 512, "error"),
+    ],
+)
+async def test_page_tools_share_real_acquisition_policy_and_refusals(
+    monkeypatch, body, mime, limit, expected
+):
+    calls = []
+
+    def local_response(request, timeout):
+        calls.append((request.full_url, timeout))
+        return _FakeResponse(body, content_type=mime)
+
+    monkeypatch.setattr(
+        "polisyos.scholar.discover.transport.urllib.request.build_opener",
+        lambda *handlers: _FakeOpener(local_response),
+    )
+    monkeypatch.setattr(
+        "polisyos.scholar.search.security.socket.getaddrinfo",
+        lambda *a, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))
+        ],
+    )
+    params = {
+        "url": "https://example.gov/report",
+        "allowed_domains": ["example.gov"],
+        "blocked_domains": ["other.gov"],
+        "allow_private_networks": False,
+        "source_types": ["web"],
+        "recency_days": 9,
+        "locale": "uk",
+        "user_location": "UA",
+        "max_bytes": limit,
+    }
+
+    def make_service():
+        return ScholarDeepSearchService(user_agent="local-test", fetch_timeout_s=4.0)
+
+    # Separate empty caches: one path cannot inherit the other's observed profile.
+    page = await make_service().scholar_fetch_open(**params)
+    result = await make_service().scholar_find_in_page(pattern="Selected", **params)
+    assert set(result) == {"page", "snippets"}
+    assert calls == [(params["url"], 4.0)] * 2
+    assert page["status"] == result["page"]["status"] == expected
+    assert page.get("error") == result["page"].get("error")
+    assert bool(result["snippets"]) is (expected == "ok")
+    if expected != "error":
+        profile = result["page"]["fetch_profile"]
+        assert page["fetch_profile"] == profile
+        assert (profile["max_bytes"], profile["user_agent"]) == (limit, "local-test")
+        policy = profile["constraints"]
+        for key in (
+            "allowed_domains",
+            "blocked_domains",
+            "source_types",
+            "locale",
+            "recency_days",
+            "user_location",
+            "allow_private_networks",
+        ):
+            assert policy[key] == params[key]
+        assert set(policy["allowed_content_types"]) == {
+            "text/html",
+            "text/plain",
+            "application/pdf",
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [
+        ({"allowed_domains": ["different.gov"]}, "domain not allowed"),
+        ({"blocked_domains": ["example.gov"]}, "domain blocked"),
+        ({"allow_private_networks": False}, "private network address blocked"),
+    ],
+)
+async def test_both_page_tools_refuse_disallowed_targets_before_transport(
+    monkeypatch, options, reason
+):
+    monkeypatch.setattr(
+        "polisyos.scholar.search.security.socket.getaddrinfo",
+        lambda *a, **kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 443))
+        ],
+    )
+
+    def unexpected_transport(*handlers):
+        pytest.fail("refused target reached the transport")
+
+    monkeypatch.setattr(
+        "polisyos.scholar.discover.transport.urllib.request.build_opener", unexpected_transport
+    )
+    service = ScholarDeepSearchService()
+    url = "https://example.gov/report"
+    with pytest.raises(ValueError, match=reason):
+        await service.scholar_fetch_open(url=url, **options)
+    with pytest.raises(ValueError, match=reason):
+        await service.scholar_find_in_page(url=url, pattern="Selected", **options)

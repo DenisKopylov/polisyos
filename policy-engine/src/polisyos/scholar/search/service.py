@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from polisyos.core.artifacts.manifest import ArtifactRef, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
@@ -16,7 +16,11 @@ from polisyos.scholar.search._scoped_retrieval import (
     verify_scoped_replay,
 )
 from polisyos.scholar.search.cache import UrlFetchCache
-from polisyos.scholar.search.fetcher import fetch_open_page, find_in_page, source_id_from_url
+from polisyos.scholar.search.fetcher import (
+    fetch_and_find_in_page,
+    fetch_open_page,
+    source_id_from_url,
+)
 from polisyos.scholar.search.models import (
     ClaimSupportLink,
     FetchResult,
@@ -63,6 +67,17 @@ if TYPE_CHECKING:
 
 ProgressCallback = Callable[[ResearchProgressEvent, WebEvidenceBundle], Awaitable[None] | None]
 NoHitRecorder = Callable[[SearchQueryTrace, NoHitFrontierRecord], None]
+
+
+class _PageFetchOptions(TypedDict):
+    """One acquisition policy shared by the page and snippet tools."""
+
+    constraints: SearchConstraints
+    cache: UrlFetchCache
+    timeout_s: float
+    user_agent: str
+    max_bytes: int
+    source_type_hint: str
 
 
 class ScholarDeepSearchService:
@@ -135,6 +150,35 @@ class ScholarDeepSearchService:
             "results": [hit.model_dump(mode="json") for hit in scored],
         }
 
+    def _page_fetch_options(
+        self,
+        *,
+        allowed_domains: list[str] | None,
+        blocked_domains: list[str] | None,
+        source_types: list[str] | None,
+        recency_days: int | None,
+        locale: str,
+        user_location: str | None,
+        allow_private_networks: bool,
+        max_bytes: int,
+    ) -> _PageFetchOptions:
+        return _PageFetchOptions(
+            constraints=SearchConstraints(
+                allowed_domains=allowed_domains or [],
+                blocked_domains=blocked_domains or [],
+                source_types=source_types or [],
+                recency_days=recency_days,
+                locale=locale,
+                user_location=user_location,
+                allow_private_networks=allow_private_networks,
+            ),
+            cache=self._cache,
+            timeout_s=self._fetch_timeout_s,
+            user_agent=self._user_agent,
+            max_bytes=max_bytes,
+            source_type_hint=(source_types or ["web"])[0],
+        )
+
     async def scholar_fetch_open(
         self,
         *,
@@ -151,20 +195,16 @@ class ScholarDeepSearchService:
         """Fetch one web page with safety and cache guards."""
         fetched = await fetch_open_page(
             url,
-            constraints=SearchConstraints(
-                allowed_domains=allowed_domains or [],
-                blocked_domains=blocked_domains or [],
-                source_types=source_types or [],
+            **self._page_fetch_options(
+                allowed_domains=allowed_domains,
+                blocked_domains=blocked_domains,
+                source_types=source_types,
                 recency_days=recency_days,
                 locale=locale,
                 user_location=user_location,
                 allow_private_networks=allow_private_networks,
+                max_bytes=max_bytes,
             ),
-            cache=self._cache,
-            timeout_s=self._fetch_timeout_s,
-            user_agent=self._user_agent,
-            max_bytes=max_bytes,
-            source_type_hint=(source_types or ["web"])[0],
         )
         return cast("dict[str, Any]", fetched.model_dump(mode="json", exclude_none=True))
 
@@ -185,31 +225,22 @@ class ScholarDeepSearchService:
         window_chars: int = 400,
     ) -> dict[str, Any]:
         """Fetch one page and return stable text spans around a search pattern."""
-        fetched = await fetch_open_page(
+        fetched, snippets = await fetch_and_find_in_page(
             url,
-            constraints=SearchConstraints(
-                allowed_domains=allowed_domains or [],
-                blocked_domains=blocked_domains or [],
-                source_types=source_types or [],
+            pattern=pattern,
+            max_snippets=max_snippets,
+            window_chars=window_chars,
+            **self._page_fetch_options(
+                allowed_domains=allowed_domains,
+                blocked_domains=blocked_domains,
+                source_types=source_types,
                 recency_days=recency_days,
                 locale=locale,
                 user_location=user_location,
                 allow_private_networks=allow_private_networks,
+                max_bytes=max_bytes,
             ),
-            cache=self._cache,
-            timeout_s=self._fetch_timeout_s,
-            user_agent=self._user_agent,
-            max_bytes=max_bytes,
-            source_type_hint=(source_types or ["web"])[0],
         )
-        snippets = []
-        if fetched.status not in {"error", "blocked"}:
-            snippets = find_in_page(
-                fetched,
-                pattern=pattern,
-                max_snippets=max_snippets,
-                window_chars=window_chars,
-            )
         return {
             "page": fetched.model_dump(mode="json", exclude_none=True),
             "snippets": [snippet.model_dump(mode="json") for snippet in snippets],

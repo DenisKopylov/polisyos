@@ -288,7 +288,7 @@ async def test_scholar_search_tool_registry_executes_tools(monkeypatch, tmp_path
         ],
     )
     monkeypatch.setattr(
-        "polisyos.scholar.search.service.fetch_open_page",
+        "polisyos.scholar.search.fetcher.fetch_open_page",
         _fake_fetch_open_page,
     )
     service = ScholarDeepSearchService(

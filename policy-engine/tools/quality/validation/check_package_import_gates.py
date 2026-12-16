@@ -1413,16 +1413,7 @@ def _scientist_root_facade_summary(
 
 
 def _registered_shim_paths(repo_root: Path) -> set[str]:
-    path = repo_root / "architecture" / "shims.toml"
-    if not path.exists():
-        return set()
-    data = _read_toml(path)
-    paths: set[str] = set()
-    for item in data.get("shim", []):
-        for field in ("source_path", "target_path"):
-            value = str(item.get(field, ""))
-            if value.endswith(".py"):
-                paths.add(value)
+    _, paths = architecture_report_only_contracts._read_shim_disposition(repo_root)
     return paths
 
 

@@ -485,6 +485,29 @@ def _date(value: str) -> dt.date:
     return dt.date.fromisoformat(value)
 
 
+def test_primary_owner_cannot_be_inferred_from_an_unchanged_consumer(tmp_path: Path) -> None:
+    repository = _copy_package_mirror_fixture(tmp_path / "registry")
+    packages = repository / "architecture" / "packages"
+    original = (packages / "scholar.toml").read_text(encoding="utf-8")
+    unowned = (
+        original.replace('"scholar"', '"pending"')
+        .replace('"polisyos.scholar"', '"polisyos.pending"')
+        .replace('owner = "team-scholar"\n', "", 1)
+    )
+    pending = packages / "pending.toml"
+    pending.write_text(unowned, encoding="utf-8")
+    findings = phase1_3._validate_package_contracts(repository)
+    assert any(
+        item.subject == "architecture/packages/pending.toml"
+        and item.message == "[package] missing `owner`"
+        for item in findings
+    )
+    # Relocating a primary file leaves its module, owner and consumer rows intact.
+    pending.unlink()
+    (packages / "scholar.toml").rename(packages / "relocated.toml")
+    assert phase1_3._validate_package_mirrors(repository) == []
+
+
 def _copy_package_mirror_fixture(destination: Path) -> Path:
     architecture = destination / "architecture"
     shutil.copytree(REPO_ROOT / "architecture" / "packages", architecture / "packages")

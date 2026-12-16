@@ -318,18 +318,21 @@ def _structure_gate_findings(
     return findings
 
 
-def _validate_shim_expiry_contract(
+def _read_shim_disposition(
     repo_root: Path, *, _services: ArchitectureReportServices
-) -> list[FindingLike]:
+) -> tuple[list[FindingLike], set[str]]:
+    """Read expiry findings and root exemptions from the same registry rows."""
     relative_path = "architecture/shims.toml"
     path = repo_root / relative_path
     if not path.exists():
         return [
             _services.finding("shim-expiry", "error", relative_path, "shim registry is missing")
-        ]
+        ], set()
     errors: list[FindingLike] = []
+    eligible: set[str] = set()
     today = dt.date.today()
     for shim in _services.read_toml(path).get("shim", []):
+        prior_errors = len(errors)
         subject = str(shim.get("id", "unknown"))
         for field in ("id", "source_path", "target_path", "type", "owner", "reason", "sunset_date"):
             if shim.get(field) in (None, "", []):
@@ -363,7 +366,13 @@ def _validate_shim_expiry_contract(
                         "shim-expiry", "error", subject, f"{field} path is missing", value
                     )
                 )
-    return errors
+        # Layout permits a registered Python re-export at the root. Neither
+        # its destination nor a bridge in another format inherits that role.
+        if len(errors) == prior_errors and shim.get("type") == "python_reexport":
+            source = shim.get("source_path")
+            if isinstance(source, str) and source.endswith(".py"):
+                eligible.add(source)
+    return errors, eligible
 
 
 def _load_public_surface_packages(
@@ -1135,9 +1144,7 @@ def _build_import_boundary_summary(
         for key, edge in baseline_candidates.items()
         if _import_edge_comparison_scope(edge) != "root_comparable"
     }
-    current_by_pair = _services.dispatch(
-        "_package_edge_sets", current_root_edges, package_modules
-    )
+    current_by_pair = _services.dispatch("_package_edge_sets", current_root_edges, package_modules)
     baseline_by_pair = _services.dispatch(
         "_package_edge_sets", comparable_baseline, package_modules
     )

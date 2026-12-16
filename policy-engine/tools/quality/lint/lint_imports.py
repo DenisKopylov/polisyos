@@ -593,6 +593,10 @@ def _read_package_governance(
             raise ValueError(f"deliberately ungoverned root is not in direction matrix: {root}")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError(f"deliberately ungoverned root {root} must state a reason")
+        if item.get("owner_status") not in ("unappointed", "documented_not_governed"):
+            raise ValueError(f"deliberately ungoverned root {root} must state a valid owner_status")
+        if item["owner_status"] == "unappointed" and "owner" in item:
+            raise ValueError(f"root {root} has an owner despite unappointed owner_status")
         if root in ungoverned:
             raise ValueError(f"duplicate deliberately ungoverned root: {root}")
         ungoverned.add(root)

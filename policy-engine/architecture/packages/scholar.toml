@@ -54,7 +54,7 @@ classification = "public_experimental"
 facade_mode = "lazy_facade"
 registry_owner = "team-polisyos"
 reference_doc = "docs/reference/public-surface.md"
-supported_entrypoints = ["polisyos.scholar"]
+supported_entrypoints = ["polisyos.scholar", "polisyos.scholar.search"]
 major_subsystem = false
 notes = "Topic enrichment service facade; API is user-facing but still evolving."
 

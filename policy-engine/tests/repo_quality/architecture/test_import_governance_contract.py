@@ -90,6 +90,36 @@ def test_every_direction_root_exists_and_has_package_governance_disposition() ->
     assert governed.isdisjoint(ungoverned)
 
 
+def test_unowned_direction_root_needs_an_explicit_disposition(tmp_path: Path) -> None:
+    root = tmp_path / "polisyos" / "pending"
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("", encoding="utf-8")
+    policy = tmp_path / "policy.toml"
+    policy.write_text(
+        '[policy]\nversion = "2"\ncontract_role = "enforced_direction_matrix"\n'
+        'package_boundaries = "boundaries.toml"\ninternal_prefix = "polisyos"\nsrc_root = "."\n'
+        '[roots]\nknown = ["pending"]\n[internal.allow]\npending = ["pending"]\n',
+        encoding="utf-8",
+    )
+    boundary = tmp_path / "boundaries.toml"
+    header = (
+        '[package_boundaries]\nversion = 2\ncontract_role = "ownership_and_narrowing_register"\n'
+        '[[deliberately_ungoverned_root]]\nroot = "pending"\nreason = "No ratified contract."\n'
+    )
+    for status in ("unappointed", "documented_not_governed"):
+        boundary.write_text(header + f'owner_status = "{status}"\n', encoding="utf-8")
+        assert lint_imports.read_policy(policy).known_roots == {"pending"}
+    for invalid in (
+        "",
+        'owner_status = "appointed"',
+        'owner_status = ["unappointed"]',
+        'owner_status = "unappointed"\nowner = "team-consumer"',
+    ):
+        boundary.write_text(header + invalid, encoding="utf-8")
+        with pytest.raises(ValueError, match="owner_status"):
+            lint_imports.read_policy(policy)
+
+
 def test_five_remaining_narrowings_have_one_canonical_form() -> None:
     config = lint_imports.read_policy(POLICY_PATH)
 
@@ -528,9 +558,7 @@ supported_entrypoints = ["polisyos.runtime.quality"]
     assert nested_hidden_edge in scoped_summary["same_root_uncompared_hidden_edge_keys"]
     assert root_hidden_edge not in scoped_summary["unregistered_added_edge_keys"]
     assert nested_hidden_edge not in scoped_summary["unregistered_added_edge_keys"]
-    scoped_errors = architecture_report_only_contracts._import_boundary_delta_errors(
-        scoped_summary
-    )
+    scoped_errors = architecture_report_only_contracts._import_boundary_delta_errors(scoped_summary)
     assert any(
         item.check == "import-boundary-resolution"
         and "same-root nested hidden-import comparison is not established" in item.message

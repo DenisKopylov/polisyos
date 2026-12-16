@@ -1,14 +1,17 @@
 # Public Surface Snapshots
 
 This directory stores generated public-surface inventories grouped by package.
-`architecture/public_surface/contract.toml` defines the policy; generated JSON files
-capture exported names and signatures for drift checks.
+Primary package contracts under `architecture/packages/` own the package rows.
+The inventory writer consumes the corresponding rows in
+`architecture/public_surface/contract.toml`. Generated JSON files capture
+exported names and signatures for drift checks.
 
 Data Forge must be included from its first implementation phase.
 
 ## Snapshot Rules
 
-1. Policy lives in `architecture/public_surface/contract.toml`.
+1. Mirror changes to package fields in `contract.toml` and check the package
+   mirrors before refreshing the inventory. Cross-package policy stays here.
 2. Generated inventories live in this directory and are refreshed by the
    existing architecture writer:
 

@@ -727,6 +727,39 @@ def test_phase0_2_undocumented_loose_scientist_root_python_file_fails(
     ]
 
 
+def test_expired_shim_cannot_exempt_a_live_root_file(tmp_path: Path) -> None:
+    _write_minimal_package_layout(tmp_path)
+    package = tmp_path / "src" / "polisyos" / "example"
+    package.mkdir(parents=True)
+    (package / "api.py").write_text("value = 1\n", encoding="utf-8")
+    entries = []
+    for name, sunset in (("old", "2000-01-01"), ("live", "9999-12-31")):
+        (package / f"{name}.py").write_text("from .api import value\n", encoding="utf-8")
+        entries.append(
+            f'[[shim]]\nid = "{name}"\ntype = "python_reexport"\n'
+            f'source_path = "src/polisyos/example/{name}.py"\n'
+            'target_path = "src/polisyos/example/api.py"\n'
+            f'owner = "team-example"\nreason = "Move clients."\nsunset_date = "{sunset}"\n'
+        )
+    registry = tmp_path / "architecture" / "shims.toml"
+    registry.write_text("".join(entries), encoding="utf-8")
+    assert check_package_import_gates._registered_shim_paths(tmp_path) == {
+        "src/polisyos/example/live.py"
+    }
+    assert [finding.subject for finding in contracts._validate_shim_expiry_contract(tmp_path)] == [
+        "old"
+    ]
+    assert [
+        finding.subject
+        for finding in check_package_import_gates._check_root_file_exceptions(tmp_path)
+    ] == ["src/polisyos/example/old.py"]
+    (package / "api.py").unlink()
+    assert [
+        finding.subject
+        for finding in check_package_import_gates._check_root_file_exceptions(tmp_path)
+    ] == ["src/polisyos/example/live.py", "src/polisyos/example/old.py"]
+
+
 def test_phase2_1_scientist_root_file_exception_does_not_bypass_registered_shims(
     tmp_path: Path,
 ) -> None:

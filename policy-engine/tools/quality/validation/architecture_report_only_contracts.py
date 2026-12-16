@@ -757,7 +757,12 @@ def _structure_gate_findings(repo_root: Path, *, gate: str) -> list[Finding]:
 
 
 def _validate_shim_expiry_contract(repo_root: Path) -> list[Finding]:
-    return _architecture_import_graph._validate_shim_expiry_contract(
+    findings, _ = _read_shim_disposition(repo_root)
+    return findings
+
+
+def _read_shim_disposition(repo_root: Path) -> tuple[list[Finding], set[str]]:
+    return _architecture_import_graph._read_shim_disposition(
         repo_root=repo_root, _services=_report_services()
     )
 

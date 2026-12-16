@@ -3,7 +3,8 @@ version = 2
 status = "draft"
 contract_role = "ownership_and_narrowing_register"
 description = """
-Canonical per-package ownership and dependency-narrowing register. Root-level
+Ownership and dependency-narrowing register consumed by import checks.
+Package rows mirror primary contracts in architecture/packages/. Root-level
 directions are enforced by architecture/imports/policy.toml. This register is
 read fail-closed by tools/quality/lint/lint_imports.py and by
 tools/quality/validation/check_package_import_gates.py through

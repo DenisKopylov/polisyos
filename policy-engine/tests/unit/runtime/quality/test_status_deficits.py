@@ -212,6 +212,34 @@ def test_deficit_crosswalk_keeps_accepted_limitation_review_reissue_and_block_di
     assert gates_by_code["status_deficit_hard_block"]["closeout_effect"] == ("closeout_blocked")
 
 
+def test_warning_deadline_changes_the_closeout_gate_for_only_its_entry() -> None:
+    """Preserve the same warning identity while the deadline changes its effect."""
+    warning = _status_record(
+        family="decision_validity", status="warning", ttl="2026-05-22T12:00:00+00:00"
+    )
+    sibling = _status_record(family="claim_support", status="supported")
+    before, expired = (
+        build_status_envelope(local_statuses=[warning, sibling], deficits=[], now=now)
+        for now in (
+            datetime(2026, 5, 22, 11, 59, 59, tzinfo=UTC),
+            datetime(2026, 5, 22, 12, 0, 0, tzinfo=UTC),
+        )
+    )
+    assert before.entries[0].entry_id == expired.entries[0].entry_id
+    assert before.entries[1] == expired.entries[1]
+    assert before.entries[0].ttl_state == "active"
+    assert expired.entries[0].ttl_state == "expired"
+    assert before.summary.closeout_effect == "review_required"
+    assert expired.summary.closeout_effect == "closeout_blocked"
+    active_gates = status_envelope_scorecard_gates(before)
+    expired_gates = status_envelope_scorecard_gates(expired)
+    assert any(gate["closeout_effect"] == "review_required" for gate in active_gates)
+    (gate,) = [g for g in expired_gates if g["code"] == "status_lifecycle_ttl_expired"]
+    assert gate["blocking"] and gate["publication_effect"] == "publication_blocked"
+    assert gate["evidence_ref"] == warning["evidence_ref"]
+    assert gate["next_action"] == expired.lifecycle_issues[0].next_action
+
+
 def test_warning_like_status_without_owner_or_ttl_becomes_lifecycle_blocker() -> None:
     envelope = build_status_envelope(
         local_statuses=[

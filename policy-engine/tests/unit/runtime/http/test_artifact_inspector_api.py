@@ -284,7 +284,9 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
     with case.client() as client:
         for stage, expected in (
             ("valid", None),
+            ("warning", DecisionValidityStatus.WARNING),
             ("stale", DecisionValidityStatus.STALE),
+            ("review_required", DecisionValidityStatus.REQUIRES_HUMAN_REVIEW),
             ("withdrawn", DecisionValidityStatus.WITHDRAWN),
         ):
             with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
@@ -323,6 +325,25 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
             assert card["decision_version"] == projected.decision_version
             assert card["decision_can_authorize_action"] is False
             assert card["verdict"] == ("APPROVE" if stage == "valid" else "REVIEW"), card
+            assert (
+                card["decision_suitability"]
+                == {
+                    "valid": "admissible",
+                    "warning": "limited",
+                    "stale": "limited",
+                    "review_required": "limited",
+                    "withdrawn": "blocked",
+                }[stage]
+            )
+            assert card["decision_next_step"] == projected.decision_next_step
+            assert projected.decision_next_step in markdown[stage]
+            assert card["decision_warnings"] == list(projected.decision_warnings)
+            if stage != "valid":
+                assert f"current_packet={stage}" in card["decision_warnings"]
+                assert (
+                    card["decision_version"]
+                    == responses["valid"]["artifact"]["preview"]["current_card"]["decision_version"]
+                )
             responses[stage] = body
             repeat = client.get(
                 url,
@@ -710,6 +731,25 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
             historical = load_decision_grade_export(case.context.store, predecessor_ref)
             assert historical.payload["continuous_governance"]["status"] == "valid"
+            restricted = historical.current_card(
+                claim_owner=case.claim_owner,
+                validity=case.decision_validity,
+                can_read_packet=lambda target: target == str(predecessor_packet.artifact_id),
+            )
+            informed = historical.current_card(
+                claim_owner=case.claim_owner,
+                validity=case.decision_validity,
+                can_read_packet=lambda target: target
+                in {str(predecessor_packet.artifact_id), str(replacement_packet.artifact_id)},
+            )
+            assert restricted.decision_status == informed.decision_status == "superseded"
+            assert restricted.decision_suitability == informed.decision_suitability == "blocked"
+            assert restricted.decision_version == informed.decision_version
+            replacement_notice = f"replacement={replacement_packet.artifact_id}"
+            assert replacement_notice in informed.decision_warnings
+            assert replacement_notice not in restricted.decision_warnings
+            assert str(replacement_packet.artifact_id) not in restricted.render_markdown()
+            assert restricted.source_hash != informed.source_hash
 
 
 def test_saved_decision_card_preview_preserves_the_exact_owner_label(runtime_api_env) -> None:

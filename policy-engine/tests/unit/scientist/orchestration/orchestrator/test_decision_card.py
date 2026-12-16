@@ -595,6 +595,24 @@ def test_decision_grade_card_review_summary_limits_approval() -> None:
     assert any("review_required" in warning for warning in card.decision_warnings)
 
 
+def test_visible_limitations_only_narrow_the_card_and_bind_its_identity() -> None:
+    export = _decision_grade_card_export()
+    original = DecisionCard.from_decision_grade_export(export)
+    limited = DecisionCard.from_decision_grade_export(
+        export, additional_warnings=("source under review", "partial coverage")
+    )
+    reordered = DecisionCard.from_decision_grade_export(
+        export, additional_warnings=("partial coverage", "source under review", "partial coverage")
+    )
+    assert limited == reordered
+    assert limited.decision_version == original.decision_version
+    assert limited.source_hash != original.source_hash
+    assert limited.verdict is Verdict.REVIEW
+    assert limited.decision_suitability == "limited"
+    assert original.verdict is Verdict.APPROVE
+    assert DecisionCard.from_decision_grade_export(export) == original
+
+
 def test_decision_grade_card_identity_changes_with_status_and_head_version() -> None:
     original = DecisionCard.from_decision_grade_export(_decision_grade_card_export())
     status_changed = DecisionCard.from_decision_grade_export(

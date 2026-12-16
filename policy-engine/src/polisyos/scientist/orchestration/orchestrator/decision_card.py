@@ -215,8 +215,14 @@ class DecisionCard:
         )
 
     @classmethod
-    def from_decision_grade_export(cls, export: Any) -> DecisionCard:
-        """Build a compact card from a Phase 2.7 decision-grade compiler export."""
+    def from_decision_grade_export(
+        cls, export: Any, *, additional_warnings: tuple[str, ...] = ()
+    ) -> DecisionCard:
+        """Build an assessment from the export and any visible live limitations.
+
+        Additional warnings can restrict the assessment. They participate in
+        the displayed identity without rewriting the archived export.
+        """
 
         payload = _read(export, "payload", {})
         if not isinstance(payload, dict):
@@ -232,6 +238,7 @@ class DecisionCard:
             audience=audience_value,
             blocker_count=blocker_count,
             blocker_count_known=blocker_count_known,
+            additional_warnings=additional_warnings,
         )
         hard_statuses = {"withdrawn", "revoked", "superseded", "reissued"}
         has_soft_signal = any(
@@ -491,7 +498,7 @@ class _DecisionGradePresentation:
 def _known_decision_status(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
-    from polisyos.core.contracts.decision_validity import DecisionValidityStatus as PacketStatus
+    from polisyos.core.contracts import DecisionValidityStatus as PacketStatus
     from polisyos.scientist.governance.continuous.monitors import DecisionValidityStatus
 
     if value in {PacketStatus.WARNING.value, PacketStatus.REVOKED.value}:
@@ -539,6 +546,7 @@ def _decision_grade_presentation(
     audience: str,
     blocker_count: int,
     blocker_count_known: bool,
+    additional_warnings: tuple[str, ...],
 ) -> _DecisionGradePresentation:
     """Project lifecycle and version only from the export's typed owners."""
 
@@ -576,7 +584,7 @@ def _decision_grade_presentation(
         version = f"generation={current_head.head_generation} {current_head.head_content_hash}"
 
     warnings, blocking_signal = _collect_decision_signals(payload)
-    warning_values = set(warnings)
+    warning_values = {*warnings, *additional_warnings}
     if not payload_run_matches:
         warning_values.add("decision_grade_export.run_id=mismatch")
     if not payload_audience_matches:

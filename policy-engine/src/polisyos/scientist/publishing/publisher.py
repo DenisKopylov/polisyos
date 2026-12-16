@@ -216,12 +216,11 @@ class DecisionGradeExport(BaseModel):
         view = self.model_dump(mode="json")
         view["payload"]["continuous_governance"] = {**report, "status": status}
         view["payload"]["trust_provenance"]["continuous_governance_status"] = status
-        card = DecisionCard.from_decision_grade_export(view)
         reasons = (reason,) + ((f"replacement={successor}",) if successor else ())
+        card = DecisionCard.from_decision_grade_export(view, additional_warnings=reasons)
         return replace(
             card,
             decision_status_source="DecisionValidityService.read_run_index_projection",
-            decision_warnings=tuple(sorted({*card.decision_warnings, *reasons})),
         )
 
 

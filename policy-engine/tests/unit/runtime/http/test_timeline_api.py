@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 from polisyos_tests_runtime_http_conftest import _runtime_api_request
@@ -14,12 +16,63 @@ from polisyos.core.artifacts import (
 )
 
 
+def _write_timeline_trace(path: Path, run_id: str, event_names: tuple[str, ...]) -> bytes:
+    """Write a small owned JSONL trace from the production record contract."""
+    from datetime import UTC, datetime
+
+    from polisyos.core.trace.record import TraceRecord
+
+    assert path.resolve() == path.absolute()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime(2026, 1, 1, tzinfo=UTC)
+    records = [
+        TraceRecord(
+            ts=timestamp,
+            run_id=run_id,
+            phase="core",
+            event=event,
+            metrics={"cache_hit": 1} if event == "CACHE_HIT" else {},
+            warnings=[{"message": "fixture warning"}] if event == "NODE_OK" else [],
+        )
+        for event in event_names
+    ]
+    payload = ("\n".join(record.model_dump_json() for record in records) + "\n").encode()
+    with path.open("xb") as stream:
+        stream.write(payload)
+    assert path.stat().st_nlink == 1
+    return payload
+
+
+def _timeline_run(
+    run_id: str,
+    trace_path: Path,
+    *,
+    duration_ms: int = 42,
+    tenant_id: str = "tenant-a",
+    cell_id: str = "cell-a",
+):
+    """Supply only the indexed run fields consumed by the timeline projector."""
+    return SimpleNamespace(
+        run_id=run_id,
+        source_kind="core_run",
+        details=SimpleNamespace(
+            duration_ms=duration_ms,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            execution_profile=None,
+            control_job_id=None,
+        ),
+        trace_path=trace_path,
+    )
+
+
 def test_run_timeline_contains_ordered_events(runtime_api_env) -> None:
     client = runtime_api_env["client"]
-    response = client.get(f"/api/v1/runs/{runtime_api_env['core_run_id']}/timeline")
-    assert response.status_code == 200
+    allowed_url = f"/api/v1/runs/{runtime_api_env['core_run_id']}/timeline"
+    allowed_before = client.get(allowed_url)
+    assert allowed_before.status_code == 200
 
-    timeline = response.json()["timeline"]
+    timeline = allowed_before.json()["timeline"]
     assert timeline["summary"]["total_events"] > 0
     indices = [event["index"] for event in timeline["events"]]
     assert indices == sorted(indices)
@@ -27,6 +80,14 @@ def test_run_timeline_contains_ordered_events(runtime_api_env) -> None:
     events = {event["event"] for event in timeline["events"]}
     assert "NODE_OK" in events
     assert "NODE_FAIL" in events
+
+    denied = client.get(f"/api/v1/runs/{runtime_api_env['cross_tenant_run_id']}/timeline")
+    assert denied.status_code == 403
+    assert denied.json()["code"] == "run_tenant_mismatch"
+
+    allowed_after = client.get(allowed_url)
+    assert allowed_after.status_code == 200
+    assert allowed_after.json()["timeline"] == timeline
 
 
 def test_run_nodes_endpoint_reads_workflow_report(runtime_api_env) -> None:
@@ -134,24 +195,106 @@ def test_run_lineage_endpoint_returns_dependency_graph(runtime_api_env) -> None:
     assert actual_nodes == set(expected_refs)
 
 
-def test_timeline_service_uses_trace_index_cache(monkeypatch, runtime_api_env) -> None:
-    ctx = runtime_api_env["app"].state.runtime_api_ctx
-    run = ctx.run_index.get_run(runtime_api_env["core_run_id"])
+def test_timeline_service_uses_trace_index_cache(monkeypatch, tmp_path) -> None:
+    trace_path = tmp_path / "tenant-a" / "run-a" / "trace.jsonl"
+    payload = _write_timeline_trace(trace_path, "run-a", ("NODE_OK", "NODE_FAIL", "CACHE_HIT"))
     calls = 0
     original = timeline_module._load_trace_events
 
-    def _counting_loader(path):
+    def _counting_loader(path, stream, *, content_hasher=None):
         nonlocal calls
         calls += 1
-        return original(path)
+        return original(path, stream, content_hasher=content_hasher)
 
     monkeypatch.setattr(timeline_module, "_load_trace_events", _counting_loader)
+    service = timeline_module.TimelineService()
+    run = _timeline_run("run-a", trace_path)
 
-    first = ctx.timeline.build_for_run(run)
-    second = ctx.timeline.build_for_run(run)
+    first = service.build_for_run(run)
+    second = service.build_for_run(run)
 
     assert calls == 1
-    assert first.timeline.events == second.timeline.events
+    assert first == second
+    assert [event.event for event in first.timeline.events] == [
+        "NODE_OK",
+        "NODE_FAIL",
+        "CACHE_HIT",
+    ]
+    assert [event.index for event in first.timeline.events] == [0, 1, 2]
+    assert [event.warning_count for event in first.timeline.events] == [1, 0, 0]
+    assert first.timeline.summary.run_id == "run-a"
+    assert first.timeline.summary.total_events == 3
+    assert first.timeline.summary.duration_ms == 42
+    assert first.timeline.summary.node_status_counts == {"ok": 1, "skip": 0, "fail": 1}
+    assert first.timeline.summary.phase_counts == {"core": 3}
+    assert first.timeline.summary.cache_hits == 1
+
+    changed_duration = service.build_for_run(_timeline_run("run-a", trace_path, duration_ms=84))
+    assert calls == 2
+    assert changed_duration.timeline.summary.duration_ms == 84
+    assert changed_duration.timeline.events == first.timeline.events
+
+    different_owner = service.build_for_run(
+        _timeline_run(
+            "run-a",
+            trace_path,
+            tenant_id="tenant-b",
+            cell_id="cell-b",
+        )
+    )
+    assert calls == 3
+    assert different_owner.timeline.summary.run_id == "run-a"
+    assert different_owner.timeline.events == first.timeline.events
+
+    original_stat = trace_path.stat()
+    original_digest = payload
+    changed_payload = original_digest.replace(b"NODE_FAIL", b"NODE_SKIP", 1)
+    assert changed_payload != original_digest
+    assert len(changed_payload) == len(original_digest)
+    trace_path.write_bytes(changed_payload)
+    os.utime(trace_path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    restored_stat = trace_path.stat()
+    assert restored_stat.st_size == original_stat.st_size
+    assert restored_stat.st_mtime_ns == original_stat.st_mtime_ns
+    assert trace_path.stat().st_nlink == 1
+    assert trace_path.resolve() == trace_path.absolute()
+
+    updated = service.build_for_run(run)
+    assert calls == 4
+    assert [event.event for event in updated.timeline.events] == [
+        "NODE_OK",
+        "NODE_SKIP",
+        "CACHE_HIT",
+    ]
+    assert updated.timeline.summary.node_status_counts == {"ok": 1, "skip": 1, "fail": 0}
+    assert service.build_for_run(run) == updated
+    assert calls == 4
+
+
+def test_timeline_does_not_cache_a_trace_changed_during_parsing(tmp_path, monkeypatch) -> None:
+    """Both read attempts race a real same-length edit before the parser consumes it."""
+    path = tmp_path / "race.jsonl"
+    first = _write_timeline_trace(path, "run-race", ("NODE_FAIL",))
+    second = first.replace(b"NODE_FAIL", b"NODE_SKIP")
+    assert first != second and len(first) == len(second)
+    versions = iter((second, first))
+    run = _timeline_run("run-race", path)
+    service = timeline_module.TimelineService()
+    parse = timeline_module._load_trace_events
+
+    def change_before_read(source, stream, *, content_hasher):
+        assert source == path and path.stat().st_nlink == 1
+        path.write_bytes(next(versions))
+        return parse(source, stream, content_hasher=content_hasher)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(timeline_module, "_load_trace_events", change_before_read)
+        disrupted = service.build_for_run(run)
+    assert disrupted.timeline.notes == ["trace_changed_during_read"]
+    assert not disrupted.timeline.events and not service._cache
+    restored = service.build_for_run(run)
+    assert [item.event for item in restored.timeline.events] == ["NODE_FAIL"]
+    assert len(service._cache) == 1
 
 
 def test_run_index_force_refresh_reuses_unchanged_records(monkeypatch, runtime_api_env) -> None:
@@ -172,30 +315,65 @@ def test_run_index_force_refresh_reuses_unchanged_records(monkeypatch, runtime_a
     assert calls == 0
 
 
-def test_timeline_service_evicts_old_entries_when_cache_is_bounded(
-    monkeypatch,
-    runtime_api_env,
-) -> None:
-    ctx = runtime_api_env["app"].state.runtime_api_ctx
-    run_a = ctx.run_index.get_run(runtime_api_env["core_run_id"])
-    run_b = ctx.run_index.get_run(runtime_api_env["core_run_id_secondary"])
+def test_timeline_service_evicts_old_entries_when_cache_is_bounded(tmp_path, monkeypatch) -> None:
+    path_a = tmp_path / "tenant-a" / "run-a" / "trace.jsonl"
+    path_b = tmp_path / "tenant-b" / "run-b" / "trace.jsonl"
+    _write_timeline_trace(path_a, "run-a", ("NODE_OK", "NODE_FAIL"))
+    _write_timeline_trace(path_b, "run-b", ("NODE_SKIP",))
+    run_a = _timeline_run("run-a", path_a)
+    run_b = _timeline_run("run-b", path_b)
     service = timeline_module.TimelineService(cache_max_entries=1)
     calls = 0
     original = timeline_module._load_trace_events
 
-    def _counting_loader(path):
+    def _counting_loader(path, stream, *, content_hasher=None):
         nonlocal calls
         calls += 1
-        return original(path)
+        return original(path, stream, content_hasher=content_hasher)
 
     monkeypatch.setattr(timeline_module, "_load_trace_events", _counting_loader)
 
-    service.build_for_run(run_a)
-    service.build_for_run(run_b)
-    service.build_for_run(run_a)
+    first_a = service.build_for_run(run_a)
+    result_b = service.build_for_run(run_b)
+    second_a = service.build_for_run(run_a)
 
     assert calls == 3
     assert len(service._cache) == 1
+    assert first_a.timeline == second_a.timeline
+    assert [event.event for event in result_b.timeline.events] == ["NODE_SKIP"]
+    assert result_b.timeline.summary.node_status_counts == {"ok": 0, "skip": 1, "fail": 0}
+
+    copied_path = tmp_path / "tenant-a" / "run-a-copy" / "trace.jsonl"
+    copied_path.parent.mkdir(parents=True)
+    with copied_path.open("xb") as stream:
+        stream.write(path_a.read_bytes())
+    assert copied_path.resolve() == copied_path.absolute()
+    assert copied_path.stat().st_nlink == 1
+    copied_run = _timeline_run("run-a", copied_path)
+    copied_result = service.build_for_run(copied_run)
+    assert calls == 4
+    assert copied_result.timeline.events == first_a.timeline.events
+
+    owned_service = timeline_module.TimelineService()
+    tenant_a = owned_service.build_for_run(run_a)
+    tenant_b = owned_service.build_for_run(
+        _timeline_run("run-a", path_a, tenant_id="tenant-b", cell_id="cell-b")
+    )
+    other_run = owned_service.build_for_run(
+        _timeline_run("run-other", path_a, tenant_id="tenant-a", cell_id="cell-a")
+    )
+    assert calls == 7
+    assert tenant_a.timeline.summary.run_id == "run-a"
+    assert tenant_b.timeline.summary.run_id == "run-a"
+    assert other_run.timeline.summary.run_id == "run-other"
+    assert tenant_a.timeline.events == tenant_b.timeline.events == other_run.timeline.events
+
+    copied_path.unlink()
+    missing = service.build_for_run(copied_run)
+    assert calls == 7
+    assert missing.timeline.events == []
+    assert missing.timeline.summary.total_events == 0
+    assert missing.timeline.notes == ["trace_not_available_for_run_source"]
 
 
 def test_lineage_service_passes_budget_limits_to_dependency_graph(

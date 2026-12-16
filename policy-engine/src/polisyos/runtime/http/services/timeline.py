@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import stat
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from polisyos.common.logger import get_logger
 from polisyos.core.contracts.runtime import (
@@ -40,6 +43,17 @@ class _TimelineCacheKey:
     path: Path
     mtime_ns: int
     size: int
+    device: int
+    inode: int
+    ctime_ns: int
+    sha256: str
+    run_id: str
+    source_kind: str
+    tenant_id: str | None
+    cell_id: str | None
+    execution_profile: str | None
+    control_job_id: str | None
+    fallback_duration_ms: int | None
 
 
 @dataclass(frozen=True)
@@ -65,55 +79,76 @@ class TimelineService:
         self._lock = threading.RLock()
 
     def build_for_run(self, run: IndexedRunRecord) -> TimelineBuildResult:
-        """Build a chronological timeline view for one indexed run.
+        """Build a chronological timeline view from one stable trace version.
 
-        Missing trace files are not treated as hard failures; the method returns
-        an empty timeline with a diagnostic note so callers can render partial
-        run state.
+        Cache lookups hash the opened trace bytes. Cache misses parse those same
+        bytes from the same descriptor and verify the version before storing.
         """
-        if run.trace_path is None or not run.trace_path.exists():
+        if run.trace_path is None:
+            return _unavailable_timeline(run, "trace_not_available_for_run_source")
+
+        for _attempt in range(2):
+            try:
+                resolved = run.trace_path.resolve(strict=True)
+                flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                descriptor = os.open(resolved, flags)
+            except FileNotFoundError:
+                return _unavailable_timeline(run, "trace_not_available_for_run_source")
+
+            with os.fdopen(descriptor, "rb") as stream:
+                initial = os.fstat(stream.fileno())
+                if not stat.S_ISREG(initial.st_mode):
+                    return _unavailable_timeline(run, "trace_source_not_regular_file")
+                content_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                hashed = os.fstat(stream.fileno())
+                if not _trace_path_is_stable(run.trace_path, resolved, initial, hashed):
+                    continue
+
+                cache_key = _timeline_cache_key(
+                    resolved,
+                    hashed,
+                    content_digest,
+                    run_id=run.run_id,
+                    source_kind=str(run.source_kind),
+                    tenant_id=run.details.tenant_id,
+                    cell_id=run.details.cell_id,
+                    execution_profile=run.details.execution_profile,
+                    control_job_id=run.details.control_job_id,
+                    fallback_duration_ms=run.details.duration_ms,
+                )
+                cached = self._get_cached_timeline(cache_key)
+                if cached is not None:
+                    self._record_cache_event(operation="build", outcome="cache_hit")
+                    return cached
+
+                self._record_cache_event(operation="build", outcome="cache_miss")
+                stream.seek(0)
+                parsed_digest = hashlib.sha256()
+                events = _load_trace_events(run.trace_path, stream, content_hasher=parsed_digest)
+                parsed = os.fstat(stream.fileno())
+                if parsed_digest.hexdigest() != content_digest or not _trace_path_is_stable(
+                    run.trace_path, resolved, initial, parsed
+                ):
+                    continue
+
+            summary = _summarize_timeline(
+                run.run_id,
+                events,
+                fallback_duration_ms=run.details.duration_ms,
+            )
             timeline = RunTimelineView(
                 run_id=run.run_id,
                 source_kind=run.source_kind,
-                summary=RunTimelineSummary(run_id=run.run_id),
-                events=[],
-                notes=["trace_not_available_for_run_source"],
+                summary=summary,
+                events=events,
+                notes=[],
             )
-            return TimelineBuildResult(timeline=timeline)
+            result = TimelineBuildResult(timeline=timeline)
+            self._put_cached_timeline(cache_key, result)
+            return result
 
-        cache_key = _timeline_cache_key(run.trace_path)
-        if cache_key is None:
-            timeline = RunTimelineView(
-                run_id=run.run_id,
-                source_kind=run.source_kind,
-                summary=RunTimelineSummary(run_id=run.run_id),
-                events=[],
-                notes=["trace_not_available_for_run_source"],
-            )
-            return TimelineBuildResult(timeline=timeline)
-
-        cached = self._get_cached_timeline(cache_key)
-        if cached is not None:
-            self._record_cache_event(operation="build", outcome="cache_hit")
-            return cached
-
-        self._record_cache_event(operation="build", outcome="cache_miss")
-        events = _load_trace_events(run.trace_path)
-        summary = _summarize_timeline(
-            run.run_id,
-            events,
-            fallback_duration_ms=run.details.duration_ms,
-        )
-        timeline = RunTimelineView(
-            run_id=run.run_id,
-            source_kind=run.source_kind,
-            summary=summary,
-            events=events,
-            notes=[],
-        )
-        result = TimelineBuildResult(timeline=timeline)
-        self._put_cached_timeline(cache_key, result)
-        return result
+        return _unavailable_timeline(run, "trace_changed_during_read")
 
     def _get_cached_timeline(self, key: _TimelineCacheKey) -> TimelineBuildResult | None:
         with self._lock:
@@ -149,65 +184,132 @@ class TimelineService:
             recorder(cache_name="timeline_index", staleness_seconds=staleness_seconds)
 
 
-def _timeline_cache_key(path: Path) -> _TimelineCacheKey | None:
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    return _TimelineCacheKey(
-        path=path.resolve(),
-        mtime_ns=int(stat.st_mtime_ns),
-        size=int(stat.st_size),
+def _unavailable_timeline(run: IndexedRunRecord, note: str) -> TimelineBuildResult:
+    """Return an empty timeline while preserving why its trace was unavailable."""
+    timeline = RunTimelineView(
+        run_id=run.run_id,
+        source_kind=run.source_kind,
+        summary=RunTimelineSummary(run_id=run.run_id),
+        events=[],
+        notes=[note],
+    )
+    return TimelineBuildResult(timeline=timeline)
+
+
+def _stat_version(stat_result: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        int(stat_result.st_dev),
+        int(stat_result.st_ino),
+        int(stat_result.st_size),
+        int(stat_result.st_mtime_ns),
+        int(stat_result.st_ctime_ns),
     )
 
 
-def _load_trace_events(path: Path) -> list[RunTimelineEvent]:
+def _trace_path_is_stable(
+    requested_path: Path,
+    resolved_path: Path,
+    initial: os.stat_result,
+    current: os.stat_result,
+) -> bool:
+    """Require the pathname and opened descriptor to retain one file version."""
+    if _stat_version(initial) != _stat_version(current):
+        return False
+    try:
+        if requested_path.resolve(strict=True) != resolved_path:
+            return False
+        path_stat = resolved_path.stat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(path_stat.st_mode) and _stat_version(current) == _stat_version(path_stat)
+
+
+def _timeline_cache_key(
+    path: Path,
+    file_stat: os.stat_result,
+    sha256: str,
+    *,
+    run_id: str,
+    source_kind: str,
+    tenant_id: str | None,
+    cell_id: str | None,
+    execution_profile: str | None,
+    control_job_id: str | None,
+    fallback_duration_ms: int | None,
+) -> _TimelineCacheKey:
+    """Bind bytes, filesystem version and every run-specific projection field."""
+    return _TimelineCacheKey(
+        path=path,
+        mtime_ns=int(file_stat.st_mtime_ns),
+        size=int(file_stat.st_size),
+        device=int(file_stat.st_dev),
+        inode=int(file_stat.st_ino),
+        ctime_ns=int(file_stat.st_ctime_ns),
+        sha256=sha256,
+        run_id=run_id,
+        source_kind=source_kind,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        execution_profile=execution_profile,
+        control_job_id=control_job_id,
+        fallback_duration_ms=fallback_duration_ms,
+    )
+
+
+def _load_trace_events(
+    path: Path,
+    stream: BinaryIO,
+    *,
+    content_hasher: Any | None = None,
+) -> list[RunTimelineEvent]:
+    """Parse JSONL from a binary stream, optionally hashing the exact bytes."""
     staged: list[tuple[datetime, int, RunTimelineEvent]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for file_idx, line in enumerate(handle):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            try:
-                raw_payload = json.loads(stripped)
-                record = TraceRecord.model_validate_json(stripped)
-            except (TypeError, ValueError) as exc:
-                logger.debug("Skipping invalid trace event in %s: %s", path, exc)
-                continue
+    for file_idx, raw_line in enumerate(stream):
+        if content_hasher is not None:
+            content_hasher.update(raw_line)
+        stripped = raw_line.decode("utf-8").strip()
+        if not stripped:
+            continue
+        try:
+            raw_payload = json.loads(stripped)
+            record = TraceRecord.model_validate_json(stripped)
+        except (TypeError, ValueError) as exc:
+            logger.debug("Skipping invalid trace event in %s: %s", path, exc)
+            continue
 
-            raw_metrics = raw_payload.get("metrics") if isinstance(raw_payload, dict) else None
-            raw_duration = raw_metrics.get("duration_ms") if isinstance(raw_metrics, dict) else None
-            raw_duration_is_bool = isinstance(raw_duration, bool)
-            metrics: dict[str, int | float] = {}
-            for key, value in record.metrics.items():
-                if key == "duration_ms" and raw_duration_is_bool:
-                    continue
-                if isinstance(value, bool):
-                    metrics[key] = int(value)
-                elif isinstance(value, (int, float)):
-                    metrics[key] = value
+        raw_metrics = raw_payload.get("metrics") if isinstance(raw_payload, dict) else None
+        raw_duration = raw_metrics.get("duration_ms") if isinstance(raw_metrics, dict) else None
+        raw_duration_is_bool = isinstance(raw_duration, bool)
+        metrics: dict[str, int | float] = {}
+        for key, value in record.metrics.items():
+            if key == "duration_ms" and raw_duration_is_bool:
+                continue
+            if isinstance(value, bool):
+                metrics[key] = int(value)
+            elif isinstance(value, (int, float)):
+                metrics[key] = value
 
-            staged.append(
-                (
-                    record.ts,
-                    file_idx,
-                    RunTimelineEvent(
-                        index=file_idx,
-                        timestamp=record.ts,
-                        phase=record.phase,
-                        event=record.event,
-                        span_id=record.span_id,
-                        parent_span_id=record.parent_span_id,
-                        input_artifact_ids=[str(ref.artifact_id) for ref in record.refs.inputs],
-                        output_artifact_ids=[str(ref.artifact_id) for ref in record.refs.outputs],
-                        input_artifact_refs=list(record.refs.inputs),
-                        output_artifact_refs=list(record.refs.outputs),
-                        metrics=metrics,
-                        warning_count=len(record.warnings),
-                        error_count=len(record.errors),
-                    ),
-                )
+        staged.append(
+            (
+                record.ts,
+                file_idx,
+                RunTimelineEvent(
+                    index=file_idx,
+                    timestamp=record.ts,
+                    phase=record.phase,
+                    event=record.event,
+                    span_id=record.span_id,
+                    parent_span_id=record.parent_span_id,
+                    input_artifact_ids=[str(ref.artifact_id) for ref in record.refs.inputs],
+                    output_artifact_ids=[str(ref.artifact_id) for ref in record.refs.outputs],
+                    input_artifact_refs=list(record.refs.inputs),
+                    output_artifact_refs=list(record.refs.outputs),
+                    metrics=metrics,
+                    warning_count=len(record.warnings),
+                    error_count=len(record.errors),
+                ),
             )
+        )
     staged.sort(key=lambda item: (item[0], item[1]))
 
     events: list[RunTimelineEvent] = []

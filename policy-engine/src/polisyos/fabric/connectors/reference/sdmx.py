@@ -48,9 +48,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypedDict, TypeGuard
 import aiohttp
 import pandas as pd
 
+import polisyos.fabric.connectors._http_date as _http_date
 from polisyos.common.logger import get_logger
 from polisyos.core.canon import content_hash as compute_content_hash
-from polisyos.fabric.connectors._http_date import parse_http_datetime
 from polisyos.fabric.connectors.base import (
     BaseConnector,
     ConnectionConfig,
@@ -511,7 +511,7 @@ class SDMXConnector(BaseConnector[pd.DataFrame]):
                 content_hash=content_hash,
             )
         elif last_modified:
-            parsed_last_modified = parse_http_datetime(last_modified)
+            parsed_last_modified = _http_date.parse_http_datetime(last_modified)
             version = DataVersion(
                 strategy=VersionStrategy.TIMESTAMP,
                 value=parsed_last_modified.isoformat() if parsed_last_modified else last_modified,

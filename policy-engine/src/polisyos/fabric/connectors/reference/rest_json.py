@@ -56,9 +56,9 @@ if TYPE_CHECKING:
 import aiohttp
 from multidict import CIMultiDict
 
+import polisyos.fabric.connectors._http_date as _http_date
 from polisyos.common.logger import get_logger
 from polisyos.core.canon import streaming_hash
-from polisyos.fabric.connectors._http_date import parse_http_datetime
 from polisyos.fabric.connectors.base import (
     BaseConnector,
     ConnectionConfig,
@@ -590,7 +590,7 @@ class GenericRESTConnector(BaseConnector[list[dict[str, Any]]]):
                 content_hash=content_hash,
             )
 
-        parsed_last_modified = parse_http_datetime(last_modified)
+        parsed_last_modified = _http_date.parse_http_datetime(last_modified)
         if parsed_last_modified is not None:
             return DataVersion(
                 strategy=VersionStrategy.TIMESTAMP,

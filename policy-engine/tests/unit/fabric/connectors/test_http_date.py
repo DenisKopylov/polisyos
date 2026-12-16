@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+import polisyos.fabric.connectors._http_date as _http_date
 from polisyos.fabric.connectors.base import ConnectionConfig, ConnectionHandle, FetchRequest
 from polisyos.fabric.connectors.reference import rest_json, sdmx
 from polisyos.fabric.connectors.sources import http_common
@@ -31,8 +32,16 @@ _FETCHED = datetime(2024, 3, 1, tzinfo=UTC)
 )
 @pytest.mark.asyncio
 async def test_version_preserves_source_and_fetch_time(
-    header: str | None, etag: str | None, expected_time: str | None
+    header: str | None, etag: str | None, expected_time: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    calls: list[str | None] = []
+    parse = _http_date.parse_http_datetime
+
+    def observe(value: str | None) -> datetime | None:
+        calls.append(value)
+        return parse(value)
+
+    monkeypatch.setattr(_http_date, "parse_http_datetime", observe)
     response_headers = {}
     if header is not None:
         response_headers["Last-Modified"] = header
@@ -52,14 +61,19 @@ async def test_version_preserves_source_and_fetch_time(
     finally:
         await connector.disconnect(handle)
 
+    assert calls == ([header] if header and not etag else [])
+    calls.clear()
     digest = result.version.content_hash
     assert digest
     rest = rest_json.GenericRESTConnector()._build_version(
         content_hash=digest, etag=etag, last_modified=header, fetched_at=_FETCHED
     )
+    assert calls == ([] if etag else [header])
+    calls.clear()
     common, source_time = http_common.build_data_version(
         content_hash=digest, etag=etag, last_modified=header, fetched_at=_FETCHED
     )
+    assert calls == [header]
     assert rest == common
     assert (source_time.isoformat() if source_time else None) == expected_time
     assert rest.timestamp == (_FETCHED if etag or source_time is None else source_time)
@@ -78,6 +92,10 @@ async def test_version_preserves_source_and_fetch_time(
     else:
         assert result.version.strategy == rest.strategy
         assert result.version.value == rest.value
-    assert (
-        rest_json.parse_http_datetime is sdmx.parse_http_datetime is http_common.parse_http_datetime
-    )
+
+
+def test_connector_modules_do_not_reexport_the_parser() -> None:
+    for module in (rest_json, sdmx, http_common):
+        assert not hasattr(module, "parse_http_datetime")
+        assert not hasattr(module, "_parse_http_datetime")
+    assert "parse_http_datetime" not in http_common.__all__

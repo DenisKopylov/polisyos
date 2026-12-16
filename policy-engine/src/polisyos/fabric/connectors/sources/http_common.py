@@ -1,11 +1,11 @@
-"""Public sources http common module API."""
+"""Shared HTTP version and response helpers for built-in source adapters."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, SupportsFloat, SupportsIndex, SupportsInt
 
-from polisyos.fabric.connectors._http_date import parse_http_datetime
+import polisyos.fabric.connectors._http_date as _http_date
 from polisyos.fabric.connectors.http_limits import (
     DEFAULT_READ_CHUNK_SIZE,
     read_bounded_response_body,
@@ -84,7 +84,7 @@ def build_data_version(
     fetched_at: datetime,
 ) -> tuple[DataVersion, datetime | None]:
     """Build data version."""
-    source_updated_at = parse_http_datetime(last_modified)
+    source_updated_at = _http_date.parse_http_datetime(last_modified)
     if etag:
         return (
             DataVersion(
@@ -133,7 +133,6 @@ __all__ = [
     "FRESHNESS_SOURCE_TIMESTAMP_MISSING",
     "build_data_version",
     "frame_completeness",
-    "parse_http_datetime",
     "quality_flags_from_source_metadata",
     "read_bounded_response_body",
     "retry_after_seconds",

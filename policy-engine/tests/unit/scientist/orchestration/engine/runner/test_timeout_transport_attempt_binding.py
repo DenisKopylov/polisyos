@@ -215,6 +215,10 @@ def test_transportability_spawn_wire_binds_and_revalidates_live_attempt(
         expected_supervisor_deadline_monotonic=_task_supervisor_deadline(task),
         state=persisted_state,
     )
+    # A timeout worker is restricted to a selected attempt. It has no
+    # authority to initialize, advance, or publish a Claim Ledger.
+    assert type(worker) is ExecutionContext
+    assert not hasattr(worker, "claim_ledger_owner")
     assert worker._engine_invocation.attempt_id == attempt_id
     assert worker._engine_invocation.basis_ref == basis_ref
     attempt_records = worker.run.read_runtime_invocation_attempts()

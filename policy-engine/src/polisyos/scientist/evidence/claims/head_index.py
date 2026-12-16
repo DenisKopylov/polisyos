@@ -4721,6 +4721,37 @@ class _RepositoryClaimLedgerOwner:
         return tuple(outcomes)
 
 
+def persist_initial_candidate_claim_ledger(
+    store: artifacts.FileSystemCAS,
+    ledger: ClaimLedger,
+    *,
+    producer: artifacts.ProducerInfo,
+    reason: str,
+) -> ArtifactRef:
+    """Record a new append-only candidate ledger without appointing a claim head."""
+    from polisyos.scientist.evidence.claims.audit import _persist_append_only_claim_ledger
+    from polisyos.scientist.evidence.claims.lifecycle import build_initial_append_only_ledger
+    from polisyos.scientist.evidence.claims.models import ClaimPublishability
+
+    if not ledger.claims or any(
+        claim.publishability
+        not in (ClaimPublishability.INTERNAL_ONLY, ClaimPublishability.REVIEW_REQUIRED)
+        for claim in ledger.claims
+    ):
+        raise ValueError("candidate_claim_ledger_requires_non_releasing_claims")
+    candidate = build_initial_append_only_ledger(ledger, actor_id=producer.component, reason=reason)
+    return _persist_append_only_claim_ledger(
+        store,
+        candidate,
+        inputs=[
+            artifacts.input_ref_from_artifact_ref(ref, role=f"claim_lifecycle_source[{index}]")
+            for index, ref in enumerate(ledger.source_artifact_refs)
+        ],
+        producer=producer,
+        return_selected_profile=True,
+    )
+
+
 def build_default_claim_ledger_owner(*, store: ArtifactStore) -> ClaimLedgerOwnerPort:
     """Build the one production Claim owner composition: explicitly unappointed."""
 
@@ -4768,5 +4799,6 @@ __all__ = [
     "UnappointedClaimLedgerOwner",
     "VerifiedClaimLedgerIssuance",
     "derive_claim_ledger_owner_scope_ref",
+    "persist_initial_candidate_claim_ledger",
     "project_claim_ledger_current_head",
 ]

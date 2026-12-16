@@ -29,7 +29,6 @@ from polisyos.fabric.docs import DocumentSpan, read_document_span
 from polisyos.scientist.evidence.claims.ledger import (
     _claim_ledger_inputs,
     _load_claim_ledger,
-    _persist_claim_ledger,
 )
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
@@ -717,9 +716,10 @@ def persist_source_claim_projection(
     )
     candidate = _load_selected(store, candidate_ref, _CANDIDATE, SourceClaimCandidate)
     with rights.admit(scope, candidate.source_request, ("store",)):
-        ledger_ref = _persist_claim_ledger(
-            store,
-            _source_claim_projection(record, candidate_ref),
+        from polisyos.scientist.evidence.claims.head_index import build_default_claim_ledger_owner
+
+        ledger_ref = build_default_claim_ledger_owner(store=store).persist_candidate_ledger(
+            ledger=_source_claim_projection(record, candidate_ref),
         )
         ref = artifact_ref_for_manifest(store.get_manifest(ledger_ref))
     rights.bind_artifacts(scope, candidate.source_request, (ref,))

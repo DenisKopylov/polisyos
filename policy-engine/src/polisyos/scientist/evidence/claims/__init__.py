@@ -4,7 +4,6 @@ from polisyos.scientist.evidence.claims.audit import (
     CLAIM_LEDGER_V2_KIND,
     CLAIM_LEDGER_V2_SCHEMA_NAME,
     CLAIM_LEDGER_V2_SCHEMA_VERSION,
-    persist_initial_candidate_claim_ledger,
 )
 from polisyos.scientist.evidence.claims.diff import (
     ClaimFieldChange,
@@ -26,6 +25,7 @@ from polisyos.scientist.evidence.claims.head_index import (
     ClaimLedgerOwnerPort,
     UnappointedClaimLedgerOwner,
     build_default_claim_ledger_owner,
+    persist_initial_candidate_claim_ledger,
 )
 from polisyos.scientist.evidence.claims.ledger import (
     CLAIM_LEDGER_KIND,

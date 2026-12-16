@@ -2,17 +2,24 @@ from __future__ import annotations
 
 import ast
 import io
-import os
 import subprocess
 import sys
 import tokenize
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
+from tools.quality.validation.source_census_roles import (
+    PythonSourceRole,
+    classify_python_source_role,
+    python_source_path_census,
+)
+
 _ROOT = Path(__file__).resolve().parents[2]
+_RETAINED_EVIDENCE_ROLE: PythonSourceRole = "research_only"
 _LEGACY_CLAIM_API_NAMES = {
     "append_and_persist_claim_event",
     "append_only_audit_summary",
@@ -35,6 +42,16 @@ _PRIVATE_RAW_CLAIM_NAMES = {
     "_persist_claim_bridge_pending",
     "_persist_claim_ledger",
 }
+_CALL_NAMES = (
+    _LEGACY_CLAIM_API_NAMES
+    | _PRIVATE_RAW_CLAIM_NAMES
+    | {
+        "ExecutionContext",
+        "ClaimCapableExecutionContext",
+        "prepare_initial_ledger",
+        "finalize_initial_root",
+    }
+)
 _CLAIM_AUTHORITY_MODULE = "src/polisyos/scientist/evidence/claims/head_index.py"
 _DENOMINATOR_TEST = "tests/repo_quality/test_claim_ledger_export_callers.py"
 _EXPECTED_CONTEXT_CONSTRUCTORS = {
@@ -44,9 +61,15 @@ _EXPECTED_CONTEXT_CONSTRUCTORS = {
     "src/polisyos/scientist/orchestration/workflows/builder.py",
 }
 _EXPECTED_TEST_CLAIM_CONTEXT_CONSTRUCTORS = {
-    "tests/unit/scientist/methods/backtesting/test_composition_bridge.py",
-    "tests/unit/scientist/nodes/test_build_policy_output_bundle.py",
+    "tests/_helpers/policy_bundle_views.py": 1,
+    "tests/unit/scientist/methods/backtesting/test_composition_bridge.py": 1,
+    "tests/unit/scientist/nodes/test_build_policy_output_bundle.py": 1,
+    "tests/unit/scientist/orchestration/engine/test_retry.py": 3,
 }
+_TIMEOUT_WORKER = "src/polisyos/scientist/orchestration/engine/runner/_activity_worker.py"
+_REFUSAL_PROBE = (
+    "docs/superpowers/journals/gy-eight-gaps-evidence/c3/probes/c3_eval_safety_prerequisite.py"
+)
 _EXPECTED_INITIAL_ROOT_CALLERS = {
     "src/polisyos/scientist/nodes/builtins/decide/decision_packet/builder.py",
     "src/polisyos/scientist/nodes/builtins/decide/decision_packet/enrichment.py",
@@ -59,65 +82,35 @@ class _CallSite(NamedTuple):
     column: int
 
 
-@lru_cache(maxsize=1)
-def _filesystem_candidate_files() -> tuple[Path, ...]:
-    candidates = tuple(
-        sorted(
-            candidate
-            for suffix in ("*.py", "*.pyi")
-            for candidate in _ROOT.rglob(suffix)
-            if candidate.is_file() and ".git" not in candidate.relative_to(_ROOT).parts
-        )
-    )
-    relative_candidates = tuple(
-        os.fsencode(candidate.relative_to(_ROOT).as_posix()) for candidate in candidates
-    )
-    result = subprocess.run(
-        ["git", "-C", str(_ROOT), "check-ignore", "--stdin", "-z"],
-        input=b"\0".join(relative_candidates) + b"\0",
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode not in {0, 1}:
-        result.check_returncode()
-    ignored = {raw for raw in result.stdout.split(b"\0") if raw}
-    return tuple(
-        candidate
-        for candidate, relative in zip(candidates, relative_candidates, strict=True)
-        if relative not in ignored
-    )
+class _CandidateFileDenominator(NamedTuple):
+    git_paths: frozenset[str]
+    filesystem_paths: frozenset[str]
+    paths_by_role: dict[PythonSourceRole, tuple[Path, ...]]
 
 
 @lru_cache(maxsize=1)
-def _git_candidate_files() -> tuple[Path, ...]:
-    """Derive the tracked/untracked candidate denominator from Git itself."""
-
-    prefix = subprocess.run(
-        ["git", "-C", str(_ROOT), "rev-parse", "--show-prefix"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    result = subprocess.run(
-        ["git", "-C", str(_ROOT), "ls-files", "-co", "--exclude-standard", "-z", "--", "."],
-        check=True,
-        capture_output=True,
-    )
-    root_prefix = prefix.rstrip("/") + "/" if prefix else ""
-    candidates: list[Path] = []
-    for raw in result.stdout.split(b"\0"):
-        if not raw:
-            continue
-        relative_to_repo = raw.decode("utf-8")
-        relative = (
-            relative_to_repo[len(root_prefix) :]
-            if root_prefix and relative_to_repo.startswith(root_prefix)
-            else relative_to_repo
+def _candidate_file_denominator() -> _CandidateFileDenominator:
+    """Reconcile every product Python path and retain its analysis role."""
+    census = python_source_path_census(_ROOT)
+    git_only = census.git_paths - census.filesystem_paths
+    filesystem_only = census.filesystem_paths - census.git_paths
+    if git_only or filesystem_only:
+        raise AssertionError(
+            "Git and filesystem Python source denominators differ "
+            f"(Git-only={len(git_only)} {sorted(git_only)[:10]}, "
+            f"filesystem-only={len(filesystem_only)} {sorted(filesystem_only)[:10]})"
         )
-        candidate = _ROOT / relative
-        if candidate.suffix in {".py", ".pyi"} and candidate.is_file():
-            candidates.append(candidate)
-    return tuple(sorted(set(candidates)))
+
+    paths_by_role: dict[PythonSourceRole, list[Path]] = {}
+    for relative_path in sorted(census.git_paths):
+        role = classify_python_source_role(relative_path)
+        paths_by_role.setdefault(role, []).append(_ROOT / relative_path)
+
+    return _CandidateFileDenominator(
+        git_paths=census.git_paths,
+        filesystem_paths=census.filesystem_paths,
+        paths_by_role={role: tuple(paths) for role, paths in paths_by_role.items()},
+    )
 
 
 def _attribute_name(node: ast.AST) -> str | None:
@@ -142,8 +135,8 @@ def _resolve_alias(name: str, aliases: dict[str, str]) -> str:
     return name
 
 
-def _scan_ast_source(source: str, *, relative: str) -> dict[str, set[_CallSite]]:
-    tree = ast.parse(source, filename=relative)
+def _scan_ast_source(source: str | ast.Module, *, relative: str) -> dict[str, set[_CallSite]]:
+    tree = ast.parse(source, filename=relative) if isinstance(source, str) else source
     calls: dict[str, set[_CallSite]] = {}
 
     class Scanner(ast.NodeVisitor):
@@ -308,16 +301,36 @@ def _walk_denominator() -> tuple[
     token_calls: dict[str, set[_CallSite]] = {}
     imports: dict[str, set[str]] = {}
     exports: dict[str, set[str]] = {}
-    for source in _filesystem_candidate_files():
+    paths_by_role = _candidate_file_denominator().paths_by_role
+    # Historical research files remain in the reconciled path denominator. They
+    # are evidence, not active source, and may contain incomplete archived postimages.
+    active_sources = sorted(
+        source
+        for role, paths in paths_by_role.items()
+        if role != _RETAINED_EVIDENCE_ROLE
+        for source in paths
+    )
+    for source in active_sources:
         relative = source.relative_to(_ROOT).as_posix()
         text = source.read_text(encoding="utf-8")
         tree = ast.parse(text, filename=str(source))
-        for name, rows in _scan_ast_source(text, relative=relative).items():
-            ast_calls.setdefault(name, set()).update(rows)
+        # Parse every active file, including unrelated syntax failures. An
+        # ASCII identifier or alias origin must occur literally in its module.
+        # Non-ASCII names may normalize, and export strings may be escaped.
+        if (
+            text.isascii()
+            and "__all__" not in text
+            and not any(name in text for name in _CALL_NAMES)
+        ):
+            continue
+        for name, rows in _scan_ast_source(tree, relative=relative).items():
+            if name in _CALL_NAMES:
+                ast_calls.setdefault(name, set()).update(rows)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 for alias in node.names:
-                    imports.setdefault(alias.name, set()).add(relative)
+                    if alias.name in _LEGACY_CLAIM_API_NAMES:
+                        imports.setdefault(alias.name, set()).add(relative)
             elif isinstance(node, (ast.Assign, ast.AnnAssign)):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 if not any(
@@ -327,13 +340,11 @@ def _walk_denominator() -> tuple[
                 value = node.value
                 if isinstance(value, (ast.List, ast.Tuple, ast.Set)):
                     for item in value.elts:
-                        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                        if isinstance(item, ast.Constant) and item.value in _LEGACY_CLAIM_API_NAMES:
                             exports.setdefault(item.value, set()).add(relative)
-    for source in _git_candidate_files():
-        relative = source.relative_to(_ROOT).as_posix()
-        text = source.read_text(encoding="utf-8")
         for name, rows in _scan_tokens_source(text, relative=relative).items():
-            token_calls.setdefault(name, set()).update(rows)
+            if name in _CALL_NAMES:
+                token_calls.setdefault(name, set()).update(rows)
     return ast_calls, token_calls, imports, exports
 
 
@@ -373,24 +384,73 @@ def test_complete_old_export_caller_denominator_is_zero() -> None:
     ), external
 
 
-def test_all_execution_context_constructors_require_same_claim_owner_port() -> None:
+def _context_call(site: _CallSite) -> ast.Call:
+    source = (_ROOT / site.path).read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=site.path)
+    (call,) = (
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and node.lineno == site.line
+        and _call_column(node) == site.column
+    )
+    return call
+
+
+def _assert_default_owner_bound_to_store(call: ast.Call) -> None:
+    kwargs = {item.arg: item.value for item in call.keywords}
+    assert None not in kwargs
+    assert isinstance(kwargs.get("store"), ast.Name)
+    owner = kwargs.get("claim_ledger_owner")
+    assert isinstance(owner, ast.Call)
+    assert isinstance(owner.func, ast.Name) and owner.func.id == "build_default_claim_ledger_owner"
+    assert not owner.args
+    (binding,) = owner.keywords
+    assert binding.arg == "store" and ast.dump(binding.value) == ast.dump(kwargs["store"])
+
+
+def test_all_execution_context_constructors_preserve_their_claim_boundary() -> None:
     ast_calls, token_calls, _, _ = _walk_denominator()
     ast_base = ast_calls.get("ExecutionContext", set())
-    token_base = token_calls.get("ExecutionContext", set())
     ast_claim = ast_calls.get("ClaimCapableExecutionContext", set())
-    token_claim = token_calls.get("ClaimCapableExecutionContext", set())
 
-    assert ast_base == token_base
-    assert ast_claim == token_claim
-    test_base = {row for row in ast_base if row.path.startswith("tests/")}
-    assert ast_base == test_base
-    assert {row.path for row in ast_claim if row.path.startswith("src/")} == (
-        _EXPECTED_CONTEXT_CONSTRUCTORS
+    assert ast_base == token_calls.get("ExecutionContext", set())
+    assert ast_claim == token_calls.get("ClaimCapableExecutionContext", set())
+    # These two explicit base contexts cannot persist a claim. Do not grant
+    # an owner port to either a restricted timeout task or a safety refusal probe.
+    plain = [row for row in ast_base if not row.path.startswith("tests/")]
+    assert Counter(row.path for row in plain) == {_TIMEOUT_WORKER: 1, _REFUSAL_PROBE: 1}
+    for row in plain:
+        call = _context_call(row)
+        kwargs = {item.arg: item.value for item in call.keywords}
+        assert not call.args and None not in kwargs and "claim_ledger_owner" not in kwargs
+        run = kwargs["run"]
+        if row.path == _TIMEOUT_WORKER:
+            assert ast.unparse(run) == "lifecycle.worker_view()"
+            assert ast.unparse(kwargs["_engine_invocation"]) == "engine_binding"
+        else:
+            assert isinstance(run, ast.Constant) and run.value is None
+
+    production = [row for row in ast_claim if not row.path.startswith("tests/")]
+    assert Counter(row.path for row in production) == dict.fromkeys(
+        _EXPECTED_CONTEXT_CONSTRUCTORS, 1
     )
-    test_claim_contexts = {row for row in ast_claim if row.path.startswith("tests/")}
-    assert {row.path for row in test_claim_contexts} == (_EXPECTED_TEST_CLAIM_CONTEXT_CONSTRUCTORS)
-    assert len(test_claim_contexts) == len(_EXPECTED_TEST_CLAIM_CONTEXT_CONSTRUCTORS)
-    assert not {row for row in ast_claim if not row.path.startswith(("src/", "tests/"))}
+    for site in production:
+        _assert_default_owner_bound_to_store(_context_call(site))
+    assert (
+        Counter(row.path for row in ast_claim if row.path.startswith("tests/"))
+        == _EXPECTED_TEST_CLAIM_CONTEXT_CONSTRUCTORS
+    )
+
+
+@pytest.mark.parametrize("owner", ["None", "build_default_claim_ledger_owner(store=other)"])
+def test_claim_context_rejects_missing_or_foreign_store_owner(owner: str) -> None:
+    call = ast.parse(
+        f"ClaimCapableExecutionContext(store=selected, claim_ledger_owner={owner})", mode="eval"
+    ).body
+    assert isinstance(call, ast.Call)
+    with pytest.raises(AssertionError):
+        _assert_default_owner_bound_to_store(call)
 
 
 def test_new_initial_producer_or_unenumerated_legacy_root_fails_denominator() -> None:
@@ -449,7 +509,25 @@ EC()
 
 
 def test_candidate_file_denominators_reconcile_independently() -> None:
-    assert _filesystem_candidate_files() == _git_candidate_files()
+    denominator = _candidate_file_denominator()
+    classified = {
+        source.relative_to(_ROOT).as_posix()
+        for paths in denominator.paths_by_role.values()
+        for source in paths
+    }
+
+    assert denominator.git_paths == denominator.filesystem_paths
+    assert classified == denominator.git_paths
+    retained_evidence = denominator.paths_by_role.get(_RETAINED_EVIDENCE_ROLE, ())
+    assert retained_evidence
+    assert all(
+        classify_python_source_role(source.relative_to(_ROOT).as_posix()) == _RETAINED_EVIDENCE_ROLE
+        for source in retained_evidence
+    )
+    assert all(
+        source.relative_to(_ROOT).as_posix().startswith("docs/research/")
+        for source in retained_evidence
+    )
 
 
 def test_candidate_file_reconciliation_honors_git_ignores(
@@ -457,38 +535,125 @@ def test_candidate_file_reconciliation_honors_git_ignores(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repository = tmp_path / "repository"
+    product = repository / "policy-engine"
     repository.mkdir()
+    product.mkdir()
     subprocess.run(["git", "init", "-q", str(repository)], check=True)
-    (repository / ".gitignore").write_text("ignored/\n", encoding="utf-8")
-    ignored = repository / "ignored"
-    ignored.mkdir()
+    (repository / ".gitignore").write_text("/policy-engine/src/ignored/\n", encoding="utf-8")
+    ignored = product / "src" / "ignored"
+    ignored.mkdir(parents=True)
     force_tracked = ignored / "force_tracked.py"
     force_tracked.write_text("TRACKED = True\n", encoding="utf-8")
     ignored_untracked = ignored / "ignored_untracked.py"
     ignored_untracked.write_text("IGNORED = True\n", encoding="utf-8")
-    admissible_untracked = repository / "admissible_untracked.py"
+    admissible_untracked = product / "src" / "admissible.py"
     admissible_untracked.write_text("ADMISSIBLE = True\n", encoding="utf-8")
     subprocess.run(
-        ["git", "-C", str(repository), "add", "-f", "ignored/force_tracked.py"],
+        ["git", "-C", str(repository), "add", ".gitignore", "policy-engine/src/admissible.py"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "add", "-f", "policy-engine/src/ignored/force_tracked.py"],
         check=True,
     )
 
     with monkeypatch.context() as context:
-        context.setattr(sys.modules[__name__], "_ROOT", repository)
-        _filesystem_candidate_files.cache_clear()
-        _git_candidate_files.cache_clear()
+        context.setattr(sys.modules[__name__], "_ROOT", product)
+        _candidate_file_denominator.cache_clear()
         _walk_denominator.cache_clear()
         try:
-            filesystem_candidates = _filesystem_candidate_files()
-            git_candidates = _git_candidate_files()
+            denominator = _candidate_file_denominator()
         finally:
-            _filesystem_candidate_files.cache_clear()
-            _git_candidate_files.cache_clear()
+            _candidate_file_denominator.cache_clear()
             _walk_denominator.cache_clear()
 
-    assert filesystem_candidates == git_candidates
-    assert filesystem_candidates == tuple(sorted((admissible_untracked, force_tracked)))
-    assert ignored_untracked not in filesystem_candidates
+    expected = {"src/admissible.py", "src/ignored/force_tracked.py"}
+    classified = {
+        source.relative_to(product).as_posix()
+        for paths in denominator.paths_by_role.values()
+        for source in paths
+    }
+    assert denominator.git_paths == expected
+    assert denominator.filesystem_paths == expected
+    assert classified == expected
+    classified_paths = {source for paths in denominator.paths_by_role.values() for source in paths}
+    assert ignored_untracked not in classified_paths
+
+    force_tracked.unlink()
+    with monkeypatch.context() as context:
+        context.setattr(sys.modules[__name__], "_ROOT", product)
+        _candidate_file_denominator.cache_clear()
+        _walk_denominator.cache_clear()
+        try:
+            with pytest.raises(AssertionError, match="denominators differ"):
+                _candidate_file_denominator()
+        finally:
+            _candidate_file_denominator.cache_clear()
+            _walk_denominator.cache_clear()
+
+
+def test_candidate_file_denominator_rejects_unknown_source_family(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = tmp_path / "repository"
+    product = repository / "policy-engine"
+    unknown = product / "unallocated" / "new.py"
+    unknown.parent.mkdir(parents=True)
+    unknown.write_text("VALUE = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+
+    with monkeypatch.context() as context:
+        context.setattr(sys.modules[__name__], "_ROOT", product)
+        _candidate_file_denominator.cache_clear()
+        try:
+            with pytest.raises(AssertionError, match="unclassified Python/stub path"):
+                _candidate_file_denominator()
+        finally:
+            _candidate_file_denominator.cache_clear()
+
+
+def test_active_malformed_python_source_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = tmp_path / "repository"
+    product = repository / "policy-engine"
+    malformed = product / "src" / "malformed.py"
+    malformed.parent.mkdir(parents=True)
+    malformed.write_text("def incomplete(:\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+
+    with monkeypatch.context() as context:
+        context.setattr(sys.modules[__name__], "_ROOT", product)
+        _candidate_file_denominator.cache_clear()
+        _walk_denominator.cache_clear()
+        try:
+            with pytest.raises(SyntaxError):
+                _walk_denominator()
+            malformed.write_text(
+                "from owner import persist_claim_ledger as save\nsave()\n", encoding="utf-8"
+            )
+            # Neither the split export nor the normalized identifier has
+            # a literal watched name in its source.
+            other = malformed.with_name("other.py")
+            other.write_text("__all__ = ['load_' 'claim_ledger']\n", encoding="utf-8")
+            malformed.with_name("normalized.py").write_text(
+                "\N{FULLWIDTH LATIN CAPITAL LETTER E}xecutionContext()\n", encoding="utf-8"
+            )
+            _candidate_file_denominator.cache_clear()
+            ast_calls, token_calls, imports, exports = _walk_denominator()
+            assert (
+                ast_calls["persist_claim_ledger"]
+                == token_calls["persist_claim_ledger"]
+                == {_CallSite("src/malformed.py", 2, 0)}
+            )
+            assert imports["persist_claim_ledger"] == {"src/malformed.py"}
+            assert exports["load_claim_ledger"] == {"src/other.py"}
+            assert ast_calls["ExecutionContext"] == {_CallSite("src/normalized.py", 1, 0)}
+        finally:
+            _candidate_file_denominator.cache_clear()
+            _walk_denominator.cache_clear()
 
 
 def test_public_export_api_accepts_owner_key_not_ledger_bytes_or_ref() -> None:

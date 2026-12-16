@@ -13,7 +13,6 @@ from polisyos.core.artifacts.manifest import (
     InputRef,
     ProducerInfo,
     SchemaInfo,
-    input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
@@ -22,7 +21,6 @@ from polisyos.scientist.evidence.claims.lifecycle import (
     AppendOnlyClaimLedger,
     build_initial_append_only_ledger,
 )
-from polisyos.scientist.evidence.claims.models import ClaimLedger, ClaimPublishability
 
 ArtifactStore = core_artifacts.ArtifactStore
 
@@ -84,33 +82,6 @@ def _persist_append_only_claim_ledger(
         ),
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=return_selected_profile,
-    )
-
-
-def persist_initial_candidate_claim_ledger(
-    store: FileSystemCAS,
-    ledger: ClaimLedger,
-    *,
-    producer: ProducerInfo,
-    reason: str,
-) -> ArtifactRef:
-    """Record a new append-only candidate ledger without appointing a claim head."""
-    if not ledger.claims or any(
-        claim.publishability
-        not in (ClaimPublishability.INTERNAL_ONLY, ClaimPublishability.REVIEW_REQUIRED)
-        for claim in ledger.claims
-    ):
-        raise ValueError("candidate_claim_ledger_requires_non_releasing_claims")
-    candidate = build_initial_append_only_ledger(ledger, actor_id=producer.component, reason=reason)
-    return _persist_append_only_claim_ledger(
-        store,
-        candidate,
-        inputs=[
-            input_ref_from_artifact_ref(ref, role=f"claim_lifecycle_source[{index}]")
-            for index, ref in enumerate(ledger.source_artifact_refs)
-        ],
-        producer=producer,
-        return_selected_profile=True,
     )
 
 

@@ -4,9 +4,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactWriteOptions
+from polisyos.core.artifacts import ArtifactWriteOptions, ProducerInfo
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.scientist.evidence.claims import persist_initial_candidate_claim_ledger
 from polisyos.scientist.evidence.claims.audit import (
     CLAIM_LEDGER_V2_KIND,
     _append_only_audit_summary,
@@ -57,6 +58,28 @@ def _ledger() -> ClaimLedger:
             )
         ],
     )
+
+
+def test_initial_candidate_writer_cannot_issue_a_releasing_ledger(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    producer = ProducerInfo(component="candidate-test", version="1")
+    ledger = _ledger().model_copy(update={"source_artifact_refs": [_ref("1")]})
+    ref = persist_initial_candidate_claim_ledger(
+        store, ledger, producer=producer, reason="Observe a candidate."
+    )
+    assert ref.kind == CLAIM_LEDGER_V2_KIND
+    assert ref.manifest_profile_sha256
+    loaded = _load_append_only_claim_ledger(store, ref)
+    assert loaded.current_claims == ledger.claims
+    assert [(edge.role, edge.artifact_id) for edge in store.get_manifest(ref).inputs] == [
+        ("claim_lifecycle_source[0]", _ref("1").artifact_id)
+    ]
+    releasing = ledger.claims[0].model_copy(
+        update={"claim_id": "public", "publishability": ClaimPublishability.PUBLISHABLE}
+    )
+    mixed = ledger.model_copy(update={"claims": [*ledger.claims, releasing]})
+    with pytest.raises(ValueError, match="candidate_claim_ledger_requires_non_releasing_claims"):
+        persist_initial_candidate_claim_ledger(store, mixed, producer=producer, reason="Invalid.")
 
 
 def test_append_only_claim_ledger_persists_and_loads(tmp_path) -> None:

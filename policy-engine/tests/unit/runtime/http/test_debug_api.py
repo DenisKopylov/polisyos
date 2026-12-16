@@ -297,6 +297,125 @@ def test_governance_debug_prefers_governance_report(runtime_api_env) -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "report", "expected"),
+    [
+        ("absent", None, None),
+        ("packet", {"issues": []}, None),
+        ("packet", {"issues": [None, {"severity": "blocker"}]}, 1),
+        ("other", {"issues": []}, None),
+        ("report", {"issues": []}, 0),
+        ("report", {"issues": [{"severity": "blocker"}]}, 1),
+        ("report", {}, None),
+        ("report", {"issues": [None]}, None),
+        ("report", {"issues": [{"severity": "unknown"}]}, None),
+        ("report", {"issues": [{"severity": "warning"}]}, 0),
+        ("report", {"issues": [{"severity": "blocker"}, None]}, 1),
+    ],
+)
+def test_governance_summary_requires_an_observed_count(
+    simulation_result_api_env, source: str, report: dict[str, object] | None, expected: int | None
+) -> None:
+    """Only a reported, readable issue list can attest to zero blockers."""
+    from tests._helpers.runtime_http import (
+        _finalize_fixture_run,
+        _record_fixture_owner,
+        _with_fixture_authority_surface_packet,
+    )
+
+    env = simulation_result_api_env
+    app = env["app"]
+    context = getattr(getattr(app.state, "runtime_container", None), "runtime_api_context", None)
+    if context is None:
+        context = app.state.runtime_api_ctx
+    store = context.store
+    tenant_id, cell_id = env["tenant_a"], env["cell_a"]
+    tenant = ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
+    run_id = "R_debug_governance_presence"
+    reports = {}
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        if source in {"report", "other"}:
+            assert report is not None
+            report_ref = store.put_json(
+                {"schema_version": "1.0", "verdict": "needs_revision", **report},
+                PutOptions(
+                    kind="scientist.governance_report"
+                    if source == "report"
+                    else "scientist.other_report",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.scientist.GovernanceReport", version="1.0"),
+                    tenant_context=tenant,
+                ),
+                return_selected_profile=True,
+            )
+            _record_fixture_owner(store, report_ref, tenant_id=tenant_id, cell_id=cell_id)
+            reports["governance_report_ref"] = report_ref.model_dump(mode="json")
+        state = store.put_json(
+            {"schema_version": "1.3", "run_id": run_id, "reports_index": reports},
+            PutOptions(
+                kind="scientist.experiment_state",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.scientist.orchestration.engine.ExperimentState", version="1.3"
+                ),
+                tenant_context=tenant,
+            ),
+            return_selected_profile=True,
+        )
+        _record_fixture_owner(store, state, tenant_id=tenant_id, cell_id=cell_id)
+        run = RunContext.start(
+            store=store,
+            registry_bundle=env["registry_bundle_ref"],
+            run_dir=env["cas_root"] / "runs" / run_id,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        if source == "packet":
+            assert report is not None
+            packet = store.put_json(
+                _with_fixture_authority_surface_packet(
+                    {
+                        "schema_version": "3.4",
+                        "run_id": run_id,
+                        "governance": {"verdict": "needs_revision", **report},
+                    },
+                    run_id=run_id,
+                ),
+                PutOptions(
+                    kind="scientist.decision_packet",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.scientist.DecisionPacket", version="3.4"),
+                    tenant_context=tenant,
+                ),
+                return_selected_profile=True,
+            )
+            _record_fixture_owner(store, packet, tenant_id=tenant_id, cell_id=cell_id)
+            run.add_output(packet)
+        run.add_output(state)
+        _finalize_fixture_run(run, tenant_id=tenant_id, cell_id=cell_id, status="ok")
+    context.run_index.refresh(force=True)
+    response = env["client"].get(f"/api/v1/debug/runs/{run_id}/governance")
+    assert response.status_code == 200
+    payload = response.json()["debug"]
+    assert payload["run_id"] == run_id
+    assert (payload.get("report_ref") is not None) == (source == "report")
+    assert payload["fallback_from_decision_packet"] == (source == "packet")
+    assert payload.get("verdict") == (None if source in {"absent", "other"} else "needs_revision")
+    assert (payload.get("issue_summary") or {}).get("blocker_count") == expected
+
+
+def test_governance_fallback_keeps_known_packet_blockers(simulation_result_api_env) -> None:
+    response = simulation_result_api_env["client"].get(
+        f"/api/v1/debug/runs/{simulation_result_api_env['core_run_id_secondary']}/governance"
+    )
+    assert response.status_code == 200
+    payload = response.json()["debug"]
+    assert payload.get("report_ref") is None
+    assert payload["fallback_from_decision_packet"] is True
+    assert payload["issue_summary"]["blocker_count"] == 1
+
+
+@pytest.mark.parametrize(
     ("node_status", "selected_state", "projected_ref", "same_run", "expected"),
     [
         ("ok", "output", "output", True, True),

@@ -812,6 +812,9 @@ class DebugService:
             validation_trace = _extract_validation_trace(state_payload)
             report_ref = _extract_report_ref(state_payload, _GOVERNANCE_REPORT_KEY)
 
+        report_manifest = self._load_manifest(report_ref)
+        if report_manifest is None or report_manifest.kind != "scientist.governance_report":
+            report_ref = None
         report_missing: list[bool] = []
         report_payload: dict[str, Any] = {}
         if report_ref is not None:
@@ -826,8 +829,7 @@ class DebugService:
             issues = _as_list_of_dicts(report_payload.get("issues"))
             notes = _as_list_of_strings(report_payload.get("notes"))
             links = _governance_links_from_payload(report_payload)
-            report_manifest = self._load_manifest(report_ref)
-            issue_summary = _summarize_issue_counts(issues)
+            issue_summary = _summarize_issue_counts(report_payload.get("issues"), reported=True)
             legal_executed = self._legal_execution_status_from_selected_workflow(
                 run,
                 state_payload,
@@ -889,7 +891,7 @@ class DebugService:
             source_kind=run.source_kind,
             verdict=verdict,
             issues=issues,
-            issue_summary=_summarize_issue_counts(issues),
+            issue_summary=_summarize_issue_counts(issues, reported=False),
             notes=notes,
             report_ref=None,
             report_kind=None,
@@ -4422,23 +4424,22 @@ def _dedupe_strings(values: list[str]) -> list[str]:
     return result
 
 
-def _summarize_issue_counts(issues: list[dict[str, Any]]) -> dict[str, int]:
-    blocker_count = 0
-    warning_count = 0
-    info_count = 0
-    for issue in issues:
-        severity = (_as_str(issue.get("severity")) or "").lower()
-        if severity == "blocker":
-            blocker_count += 1
-        elif severity == "warning":
-            warning_count += 1
-        elif severity == "info":
-            info_count += 1
-    return {
-        "blocker_count": blocker_count,
-        "warning_count": warning_count,
-        "info_count": info_count,
-    }
+def _summarize_issue_counts(raw: object, *, reported: bool) -> dict[str, int] | None:
+    """Keep known issues while reserving a zero count for a complete report."""
+    if not isinstance(raw, list):
+        return None
+    counts = {"blocker_count": 0, "warning_count": 0, "info_count": 0}
+    complete = reported
+    for issue in raw:
+        severity = _as_str(issue.get("severity")) if isinstance(issue, dict) else None
+        key = f"{(severity or '').strip().lower()}_count"
+        if key not in counts:
+            complete = False
+            continue
+        counts[key] += 1
+    if complete:
+        return counts
+    return {key: count for key, count in counts.items() if count} or None
 
 
 def _contract_warnings_from_packet(payload: dict[str, Any]) -> list[str]:

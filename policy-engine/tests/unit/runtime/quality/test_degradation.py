@@ -230,7 +230,18 @@ def test_degradation_scenarios_fail_closed_for_serious_authority_evidence(
     assert decision.typed_blocker["code"] == expected_code
 
 
-def test_signed_non_production_lowering_exception_can_allow_serious_fallback() -> None:
+@pytest.mark.parametrize(
+    "signed_exception_ref",
+    [
+        "exception://signed/non-production-lowering/parser-healing-1",
+        "cas://signed/non-production-lowering/parser-healing-1",
+        sha("b"),
+        None,
+    ],
+)
+def test_signed_exception_reference_stays_blocked_without_owner_verification(
+    signed_exception_ref: str | None,
+) -> None:
     record = build_degradation_record(
         component="polisyos.lex.parser",
         phase="lex_parse",
@@ -245,10 +256,91 @@ def test_signed_non_production_lowering_exception_can_allow_serious_fallback() -
         severity="medium",
         degradation_kind="parser_healing",
         override_policy="signed_non_production_lowering_exception",
-        downstream_impact="Parser repair preserved every field and did not lower production evidence.",
+        downstream_impact=(
+            "Parser repair preserved every field and did not lower production evidence."
+        ),
         provenance_refs=("event://diagnostic/parser-healing",),
         owner="team-runtime-ops",
-        signed_exception_ref="exception://signed/non-production-lowering/parser-healing-1",
+        signed_exception_ref=signed_exception_ref,
+    )
+
+    decision = evaluate_degradation_policy(record, active_profile="production")
+
+    assert record.blocking_status == "blocking"
+    assert record.validation_status == "blocked"
+    assert decision.allowed is False
+    assert decision.blocking is True
+    assert decision.code == "degradation_signed_exception_verification_missing"
+    assert "verification is missing" in decision.reason
+    assert decision.typed_blocker is not None
+    assert decision.typed_blocker["may_satisfy_serious_gate"] is False
+
+    untrusted_claims = (
+        {
+            "allowed_profiles": ["production"],
+            "blocking_status": "non_blocking",
+            "validation_status": "pass",
+        },
+        {
+            "override_policy": "registry_allowed",
+            "signed_exception_ref": "cas://borrowed",
+            "allowed_profiles": ["production"],
+            "blocking_status": "non_blocking",
+        },
+        {"signed_exception_verified": True, "signed_exception_revoked": False},
+        {
+            "signed_exception_evidence": {
+                "content_hash": sha("c"),
+                "scope": "different component and purpose",
+                "signer": "self-asserted",
+                "expires_at": "2999-01-01T00:00:00Z",
+                "revoked": False,
+            }
+        },
+        {
+            "typed_blocker": {
+                "code": "self_asserted_pass",
+                "message": "self asserted pass",
+                "severity": "low",
+                "next_action": "continue",
+                "blocking": False,
+                "may_satisfy_serious_gate": True,
+            }
+        },
+    )
+    for claims in untrusted_claims:
+        payload = serialize_degradation_record(record) | claims
+        restored = deserialize_degradation_record(payload)
+        gate = degradation_gate_from_payloads(
+            canary_kind="production",
+            job_payload=None,
+            run_payload={"degradation_ledger_record": serialize_degradation_record(restored)},
+        )
+        assert gate is not None
+        assert gate["status"] == "fail"
+        assert gate["blocking"] is True
+        assert gate["code"] == "degradation_signed_exception_verification_missing"
+        assert "verification is missing" in gate["message"]
+
+
+def test_explicitly_allowed_profile_keeps_existing_nonblocking_control() -> None:
+    record = build_degradation_record(
+        component="polisyos.lex.parser",
+        phase="lex_parse",
+        trigger="parser_recovered_trailing_json",
+        primary_path="parser://strict-json",
+        fallback_path="parser://lossless-healing",
+        allowed_profiles=("production",),
+        actual_profile="production",
+        produced_artifacts=(sha("b"),),
+        affected_claims=("claim://normative_applicability/ua_energy_relief",),
+        affected_gates=("runtime_quality.normative_applicability",),
+        severity="medium",
+        degradation_kind="parser_healing",
+        override_policy="registry_allowed",
+        downstream_impact="This path is explicitly allowed by the profile policy.",
+        provenance_refs=("event://diagnostic/parser-healing",),
+        owner="team-runtime-ops",
     )
 
     decision = evaluate_degradation_policy(record, active_profile="production")
@@ -256,7 +348,7 @@ def test_signed_non_production_lowering_exception_can_allow_serious_fallback() -
     assert decision.allowed is True
     assert decision.blocking is False
     assert decision.code is None
-    assert record.typed_blocker is None
+    assert decision.reason == "Profile production is explicitly allowed by degradation policy."
 
 
 def test_scorecard_blocks_silent_fallback_without_degradation_ledger_for_serious_closeout() -> None:

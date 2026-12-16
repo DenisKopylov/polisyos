@@ -36,6 +36,7 @@ SIGNED_NON_PRODUCTION_LOWERING_POLICIES = frozenset(
 NON_OVERRIDABLE_POLICIES = frozenset({"not_overridable", "non_overridable"})
 NON_BLOCKING_STATUSES = frozenset({"allowed", "non_blocking", "recorded"})
 BLOCKING_STATUSES = frozenset({"blocked", "blocking", "fail", "non_overridable"})
+SIGNED_EXCEPTION_VERIFICATION_MISSING_CODE = "degradation_signed_exception_verification_missing"
 DEGRADATION_KIND_FAILURE_CODES = {
     "fallback_default": "degradation_fallback_default_not_allowed",
     "optional_report_generation": "degradation_optional_report_generation_not_allowed",
@@ -275,12 +276,14 @@ def build_degradation_record(
     event_ref = runtime_event_ref or _first_prefixed(provenance, "event://")
     artifact_ref = cas_ref or _first_prefixed((*artifacts, *provenance), "cas://")
     record_id = degradation_id or f"degradation_{_slug(component)}_{_slug(phase)}_{_slug(trigger)}"
-    profile_allowed = actual_profile in allowed
-    signed_allowed = _has_signed_non_production_lowering_exception(
-        override_policy=override_policy,
-        signed_exception_ref=signed_exception_ref,
+    profile_allowed = (
+        actual_profile in allowed
+        and not _uses_signed_non_production_lowering_exception(
+            override_policy=override_policy,
+            signed_exception_ref=signed_exception_ref,
+        )
     )
-    blocking_status = "non_blocking" if profile_allowed or signed_allowed else "blocking"
+    blocking_status = "non_blocking" if profile_allowed else "blocking"
     blocker_model = TypedBlocker.model_validate(typed_blocker) if typed_blocker else None
     return DegradationLedgerRecord(
         degradation_id=record_id,
@@ -341,16 +344,14 @@ def evaluate_degradation_policy(
             record=record,
         )
 
-    if _has_signed_non_production_lowering_exception(
+    if _uses_signed_non_production_lowering_exception(
         override_policy=record.override_policy,
         signed_exception_ref=record.signed_exception_ref,
     ):
-        return DegradationPolicyDecision(
-            allowed=True,
-            blocking=False,
-            code=None,
-            reason="Signed non-production-lowering exception permits this degradation.",
-            record=record,
+        return _blocking_decision(
+            record,
+            profile,
+            SIGNED_EXCEPTION_VERIFICATION_MISSING_CODE,
         )
 
     allowed_profiles = {
@@ -461,6 +462,24 @@ def _typed_blocker(
     *,
     code_override: str | None,
 ) -> dict[str, Any]:
+    if code_override == SIGNED_EXCEPTION_VERIFICATION_MISSING_CODE:
+        return {
+            "code": code_override,
+            "message": (
+                "Signed exception verification is missing. No configured owner can "
+                "resolve and verify its artifact, signed scope, signer authority, "
+                "and current revocation state."
+            ),
+            "severity": record.severity,
+            "next_action": record.next_diagnostic_command
+            or (
+                "Keep this fallback blocked until an existing verifier proves the "
+                "bound artifact, exact scope, signer authority, and current "
+                "non-revocation."
+            ),
+            "blocking": True,
+            "may_satisfy_serious_gate": False,
+        }
     if record.typed_blocker is not None and not code_override:
         return record.typed_blocker.model_dump(mode="json")
     code = code_override or _fixture_failure_code(record) or _kind_failure_code(record)
@@ -630,16 +649,15 @@ def _typed_next_action(blocker: Mapping[str, Any] | None) -> str | None:
     return str(value).strip() if value else None
 
 
-def _has_signed_non_production_lowering_exception(
-    *,
-    override_policy: str,
-    signed_exception_ref: str | None,
+def _uses_signed_non_production_lowering_exception(
+    *, override_policy: str, signed_exception_ref: str | None
 ) -> bool:
-    if _normalize_token(override_policy) not in SIGNED_NON_PRODUCTION_LOWERING_POLICIES:
-        return False
-    if not signed_exception_ref:
-        return False
-    return signed_exception_ref.startswith(("exception://signed/", "cas://", "sha256:"))
+    """Return whether a record relies on an exception this owner cannot verify."""
+
+    return (
+        signed_exception_ref is not None
+        or _normalize_token(override_policy) in SIGNED_NON_PRODUCTION_LOWERING_POLICIES
+    )
 
 
 def _blocking_status(record: DegradationLedgerRecord) -> str:

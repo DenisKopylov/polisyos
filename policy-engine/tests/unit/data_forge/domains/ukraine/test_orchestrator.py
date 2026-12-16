@@ -326,6 +326,32 @@ def _seed_explicit_period_d3_inputs(tmp_path: Path) -> UkraineDataOrchestrator:
     return orchestrator
 
 
+def test_d3_resume_requires_the_recorded_content_even_at_equal_size(tmp_path: Path) -> None:
+    """Reuse intact outputs, then recover a changed file without trusting its length."""
+    orchestrator = _seed_explicit_period_d3_inputs(tmp_path)
+    previous = orchestrator.build_stage(StageId.D3).manifest
+    assert previous.status == "completed"
+    assert orchestrator.build_stage(StageId.D3, resume=True).manifest == previous
+
+    (record,) = (
+        row for row in previous.outputs if Path(row.path).name == "labor_bias_validation.json"
+    )
+    path = Path(record.path)
+    original = path.read_bytes()
+    assert original and ArtifactRecord.from_path(path).sha256 == record.sha256
+    path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+    changed = ArtifactRecord.from_path(path)
+    assert path.stat().st_size == len(original)
+    assert changed.sha256 != record.sha256
+
+    rebuilt = orchestrator.build_stage(StageId.D3, resume=True).manifest
+    assert rebuilt.status == "completed"
+    assert rebuilt.run_id != previous.run_id and rebuilt.resume_from == previous.run_id
+    assert path.read_bytes() == original
+    assert load_manifest(orchestrator.stage_manifest_path(StageId.D3), BuildRunManifest) == rebuilt
+    assert orchestrator.build_stage(StageId.D3, resume=True).manifest == rebuilt
+
+
 def test_d3_registry_route_preserves_explicit_period_outputs(tmp_path: Path) -> None:
     orchestrator = _seed_explicit_period_d3_inputs(tmp_path)
     config = orchestrator.config

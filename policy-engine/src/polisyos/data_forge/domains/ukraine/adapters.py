@@ -1671,14 +1671,6 @@ class TabularSourceAdapter:
         return []
 
     @staticmethod
-    def _first_present(record: dict[str, object], *keys: str) -> object:
-        for key in keys:
-            value = record.get(key)
-            if value not in (None, "", "null"):
-                return value
-        return None
-
-    @staticmethod
     def _first_numeric_value(record: dict[str, object]) -> float | None:
         for key, value in record.items():
             if key.lower() in {"year", "month", "quarter", "period", "period_id"}:

@@ -1001,6 +1001,8 @@ def test_spending_normalization_retains_null_blank_and_bad_period_through_d2(
             "recipt_edrpou": "22222222",
             "amount": 1.0,
             "trans_date": value,
+            # A declared null or blank must not silently acquire the document date.
+            "doc_date": "2025-01-15",
         }
         for value in periods
     ]

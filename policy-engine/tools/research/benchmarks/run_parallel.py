@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from tools.lib.imports import repo_root_from
 
@@ -33,8 +34,8 @@ RUN_ID = os.environ.get(
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(REPO))
 
-from benchmarks.reporting import suite_overall_status_from_payload
-from benchmarks.suite_registry import filtered_suite_specs
+from benchmarks.reporting import suite_overall_status_from_counts  # noqa: E402
+from benchmarks.suite_registry import filtered_suite_specs  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,39 @@ class RunningSuite:
     started_at: float
     json_file: Path
     log_file: Path
+
+
+@dataclass(frozen=True)
+class _SuiteReport:
+    """Keep report parsing separate from process and suite outcomes."""
+
+    report_status: Literal["missing", "invalid", "valid"]
+    suite_status: str | None
+    payload: dict[str, Any] | None
+    issue: str | None = None
+
+
+_SUITE_STATUSES = frozenset({"passed", "over_budget", "skipped", "failed", "error"})
+_STANDARD_COUNT_FIELDS = (
+    "n_total",
+    "n_passed",
+    "n_failed",
+    "n_errors",
+    "n_skipped",
+    "n_over_budget",
+)
+_PHASE2_REPORT_SUITE_IDS = frozenset(
+    {
+        "phase2_econometrics_frontier",
+        "phase2_distributional_frontier",
+        "phase2_mobility_frontier",
+        "phase2_mobility_latent_frontier",
+        "phase2_network_identification",
+        "phase2_spatial_identification",
+    }
+)
+_LEGACY_KS_SUITE_ID = "capability_ks_lite_multiplicity"
+_MODELESS_REPORT_SUITE_IDS = _PHASE2_REPORT_SUITE_IDS | {_LEGACY_KS_SUITE_ID}
 
 
 def _system_memory_gib() -> int:
@@ -109,8 +143,12 @@ def _launch_suite(job: SuiteJob) -> RunningSuite:
         json_file.unlink()
     if log_file.exists():
         log_file.unlink()
-    process = subprocess.Popen(
-        [sys.executable, job.script, "--mode", MODE, "--json", str(json_file)],
+    command = [sys.executable, job.script]
+    if job.suite_id not in _MODELESS_REPORT_SUITE_IDS:
+        command.extend(["--mode", MODE])
+    command.extend(["--json", str(json_file)])
+    process = subprocess.Popen(  # noqa: S603
+        command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -132,38 +170,224 @@ def _write_log(path: Path, stdout: str, stderr: str) -> None:
     )
 
 
+def _invalid_suite_report(issue: str) -> _SuiteReport:
+    return _SuiteReport("invalid", None, None, issue)
+
+
+def _has_metrics(payload: dict[str, Any]) -> bool:
+    metrics = payload.get("metrics")
+    return (
+        isinstance(metrics, dict)
+        and bool(metrics)
+        and all(isinstance(key, str) and bool(key.strip()) for key in metrics)
+    )
+
+
+def _standard_suite_report(
+    payload: dict[str, Any], job: SuiteJob, *, expected_mode: str = MODE
+) -> _SuiteReport:
+    if payload.get("suite_id") != job.suite_id:
+        return _invalid_suite_report("suite_id does not match the registered suite")
+    if payload.get("mode") != expected_mode:
+        return _invalid_suite_report("report mode does not match the requested mode")
+
+    gate_results = payload.get("release_gate_results")
+    if not isinstance(gate_results, dict):
+        return _invalid_suite_report("standard release_gate_results must be an object")
+    if "passes_all" in gate_results and type(gate_results["passes_all"]) is not bool:
+        return _invalid_suite_report("release_gate_results.passes_all must be a boolean")
+    gate_failed = gate_results.get("passes_all") is False
+
+    raw_status = payload.get("overall_status")
+    if not isinstance(raw_status, str):
+        return _invalid_suite_report("missing standard overall_status")
+    suite_status = raw_status.strip().lower()
+    if suite_status not in _SUITE_STATUSES:
+        return _invalid_suite_report("unknown standard overall_status")
+
+    counts: dict[str, int] = {}
+    for field in _STANDARD_COUNT_FIELDS:
+        value = payload.get(field)
+        if type(value) is not int or value < 0:
+            return _invalid_suite_report(f"invalid {field}")
+        counts[field] = value
+
+    cases = payload.get("cases")
+    if not isinstance(cases, list) or any(not isinstance(case, dict) for case in cases):
+        return _invalid_suite_report("standard cases must be a list of objects")
+    if len(cases) != counts["n_total"]:
+        return _invalid_suite_report("cases length conflicts with n_total")
+
+    case_counts = dict.fromkeys(("n_passed", "n_failed", "n_errors", "n_skipped"), 0)
+    case_over_budget = 0
+    for case in cases:
+        case_status = case.get("status")
+        budget_exceeded = case.get("runtime_budget_exceeded")
+        if not isinstance(case_status, str) or type(budget_exceeded) is not bool:
+            return _invalid_suite_report("case status or runtime budget flag is missing")
+        if case_status == "passed":
+            if budget_exceeded:
+                return _invalid_suite_report("passed case conflicts with its runtime budget flag")
+            case_counts["n_passed"] += 1
+        elif case_status == "over_budget":
+            if not budget_exceeded:
+                return _invalid_suite_report("over_budget case lacks its runtime budget flag")
+            case_counts["n_passed"] += 1
+        elif case_status == "failed":
+            case_counts["n_failed"] += 1
+        elif case_status in {"error", "timeout"}:
+            case_counts["n_errors"] += 1
+        elif case_status == "skipped":
+            case_counts["n_skipped"] += 1
+        else:
+            return _invalid_suite_report("unknown standard case status")
+        case_over_budget += int(budget_exceeded)
+
+    outcome_count = sum(
+        counts[field] for field in ("n_passed", "n_failed", "n_errors", "n_skipped")
+    )
+    synthetic_preflight = counts["n_total"] == 0 and not cases and outcome_count > 0
+    if synthetic_preflight:
+        marker = payload.get("failure_reason")
+        degraded_reasons = payload.get("degraded_reasons")
+        preflight = payload.get("preflight")
+        gate_results = payload.get("release_gate_results")
+        synthetic_count = sum(counts[field] for field in ("n_failed", "n_errors", "n_skipped"))
+        if (
+            not isinstance(marker, str)
+            or not marker.strip()
+            or not isinstance(degraded_reasons, list)
+            or marker not in degraded_reasons
+            or not isinstance(preflight, dict)
+            or not isinstance(gate_results, dict)
+            or gate_results.get("passes_all") is not False
+            or outcome_count != 1
+            or counts["n_passed"] != 0
+            or synthetic_count != 1
+            or counts["n_over_budget"] != 0
+        ):
+            return _invalid_suite_report("zero-case outcome lacks the canonical preflight evidence")
+    else:
+        if any(case_counts[field] != counts[field] for field in case_counts):
+            return _invalid_suite_report("case statuses conflict with outcome counts")
+        if case_over_budget != counts["n_over_budget"]:
+            return _invalid_suite_report("case runtime budget flags conflict with n_over_budget")
+        if outcome_count != counts["n_total"]:
+            return _invalid_suite_report("outcome counts conflict with n_total")
+
+    pass_rate = payload.get("pass_rate")
+    if isinstance(pass_rate, bool) or not isinstance(pass_rate, (int, float)):
+        return _invalid_suite_report("invalid pass_rate")
+    if not 0.0 <= pass_rate <= 1.0:
+        return _invalid_suite_report("pass_rate must be finite and between zero and one")
+    expected_rate = counts["n_passed"] / counts["n_total"] if counts["n_total"] else 0.0
+    if not math.isclose(pass_rate, expected_rate, rel_tol=0.0, abs_tol=1e-9):
+        return _invalid_suite_report("pass_rate conflicts with counts")
+
+    if counts["n_over_budget"] > counts["n_total"]:
+        return _invalid_suite_report("n_over_budget exceeds n_total")
+
+    derived_status = suite_overall_status_from_counts(counts)
+    smoke_hidden_gate_failure = (
+        job.suite_id == "temporal_hidden"
+        and expected_mode == "smoke"
+        and payload.get("mode") == "smoke"
+        and suite_status == "passed"
+        and derived_status == "passed"
+        and gate_failed
+    )
+    if suite_status == "passed" and gate_failed and not smoke_hidden_gate_failure:
+        return _invalid_suite_report("passed overall_status conflicts with a failed release gate")
+
+    if suite_status == derived_status:
+        pass
+    elif (
+        suite_status == "failed"
+        and derived_status == "passed"
+        and gate_failed
+        and (
+            job.suite_id == "temporal_gold"
+            or (job.suite_id == "temporal_hidden" and expected_mode != "smoke")
+        )
+    ):
+        # Temporal acceptance runs may fail their release scorecard even when
+        # every individual case passes. Hidden smoke runs report execution status
+        # separately and retain the failed gate as a distinct field.
+        pass
+    else:
+        return _invalid_suite_report("overall_status conflicts with outcome counts or suite gate")
+    return _SuiteReport("valid", suite_status, payload)
+
+
+def _reject_non_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+
 def _suite_status_from_artifacts(
-    json_file: Path, exit_code: int
-) -> tuple[str, dict[str, Any] | None]:
-    if not json_file.exists():
-        return ("passed" if exit_code == 0 else "error"), None
+    json_file: Path, job: SuiteJob, *, expected_mode: str = MODE
+) -> _SuiteReport:
+    """Validate a registered suite's required JSON report and semantic status."""
     try:
-        payload = json.loads(json_file.read_text(encoding="utf-8"))
-    except Exception:
-        return ("passed" if exit_code == 0 else "error"), None
+        if json_file.is_symlink():
+            return _invalid_suite_report("report path is a symlink")
+        if not json_file.exists():
+            return _SuiteReport("missing", None, None, "report file was not created")
+        if not json_file.is_file():
+            return _invalid_suite_report("report path is not a regular file")
+        payload = json.loads(
+            json_file.read_text(encoding="utf-8"), parse_constant=_reject_non_json_constant
+        )
+    except (OSError, UnicodeError, ValueError):
+        return _invalid_suite_report("report could not be read as JSON")
     if not isinstance(payload, dict):
-        return ("passed" if exit_code == 0 else "error"), None
-    return suite_overall_status_from_payload(payload), payload
+        return _invalid_suite_report("report root must be an object")
+
+    if job.suite_id in _PHASE2_REPORT_SUITE_IDS:
+        if payload.get("suite_id") != job.suite_id:
+            return _invalid_suite_report("suite_id does not match the registered suite")
+        if payload.get("status") != "pass" or not _has_metrics(payload):
+            return _invalid_suite_report("invalid phase2 status or metrics")
+        return _SuiteReport("valid", "passed", payload)
+
+    if job.suite_id == _LEGACY_KS_SUITE_ID:
+        if payload.get("benchmark_id") != Path(job.script).stem:
+            return _invalid_suite_report("benchmark_id does not match the registered script")
+        if type(payload.get("passed")) is not bool:
+            return _invalid_suite_report("legacy passed must be a boolean")
+        if not _has_metrics(payload) or not isinstance(payload.get("report"), dict):
+            return _invalid_suite_report("invalid legacy metrics or report")
+        return _SuiteReport("valid", "passed" if payload["passed"] else "failed", payload)
+
+    return _standard_suite_report(payload, job, expected_mode=expected_mode)
 
 
 def _finalize_suite(running: RunningSuite) -> dict[str, Any]:
     stdout, stderr = running.process.communicate()
     _write_log(running.log_file, stdout, stderr)
     elapsed = round(time.monotonic() - running.started_at, 1)
-    status, payload = _suite_status_from_artifacts(running.json_file, running.process.returncode)
-    counts = {
-        "n_total": payload.get("n_total", 0) if payload else 0,
-        "n_passed": payload.get("n_passed", 0) if payload else 0,
-        "n_failed": payload.get("n_failed", 0) if payload else 0,
-        "n_errors": payload.get("n_errors", 0) if payload else 0,
-        "n_skipped": payload.get("n_skipped", 0) if payload else 0,
-        "n_over_budget": payload.get("n_over_budget", 0) if payload else 0,
-    }
+    report = _suite_status_from_artifacts(running.json_file, running.job, expected_mode=MODE)
+    exit_code = running.process.returncode
+    process_status = "success" if exit_code == 0 else "error"
+    suite_status = report.suite_status
+    status = (
+        suite_status if process_status == "success" and report.report_status == "valid" else "error"
+    )
+    payload = report.payload
+    counts = {field: payload.get(field, 0) if payload else 0 for field in _STANDARD_COUNT_FIELDS}
+    gate_results = payload.get("release_gate_results") if payload else None
+    gate_passes_all = gate_results.get("passes_all") if isinstance(gate_results, dict) else None
     return {
         "suite_id": running.job.suite_id,
         "label": running.job.label,
         "status": status,
-        "exit_code": int(running.process.returncode or 0),
+        "process_status": process_status,
+        "report_status": report.report_status,
+        "report_mode": payload.get("mode") if payload else None,
+        "release_gate_results": gate_results,
+        "release_gate_passes_all": gate_passes_all,
+        "report_issue": report.issue,
+        "suite_status": suite_status,
+        "exit_code": exit_code,
         "elapsed_s": elapsed,
         "report_exists": running.json_file.exists(),
         "report_path": str(running.json_file),
@@ -207,7 +431,8 @@ def main() -> int:
     suites = _parse_suites()
     if not suites:
         print(
-            "No suites matched the current filter. Check BENCH_PROFILE / BENCH_CONTOUR / BENCH_VISIBILITY."
+            "No suites matched the current filter. Check BENCH_PROFILE / BENCH_CONTOUR "
+            "/ BENCH_VISIBILITY."
         )
         return 1
 
@@ -246,9 +471,19 @@ def main() -> int:
             result = _finalize_suite(item)
             results.append(result)
             completed_ids.append(suite_id)
+            gate_note = (
+                " (release gates not passed)" if result["release_gate_passes_all"] is False else ""
+            )
+            status_tag = (
+                "SMOKE"
+                if result["status"] == "passed"
+                and result["report_mode"] == "smoke"
+                and result["release_gate_passes_all"] is False
+                else _status_tag(result["status"])
+            )
             print(
-                f"  [{_status_tag(result['status'])}] {result['suite_id']:50}"
-                f" {result['elapsed_s']:7.1f}s  {result['status']}",
+                f"  [{status_tag}] {result['suite_id']:50}"
+                f" {result['elapsed_s']:7.1f}s  {result['status']}{gate_note}",
                 flush=True,
             )
         for suite_id in completed_ids:
@@ -263,6 +498,7 @@ def main() -> int:
         for key in ("passed", "over_budget", "skipped", "failed", "error")
     }
     blocking = by_status["failed"] + by_status["error"]
+    gates_not_passed = sum(1 for item in results if item["release_gate_passes_all"] is False)
     summary = {
         "run_id": RUN_ID,
         "mode": MODE,
@@ -275,6 +511,7 @@ def main() -> int:
         "n_failed": by_status["failed"],
         "n_errors": by_status["error"],
         "n_blocking": blocking,
+        "n_release_gates_not_passed": gates_not_passed,
         "pass_rate": round(by_status["passed"] / len(results), 4) if results else 0.0,
         "wall_time_s": wall,
         "timestamp": datetime.now(UTC).isoformat(),
@@ -290,6 +527,7 @@ def main() -> int:
     print(f"  Skipped    : {by_status['skipped']}")
     print(f"  Failed     : {by_status['failed']}")
     print(f"  Errors     : {by_status['error']}")
+    print(f"  Gates not passed: {gates_not_passed}")
     if blocking > 0:
         print("  Blocking suites:")
         for item in sorted(

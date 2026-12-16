@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 from tools.lib.imports import repo_root_from
 
@@ -16,7 +19,7 @@ from tools.lib.runner import run_command
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = tuple(argv or ())
+    args = tuple(sys.argv[1:] if argv is None else argv)
     if any(arg in {"-h", "--help"} for arg in args):
         print(
             "Usage: polisyos-tools benchmarks run-all [--circuit ID] [--mode MODE] "

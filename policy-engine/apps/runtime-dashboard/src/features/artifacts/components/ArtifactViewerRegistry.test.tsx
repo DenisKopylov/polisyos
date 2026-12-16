@@ -42,8 +42,19 @@ vi.mock("@polisyos/atlas-ui", async () => {
 });
 
 vi.mock("@/features/artifacts/components/DecisionCardView", () => ({
-  default: ({ artifactKind }: { artifactKind: string }) => (
-    <div data-testid="decision-card-view">{artifactKind}</div>
+  default: ({
+    artifactKind,
+    payload,
+  }: {
+    artifactKind: string;
+    payload: unknown;
+  }) => (
+    <div
+      data-testid="decision-card-view"
+      data-payload={JSON.stringify(payload)}
+    >
+      {artifactKind}
+    </div>
   ),
 }));
 
@@ -192,6 +203,70 @@ describe("ArtifactViewerRegistry", () => {
     });
 
     expect(descriptor.relatedRefs).toEqual([]);
+  });
+
+  it("routes only the current card from a decision-grade export", async () => {
+    const currentCard = {
+      confidence: "HIGH",
+      decision_status: "valid",
+      run_id: "current-run",
+      verdict: "APPROVE",
+    };
+    renderViewer("scientist.decision_grade_export", {
+      current_card: currentCard,
+      payload: {
+        confidence: "LOW",
+        decision_packet_ref: {
+          artifact_id: "historical-run-ref",
+          kind: "scientist.decision_packet",
+          media_type: "application/json",
+        },
+        run_id: "historical-run",
+        verdict: "REVIEW",
+      },
+    });
+
+    const cardView = await screen.findByTestId("decision-card-view");
+    expect(cardView).toHaveTextContent("scientist.decision_grade_export");
+    expect(cardView).toHaveAttribute(
+      "data-payload",
+      JSON.stringify(currentCard),
+    );
+    expect(cardView.getAttribute("data-payload")).not.toContain(
+      "historical-run",
+    );
+    expect(screen.getByTestId("json-preview")).toHaveTextContent(
+      JSON.stringify(currentCard),
+    );
+    expect(screen.getByTestId("json-preview")).not.toHaveTextContent(
+      "historical-run",
+    );
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("does not fall back to the historical export payload without a current card", async () => {
+    renderViewer("scientist.decision_grade_export", {
+      payload: {
+        confidence: "HIGH",
+        decision_packet_ref: {
+          artifact_id: "historical-only-ref",
+          kind: "scientist.decision_packet",
+          media_type: "application/json",
+        },
+        run_id: "historical-only",
+        verdict: "APPROVE",
+      },
+    });
+
+    expect(await screen.findByTestId("decision-card-view")).toHaveAttribute(
+      "data-payload",
+      "null",
+    );
+    expect(screen.getByTestId("json-preview")).toHaveTextContent("null");
+    expect(screen.getByTestId("json-preview")).not.toHaveTextContent(
+      "historical-only",
+    );
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
   it("falls back to the raw JSON viewer for untyped artifact kinds", () => {

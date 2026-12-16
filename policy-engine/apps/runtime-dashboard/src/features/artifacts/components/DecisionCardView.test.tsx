@@ -67,6 +67,180 @@ describe("DecisionCardView", () => {
   it.each([
     {
       locale: "en",
+      labels: {
+        actionPermission: "Action permission",
+        audience: "Intended audience",
+        authorityScope: "Authority scope",
+        freshness: "Freshness",
+        internalStatus: "Internal status",
+        nextStep: "Next step",
+        noActionPermission: "No permission to act",
+        statusSource: "Status source",
+        suitability: "Suitability",
+        version: "Decision version",
+        versionSource: "Version source",
+        warnings: "Warnings",
+      },
+    },
+    {
+      locale: "uk",
+      labels: {
+        actionPermission: "Дозвіл на дію",
+        audience: "Аудиторія",
+        authorityScope: "Межі повноважень",
+        freshness: "Актуальність",
+        internalStatus: "Внутрішній статус",
+        nextStep: "Наступний крок",
+        noActionPermission: "Дія не дозволена",
+        statusSource: "Джерело статусу",
+        suitability: "Придатність",
+        version: "Версія рішення",
+        versionSource: "Джерело версії",
+        warnings: "Попередження",
+      },
+    },
+  ])(
+    "shows the live export metadata in $locale without promoting its internal verdict",
+    async ({ locale, labels }) => {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      const rendered = renderWithProviders(
+        <DecisionCardView
+          artifactKind="scientist.decision_grade_export"
+          payload={{
+            confidence: "HIGH",
+            decision_audience: "public",
+            decision_authority_scope: "internal_export_assessment_only",
+            decision_can_authorize_action: false,
+            decision_freshness: "current",
+            decision_next_step:
+              "Have an authorized person review this current export.",
+            decision_status: "valid",
+            decision_status_source: "payload.continuous_governance.status",
+            decision_suitability: "admissible",
+            decision_version: "generation=0 sha256:abc",
+            decision_version_source:
+              "payload.claim_current_head.head_generation+head_content_hash",
+            decision_warnings: ["current_packet=stale"],
+            generated_at: "2026-12-15T10:00:00Z",
+            issues: { blocker_count: 0, warning_count: 1 },
+            key_metrics: [],
+            policy_summary: "Internal assessment only.",
+            run_id: "current-export-run",
+            verdict: "APPROVE",
+          }}
+        />,
+      );
+
+      try {
+        const metadata = await screen.findByTestId(
+          "decision-grade-export-metadata",
+        );
+        expect(within(metadata).getByText(labels.internalStatus)).toBeVisible();
+        expect(within(metadata).getByText("valid")).toBeVisible();
+        expect(within(metadata).getByText(labels.statusSource)).toBeVisible();
+        expect(
+          within(metadata).getByText("payload.continuous_governance.status"),
+        ).toBeVisible();
+        expect(within(metadata).getByText(labels.version)).toBeVisible();
+        expect(
+          within(metadata).getByText("generation=0 sha256:abc"),
+        ).toBeVisible();
+        expect(within(metadata).getByText(labels.versionSource)).toBeVisible();
+        expect(
+          within(metadata).getByText(
+            "payload.claim_current_head.head_generation+head_content_hash",
+          ),
+        ).toBeVisible();
+        expect(within(metadata).getByText(labels.audience)).toBeVisible();
+        expect(within(metadata).getByText("public")).toBeVisible();
+        expect(within(metadata).getByText(labels.suitability)).toBeVisible();
+        expect(within(metadata).getByText("admissible")).toBeVisible();
+        expect(within(metadata).getByText(labels.freshness)).toBeVisible();
+        expect(within(metadata).getByText("current")).toBeVisible();
+        expect(
+          within(metadata).getByText(labels.actionPermission),
+        ).toBeVisible();
+        expect(
+          within(metadata).getByText(labels.noActionPermission),
+        ).toBeVisible();
+        expect(within(metadata).getByText(labels.warnings)).toBeVisible();
+        expect(
+          within(metadata).getByText("current_packet=stale"),
+        ).toBeVisible();
+        expect(within(metadata).getByText(labels.nextStep)).toBeVisible();
+        expect(
+          within(metadata).getByText(
+            "Have an authorized person review this current export.",
+          ),
+        ).toBeVisible();
+        expect(within(metadata).getByText(labels.authorityScope)).toBeVisible();
+        expect(
+          within(metadata).getByText("internal_export_assessment_only"),
+        ).toBeVisible();
+
+        const card = screen.getByTestId("decision-card-candidate");
+        expect(within(card).getByText("APPROVE")).toBeVisible();
+        expect(card).not.toHaveAttribute("data-decision-grade-presentation");
+        expect(
+          within(card).queryByText((_, node) =>
+            Boolean(node?.hasAttribute("data-owner-decision-grade")),
+          ),
+        ).not.toBeInTheDocument();
+        expect(within(card).getByText("APPROVE")).toHaveAttribute(
+          "data-owner-verdict",
+          "APPROVE",
+        );
+        expect(
+          screen.queryByRole("group", { name: /Unknown decision grade/u }),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByText("decision_admissible"),
+        ).not.toBeInTheDocument();
+        expect(screen.queryByRole("button")).not.toBeInTheDocument();
+      } finally {
+        rendered.unmount();
+        window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+      }
+    },
+  );
+
+  it("keeps an internal-looking verdict unknown on the historical decision-card surface", async () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    const rendered = renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_card"
+        payload={{
+          confidence: "HIGH",
+          issues: {},
+          key_metrics: [],
+          policy_summary: "Historical card",
+          run_id: "historical-run",
+          verdict: "APPROVE",
+        }}
+      />,
+    );
+
+    try {
+      const card = await screen.findByTestId("decision-card-candidate");
+      expect(card).toHaveAttribute(
+        "data-decision-grade-presentation",
+        "unrecognized",
+      );
+      expect(
+        screen.getByRole("group", {
+          name: "Unknown decision grade. From the decision grade field",
+        }),
+      ).toHaveAttribute("data-owner-decision-grade", "APPROVE");
+      expect(screen.queryByText("decision_admissible")).not.toBeInTheDocument();
+    } finally {
+      rendered.unmount();
+      window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+    }
+  });
+
+  it.each([
+    {
+      locale: "en",
       losingCount: "Loser count",
       losingShare: "Loser share",
       shareLabel:

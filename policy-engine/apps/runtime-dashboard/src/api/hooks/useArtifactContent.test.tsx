@@ -1,8 +1,13 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useEffect, useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
+import {
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "@/api/hooks/useArtifactReadScope";
 import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { queryKeys } from "@/api/queryKeys";
 import type { components } from "@/api/types";
@@ -111,6 +116,64 @@ function renderArtifactTab() {
 }
 
 const causalPacket = { ...selectedRef, kind: "scientist.decision_packet" };
+const NAKED_EXPORT_ID = "decision-export-cache-id";
+const NAKED_EXPORT_PROFILE = `sha256:${"f".repeat(64)}`;
+
+function nakedExportContent(status: string) {
+  return {
+    meta: {
+      generated_at: "2026-12-15T10:00:00Z",
+      request_id: "decision-export-cache-read",
+      source_kinds: [],
+    },
+    artifact: {
+      artifact_id: NAKED_EXPORT_ID,
+      canon_read_status: "declared_bytes_conformant",
+      kind: "scientist.decision_grade_export",
+      manifest_profile_sha256: NAKED_EXPORT_PROFILE,
+      max_bytes: 65536,
+      media_type: "application/json",
+      mode: "json",
+      preview: { current_card: { decision_status: status } },
+      size_bytes: 1024,
+      truncated: false,
+    },
+  } satisfies components["schemas"]["ArtifactContentResponse"];
+}
+
+function ArtifactContentCacheSeed() {
+  const queryClient = useQueryClient();
+  const scope = useArtifactReadScope();
+  const [seeded, setSeeded] = useState(false);
+  useEffect(() => {
+    if (!scope) return;
+    queryClient.setQueryData(
+      scopedArtifactReadKey(
+        queryKeys.artifactContent(NAKED_EXPORT_ID, null),
+        scope,
+      ),
+      nakedExportContent("stale"),
+    );
+    setSeeded(true);
+  }, [queryClient, scope]);
+  return (
+    <span>{seeded ? "cached export seeded" : "seeding export cache"}</span>
+  );
+}
+
+function NakedExportReadProbe() {
+  const query = useArtifactContent(NAKED_EXPORT_ID);
+  const preview = query.data?.artifact.preview;
+  const currentCard =
+    typeof preview === "object" && preview !== null
+      ? (preview as Record<string, unknown>).current_card
+      : null;
+  const status =
+    typeof currentCard === "object" && currentCard !== null
+      ? (currentCard as Record<string, unknown>).decision_status
+      : null;
+  return <span>{typeof status === "string" ? status : "pending"}</span>;
+}
 
 function CandidateReadProbe({ mode }: { mode: "only" | "fallback" }) {
   const query = useArtifactContent(causalPacket, {
@@ -138,6 +201,44 @@ describe("artifact content read authority", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("refetches cached ID-only content before presenting a decision-grade export", async () => {
+    contentGet.mockResolvedValueOnce({
+      data: nakedExportContent("valid"),
+      error: undefined,
+      response: new Response(null, { status: 200 }),
+    });
+    const { queryClient, baseWrapper: Providers } = createAppRenderHarness();
+    const rendered = render(
+      <Providers>
+        <ArtifactContentCacheSeed />
+      </Providers>,
+    );
+    expect(await screen.findByText("cached export seeded")).toBeVisible();
+
+    rendered.rerender(
+      <Providers>
+        <NakedExportReadProbe />
+      </Providers>,
+    );
+
+    expect(await screen.findByText("valid")).toBeVisible();
+    expect(contentGet).toHaveBeenCalledTimes(1);
+    expect(contentGet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: expect.objectContaining({
+          path: { artifact_id: NAKED_EXPORT_ID },
+        }),
+      }),
+    );
+    const cachedReads = queryClient.getQueryCache().findAll({
+      queryKey: ["runtime", "artifact", NAKED_EXPORT_ID, "content"],
+    });
+    expect(cachedReads).toHaveLength(1);
+    expect(cachedReads[0]?.state.data).toMatchObject({
+      artifact: { preview: { current_card: { decision_status: "valid" } } },
+    });
   });
 
   it.each(["only", "fallback"] as const)(

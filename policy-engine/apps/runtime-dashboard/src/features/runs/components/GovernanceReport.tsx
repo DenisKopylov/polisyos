@@ -6,7 +6,7 @@ import {
   summarizeGovernanceIssues,
 } from "@/shared/lib/domain/governance";
 import { LocalizedJsonPreview as JsonPreview } from "@/shared/ui/LocalizedJsonPreview";
-import { presentDecisionGradeLabel } from "@/shared/ui/compounds/decisionGradePresentation";
+
 import {
   authorityStatusBadgeProps,
   issueOpaqueAuthorityStatusPresentation,
@@ -41,7 +41,10 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
   const linkEntries = Object.entries(data.links ?? {}).filter(
     ([key, value]) => key !== "legal_report_ref" && Boolean(value),
   );
-  const decisionGrade = presentDecisionGradeLabel(data.verdict);
+  const ownerVerdict =
+    typeof data.verdict === "string" && data.verdict.trim()
+      ? data.verdict
+      : null;
 
   return (
     <div className="space-y-3">
@@ -52,11 +55,10 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
           </p>
           <div className="mt-1 flex items-center gap-2">
             <Badge
-              data-decision-grade-presentation={decisionGrade.classification}
-              data-owner-decision-grade={decisionGrade.ownerLabel ?? undefined}
+              data-owner-verdict-diagnostic={ownerVerdict ?? undefined}
               kind="neutral"
             >
-              {decisionGrade.ownerLabel ?? t("common.unknown")}
+              {ownerVerdict ?? t("common.unknown")}
             </Badge>
             {data.fallback_from_decision_packet ? (
               <span className="text-warning text-xs">

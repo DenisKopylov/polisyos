@@ -75,6 +75,7 @@ import {
   TimeSemanticsLabel,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
+import { DecisionGradeBadge } from "@/shared/ui/compounds/DecisionGradeBadge";
 import { presentDecisionGradeLabel } from "@/shared/ui/compounds/decisionGradePresentation";
 import { UncertaintyBand } from "@/shared/charts";
 import type { ProvenanceItem } from "@/shared/brand/provenance-adapter";
@@ -292,9 +293,7 @@ function RunInspectorContent() {
       transportStatus: summary.transportStatus,
     };
   }, [summary]);
-  const evaluatorGrade = presentDecisionGradeLabel(
-    summary.pipeline?.evaluator?.verdict,
-  );
+  const evaluatorVerdict = summary.pipeline?.evaluator?.verdict;
   const packetGrade = presentDecisionGradeLabel(screenDecision.primaryVerdict);
   const primaryUncertaintyMetric = useMemo(() => {
     const candidates = (summary.decisionView?.keyMetrics ?? []).flatMap(
@@ -634,14 +633,13 @@ function RunInspectorContent() {
                   <strong className="mt-2 block">
                     <span
                       data-testid="run-evaluator-grade"
-                      data-decision-grade-presentation={
-                        evaluatorGrade.classification
-                      }
-                      data-owner-decision-grade={
-                        evaluatorGrade.ownerLabel ?? undefined
+                      data-owner-verdict-diagnostic={
+                        evaluatorVerdict ?? undefined
                       }
                     >
-                      {evaluatorGrade.ownerLabel ?? t("common.unknown")}
+                      {evaluatorVerdict?.trim()
+                        ? evaluatorVerdict
+                        : t("common.unknown")}
                     </span>
                   </strong>
                 </div>
@@ -884,14 +882,13 @@ function RunInspectorContent() {
                     label={t("pages.runs.evaluator")}
                     value={
                       <span
-                        data-decision-grade-presentation={
-                          evaluatorGrade.classification
-                        }
-                        data-owner-decision-grade={
-                          evaluatorGrade.ownerLabel ?? undefined
+                        data-owner-verdict-diagnostic={
+                          evaluatorVerdict ?? undefined
                         }
                       >
-                        {evaluatorGrade.ownerLabel ?? t("common.unknown")}
+                        {evaluatorVerdict?.trim()
+                          ? evaluatorVerdict
+                          : t("common.unknown")}
                       </span>
                     }
                     meta={
@@ -946,16 +943,11 @@ function RunInspectorContent() {
                     <MetricCard
                       label={t("pages.runs.verdictLabel")}
                       value={
-                        <span
-                          data-testid="run-packet-grade"
-                          data-decision-grade-presentation={
-                            packetGrade.classification
-                          }
-                          data-owner-decision-grade={
-                            packetGrade.ownerLabel ?? undefined
-                          }
-                        >
-                          {packetGrade.ownerLabel ?? t("common.unknown")}
+                        <span data-testid="run-packet-grade">
+                          <DecisionGradeBadge
+                            kind="neutral"
+                            presentation={packetGrade}
+                          />
                         </span>
                       }
                       meta={screenDecision.decisionHeadline}

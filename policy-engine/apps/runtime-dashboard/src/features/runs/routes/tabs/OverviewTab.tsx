@@ -64,7 +64,7 @@ import { Badge, Card, EmptyState, PanelSkeleton } from "@polisyos/atlas-ui";
 import { AuthoredText } from "@/shared/ui/authored-text";
 import { ApiErrorAlert } from "@/shared/ui/ApiErrorAlert";
 import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
-import { presentDecisionGradeLabel } from "@/shared/ui/compounds/decisionGradePresentation";
+
 import {
   authorityStatusBadgeProps,
   issueOpaqueAuthorityStatusPresentation,
@@ -81,9 +81,7 @@ function DecisionPanelContent({
   const artifactId = artifactRef.artifact_id;
   const { t, label } = useI18n();
   const summary = useRunInspector();
-  const evaluatorGrade = presentDecisionGradeLabel(
-    summary.pipeline?.evaluator?.verdict,
-  );
+  const evaluatorVerdict = summary.pipeline?.evaluator?.verdict;
   const decisionArtifactQuery = useSuspenseArtifactContent(artifactRef, {
     maxBytes: 256 * 1024,
   });
@@ -168,12 +166,11 @@ function DecisionPanelContent({
             value={
               <span
                 data-testid="overview-evaluator-grade"
-                data-decision-grade-presentation={evaluatorGrade.classification}
-                data-owner-decision-grade={
-                  evaluatorGrade.ownerLabel ?? undefined
-                }
+                data-owner-verdict-diagnostic={evaluatorVerdict ?? undefined}
               >
-                {evaluatorGrade.ownerLabel ?? t("common.unknown")}
+                {evaluatorVerdict?.trim()
+                  ? evaluatorVerdict
+                  : t("common.unknown")}
               </span>
             }
           />

@@ -76,11 +76,11 @@ describe("DecisionCard", () => {
 
     renderWithProviders(
       <>
-        <DecisionCard title="Candidate" verdict="publishable" />
+        <DecisionCard title="Candidate" verdict="decision_admissible" />
         <DecisionCard
           authorityPurpose={authorityPurpose}
           title="Governed"
-          verdict="publishable"
+          verdict="decision_admissible"
         />
       </>,
     );
@@ -94,14 +94,14 @@ describe("DecisionCard", () => {
       "governed-authority",
     );
     expect(candidate.className).not.toBe(governed.className);
-    expect(screen.getAllByText("publishable")).toHaveLength(2);
+    expect(screen.getAllByText("decision_admissible")).toHaveLength(2);
     expect(candidate).toHaveAttribute(
       "data-decision-grade-presentation",
-      "unrecognized",
+      "recognized",
     );
     expect(governed).toHaveAttribute(
       "data-decision-grade-presentation",
-      "unrecognized",
+      "recognized",
     );
   });
 

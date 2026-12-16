@@ -701,7 +701,7 @@ function parseDecisionCardRecord(
   return {
     runId: asString(record.run_id) ?? "unknown",
     generatedAt: asString(record.generated_at),
-    verdict: asString(record.verdict),
+    verdict: typeof record.verdict === "string" ? record.verdict : null,
     confidence: normalizeConfidence(asString(record.confidence)),
     policySummary: policy.summary,
     interventionCount: policy.interventionCount,
@@ -790,7 +790,8 @@ function parseDecisionPacketRecord(
   return {
     runId: asString(record.run_id) ?? "unknown",
     generatedAt: asString(record.generated_at),
-    verdict: asString(governance?.verdict),
+    verdict:
+      typeof governance?.verdict === "string" ? governance.verdict : null,
     confidence: null,
     policySummary: policy.summary,
     interventionCount: policy.interventionCount,
@@ -828,8 +829,9 @@ export function parseDecisionCardPayload(
     return null;
   }
 
+  // Keep malformed owner labels on the card. Trimming them could grant a grade.
   const hasCardShape =
-    asString(record.verdict) !== null &&
+    "verdict" in record &&
     asString(record.confidence) !== null &&
     "key_metrics" in record &&
     ("policy_summary" in record || "issues" in record);

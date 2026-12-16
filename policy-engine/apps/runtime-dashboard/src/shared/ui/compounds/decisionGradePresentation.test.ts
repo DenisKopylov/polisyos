@@ -680,6 +680,7 @@ describe("decision-grade presentation", () => {
     ).toEqual({
       classification: "recognized",
       ownerLabel: "unsupported",
+      diagnosticValue: null,
     });
   });
 
@@ -710,7 +711,38 @@ describe("decision-grade presentation", () => {
       decisionGradePresentation.presentDecisionGradeLabel("future-owner-grade"),
     ).toEqual({
       classification: "unrecognized",
-      ownerLabel: "future-owner-grade",
+      ownerLabel: null,
+      diagnosticValue: "future-owner-grade",
+    });
+  });
+
+  it.each([
+    " decision_admissible",
+    "decision_admissible ",
+    "\tdecision_admissible",
+    "decision_admissible\n",
+    "",
+    "APPROVE",
+    "\t",
+    "\n",
+    "withdrawn",
+  ])("does not normalize an unrecognized grade %j", (value) => {
+    expect(decisionGradePresentation.presentDecisionGradeLabel(value)).toEqual({
+      classification: "unrecognized",
+      ownerLabel: null,
+      diagnosticValue: value,
+    });
+  });
+
+  it("recognizes a canonical owner value without changing it", () => {
+    expect(
+      decisionGradePresentation.presentDecisionGradeLabel(
+        "decision_admissible",
+      ),
+    ).toEqual({
+      classification: "recognized",
+      ownerLabel: "decision_admissible",
+      diagnosticValue: null,
     });
   });
 

@@ -20,7 +20,7 @@ import {
 import { formatNumber } from "@/shared/lib/utils";
 import { LocalizedJsonPreview as JsonPreview } from "@/shared/ui/LocalizedJsonPreview";
 import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
-import { presentDecisionGradeLabel } from "@/shared/ui/compounds/decisionGradePresentation";
+
 import { Badge } from "@polisyos/atlas-ui";
 
 const DecisionCardView = lazy(() => import("./DecisionCardView"));
@@ -408,7 +408,7 @@ function PreflightReportViewer({ preview }: { preview: unknown }) {
 function EvaluatorReportViewer({ preview }: { preview: unknown }) {
   const { t } = useI18n();
   const report = asRecord(preview);
-  const decisionGrade = presentDecisionGradeLabel(asString(report?.verdict));
+  const ownerVerdict = asString(report?.verdict);
   const scores = asRecord(report?.scores);
   const reasons = asArray(report?.reasons)
     .map((item) => asString(item))
@@ -428,13 +428,12 @@ function EvaluatorReportViewer({ preview }: { preview: unknown }) {
             label: t("pages.artifacts.viewers.verdict"),
             value: (
               <Badge
-                data-decision-grade-presentation={decisionGrade.classification}
-                data-owner-decision-grade={
-                  decisionGrade.ownerLabel ?? undefined
+                data-owner-verdict-diagnostic={
+                  ownerVerdict?.trim() ? ownerVerdict : undefined
                 }
                 kind="neutral"
               >
-                {decisionGrade.ownerLabel ?? t("common.unknown")}
+                {ownerVerdict?.trim() ? ownerVerdict : t("common.unknown")}
               </Badge>
             ),
           },
@@ -771,11 +770,18 @@ function isSimulationKind(kind: string): boolean {
   );
 }
 
+function artifactPresentationPreview(kind: string, preview: unknown): unknown {
+  return kind === "scientist.decision_grade_export"
+    ? (asRecord(preview)?.current_card ?? null)
+    : preview;
+}
+
 function hasTypedViewer(kind: string): boolean {
   return (
     kind === "ir.trinity_bundle" ||
     kind === "scientist.decision_card" ||
     kind === "scientist.decision_packet" ||
+    kind === "scientist.decision_grade_export" ||
     isSimulationKind(kind) ||
     kind === "scientist.preflight_report" ||
     kind === "scientist.evaluator_report" ||
@@ -806,8 +812,10 @@ function buildTypedViewerNode({
 
   if (
     kind === "scientist.decision_card" ||
-    kind === "scientist.decision_packet"
+    kind === "scientist.decision_packet" ||
+    kind === "scientist.decision_grade_export"
   ) {
+    const decisionCardPayload = artifactPresentationPreview(kind, preview);
     return (
       <Suspense
         fallback={
@@ -815,7 +823,7 @@ function buildTypedViewerNode({
         }
       >
         <DecisionCardView
-          payload={preview}
+          payload={decisionCardPayload}
           artifactKind={kind}
           viewMode={view}
           onViewModeChange={onViewChange}
@@ -868,6 +876,9 @@ function buildSummaryItems(
   preview: unknown,
   t: ReturnType<typeof useI18n>["t"],
 ): ArtifactViewerSummaryItem[] {
+  if (kind === "scientist.decision_grade_export") {
+    return [];
+  }
   const record = asRecord(preview);
   if (!record) {
     return [];
@@ -1045,7 +1056,9 @@ export function getArtifactViewerDescriptor({
   view,
 }: ArtifactViewerProps): ArtifactViewerDescriptor {
   const viewerTitle = kind;
-  const relatedRefs = extractRelatedRefs(preview);
+  const relatedRefs = extractRelatedRefs(
+    artifactPresentationPreview(kind, preview),
+  );
   const title = viewerTitle;
   const typedNode = buildTypedViewerNode({ kind, onViewChange, preview, view });
 
@@ -1064,6 +1077,7 @@ function ArtifactViewerDescriptorAdapter({
   view,
 }: ArtifactViewerProps) {
   const { t, label } = useI18n();
+  const presentationPreview = artifactPresentationPreview(kind, preview);
   const descriptor = getArtifactViewerDescriptor({
     kind,
     onViewChange,
@@ -1071,7 +1085,7 @@ function ArtifactViewerDescriptorAdapter({
     view,
   });
   const title = label("artifactKinds", kind, descriptor.title);
-  const summaryItems = buildSummaryItems(kind, preview, t);
+  const summaryItems = buildSummaryItems(kind, presentationPreview, t);
 
   if (!hasTypedViewer(kind)) {
     return descriptor.node;
@@ -1083,7 +1097,7 @@ function ArtifactViewerDescriptorAdapter({
       title={title}
       summaryItems={summaryItems}
       relatedRefs={descriptor.relatedRefs}
-      preview={preview}
+      preview={presentationPreview}
     >
       {descriptor.node}
     </ArtifactViewerShell>

@@ -1382,10 +1382,13 @@ describe("run detail surfaces", () => {
       "REPLAN_FUTURE_OWNER_GRADE",
     );
     expect(screen.getByTestId("run-evaluator-grade")).toHaveAttribute(
-      "data-decision-grade-presentation",
-      "unrecognized",
+      "data-owner-verdict-diagnostic",
+      "REPLAN_FUTURE_OWNER_GRADE",
     );
     expect(screen.getByTestId("run-packet-grade")).toHaveTextContent(
+      "common.unknownDecisionGrade",
+    );
+    expect(screen.getByTestId("run-packet-grade")).not.toHaveTextContent(
       "future-packet-grade",
     );
     expect(screen.queryByTestId("run-replan-link")).not.toBeInTheDocument();
@@ -1409,11 +1412,11 @@ describe("run detail surfaces", () => {
     const evaluatorGrade = await screen.findByTestId("run-evaluator-grade");
     expect(evaluatorGrade).toHaveTextContent("APPROVE");
     expect(evaluatorGrade).toHaveAttribute(
-      "data-owner-decision-grade",
+      "data-owner-verdict-diagnostic",
       "APPROVE",
     );
     expect(screen.getByTestId("run-packet-grade")).toHaveTextContent(
-      "common.unknown",
+      "common.unknownDecisionGrade",
     );
     expect(
       within(screen.getByTestId("run-decision-packet")).getAllByText(
@@ -1439,12 +1442,17 @@ describe("run detail surfaces", () => {
     const evaluatorGrade = await screen.findByTestId("run-evaluator-grade");
     const packetGrade = screen.getByTestId("run-packet-grade");
     expect(evaluatorGrade).toHaveAttribute(
-      "data-owner-decision-grade",
+      "data-owner-verdict-diagnostic",
       "APPROVE",
     );
-    expect(packetGrade).toHaveAttribute("data-owner-decision-grade", "REJECT");
     expect(evaluatorGrade).toHaveTextContent("APPROVE");
-    expect(packetGrade).toHaveTextContent("REJECT");
+    expect(packetGrade).toHaveTextContent("common.unknownDecisionGrade");
+    expect(packetGrade).not.toHaveTextContent("REJECT");
+    expect(
+      within(packetGrade).getByRole("group", {
+        name: "common.unknownDecisionGrade. common.decisionGradeSource",
+      }),
+    ).toHaveAttribute("data-owner-decision-grade", "REJECT");
   });
 
   it("does not label a packet verdict as evaluator output when no evaluator exists", async () => {
@@ -1466,9 +1474,13 @@ describe("run detail surfaces", () => {
 
     const runEvaluatorGrade = await screen.findByTestId("run-evaluator-grade");
     expect(runEvaluatorGrade).toHaveTextContent("common.unknown");
-    expect(runEvaluatorGrade).not.toHaveAttribute("data-owner-decision-grade");
-    expect(screen.getByTestId("run-packet-grade")).toHaveAttribute(
-      "data-owner-decision-grade",
+    expect(runEvaluatorGrade).not.toHaveAttribute(
+      "data-owner-verdict-diagnostic",
+    );
+    expect(screen.getByTestId("run-packet-grade")).toHaveTextContent(
+      "common.unknownDecisionGrade",
+    );
+    expect(screen.getByTestId("run-packet-grade")).not.toHaveTextContent(
       "REJECT",
     );
 
@@ -1481,7 +1493,7 @@ describe("run detail surfaces", () => {
     );
     expect(overviewEvaluatorGrade).toHaveTextContent("common.unknown");
     expect(overviewEvaluatorGrade).not.toHaveAttribute(
-      "data-owner-decision-grade",
+      "data-owner-verdict-diagnostic",
     );
   });
 
@@ -2058,8 +2070,8 @@ describe("run detail surfaces", () => {
       "future-overview-grade",
     );
     expect(screen.getByTestId("overview-evaluator-grade")).toHaveAttribute(
-      "data-decision-grade-presentation",
-      "unrecognized",
+      "data-owner-verdict-diagnostic",
+      "future-overview-grade",
     );
     expect(
       screen.getByTestId("overview-scenario-workbench"),

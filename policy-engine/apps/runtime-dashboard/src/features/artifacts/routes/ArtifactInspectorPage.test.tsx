@@ -1026,6 +1026,143 @@ describe("ArtifactInspectorPage", () => {
   });
 
   it.each([
+    {
+      label: "after a fresh read",
+      isFetchedAfterMount: true,
+      isError: false,
+      isFetching: false,
+      isPaused: false,
+      isPlaceholderData: false,
+      visible: true,
+    },
+    {
+      label: "while refetching cached content",
+      isFetchedAfterMount: true,
+      isError: false,
+      isFetching: true,
+      isPaused: false,
+      isPlaceholderData: false,
+      visible: false,
+    },
+    {
+      label: "after the current read errors",
+      isFetchedAfterMount: true,
+      isError: true,
+      isFetching: false,
+      isPaused: false,
+      isPlaceholderData: false,
+      visible: false,
+    },
+    {
+      label: "while the read is paused",
+      isFetchedAfterMount: true,
+      isError: false,
+      isFetching: false,
+      isPaused: true,
+      isPlaceholderData: false,
+      visible: false,
+    },
+    {
+      label: "while placeholder data is active",
+      isFetchedAfterMount: true,
+      isError: false,
+      isFetching: false,
+      isPaused: false,
+      isPlaceholderData: true,
+      visible: false,
+    },
+    {
+      label: "before any post-mount fetch completes",
+      isFetchedAfterMount: false,
+      isError: false,
+      isFetching: false,
+      isPaused: false,
+      isPlaceholderData: false,
+      visible: false,
+    },
+  ])(
+    "shows a decision-grade export only $label",
+    async ({
+      isFetchedAfterMount,
+      isError,
+      isFetching,
+      isPaused,
+      isPlaceholderData,
+      visible,
+    }) => {
+      const exportRef = {
+        artifact_id: "decision-grade-export-current",
+        kind: "scientist.decision_grade_export",
+        media_type: "application/json",
+        manifest_profile_sha256: DEFAULT_PROFILE,
+      };
+      const currentCard = {
+        confidence: "HIGH",
+        decision_status: "valid",
+        key_metrics: [],
+        policy_summary: "Current owner projection",
+        run_id: "current-export",
+        verdict: "APPROVE",
+      };
+      const historicalPayload = {
+        confidence: "LOW",
+        run_id: "historical-export",
+        verdict: "REVIEW",
+      };
+      useArtifactManifestMock.mockReturnValue({
+        ...DEFAULT_MANIFEST_QUERY_RESULT,
+        data: {
+          artifact: {
+            ...DEFAULT_MANIFEST_QUERY_RESULT.data.artifact,
+            ...exportRef,
+          },
+        },
+      });
+      useArtifactContentMock.mockReturnValue({
+        data: {
+          artifact: {
+            ...exportRef,
+            canon_read_status: "not_evaluated",
+            max_bytes: 65536,
+            mode: "json",
+            preview: {
+              current_card: currentCard,
+              payload: historicalPayload,
+            },
+            size_bytes: 1024,
+            truncated: false,
+          },
+        },
+        error: isError ? new Error("Current decision card read failed") : null,
+        isFetchedAfterMount,
+        isError,
+        isFetching,
+        isLoading: false,
+        isPaused,
+        isPlaceholderData,
+      });
+
+      await renderArtifactPage(
+        `/artifacts/${exportRef.artifact_id}?tab=content&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(exportRef))}`,
+      );
+
+      expect(Boolean(screen.queryByTestId("artifact-viewer"))).toBe(visible);
+      expect(renderArtifactViewerMock).toHaveBeenCalledTimes(visible ? 1 : 0);
+      const selectedViewerCalls = [
+        [
+          expect.objectContaining({
+            kind: "scientist.decision_grade_export",
+            preview: { current_card: currentCard, payload: historicalPayload },
+          }),
+        ],
+      ];
+      expect(renderArtifactViewerMock.mock.calls).toEqual(
+        visible ? selectedViewerCalls : [],
+      );
+    },
+  );
+
+  it.each([
     { fresh: true, resolvedProfile: DEFAULT_PROFILE },
     { fresh: false, resolvedProfile: "common.unavailable" },
   ])(

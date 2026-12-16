@@ -48,7 +48,7 @@ import {
   getReportedInterval,
 } from "@/shared/lib/domain/simulation";
 import { useGlobalShortcut } from "@/shared/lib/hooks/useKeyboardShortcuts";
-import { asRecord, toDisplayLabel } from "@/shared/lib/parsing";
+import { asArray, asRecord, toDisplayLabel } from "@/shared/lib/parsing";
 import {
   formatDate,
   formatDuration,
@@ -111,6 +111,17 @@ export default function DecisionCardView({
   const { locale, t } = useI18n();
   const narrativeViewEnabled = useFeatureFlag("enableNarrativeView");
   const card = useMemo(() => parseDecisionCardPayload(payload), [payload]);
+  const internalAssessment =
+    artifactKind === "scientist.decision_grade_export"
+      ? asRecord(payload)
+      : null;
+  const internalAssessmentWarnings = asArray(
+    internalAssessment?.decision_warnings,
+  ).filter((warning): warning is string => typeof warning === "string");
+  const internalAssessmentValue = (value: unknown) =>
+    typeof value === "string"
+      ? value
+      : t("pages.artifacts.decisionGradeExport.unknown");
   const hteProjection = useMemo(
     () =>
       artifactKind === "scientist.decision_packet"
@@ -334,6 +345,11 @@ export default function DecisionCardView({
           />
         }
         verdict={card.verdict}
+        ownerVerdictLabel={
+          artifactKind === "scientist.decision_grade_export"
+            ? (card.verdict ?? t("common.unknown"))
+            : undefined
+        }
         confidence={`confidence:${card.confidence ?? "unknown"}`}
         summary={card.policySummary}
         diagnostics={card.diagnosticsBadges.map((badge) => ({
@@ -366,6 +382,136 @@ export default function DecisionCardView({
           },
         ]}
       />
+
+      {internalAssessment ? (
+        <section
+          aria-label={t("pages.artifacts.decisionGradeExport.title")}
+          className="border-line bg-panel rounded-xl border p-4"
+          data-testid="decision-grade-export-metadata"
+        >
+          <h4 className="mb-2 text-base font-semibold">
+            {t("pages.artifacts.decisionGradeExport.title")}
+          </h4>
+          <p className="text-muted mb-3 text-sm">
+            {t("pages.artifacts.decisionGradeExport.internalUseNotice")}
+          </p>
+          <dl className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.internalStatus")}
+              </dt>
+              <dd>
+                {internalAssessmentValue(internalAssessment.decision_status)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.statusSource")}
+              </dt>
+              <dd className="font-mono text-xs break-words">
+                {internalAssessmentValue(
+                  internalAssessment.decision_status_source,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.version")}
+              </dt>
+              <dd className="font-mono text-xs break-words">
+                {internalAssessmentValue(internalAssessment.decision_version)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.versionSource")}
+              </dt>
+              <dd className="font-mono text-xs break-words">
+                {internalAssessmentValue(
+                  internalAssessment.decision_version_source,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.audience")}
+              </dt>
+              <dd>
+                {internalAssessmentValue(internalAssessment.decision_audience)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.suitability")}
+              </dt>
+              <dd>
+                {internalAssessmentValue(
+                  internalAssessment.decision_suitability,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.freshness")}
+              </dt>
+              <dd>
+                {internalAssessmentValue(internalAssessment.decision_freshness)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.actionPermission")}
+              </dt>
+              <dd>
+                {internalAssessment.decision_can_authorize_action === false
+                  ? t("pages.artifacts.decisionGradeExport.noActionPermission")
+                  : t(
+                      "pages.artifacts.decisionGradeExport.actionPermissionUnestablished",
+                    )}
+              </dd>
+            </div>
+            <div className="md:col-span-2 xl:col-span-3">
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.nextStep")}
+              </dt>
+              <dd>
+                {internalAssessmentValue(internalAssessment.decision_next_step)}
+              </dd>
+            </div>
+            <div className="md:col-span-2 xl:col-span-3">
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.warnings")}
+              </dt>
+              <dd>
+                {internalAssessmentWarnings.length > 0 ? (
+                  <ul className="list-disc space-y-1 pl-5">
+                    {internalAssessmentWarnings.map((warning, index) => (
+                      <li
+                        key={`${index}:${warning}`}
+                        className="font-mono text-xs break-words"
+                      >
+                        {warning}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  t("pages.artifacts.decisionGradeExport.noWarningsRecorded")
+                )}
+              </dd>
+            </div>
+            <div className="md:col-span-2 xl:col-span-3">
+              <dt className="text-muted">
+                {t("pages.artifacts.decisionGradeExport.authorityScope")}
+              </dt>
+              <dd className="font-mono text-xs break-words">
+                {internalAssessmentValue(
+                  internalAssessment.decision_authority_scope,
+                )}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
 
       <section className="border-line bg-panel rounded-xl border p-4">
         <h4 className="mb-2 text-base font-semibold">

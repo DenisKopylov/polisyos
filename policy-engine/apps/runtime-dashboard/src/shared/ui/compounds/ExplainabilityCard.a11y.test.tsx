@@ -13,7 +13,7 @@ describe("ExplainabilityCard accessibility", () => {
             metricId: "test.explainability.confidence",
             point: 0.84,
           }),
-          decisionGrade: "approved",
+          decisionGrade: "decision_admissible",
           summary: "The model explains the recommendation with stable factors.",
         }}
         methodology="DiD"

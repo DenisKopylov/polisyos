@@ -17,13 +17,12 @@ import {
 } from "@/shared/lib/utils";
 import { Badge, EmptyState } from "@polisyos/atlas-ui";
 import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
-import { presentDecisionGradeLabel } from "@/shared/ui/compounds/decisionGradePresentation";
 
 type AgentPipelinePanelProps = {
   payload: unknown;
 };
 
-function DecisionGradeLabel({
+function OwnerVerdictLabel({
   className,
   fallback,
   ownerValue,
@@ -32,15 +31,15 @@ function DecisionGradeLabel({
   fallback: string;
   ownerValue: unknown;
 }) {
-  const presentation = presentDecisionGradeLabel(ownerValue);
+  const verdict =
+    typeof ownerValue === "string" && ownerValue.trim() ? ownerValue : null;
 
   return (
     <span
       className={className}
-      data-decision-grade-presentation={presentation.classification}
-      data-owner-decision-grade={presentation.ownerLabel ?? undefined}
+      data-owner-verdict-diagnostic={verdict ?? undefined}
     >
-      {presentation.ownerLabel ?? fallback}
+      {verdict ?? fallback}
     </span>
   );
 }
@@ -315,7 +314,7 @@ export default function AgentPipelinePanel({
             {t("panels.agentPipeline.latestVerdict")}
           </p>
           <p className="font-semibold">
-            <DecisionGradeLabel
+            <OwnerVerdictLabel
               fallback={t("common.unknown")}
               ownerValue={pipeline.latestVerdict}
             />
@@ -699,7 +698,7 @@ export default function AgentPipelinePanel({
               {t("panels.agentPipeline.evaluatorVerdict")}
             </h4>
             <Badge kind="neutral">
-              <DecisionGradeLabel
+              <OwnerVerdictLabel
                 fallback={t("common.unknown")}
                 ownerValue={pipeline.evaluator.verdict}
               />
@@ -923,7 +922,7 @@ export default function AgentPipelinePanel({
                     {attempt.status}
                   </Badge>
                   {attempt.verdict ? (
-                    <DecisionGradeLabel
+                    <OwnerVerdictLabel
                       className="bg-canvas/60 border-line rounded-full border px-2 py-0.5 text-xs"
                       fallback={t("common.unknown")}
                       ownerValue={attempt.verdict}

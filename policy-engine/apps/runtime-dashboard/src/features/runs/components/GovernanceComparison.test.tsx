@@ -19,14 +19,25 @@ describe("GovernanceComparison", () => {
       />,
     );
 
-    for (const grade of ["novel_owner_grade", "review_required"]) {
-      const badge = screen.getByText(grade);
-      expect(badge).toHaveAttribute(
+    expect(screen.getAllByText("Unknown decision grade")).toHaveLength(2);
+    expect(screen.getAllByText("From the decision grade field")).toHaveLength(
+      2,
+    );
+    const badges = screen.getAllByText("Unknown decision grade");
+    const groups = screen.getAllByRole("group", {
+      name: /Unknown decision grade/u,
+    });
+    for (const [index, rawValue] of [
+      "novel_owner_grade",
+      "review_required",
+    ].entries()) {
+      const group = groups[index];
+      expect(group).toHaveAttribute(
         "data-decision-grade-presentation",
         "unrecognized",
       );
-      expect(badge).toHaveAttribute("data-owner-grade", grade);
-      expect(badge).toHaveAttribute("data-kind", "neutral");
+      expect(group).toHaveAttribute("data-owner-decision-grade", rawValue);
+      expect(badges[index]).toHaveAttribute("data-kind", "neutral");
     }
   });
 

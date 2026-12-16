@@ -4,6 +4,33 @@ import {
 } from "@/shared/lib/domain/decision";
 
 describe("decision domain", () => {
+  it.each([
+    "decision_admissible",
+    " decision_admissible ",
+    "\tdecision_admissible",
+    "decision_admissible\n",
+    "withdrawn",
+    "future",
+    "",
+    " ",
+    null,
+    1,
+  ])(
+    "keeps the wire verdict on cards and packets unchanged (%j)",
+    (verdict) => {
+      const expected = typeof verdict === "string" ? verdict : null;
+      const card = parseDecisionCardPayload({
+        verdict,
+        confidence: "HIGH",
+        key_metrics: [],
+        issues: {},
+      });
+      const packet = parseDecisionCardPayload({ governance: { verdict } });
+      expect(card?.verdict).toBe(expected);
+      expect(packet?.verdict).toBe(expected);
+    },
+  );
+
   it("projects admitted interval-only reports as evidence without creating a key metric", () => {
     const envelope_ref = {
       artifact_id: `sha256:${"a".repeat(64)}`,

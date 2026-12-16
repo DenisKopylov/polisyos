@@ -8,7 +8,7 @@ describe("DecisionCard accessibility", () => {
       <DecisionCard
         title="Decision packet"
         subtitle="Generated from policy run"
-        verdict="Approved"
+        verdict="decision_admissible"
         confidence="High confidence"
         summary="The intervention is ready for operator review."
         diagnostics={[{ kind: "ok", label: "Governance pass" }]}

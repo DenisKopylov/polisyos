@@ -127,12 +127,25 @@ function artifactContentQueryOptions(
     throw new Error("Artifact content query requires an artifact reference");
   }
   const contentKey = queryKeys.artifactContent(expectedRef, maxBytes);
-  return queryOptions({
+  const requiresCurrentDecisionGradeRead = (query: {
+    state: { data: ArtifactContentPayload | undefined };
+  }) => {
+    const cachedContent = query.state.data;
+    return (
+      candidateMode !== undefined ||
+      expectedRef.kind === "scientist.decision_grade_export" ||
+      cachedContent?.artifact.kind === "scientist.decision_grade_export"
+    );
+  };
+  return queryOptions<ArtifactContentPayload>({
     queryKey: scopedArtifactReadKey(
       candidateMode ? [...contentKey, { candidateMode }] : contentKey,
       scope,
     ),
-    ...(candidateMode && { staleTime: 0, refetchOnMount: "always" as const }),
+    staleTime: (query) =>
+      requiresCurrentDecisionGradeRead(query) ? 0 : 30_000,
+    refetchOnMount: (query) =>
+      requiresCurrentDecisionGradeRead(query) ? "always" : true,
     queryFn: async ({ client, queryKey, signal }) => {
       const request = (candidate: boolean) =>
         readInArtifactScope(scope, () =>

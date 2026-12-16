@@ -11,6 +11,7 @@ import {
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
 
+import { DecisionGradeBadge } from "./DecisionGradeBadge";
 import { presentDecisionGradeLabel } from "./decisionGradePresentation";
 
 export type DecisionCardDiagnostic = {
@@ -24,6 +25,8 @@ type DecisionCardProps = {
   title: string;
   subtitle?: ReactNode;
   verdict: string | null;
+  /** Render an opaque owner verdict neutrally instead of interpreting it as a grade. */
+  ownerVerdictLabel?: ReactNode;
   confidence?: ReactNode;
   summary?: ReactNode;
   diagnostics?: DecisionCardDiagnostic[];
@@ -48,6 +51,7 @@ export function DecisionCard({
   summary,
   title,
   verdict,
+  ownerVerdictLabel,
 }: DecisionCardProps) {
   const { t } = useI18n();
   const authorityPresentation = authorityPurpose
@@ -61,7 +65,8 @@ export function DecisionCard({
     : governed
       ? "governed-authority"
       : "candidate";
-  const decisionGrade = presentDecisionGradeLabel(verdict);
+  const decisionGrade =
+    ownerVerdictLabel === undefined ? presentDecisionGradeLabel(verdict) : null;
 
   return (
     <Card
@@ -73,7 +78,7 @@ export function DecisionCard({
       )}
       data-authority-posture={authorityPosture}
       data-fixture-authority={authorityPresentation?.fixtureAuthority}
-      data-decision-grade-presentation={decisionGrade.classification}
+      data-decision-grade-presentation={decisionGrade?.classification}
       data-testid={`decision-card-${fixtureOnly ? "fixture" : governed ? "governed" : "candidate"}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -93,13 +98,20 @@ export function DecisionCard({
               {t("pages.artifacts.metricValidation.columns.candidate")}
             </Badge>
           )}
-          <Badge
-            data-decision-grade-presentation={decisionGrade.classification}
-            data-owner-decision-grade={decisionGrade.ownerLabel ?? undefined}
-            kind="outline"
-          >
-            {decisionGrade.ownerLabel ?? "unknown"}
-          </Badge>
+          {decisionGrade ? (
+            <DecisionGradeBadge kind="outline" presentation={decisionGrade} />
+          ) : (
+            <Badge
+              data-owner-verdict={
+                typeof ownerVerdictLabel === "string"
+                  ? ownerVerdictLabel
+                  : undefined
+              }
+              kind="neutral"
+            >
+              {ownerVerdictLabel}
+            </Badge>
+          )}
           {confidence ? <Badge kind="outline">{confidence}</Badge> : null}
         </div>
       </div>

@@ -85,14 +85,14 @@ function projectionBlocker(
 // ---------------------------------------------------------------------------
 describe("ExplainabilityCard", () => {
   const baseVerdict = {
-    decisionGrade: "approved",
+    decisionGrade: "decision_admissible",
     confidence: percentQuantity("decision.confidence", 0.92),
     summary: "Strong evidence",
   };
 
   it("renders glance level with verdict and confidence", () => {
     renderWithProviders(<ExplainabilityCard verdict={baseVerdict} />);
-    expect(screen.getByText("approved")).toBeInTheDocument();
+    expect(screen.getByText("decision_admissible")).toBeInTheDocument();
     expect(screen.getByText("92%")).toBeInTheDocument();
     expect(screen.getByText("Strong evidence")).toBeInTheDocument();
   });

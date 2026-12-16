@@ -1,10 +1,8 @@
 import { cn } from "@/shared/lib/utils";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
-import {
-  presentDecisionGradeLabel,
-  type DecisionGradePresentation,
-} from "@/shared/ui/compounds/decisionGradePresentation";
-import { Card, Badge } from "@polisyos/atlas-ui";
+import { DecisionGradeBadge } from "@/shared/ui/compounds/DecisionGradeBadge";
+import { presentDecisionGradeLabel } from "@/shared/ui/compounds/decisionGradePresentation";
+import { Card } from "@polisyos/atlas-ui";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,26 +21,6 @@ type GovernanceComparisonProps = {
   targetLabel?: string;
   className?: string;
 };
-
-function DecisionGradeBadge({
-  presentation,
-}: {
-  presentation: DecisionGradePresentation;
-}) {
-  const { t } = useI18n();
-  const label = presentation.ownerLabel ?? t("common.unavailable");
-
-  return (
-    <Badge
-      kind="neutral"
-      data-decision-grade-presentation={presentation.classification}
-      data-kind="neutral"
-      data-owner-grade={presentation.ownerLabel ?? ""}
-    >
-      {label}
-    </Badge>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Component
@@ -113,10 +91,16 @@ export function GovernanceComparison({
                   {item.label}
                 </span>
                 <span className="text-center" role="cell">
-                  <DecisionGradeBadge presentation={item.basePresentation} />
+                  <DecisionGradeBadge
+                    kind="neutral"
+                    presentation={item.basePresentation}
+                  />
                 </span>
                 <span className="text-center" role="cell">
-                  <DecisionGradeBadge presentation={item.targetPresentation} />
+                  <DecisionGradeBadge
+                    kind="neutral"
+                    presentation={item.targetPresentation}
+                  />
                 </span>
               </div>
             ))}
@@ -139,11 +123,13 @@ export function GovernanceComparison({
                     <span role="cell">{item.label}</span>
                     <span className="text-center" role="cell">
                       <DecisionGradeBadge
+                        kind="neutral"
                         presentation={item.basePresentation}
                       />
                     </span>
                     <span className="text-center" role="cell">
                       <DecisionGradeBadge
+                        kind="neutral"
                         presentation={item.targetPresentation}
                       />
                     </span>

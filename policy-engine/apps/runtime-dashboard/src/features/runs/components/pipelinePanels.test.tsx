@@ -575,8 +575,8 @@ describe("pipeline surfaces", () => {
     expect(ownerGrades).toHaveLength(3);
     for (const ownerGrade of ownerGrades) {
       expect(ownerGrade).toHaveAttribute(
-        "data-decision-grade-presentation",
-        "unrecognized",
+        "data-owner-verdict-diagnostic",
+        "future-owner-grade",
       );
     }
     expect(

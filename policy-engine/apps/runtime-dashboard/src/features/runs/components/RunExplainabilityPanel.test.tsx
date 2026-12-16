@@ -229,14 +229,21 @@ describe("RunExplainabilityPanel authority bindings", () => {
       <RunExplainabilityPanel level="glance" summary={summary} />,
     );
 
-    expect(screen.getByText("future_owner_decision_grade")).toHaveAttribute(
-      "data-decision-grade-presentation",
-      "unrecognized",
+    expect(
+      screen.queryByText("future_owner_decision_grade"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Unknown decision grade")).toBeVisible();
+    expect(
+      screen.getByRole("group", {
+        name: "Unknown decision grade. From the decision grade field",
+      }),
+    ).toHaveAttribute(
+      "data-owner-decision-grade",
+      "future_owner_decision_grade",
     );
     expect(
       screen.queryByText("future_evaluator_verdict"),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("unrecognized")).toBeVisible();
   });
 
   it("preserves producer projection blockers through the rebound blocker card", () => {

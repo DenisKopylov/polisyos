@@ -16,6 +16,7 @@ import { Badge, Button, Card } from "@polisyos/atlas-ui";
 
 import { MethodologyBadge } from "./MethodologyBadge";
 import { BlockerCard } from "./BlockerCard";
+import { DecisionGradeBadge } from "./DecisionGradeBadge";
 import { presentDecisionGradeLabel } from "./decisionGradePresentation";
 
 export type ExplainabilityLevel = "glance" | "summary" | "deep";
@@ -100,18 +101,7 @@ export function ExplainabilityCard({
           />
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge
-                data-decision-grade-presentation={decisionGrade.classification}
-                data-owner-decision-grade={
-                  decisionGrade.ownerLabel ?? undefined
-                }
-                kind="outline"
-              >
-                {decisionGrade.ownerLabel ?? t("common.unknown")}
-              </Badge>
-              <span className="text-muted text-xs">
-                {decisionGrade.classification}
-              </span>
+              <DecisionGradeBadge kind="outline" presentation={decisionGrade} />
               {methodology ? (
                 <MethodologyBadge methodology={methodology} />
               ) : null}

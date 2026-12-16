@@ -353,17 +353,45 @@ export default function ArtifactInspector() {
     (manifestAuthorityMissing ||
       (manifestReferenceMatches && contentIntakeMatches)),
   );
+  const isLiveExport =
+    contentResponse?.kind === "scientist.decision_grade_export";
+  const liveExportFresh = Boolean(
+    isLiveExport &&
+    readScope &&
+    contentQuery.isFetchedAfterMount &&
+    !contentQuery.isError &&
+    !contentQuery.isFetching &&
+    !contentQuery.isPaused &&
+    !contentQuery.isPlaceholderData &&
+    !manifestQuery.isFetching &&
+    !manifestQuery.isError &&
+    manifestReferenceMatches &&
+    manifestResponse &&
+    contentResponse &&
+    sameResolvedArtifactView(manifestResponse, contentResponse) &&
+    contentIntakeMatches,
+  );
+  const liveExportReadPending = Boolean(
+    isLiveExport &&
+    !contentQuery.isError &&
+    (!contentQuery.isFetchedAfterMount ||
+      contentQuery.isFetching ||
+      contentQuery.isPaused ||
+      contentQuery.isPlaceholderData),
+  );
   const contentReferenceMatches = Boolean(
     !invalidReferenceSelection &&
     expectedRef &&
     contentResponse &&
     artifactRefMatchesResolvedView(expectedRef, contentResponse) &&
-    (candidateCausalContent
-      ? candidateCausalFresh
-      : manifestResponse &&
-        sameResolvedArtifactView(manifestResponse, contentResponse) &&
-        contentIntakeMatches &&
-        freshManifestForHistogram),
+    (isLiveExport
+      ? liveExportFresh
+      : candidateCausalContent
+        ? candidateCausalFresh
+        : manifestResponse &&
+          sameResolvedArtifactView(manifestResponse, contentResponse) &&
+          contentIntakeMatches &&
+          freshManifestForHistogram),
   );
   const content = contentReferenceMatches ? contentResponse : undefined;
   const selectedCandidateView = Boolean(content && candidateCausalContent);
@@ -642,6 +670,7 @@ export default function ArtifactInspector() {
             (manifestResponse &&
               contentResponse &&
               !contentQuery.isError &&
+              !liveExportReadPending &&
               !contentReferenceMatches) ? (
               <p role="alert" data-testid="artifact-profile-mismatch-content">
                 {t("pages.artifacts.profileMismatch")}

@@ -78,10 +78,13 @@ describe("compound authority bindings", () => {
       />,
     );
 
-    expect(screen.getByText("future-owner-grade")).toHaveAttribute(
-      "data-decision-grade-presentation",
-      "unrecognized",
-    );
+    expect(screen.queryByText("future-owner-grade")).not.toBeInTheDocument();
+    expect(screen.getByText("Unknown decision grade")).toBeVisible();
+    expect(
+      screen.getByRole("group", {
+        name: "Unknown decision grade. From the decision grade field",
+      }),
+    ).toHaveAttribute("data-owner-decision-grade", "future-owner-grade");
     expect(screen.getByTestId("quantity")).toHaveAttribute(
       "data-quantity-class",
       "decision",

@@ -330,6 +330,7 @@ class DataRequirementBasisResolution(BaseModel):
             "no_explicit_or_governed_data_basis",
             "legacy_report_basis_not_carried",
             "empty_compilation_not_proof_of_no_data",
+            "scenario_authority_not_established",
         ],
         ...,
     ] = Field(default=())
@@ -344,6 +345,12 @@ class DataRequirementBasisResolution(BaseModel):
     def _validate_basis_grade(self) -> DataRequirementBasisResolution:
         if not self.reason_codes:
             raise ValueError("data_requirement_basis_reason_missing")
+        if "scenario_authority_not_established" in self.reason_codes and (
+            self.state != "not_established"
+            or self.source != "not_established"
+            or self.basis_grade != "not_established"
+        ):
+            raise ValueError("scenario_authority_basis_must_remain_unestablished")
         if self.state == "established":
             if not self.source_refs or self.source == "not_established":
                 raise ValueError("data_requirement_basis_source_missing")
@@ -414,12 +421,32 @@ class DataRequirementCompilationReport(BaseModel):
 
     @model_validator(mode="after")
     def _derive_legacy_families(self) -> DataRequirementCompilationReport:
-        if not self.legacy_admissible_data_source_families:
-            families = tuple(
-                dict.fromkeys(
-                    family for spec in self.specs for family in spec.required_data_families
-                )
+        families = tuple(
+            dict.fromkeys(family for spec in self.specs for family in spec.required_data_families)
+        )
+        if self.metadata.get("grammar_facets_status") == "not_established" or any(
+            spec.metadata.get("scenario_authority_status") == "not_established"
+            for spec in self.specs
+        ):
+            # A missing exclusion marker must not restore a speculative family.
+            # Reconcile the legacy list with declared families and the aliases
+            # actually queried for explicit constructs in the supplied scope.
+            declared = set(_text_tuple(self.metadata.get("declared_legacy_data_source_families")))
+            required = {
+                construct
+                for spec in self.specs
+                if isinstance(profile := spec.metadata.get("scope_profile"), dict)
+                for construct in _text_tuple(profile.get("required_constructs"))
+            }
+            declared.update(
+                row.query.source_family_alias
+                for row in self.capability_requirement_resolutions or ()
+                if row.query.construct in required and row.query.source_family_alias
             )
+            families = tuple(family for family in families if family in declared)
+            if set(self.legacy_admissible_data_source_families).difference(families):
+                raise ValueError("inferred_candidate_family_not_admissible")
+        if not self.legacy_admissible_data_source_families:
             object.__setattr__(self, "legacy_admissible_data_source_families", families)
         expected_report_ref = data_requirement_compilation_event_ref(self.run_id)
         report_ref = self.producer_report_ref or self.runtime_event_ref or expected_report_ref

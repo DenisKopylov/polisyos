@@ -225,6 +225,10 @@ class ClaimScopeInputError(ScenarioScopeProfileInputError):
 
 
 _SCENARIO_DOMAIN_RULE_REF = "policyos.data_requirement.scenario_domain.v1"
+_SCENARIO_AUTHORITY_RULE_REF = "policyos.data_requirement.scenario_authority_type.v1"
+_SCENARIO_LAYER_INVARIANT_CONSTRUCTS_RULE_REF = (
+    "policyos.data_requirement.scenario_layer_invariant_construct_candidates.v1"
+)
 _CLAIM_CONSTRUCT_KEYS = (
     "required_evidence_constructs",
     "required_constructs",
@@ -252,6 +256,37 @@ class _ScenarioDomainResolution:
             "reason_code": self.reason_code,
             "purpose": "routing_vocabulary_only",
             "may_not_use_for": ["domain_semantic_support", "source_authority"],
+        }
+
+
+@dataclass(frozen=True)
+class _ScenarioAuthorityResolution:
+    """Resolve only an explicit canonical grammar layer from scenario context."""
+
+    authority_type: PolicyLayerLevel | None
+    source: str | None
+    status: str
+    reason_code: str
+    raw_value: str | None = None
+    raw_value_type: str | None = None
+
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "rule_version_ref": _SCENARIO_AUTHORITY_RULE_REF,
+            "authority_type": (
+                self.authority_type.value if self.authority_type is not None else None
+            ),
+            "source": self.source,
+            "raw_value": self.raw_value,
+            "raw_value_type": self.raw_value_type,
+            "status": self.status,
+            "reason_code": self.reason_code,
+            "purpose": "policy_grammar_layer_input_only",
+            "may_not_use_for": [
+                "legal_or_source_authority",
+                "policy_execution",
+                "policy_publication",
+            ],
         }
 
 
@@ -283,17 +318,19 @@ class _ScenarioAdapterInput:
     scenario_id: str
     text: str
     domain: ProblemDomain
-    authority_type: PolicyLayerLevel
+    authority_resolution: _ScenarioAuthorityResolution
     domain_resolution: _ScenarioDomainResolution
     scope_profile: _ScenarioScopeProfile | None = None
 
 
 @dataclass(frozen=True)
 class _ConstructResolutionInputs:
-    """Separate declared authority inputs from candidate semantic proposals."""
+    """Separate query inputs from proposals and candidate-only needs."""
 
     required_constructs: tuple[str, ...] = ()
     candidate_construct_proposals: tuple[str, ...] = ()
+    candidate_only_constructs: tuple[str, ...] = ()
+    candidate_only_source_layers: tuple[str, ...] = ()
     graph_global_constructs: tuple[str, ...] = ()
     graph_component_constructs: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
@@ -318,6 +355,18 @@ def _load_governed_scenario_family_construct_rows() -> tuple[
         except (TypeError, ValueError):
             continue
     return tuple(normalized)
+
+
+def _common_scenario_layer_constructs(
+    layer_constructs: Sequence[Sequence[str]],
+) -> tuple[str, ...]:
+    """Retain only constructs present in every layer probe, preserving first-layer order."""
+    if not layer_constructs:
+        return ()
+    shared = set(layer_constructs[0])
+    for constructs in layer_constructs[1:]:
+        shared.intersection_update(constructs)
+    return tuple(construct for construct in layer_constructs[0] if construct in shared)
 
 
 def _compile_catalog_graph(
@@ -455,6 +504,8 @@ class DataRequirementCompiler:
         scenario_id: str | None = None,
         authority_profile_refs: Sequence[str] = (),
         scope_profile: _ScenarioScopeProfile | None = None,
+        candidate_only_constructs: Sequence[str] = (),
+        candidate_only_source_layers: Sequence[str] = (),
     ) -> DataRequirementCompilationReport:
         """Compile data requirements for decision-bearing claims.
 
@@ -467,6 +518,9 @@ class DataRequirementCompiler:
             authority_profile_refs: Additional authority refs from the run carrier.
             scope_profile: Explicit named-pilot scope context from the scenario
                 adapter. Generic callers leave this unset.
+            candidate_only_constructs: Separately marked candidate needs retained
+                from layer-invariant grammar analysis; they grant no authority.
+            candidate_only_source_layers: Supported layers included in that analysis.
 
         Returns:
             A claim-bound data requirement compilation report.
@@ -485,6 +539,8 @@ class DataRequirementCompiler:
             candidate_construct_proposals=(
                 scope_profile.candidate_construct_proposals if scope_profile else ()
             ),
+            candidate_only_constructs=candidate_only_constructs,
+            candidate_only_source_layers=candidate_only_source_layers,
         )
         claim_scoped_constructs: dict[str, tuple[str, ...]] = {}
         claim_facets_by_id: dict[str, dict[str, Mapping[str, Any]]] = {}
@@ -587,6 +643,12 @@ class DataRequirementCompiler:
         global_inputs = _ConstructResolutionInputs(
             required_constructs=global_constructs,
             candidate_construct_proposals=resolution_inputs.candidate_construct_proposals,
+            candidate_only_constructs=tuple(
+                construct
+                for construct in resolution_inputs.candidate_only_constructs
+                if construct in global_constructs
+            ),
+            candidate_only_source_layers=resolution_inputs.candidate_only_source_layers,
         )
         global_bindings, global_resolutions = _resolve_capability_requirements(
             facets=facets,
@@ -783,6 +845,13 @@ class DataRequirementCompiler:
             capability_resolutions=capability_resolutions,
             scenario_family_construct_rows=self._scenario_family_construct_rows,
         )
+        if (
+            resolution_inputs.candidate_only_constructs
+            or resolution_inputs.candidate_only_source_layers
+        ):
+            rule_version_refs = tuple(
+                dict.fromkeys((*rule_version_refs, _SCENARIO_LAYER_INVARIANT_CONSTRUCTS_RULE_REF))
+            )
         selection = _obligation_selection(obligation_graph)
         input_content_hash = _data_requirement_input_content_hash(
             selection=selection,
@@ -835,6 +904,30 @@ class DataRequirementCompiler:
                     )
                 ),
                 "candidate_construct_proposals": resolution_inputs.candidate_construct_proposals,
+                **(
+                    {
+                        "candidate_only_semantic_constructs": {
+                            "rule_version_ref": _SCENARIO_LAYER_INVARIANT_CONSTRUCTS_RULE_REF,
+                            "status": "candidate_only"
+                            if resolution_inputs.candidate_only_constructs
+                            else "not_established",
+                            "constructs": list(resolution_inputs.candidate_only_constructs),
+                            "hypothetical_authority_layers": list(
+                                resolution_inputs.candidate_only_source_layers
+                            ),
+                            "limitations": [
+                                "no_authority_layer_selected",
+                                "grammar_does_not_establish_complete_intent_semantics",
+                                "candidate_proposals_are_not_resolver_inputs",
+                            ],
+                        }
+                    }
+                    if (
+                        resolution_inputs.candidate_only_constructs
+                        or resolution_inputs.candidate_only_source_layers
+                    )
+                    else {}
+                ),
             },
         )
 
@@ -898,6 +991,28 @@ class DataRequirementCompiler:
         scenario_id = adapter_input.scenario_id
         text = adapter_input.text
         domain = adapter_input.domain
+        authority_resolution = adapter_input.authority_resolution
+        authority_type = authority_resolution.authority_type
+        if authority_type is None:
+            candidate_constructs, candidate_source_layers = (
+                self._scenario_layer_invariant_construct_candidates(
+                    scenario=scenario,
+                    scope_profile=adapter_input.scope_profile,
+                )
+            )
+            report = self._compile_from_legacy_scenario_fallback(
+                scenario=scenario,
+                scenario_id=scenario_id,
+                scope_profile=adapter_input.scope_profile,
+                candidate_only_constructs=candidate_constructs,
+                candidate_only_source_layers=candidate_source_layers,
+            )
+            return _bind_scenario_compilation_inputs(
+                report,
+                scenario=scenario,
+                domain_resolution=adapter_input.domain_resolution,
+                authority_resolution=authority_resolution,
+            )
         case = PolicyGrammarCompiler().compile(
             intent=PolicyGrammarIntent(
                 intent_id=scenario_id,
@@ -906,7 +1021,7 @@ class DataRequirementCompiler:
             ),
             authority_profile=contracts.UniversalAuthorityProfile(
                 profile_id=f"authority_profile.{scenario_id}",
-                authority_type=adapter_input.authority_type,
+                authority_type=authority_type,
             ),
             concept_spine_refs=PolicyGrammarConceptSpineRefs(
                 concept_spine_ref=f"concept-spine://scenario/{scenario_id}",
@@ -921,7 +1036,10 @@ class DataRequirementCompiler:
                 scope_profile=adapter_input.scope_profile,
             )
             return _bind_scenario_compilation_inputs(
-                report, scenario=scenario, domain_resolution=adapter_input.domain_resolution
+                report,
+                scenario=scenario,
+                domain_resolution=adapter_input.domain_resolution,
+                authority_resolution=authority_resolution,
             )
         facets = facet_snapshots_for_obligation_graph(case)
         graph = _compile_catalog_graph(
@@ -981,7 +1099,43 @@ class DataRequirementCompiler:
             scope_profile=adapter_input.scope_profile,
         )
         return _bind_scenario_compilation_inputs(
-            report, scenario=scenario, domain_resolution=adapter_input.domain_resolution
+            report,
+            scenario=scenario,
+            domain_resolution=adapter_input.domain_resolution,
+            authority_resolution=authority_resolution,
+        )
+
+    def _scenario_layer_invariant_construct_candidates(
+        self,
+        *,
+        scenario: Mapping[str, Any],
+        scope_profile: _ScenarioScopeProfile | None,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Probe canonical grammar/catalog queries without selecting an authority layer."""
+        layers = tuple(PolicyLayerLevel)
+        declared = set(scope_profile.required_constructs if scope_profile else ())
+        layer_constructs: list[tuple[str, ...]] = []
+        for layer in layers:
+            variant = dict(scenario)
+            raw_context = scenario.get("context")
+            context = dict(raw_context) if isinstance(raw_context, Mapping) else {}
+            context["authority_type"] = layer.value
+            variant["context"] = context
+            probe = DataRequirementCompiler(
+                capability_resolver=None,
+                scenario_family_construct_rows=self._scenario_family_construct_rows,
+            ).compile_for_scenario(variant)
+            layer_constructs.append(
+                tuple(
+                    dict.fromkeys(
+                        row.query.construct
+                        for row in probe.capability_requirement_resolutions or ()
+                        if row.query.construct not in declared
+                    )
+                )
+            )
+        return _common_scenario_layer_constructs(layer_constructs), tuple(
+            layer.value for layer in layers
         )
 
     def _compile_from_legacy_scenario_fallback(
@@ -990,6 +1144,8 @@ class DataRequirementCompiler:
         scenario: Mapping[str, Any],
         scenario_id: str,
         scope_profile: _ScenarioScopeProfile | None = None,
+        candidate_only_constructs: Sequence[str] = (),
+        candidate_only_source_layers: Sequence[str] = (),
     ) -> DataRequirementCompilationReport:
         families, family_declaration = _legacy_scenario_family_declaration(scenario)
         specs = tuple(
@@ -1003,15 +1159,16 @@ class DataRequirementCompiler:
             )
             for family in families
         )
-        # A missing grammar facet does not erase an explicitly declared need.
-        # Reuse the canonical producer; its requirement basis is separate from
-        # source/claim admission and the full authority binding stays intact.
+        # Keep explicit candidate needs through the canonical producer without
+        # constructing a policy grammar authority profile or admitting sources.
         compiled = self.compile_for_claim_ledger(
             run_id=f"scenario-{scenario_id}",
             claim_ledger={"claims": ()},
             facet_snapshots=(),
             scenario_id=scenario_id,
             scope_profile=scope_profile,
+            candidate_only_constructs=candidate_only_constructs,
+            candidate_only_source_layers=candidate_only_source_layers,
         )
         canonical_families = {
             family for spec in compiled.specs for family in spec.required_data_families
@@ -1055,8 +1212,63 @@ class DataRequirementCompiler:
             for spec in compiled.specs
         )
         legacy_only_specs = tuple(legacy_only)
+        candidate_families: dict[str, list[str]] = {}
+        for construct in candidate_only_constructs:
+            family = legacy_family_for_construct(
+                construct, rows=self._scenario_family_construct_rows
+            )
+            if family:
+                candidate_families.setdefault(family, []).append(construct)
+        candidate_specs: list[DataRequirementSpec] = []
+        for spec in (*canonical_specs, *legacy_only_specs):
+            # Keep each request routable to the acquisition planner. Only the
+            # compatibility projection omits inferred, undeclared families.
+            metadata = {
+                **spec.metadata,
+                "candidate_status": "candidate_only",
+                "scenario_authority_status": "not_established",
+                "candidate_limitations": [
+                    "no_authority_layer_selected",
+                    "not_policy_or_source_authority",
+                ],
+            }
+            semantic_constructs = candidate_families.get(spec.required_data_families[0], [])
+            if semantic_constructs:
+                metadata["candidate_only_semantic_constructs"] = list(semantic_constructs)
+            candidate_specs.append(
+                DataRequirementSpec.model_validate(
+                    {**spec.model_dump(mode="json"), "metadata": metadata}
+                )
+            )
         basis = compiled.requirement_basis
-        if legacy_only_specs:
+        if candidate_only_constructs and family_declaration == "declared":
+            basis = DataRequirementBasisResolution(
+                state="established",
+                source="explicit_scenario_family_declaration",
+                basis_grade="consumer_asserted",
+                reason_codes=("explicit_scenario_family_declaration_candidate_only",),
+                source_refs=tuple(
+                    dict.fromkeys(
+                        (
+                            *basis.source_refs,
+                            f"scenario:{scenario_id}/expected_evidence_contract/admissible_data_source_families",
+                        )
+                    )
+                ),
+            )
+        elif candidate_only_constructs:
+            basis = DataRequirementBasisResolution(
+                state="not_established",
+                source="not_established",
+                basis_grade="not_established",
+                reason_codes=("scenario_authority_not_established",),
+                source_refs=tuple(
+                    dict.fromkeys(
+                        (*basis.source_refs, _SCENARIO_LAYER_INVARIANT_CONSTRUCTS_RULE_REF)
+                    )
+                ),
+            )
+        elif legacy_only_specs:
             # A verified canonical subset cannot upgrade a caller-only tail.
             basis = DataRequirementBasisResolution(
                 state="established",
@@ -1075,14 +1287,25 @@ class DataRequirementCompiler:
         payload = compiled.model_dump(mode="json")
         payload.update(
             {
-                "specs": [
-                    spec.model_dump(mode="json") for spec in (*canonical_specs, *legacy_only_specs)
-                ],
+                "specs": [spec.model_dump(mode="json") for spec in candidate_specs],
                 "legacy_admissible_data_source_families": [],
                 "requirement_basis": basis.model_dump(mode="json"),
                 "metadata": {
                     **compiled.metadata,
-                    "fallback": "declared_candidate_requirements_when_grammar_facets_unavailable",
+                    "fallback": "candidate_requirements_when_grammar_facets_unavailable",
+                    "candidate_only_semantic_constructs": {
+                        "rule_version_ref": _SCENARIO_LAYER_INVARIANT_CONSTRUCTS_RULE_REF,
+                        "status": "candidate_only"
+                        if candidate_only_constructs
+                        else "not_established",
+                        "constructs": list(candidate_only_constructs),
+                        "hypothetical_authority_layers": list(candidate_only_source_layers),
+                        "limitations": [
+                            "no_authority_layer_selected",
+                            "grammar_does_not_establish_complete_intent_semantics",
+                            "candidate_proposals_are_not_resolver_inputs",
+                        ],
+                    },
                     "grammar_facets_status": "not_established",
                     "grammar_may_not_use_for": [
                         "grounded_policy_design",
@@ -2056,8 +2279,10 @@ def _construct_resolution_inputs(
     scenario_family_construct_rows: contracts.ScenarioFamilyConstructRows = (),
     declared_constructs: Sequence[str] = (),
     candidate_construct_proposals: Sequence[str] = (),
+    candidate_only_constructs: Sequence[str] = (),
+    candidate_only_source_layers: Sequence[str] = (),
 ) -> _ConstructResolutionInputs:
-    """Build the explicit authority set and retain semantic proposals separately."""
+    """Build query inputs while keeping proposals and candidate-only needs separate."""
 
     rows = tuple(
         contracts.ScenarioFamilyConstructRow.model_validate(row)
@@ -2086,7 +2311,15 @@ def _construct_resolution_inputs(
         scenario_id=scenario_id,
     )
     explicit = _normalised_construct_refs(declared_constructs)
-    required_constructs = tuple(dict.fromkeys((*graph_constructs, *explicit, *declared)))
+    candidate_only = _normalised_construct_refs(candidate_only_constructs)
+    required_constructs = tuple(
+        dict.fromkeys((*graph_constructs, *explicit, *declared, *candidate_only))
+    )
+    source_layers = tuple(
+        layer.value
+        for layer in PolicyLayerLevel
+        if layer.value in set(candidate_only_source_layers)
+    )
     proposals = tuple(
         dict.fromkeys(
             (
@@ -2098,6 +2331,8 @@ def _construct_resolution_inputs(
     return _ConstructResolutionInputs(
         required_constructs=required_constructs,
         candidate_construct_proposals=proposals,
+        candidate_only_constructs=candidate_only,
+        candidate_only_source_layers=source_layers,
         graph_global_constructs=graph_global_constructs,
         graph_component_constructs=graph_component_constructs,
     )
@@ -2525,6 +2760,7 @@ def _bind_scenario_compilation_inputs(
     *,
     scenario: Mapping[str, Any],
     domain_resolution: _ScenarioDomainResolution,
+    authority_resolution: _ScenarioAuthorityResolution,
 ) -> DataRequirementCompilationReport:
     """Bind the scenario's declared candidate basis to its actual report."""
 
@@ -2551,6 +2787,7 @@ def _bind_scenario_compilation_inputs(
                 *report.rule_version_refs,
                 "policyos.data_requirement.compiler.v2",
                 _SCENARIO_DOMAIN_RULE_REF,
+                _SCENARIO_AUTHORITY_RULE_REF,
                 *(spec.rule_version_ref for spec in report.specs),
                 *(
                     item.binding.rule_version_ref
@@ -2570,6 +2807,7 @@ def _bind_scenario_compilation_inputs(
             "compiler_input_content_hash": report.input_content_hash,
             "scenario_input": scenario,
             "scenario_domain_resolution": domain_resolution.metadata(),
+            "scenario_authority_resolution": authority_resolution.metadata(),
         }
     )
     source_refs = list(report.requirement_basis.source_refs)
@@ -2636,6 +2874,7 @@ def _bind_scenario_compilation_inputs(
             "metadata": {
                 **report.metadata,
                 "scenario_domain_resolution": domain_resolution.metadata(),
+                "scenario_authority_resolution": authority_resolution.metadata(),
             },
         }
     )
@@ -2840,6 +3079,8 @@ def _data_requirement_input_content_hash(
         "scope_profile": scope,
         "required_constructs": resolution_inputs.required_constructs,
         "candidate_construct_proposals": resolution_inputs.candidate_construct_proposals,
+        "candidate_only_constructs": resolution_inputs.candidate_only_constructs,
+        "candidate_only_source_layers": resolution_inputs.candidate_only_source_layers,
         "capability_resolutions": capability_rows,
         "scenario_family_construct_rows": rows,
     }
@@ -3167,7 +3408,7 @@ def _scenario_adapter_input(scenario: Mapping[str, Any]) -> _ScenarioAdapterInpu
         scenario_id=_text(scenario.get("scenario_id")) or "scenario",
         text=_scenario_text(scenario),
         domain=resolution.domain,
-        authority_type=_authority_type_for_scenario(scenario),
+        authority_resolution=_scenario_authority_resolution(scenario),
         domain_resolution=resolution,
         scope_profile=_scenario_scope_profile(scenario),
     )
@@ -3700,28 +3941,62 @@ def _problem_domain_for_scenario(scenario: Mapping[str, Any]) -> _ScenarioDomain
     )
 
 
+def _scenario_authority_resolution(
+    scenario: Mapping[str, Any],
+) -> _ScenarioAuthorityResolution:
+    """Resolve an explicit canonical grammar layer without topic or country inference."""
+
+    context = scenario.get("context")
+    if not isinstance(context, Mapping) or "authority_type" not in context:
+        return _ScenarioAuthorityResolution(
+            authority_type=None,
+            source=None,
+            status="not_established",
+            reason_code="scenario_authority_type_not_supplied",
+        )
+
+    raw_value = context["authority_type"]
+    if isinstance(raw_value, PolicyLayerLevel):
+        authority_type = raw_value
+        raw_spelling = raw_value.value
+        raw_type = "PolicyLayerLevel"
+    elif isinstance(raw_value, str):
+        raw_spelling = raw_value
+        raw_type = "str"
+        try:
+            authority_type = PolicyLayerLevel(raw_value)
+        except ValueError:
+            authority_type = None
+    else:
+        authority_type = None
+        raw_spelling = None
+        raw_type = type(raw_value).__name__
+
+    if authority_type is None:
+        return _ScenarioAuthorityResolution(
+            authority_type=None,
+            source="context.authority_type",
+            status="not_established",
+            reason_code="scenario_authority_type_invalid",
+            raw_value=raw_spelling,
+            raw_value_type=raw_type,
+        )
+    return _ScenarioAuthorityResolution(
+        authority_type=authority_type,
+        source="context.authority_type",
+        status="resolved",
+        reason_code="explicit_context_authority_type",
+        raw_value=raw_spelling,
+        raw_value_type=raw_type,
+    )
+
+
 def _authority_type_for_scenario(
     scenario: Mapping[str, Any],
-) -> PolicyLayerLevel:
-    context = scenario.get("context") if isinstance(scenario.get("context"), Mapping) else {}
-    text = (
-        " ".join(
-            (
-                _scenario_text(scenario),
-                _text(context.get("authority_type")),
-                _text(context.get("country")),
-            )
-        )
-        .casefold()
-        .replace("-", " ")
-        .replace("_", " ")
-    )
-    words = set(text.split())
-    if words.intersection({"national", "ukraine"}):
-        return PolicyLayerLevel.FEDERAL
-    if words.intersection({"oblast", "region", "state"}):
-        return PolicyLayerLevel.STATE
-    return PolicyLayerLevel.LOCAL
+) -> PolicyLayerLevel | None:
+    """Return only the explicitly declared canonical context layer, if valid."""
+
+    return _scenario_authority_resolution(scenario).authority_type
 
 
 def _jurisdiction_for_geography(

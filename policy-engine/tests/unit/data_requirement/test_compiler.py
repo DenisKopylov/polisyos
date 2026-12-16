@@ -920,6 +920,7 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
 def test_scenario_claims_preserve_grammar_limitation_source_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # This fixture declares its grammar layer explicitly; the prose does not select it.
     source_ledgers = []
     original_compile_claim_decomposition = compiler_module._compile_claim_decomposition
 
@@ -942,10 +943,12 @@ def test_scenario_claims_preserve_grammar_limitation_source_context(
                 "northern regions in 2026, funded by budget appropriation and delivered "
                 "through partner banks to preserve employment."
             ),
+            "context": {"authority_type": "organizational"},
         }
     )
 
     assert report.scenario_id == "ec01-source-context"
+    assert report.metadata["scenario_authority_resolution"]["authority_type"] == "organizational"
     assert len(source_ledgers) == 1
     contexts = tuple(
         context
@@ -964,7 +967,51 @@ def test_scenario_claims_preserve_grammar_limitation_source_context(
     )
 
 
-def test_source_family_list_is_derived_from_compiled_requirements_not_legacy_fixture() -> None:
+def test_scenario_without_authority_keeps_grammar_unestablished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_ledgers = []
+    original_compile_claim_decomposition = compiler_module._compile_claim_decomposition
+
+    def capture_source_ledger(payload: dict[str, Any]) -> Any:
+        ledger = original_compile_claim_decomposition(payload)
+        source_ledgers.append(ledger)
+        return ledger
+
+    monkeypatch.setattr(
+        compiler_module,
+        "_compile_claim_decomposition",
+        capture_source_ledger,
+    )
+    report = DataRequirementCompiler().compile_for_scenario(
+        {
+            "scenario_id": "ec01-source-context",
+            "domain": "fiscal",
+            "text": (
+                "At a national level in Ukraine, create a concessional credit guarantee "
+                "programme for displaced MSMEs in northern regions."
+            ),
+            "context": {"country": "Ukraine"},
+            "expected_evidence_contract": {
+                "admissible_data_source_families": ["credit_program_registry"],
+            },
+        }
+    )
+
+    assert report.scenario_id == "ec01-source-context"
+    assert source_ledgers == []
+    assert report.metadata["grammar_facets_status"] == "not_established"
+    assert report.metadata["scenario_authority_resolution"]["authority_type"] is None
+    assert report.metadata["scenario_authority_resolution"]["status"] == "not_established"
+    assert (
+        report.metadata["scenario_authority_resolution"]["reason_code"]
+        == "scenario_authority_type_not_supplied"
+    )
+    assert report.requirement_basis.basis_grade == "consumer_asserted"
+    assert "credit_program_registry" in report.legacy_admissible_data_source_families
+
+
+def test_missing_authority_preserves_only_explicit_family_as_candidate() -> None:
     scenario = {
         "scenario_id": "ukraine_msme_wartime_credit_support",
         "request": (
@@ -993,12 +1040,21 @@ def test_source_family_list_is_derived_from_compiled_requirements_not_legacy_fix
         scenario
     )
 
-    assert set(report.legacy_admissible_data_source_families) >= {
-        "production_msme_panel",
-        "credit_program_registry",
-        "regional_displacement_indicators",
-    }
-    assert "datasets" not in report.legacy_admissible_data_source_families
+    assert set(report.legacy_admissible_data_source_families) == {"datasets"}
+    assert report.requirement_basis.source == "explicit_scenario_family_declaration"
+    assert report.requirement_basis.basis_grade == "consumer_asserted"
+    assert (
+        "explicit_scenario_family_declaration_candidate_only"
+        in report.requirement_basis.reason_codes
+    )
+    assert report.metadata["grammar_facets_status"] == "not_established"
+    assert report.metadata["family_declaration"] == "declared"
+    assert report.metadata["scenario_authority_resolution"]["authority_type"] is None
+    assert report.metadata["scenario_authority_resolution"]["reason_code"] == (
+        "scenario_authority_type_not_supplied"
+    )
+    assert "production_msme_panel" not in report.legacy_admissible_data_source_families
+    assert "regional_displacement_indicators" not in report.legacy_admissible_data_source_families
 
 
 def test_candidate_need_profile_scopes_compiler_requirement_identity() -> None:
@@ -1379,6 +1435,17 @@ def test_named_unresolved_profile_binds_requirements_without_promoting_proposals
         CapabilityRequirementResolution.model_validate(tampered)
     assert "candidate_only_future_construct" not in by_construct
     assert tuple(row.query for row in resolutions) == tuple(resolver.queries)
+    inferred = {
+        family
+        for spec in report.specs
+        if spec.metadata.get("candidate_only_semantic_constructs")
+        for family in spec.required_data_families
+    }
+    assert inferred and inferred.isdisjoint(report.legacy_admissible_data_source_families)
+    raw = report.model_dump(mode="json")
+    raw["legacy_admissible_data_source_families"].extend(sorted(inferred))
+    with pytest.raises(ValidationError, match="inferred_candidate_family_not_admissible"):
+        type(report).model_validate(raw)
     from polisyos.runtime.quality.acquisition_planner import requirement_gaps_from_compiled_specs
 
     routed_gaps = requirement_gaps_from_compiled_specs(
@@ -1592,50 +1659,166 @@ def test_semantic_topic_proposal_does_not_cross_capability_authority_boundary() 
     assert resolver.queries == []
 
 
-def test_scenario_adapter_accepts_text_request_and_domain_context(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: list[tuple[str, ProblemDomain]] = []
-
-    def capture_compile(
-        _self: object,
-        *,
-        intent: PolicyGrammarIntent,
-        authority_profile: UniversalAuthorityProfile,
-        concept_spine_refs: PolicyGrammarConceptSpineRefs,
-    ) -> SimpleNamespace:
-        del authority_profile, concept_spine_refs
-        captured.append((intent.text, intent.domain))
-        return SimpleNamespace(facets=None)
-
-    monkeypatch.setattr(compiler_module.PolicyGrammarCompiler, "compile", capture_compile)
-
-    compiler = DataRequirementCompiler()
-    compiler.compile_for_scenario(
+def test_scenario_adapter_accepts_text_request_and_domain_context() -> None:
+    scenarios = (
         {
             "scenario_id": "opaque-case",
             "text": "A neutral health policy statement.",
             "domain": "healthcare",
-            "expected_evidence_contract": {
-                "admissible_data_source_families": ["health_panel"],
-            },
-        }
-    )
-    compiler.compile_for_scenario(
+        },
         {
             "scenario_id": "opaque-case-two",
             "request": "A neutral fiscal policy request.",
             "domain_hint": "fiscal",
+        },
+    )
+
+    adapted = tuple(compiler_module._scenario_adapter_input(row) for row in scenarios)
+
+    assert tuple((item.text, item.domain) for item in adapted) == (
+        ("A neutral health policy statement.", ProblemDomain.HEALTHCARE),
+        ("A neutral fiscal policy request.", ProblemDomain.FISCAL),
+    )
+    assert all(item.authority_resolution.authority_type is None for item in adapted)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ({}, None),
+        ({"authority_type": "local"}, None),
+        ({"text": "A national program in Ukraine", "context": {"country": "Ukraine"}}, None),
+        ({"context": {"authority_type": "Ukraine"}}, None),
+        ({"context": {"authority_type": "national"}}, None),
+        ({"context": {"authority_type": "oblast"}}, None),
+        ({"context": {"authority_type": "LOCAL"}}, None),
+        ({"context": {"authority_type": "federal"}}, PolicyLayerLevel.FEDERAL),
+        ({"context": {"authority_type": "state"}}, PolicyLayerLevel.STATE),
+        ({"context": {"authority_type": "local"}}, PolicyLayerLevel.LOCAL),
+        ({"context": {"authority_type": "organizational"}}, PolicyLayerLevel.ORGANIZATIONAL),
+        ({"context": {"authority_type": PolicyLayerLevel.STATE}}, PolicyLayerLevel.STATE),
+    ],
+)
+def test_scenario_authority_layer_requires_exact_context_declaration(
+    scenario: dict[str, Any],
+    expected: PolicyLayerLevel | None,
+) -> None:
+    assert compiler_module._authority_type_for_scenario(scenario) is expected
+
+
+@pytest.mark.parametrize(
+    ("context", "expected_reason", "expected_raw_value"),
+    [
+        ({"country": "Ukraine"}, "scenario_authority_type_not_supplied", None),
+        (
+            {"country": "Ukraine", "authority_type": "oblast"},
+            "scenario_authority_type_invalid",
+            "oblast",
+        ),
+    ],
+)
+def test_missing_or_invalid_authority_uses_candidate_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    context: dict[str, object],
+    expected_reason: str,
+    expected_raw_value: str | None,
+) -> None:
+    resolver = _RecordingCapabilityResolver()
+    scenario_probes: list[tuple[object | None, str | None, str]] = []
+    original_compile_scenario = DataRequirementCompiler.compile_for_scenario
+
+    def track_layer_probe(
+        self: DataRequirementCompiler, scenario: dict[str, Any]
+    ) -> DataRequirementCompilationReport:
+        report = original_compile_scenario(self, scenario)
+        authority = report.metadata["scenario_authority_resolution"]
+        scenario_probes.append(
+            (
+                self._capability_resolver,
+                authority["authority_type"],
+                authority["status"],
+            )
+        )
+        return report
+
+    monkeypatch.setattr(DataRequirementCompiler, "compile_for_scenario", track_layer_probe)
+    report = DataRequirementCompiler(capability_resolver=resolver).compile_for_scenario(
+        {
+            "scenario_id": "unresolved-authority-candidate",
+            "text": ("At a national level in Ukraine, create a local regional credit programme."),
+            "domain": "fiscal",
+            "context": context,
+            "scope_profile": {
+                "profile_id": "scope:declared-candidate",
+                "jurisdiction": "UA",
+                "required_constructs": ["credit_program_enrollment"],
+                "candidate_construct_proposals": ["future_candidate_only"],
+            },
             "expected_evidence_contract": {
-                "admissible_data_source_families": ["fiscal_panel"],
+                "admissible_data_source_families": ["credit_program_registry"],
             },
         }
     )
 
-    assert captured == [
-        ("A neutral health policy statement.", ProblemDomain.HEALTHCARE),
-        ("A neutral fiscal policy request.", ProblemDomain.FISCAL),
-    ]
+    assert len(scenario_probes) == len(PolicyLayerLevel) + 1
+    assert scenario_probes[:-1] == [(None, layer.value, "resolved") for layer in PolicyLayerLevel]
+    assert scenario_probes[-1] == (resolver, None, "not_established")
+    authority = report.metadata["scenario_authority_resolution"]
+    assert authority["authority_type"] is None
+    assert authority["status"] == "not_established"
+    assert authority["reason_code"] == expected_reason
+    assert authority["raw_value"] == expected_raw_value
+    assert authority["rule_version_ref"] in report.rule_version_refs
+    assert report.metadata["fallback"] == "candidate_requirements_when_grammar_facets_unavailable"
+    assert report.metadata["grammar_facets_status"] == "not_established"
+    assert "credit_program_enrollment" in {query.construct for query in resolver.queries}
+    assert "future_candidate_only" not in {query.construct for query in resolver.queries}
+    assert "future_candidate_only" in report.metadata["candidate_construct_proposals"]
+    assert "credit_program_registry" in {
+        family for spec in report.specs for family in spec.required_data_families
+    }
+
+
+def test_explicit_authority_type_reaches_grammar_without_country_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_compile = compiler_module.PolicyGrammarCompiler.compile
+    captured: list[PolicyLayerLevel] = []
+
+    def capture_compile(
+        owner: object,
+        *,
+        intent: PolicyGrammarIntent,
+        authority_profile: UniversalAuthorityProfile,
+        concept_spine_refs: PolicyGrammarConceptSpineRefs,
+    ) -> Any:
+        captured.append(authority_profile.authority_type)
+        return original_compile(
+            owner,
+            intent=intent,
+            authority_profile=authority_profile,
+            concept_spine_refs=concept_spine_refs,
+        )
+
+    monkeypatch.setattr(compiler_module.PolicyGrammarCompiler, "compile", capture_compile)
+    report = DataRequirementCompiler().compile_for_scenario(
+        {
+            "scenario_id": "explicit-organizational-layer",
+            "text": "A national Ukraine programme with regional delivery.",
+            "domain": "fiscal",
+            "context": {
+                "country": "Ukraine",
+                "authority_type": "organizational",
+            },
+        }
+    )
+
+    assert captured == [PolicyLayerLevel.ORGANIZATIONAL]
+    resolution = report.metadata["scenario_authority_resolution"]
+    assert resolution["authority_type"] == "organizational"
+    assert resolution["source"] == "context.authority_type"
+    assert resolution["status"] == "resolved"
+    assert resolution["reason_code"] == "explicit_context_authority_type"
 
 
 def test_removed_family_heuristic_stays_removed_when_legacy_flag_marker_is_present(
@@ -2617,8 +2800,31 @@ def test_construct_alias_strings_and_empty_sequences_remain_valid() -> None:
     )
 
 
-def test_candidate_only_scenario_proposal_does_not_replace_semantic_requirements() -> None:
+def test_unestablished_scenario_authority_basis_cannot_be_promoted() -> None:
+    with pytest.raises(ValueError, match="scenario_authority_basis_must_remain_unestablished"):
+        DataRequirementBasisResolution(
+            state="established",
+            source="explicit_scenario_family_declaration",
+            basis_grade="consumer_asserted",
+            reason_codes=("scenario_authority_not_established",),
+            source_refs=("scenario:unresolved-authority",),
+        )
+
+
+def test_candidate_only_scenario_proposal_does_not_replace_semantic_requirements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     resolver = _RecordingCapabilityResolver()
+    resolver_owners: list[object | None] = []
+    original_compile = DataRequirementCompiler.compile_for_claim_ledger
+
+    def track_probe_resolver(
+        self: DataRequirementCompiler, **kwargs: Any
+    ) -> DataRequirementCompilationReport:
+        resolver_owners.append(self._capability_resolver)
+        return original_compile(self, **kwargs)
+
+    monkeypatch.setattr(DataRequirementCompiler, "compile_for_claim_ledger", track_probe_resolver)
     scenario = {
         "scenario_id": "candidate_only_does_not_suppress_requirements",
         "request": (
@@ -2632,15 +2838,59 @@ def test_candidate_only_scenario_proposal_does_not_replace_semantic_requirements
 
     report = DataRequirementCompiler(capability_resolver=resolver).compile_for_scenario(scenario)
 
+    assert len(resolver_owners) == len(PolicyLayerLevel) + 1
+    assert resolver_owners[:-1] == [None] * len(PolicyLayerLevel)
+    assert resolver_owners[-1] is resolver
     assert resolver.queries
-    assert "candidate_only_future_construct" not in {query.construct for query in resolver.queries}
+    queried = {query.construct for query in resolver.queries}
+    assert "candidate_only_future_construct" not in queried
     assert "candidate_only_future_construct" in report.metadata["candidate_construct_proposals"]
+    candidate = report.metadata["candidate_only_semantic_constructs"]
+    assert candidate["status"] == "candidate_only"
+    assert candidate["constructs"]
+    assert queried == set(candidate["constructs"])
+    assert report.specs and not report.legacy_admissible_data_source_families
+    stripped = report.model_dump(mode="json")
+    stripped["metadata"].pop("candidate_only_semantic_constructs")
+    for spec in stripped["specs"]:
+        spec["metadata"].pop("candidate_only_semantic_constructs", None)
+    assert not type(report).model_validate(stripped).legacy_admissible_data_source_families
+    stripped["legacy_admissible_data_source_families"] = [report.specs[0].required_data_families[0]]
+    with pytest.raises(ValidationError, match="inferred_candidate_family_not_admissible"):
+        type(report).model_validate(stripped)
+    assert candidate["hypothetical_authority_layers"] == [layer.value for layer in PolicyLayerLevel]
+    assert candidate["limitations"] == [
+        "no_authority_layer_selected",
+        "grammar_does_not_establish_complete_intent_semantics",
+        "candidate_proposals_are_not_resolver_inputs",
+    ]
+    assert report.metadata["scenario_authority_resolution"]["authority_type"] is None
+    assert report.metadata["scenario_authority_resolution"]["status"] == "not_established"
+    assert report.requirement_basis.state == "not_established"
+    assert candidate["rule_version_ref"] in report.rule_version_refs
+    assert all(
+        spec.metadata["candidate_status"] == "candidate_only"
+        and spec.metadata["scenario_authority_status"] == "not_established"
+        for spec in report.specs
+    )
+
+
+def test_scenario_semantic_candidate_constructs_are_intersected_across_layers() -> None:
+    per_layer = (
+        ("shared_construct", "federal_only"),
+        ("shared_construct", "state_only"),
+        ("shared_construct", "local_only"),
+        ("shared_construct", "organization_only"),
+    )
+
+    assert compiler_module._common_scenario_layer_constructs(per_layer) == ("shared_construct",)
+    assert compiler_module._common_scenario_layer_constructs(()) == ()
 
 
 @pytest.mark.parametrize("domain", list(ProblemDomain))
 @pytest.mark.parametrize("spelling", ["value", "name", "policy_slug", "policy_words", "enum"])
 def test_scenario_domain_spelling_has_one_canonical_route(
-    monkeypatch: pytest.MonkeyPatch, domain: ProblemDomain, spelling: str
+    domain: ProblemDomain, spelling: str
 ) -> None:
     raw: str | ProblemDomain = {
         "value": domain.value,
@@ -2649,14 +2899,6 @@ def test_scenario_domain_spelling_has_one_canonical_route(
         "policy_words": f"  {domain.name} Policy  ",
         "enum": domain,
     }[spelling]
-    observed: list[ProblemDomain] = []
-
-    def grammar_boundary(_self: object, *, intent: PolicyGrammarIntent, **kwargs: Any) -> Any:
-        del kwargs
-        observed.append(intent.domain)
-        return SimpleNamespace(facets=None)
-
-    monkeypatch.setattr(compiler_module.PolicyGrammarCompiler, "compile", grammar_boundary)
     report = DataRequirementCompiler().compile_for_scenario(
         {
             "scenario_id": "opaque:route",
@@ -2665,7 +2907,6 @@ def test_scenario_domain_spelling_has_one_canonical_route(
         }
     )
 
-    assert observed == [domain]
     resolution = report.metadata["scenario_domain_resolution"]
     assert resolution["canonical_domain"] == domain.value
     assert resolution["status"] == "resolved"
@@ -2674,36 +2915,24 @@ def test_scenario_domain_spelling_has_one_canonical_route(
 
 
 @pytest.mark.parametrize("raw", ["education_policy", "Education Policy", "education-policy"])
-def test_education_domain_spelling_never_routes_to_fiscal(
-    monkeypatch: pytest.MonkeyPatch, raw: str
-) -> None:
-    observed = []
-
-    def grammar_boundary(_self: object, *, intent: PolicyGrammarIntent, **kwargs: Any) -> Any:
-        del kwargs
-        observed.append((intent.text, intent.domain))
-        return SimpleNamespace(facets=None)
-
-    monkeypatch.setattr(compiler_module.PolicyGrammarCompiler, "compile", grammar_boundary)
-    DataRequirementCompiler().compile_for_scenario(
-        {"scenario_id": "opaque:education", "request": "Education for every child.", "domain": raw}
+def test_education_domain_spelling_never_routes_to_fiscal(raw: str) -> None:
+    report = DataRequirementCompiler().compile_for_scenario(
+        {
+            "scenario_id": "opaque:education",
+            "request": "Education for every child.",
+            "domain": raw,
+        }
     )
-    assert observed == [("Education for every child.", ProblemDomain.EDUCATION)]
+    resolution = report.metadata["scenario_domain_resolution"]
+    assert resolution["canonical_domain"] == "education"
+    assert resolution["canonical_domain"] != "fiscal"
 
 
 @pytest.mark.parametrize("scenario_id", ["case-alpha", "fiscal-housing-health"])
 @pytest.mark.parametrize("domain_fields", [{}, {"domain": "unknown_public_question"}])
 def test_unknown_or_absent_domain_is_explicit_custom_without_lexical_authority(
-    monkeypatch: pytest.MonkeyPatch, scenario_id: str, domain_fields: dict[str, str]
+    scenario_id: str, domain_fields: dict[str, str]
 ) -> None:
-    observed = []
-
-    def grammar_boundary(_self: object, *, intent: PolicyGrammarIntent, **kwargs: Any) -> Any:
-        del kwargs
-        observed.append(intent.domain)
-        return SimpleNamespace(facets=None)
-
-    monkeypatch.setattr(compiler_module.PolicyGrammarCompiler, "compile", grammar_boundary)
     report = DataRequirementCompiler().compile_for_scenario(
         {
             "scenario_id": scenario_id,
@@ -2712,7 +2941,7 @@ def test_unknown_or_absent_domain_is_explicit_custom_without_lexical_authority(
             **domain_fields,
         }
     )
-    assert observed == [ProblemDomain.CUSTOM]
+    assert report.metadata["scenario_authority_resolution"]["status"] == "not_established"
     resolution = report.metadata["scenario_domain_resolution"]
     assert resolution["status"] == ("unresolved" if domain_fields else "not_supplied")
     assert resolution["raw_inputs"] == domain_fields

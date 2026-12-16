@@ -264,10 +264,164 @@ class UkraineDataOrchestrator:
             return None
         return load_manifest(path, BuildRunManifest)
 
-    def _manifest_outputs_exist(self, manifest: BuildRunManifest) -> bool:
+    @staticmethod
+    def _record_matches_current(record: ArtifactRecord) -> bool:
+        """Check that the artifact path still has the recorded content identity."""
+        try:
+            current = ArtifactRecord.from_path(Path(record.path))
+        except (OSError, ValueError):
+            return False
+        return bool(
+            current.sha256
+            and current.sha256 == record.sha256
+            and current.size_bytes == record.size_bytes
+        )
+
+    def _d1_cache_inputs_current(
+        self,
+        manifest: BuildRunManifest,
+        verified_d1_records: list[ArtifactRecord],
+    ) -> bool:
+        """Match D1's actual runtime registry and three graph source inputs."""
+        if manifest.stage_id != StageId.D1:
+            return False
+        d1_manifest_path = self.stage_manifest_path(StageId.D1).resolve()
+        current_manifest = self._load_stage_manifest(StageId.D1)
+        if current_manifest is None or current_manifest.model_dump(
+            mode="json"
+        ) != manifest.model_dump(mode="json"):
+            return False
+        manifest_records = [
+            record
+            for record in verified_d1_records
+            if Path(record.path).resolve() == d1_manifest_path
+        ]
+        # The snapshot already reconciled the producer inputs, coverage and graph bytes.
+        return len(manifest_records) == 1 and self._record_matches_current(manifest_records[0])
+
+    @staticmethod
+    def _manifest_has_errors(manifest: BuildRunManifest) -> bool:
+        return bool(manifest.errors) or any(
+            finding.severity.lower() == "error" for finding in manifest.findings
+        )
+
+    def _d1_snapshot_inputs(self, *, release: bool = False) -> list[ArtifactRecord]:
+        """Recompute and content-verify the D1 gate before dependent stage use."""
+        from polisyos.data_forge.domains.ukraine.builders.release import (
+            _verified_d1_graph_inputs,
+        )
+
+        try:
+            _, records, _ = _verified_d1_graph_inputs(self.config, release=release)
+        except Exception as exc:
+            raise StageBlockedError(
+                "blocked_by_previous_stage",
+                f"D1 evidence cannot be reused: {exc}",
+            ) from exc
+        return records
+
+    def _d2_d5_cache_matches_d1(
+        self,
+        manifest: BuildRunManifest,
+        current_d1_inputs: list[ArtifactRecord],
+    ) -> bool:
+        """Reuse only runs that recorded every exact verified D1 input identity."""
+        if manifest.stage_id not in {StageId.D2, StageId.D5}:
+            return False
+        recorded_by_path: dict[Path, list[ArtifactRecord]] = {}
+        for record in manifest.inputs:
+            recorded_by_path.setdefault(Path(record.path).resolve(), []).append(record)
+        for expected in current_d1_inputs:
+            expected_path = Path(expected.path).resolve()
+            matches = recorded_by_path.get(expected_path, [])
+            if len(matches) != 1:
+                return False
+            recorded = matches[0]
+            if (recorded.sha256, recorded.size_bytes) != (
+                expected.sha256,
+                expected.size_bytes,
+            ):
+                return False
+        return bool(current_d1_inputs)
+
+    def _merge_stage_inputs(
+        self,
+        materialized_inputs: list[ArtifactRecord],
+        verified_d1_inputs: list[ArtifactRecord],
+    ) -> list[ArtifactRecord]:
+        """Keep both input sets and reject conflicting records for one path."""
+        by_path: dict[Path, ArtifactRecord] = {}
+        for record in (*materialized_inputs, *verified_d1_inputs):
+            path = Path(record.path).resolve()
+            existing = by_path.setdefault(path, record)
+            if (existing.sha256, existing.size_bytes) != (record.sha256, record.size_bytes):
+                raise StageBlockedError(
+                    "blocked_by_previous_stage",
+                    f"conflicting source input identities for {path}",
+                )
+        for record in by_path.values():
+            if not self._record_matches_current(record):
+                raise StageBlockedError(
+                    "blocked_by_previous_stage",
+                    f"source input changed before stage use: {record.path}",
+                )
+        return list(by_path.values())
+
+    def _d1_stage_inputs(
+        self,
+        source_inputs: list[ArtifactRecord],
+    ) -> list[ArtifactRecord]:
+        """Bind D1's runtime registry and normalized sources to their live bytes."""
+        registry_path = (
+            self.config.build_root.runtime_dir
+            / StageId.D0_P0.value
+            / "agent_registry_runtime.parquet"
+        )
+        previous = self._load_stage_manifest(StageId.D0_P0)
+        if (
+            previous is None
+            or previous.stage_id != StageId.D0_P0
+            or previous.status != "completed"
+            or self._manifest_has_errors(previous)
+        ):
+            raise StageBlockedError(
+                "blocked_by_previous_stage",
+                "D1 requires a completed, error-free D0 runtime registry.",
+            )
+        matches = [
+            record
+            for record in previous.outputs
+            if Path(record.path).resolve() == registry_path.resolve()
+        ]
+        if len(matches) != 1:
+            raise StageBlockedError(
+                "blocked_by_previous_stage",
+                "D1 requires one D0 runtime registry output record.",
+            )
+        return self._merge_stage_inputs(source_inputs, matches)
+
+    def _manifest_outputs_current(
+        self,
+        manifest: BuildRunManifest,
+        verified_records: list[ArtifactRecord] | None = None,
+    ) -> bool:
+        """Require outputs to match saved or already recomputed content records."""
+        if not manifest.outputs:
+            return False
+        verified_by_path: dict[Path, list[ArtifactRecord]] = {}
+        for record in verified_records or []:
+            verified_by_path.setdefault(Path(record.path).resolve(), []).append(record)
         for output in manifest.outputs:
-            path = Path(output.path)
-            if not path.exists():
+            path = Path(output.path).resolve()
+            verified = verified_by_path.get(path, [])
+            if verified:
+                if len(verified) != 1 or (verified[0].sha256, verified[0].size_bytes) != (
+                    output.sha256,
+                    output.size_bytes,
+                ):
+                    return False
+                continue
+            if not self._record_matches_current(output):
                 return False
         return True
 
@@ -293,7 +447,12 @@ class UkraineDataOrchestrator:
     def _ensure_previous_stage_manifests(self, stage_id: StageId) -> None:
         for previous in self.config.stages[stage_id.value].required_previous_stages:
             manifest = self._load_stage_manifest(previous)
-            if manifest is None or manifest.status != "completed":
+            if (
+                manifest is None
+                or manifest.stage_id != previous
+                or manifest.status != "completed"
+                or self._manifest_has_errors(manifest)
+            ):
                 raise StageBlockedError(
                     "blocked_by_previous_stage",
                     f"Stage {stage_id.value} requires completed stage {previous.value}.",
@@ -488,17 +647,55 @@ class UkraineDataOrchestrator:
         assert_server_execution_allowed(self.config.server)
         self.ensure_layout()
         existing = self._load_stage_manifest(stage_id)
-        if (
-            resume
-            and existing is not None
-            and existing.status == "completed"
-            and self._manifest_outputs_exist(existing)
-        ):
-            return StageRunSummary(existing)
         try:
             self._ensure_part_a_gate()
             self._ensure_previous_stage_manifests(stage_id)
+            current_d1_inputs: list[ArtifactRecord] | None = None
+            if stage_id == StageId.D2:
+                current_d1_inputs = self._d1_snapshot_inputs()
+            elif stage_id == StageId.D1 and resume and existing is not None:
+                try:
+                    current_d1_inputs = self._d1_snapshot_inputs()
+                except StageBlockedError:
+                    # A stale D1 cache is rebuilt; it does not block its own producer.
+                    current_d1_inputs = None
+
+            cache_candidate = (
+                resume
+                and existing is not None
+                and existing.stage_id == stage_id
+                and existing.status == "completed"
+                and not self._manifest_has_errors(existing)
+                and (stage_id != StageId.D1 or current_d1_inputs is not None)
+                and self._manifest_outputs_current(
+                    existing,
+                    current_d1_inputs if stage_id == StageId.D1 else None,
+                )
+            )
+            if cache_candidate:
+                reusable = True
+                if stage_id == StageId.D1:
+                    reusable = current_d1_inputs is not None and self._d1_cache_inputs_current(
+                        existing,
+                        current_d1_inputs,
+                    )
+                elif stage_id == StageId.D2:
+                    reusable = current_d1_inputs is not None and self._d2_d5_cache_matches_d1(
+                        existing, current_d1_inputs
+                    )
+                elif stage_id == StageId.D5:
+                    current_d1_inputs = self._d1_snapshot_inputs(release=True)
+                    reusable = self._d2_d5_cache_matches_d1(existing, current_d1_inputs)
+                if reusable:
+                    return StageRunSummary(existing)
+
             inputs, source_warnings = self._materialize_source_inputs(stage_id)
+            if stage_id == StageId.D1:
+                inputs = self._d1_stage_inputs(inputs)
+            elif stage_id == StageId.D2:
+                if current_d1_inputs is None:
+                    current_d1_inputs = self._d1_snapshot_inputs()
+                inputs = self._merge_stage_inputs(inputs, current_d1_inputs)
             return self._run_stage_with_tracking(
                 stage_id,
                 inputs=inputs,

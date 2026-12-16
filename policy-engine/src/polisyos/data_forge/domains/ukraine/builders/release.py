@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import shutil
-from typing import TYPE_CHECKING, Any
+from io import BytesIO
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from polisyos.data_forge.domains.ukraine.manifests import (
     ArtifactRecord,
+    BuildRunManifest,
     D5ReleaseContentRef,
     D5ReleaseHandoffRequest,
     D5ReleaseProducerFacts,
@@ -37,9 +41,6 @@ from .io import (
     _write_npz,
 )
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 
 def _build_embedding_matrix(frame: pd.DataFrame, n_components: int) -> np.ndarray:
     numeric = frame.select_dtypes(include=["number"]).fillna(0.0)
@@ -57,10 +58,260 @@ def _build_embedding_matrix(frame: pd.DataFrame, n_components: int) -> np.ndarra
 
 
 def _load_npz_artifact(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
     with np.load(path, allow_pickle=True) as loaded:
         return {key: loaded[key] for key in loaded.files}
+
+
+def _artifact_for_path(
+    records: list[ArtifactRecord],
+    path: Path,
+    *,
+    label: str,
+    owner: str = "D1",
+) -> ArtifactRecord:
+    """Select exactly one recorded artifact for a canonical path."""
+    target = path.resolve()
+    matches = [record for record in records if Path(record.path).resolve() == target]
+    if len(matches) != 1:
+        raise ValueError(f"D5 {owner} evidence: expected one recorded {label} artifact")
+    return matches[0]
+
+
+def _require_artifact_current(
+    record: ArtifactRecord,
+    path: Path,
+    *,
+    label: str,
+    owner: str = "D1",
+) -> ArtifactRecord:
+    """Require current bytes to match their producer-recorded content identity."""
+    try:
+        current = ArtifactRecord.from_path(path)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"D5 {owner} evidence: cannot verify {label}") from exc
+    if (
+        not current.sha256
+        or current.sha256 != record.sha256
+        or current.size_bytes != record.size_bytes
+    ):
+        raise ValueError(f"D5 {owner} evidence: {label} content differs from its producer record")
+    return record
+
+
+def _validate_ordered_graph_arrays(
+    arrays: dict[str, Any],
+    record: ArtifactRecord,
+    *,
+    label: str,
+) -> None:
+    """Check ordered graph endpoints and the producer-recorded nonzero count."""
+    required_keys = {
+        "node_ids",
+        "src_ids",
+        "dst_ids",
+        "src_index",
+        "dst_index",
+        "weight",
+        "period_id",
+    }
+    if set(arrays) != required_keys:
+        raise ValueError(f"D5 D1 evidence: {label} graph fields are incomplete")
+    node_ids = np.asarray(arrays["node_ids"], dtype=object).astype(str)
+    src_ids = np.asarray(arrays["src_ids"], dtype=object).astype(str)
+    dst_ids = np.asarray(arrays["dst_ids"], dtype=object).astype(str)
+    src_index = np.asarray(arrays["src_index"], dtype=int)
+    dst_index = np.asarray(arrays["dst_index"], dtype=int)
+    weights = np.asarray(arrays["weight"], dtype=float)
+    periods = np.asarray(arrays["period_id"], dtype=object)
+    edge_count = len(weights)
+    if any(
+        len(values) != edge_count for values in (src_ids, dst_ids, src_index, dst_index, periods)
+    ):
+        raise ValueError(f"D5 D1 evidence: {label} graph arrays are misaligned")
+    if not np.isfinite(weights).all():
+        raise ValueError(f"D5 D1 evidence: {label} graph has non-finite weights")
+    if edge_count and (
+        (src_index < 0).any()
+        or (dst_index < 0).any()
+        or (src_index >= len(node_ids)).any()
+        or (dst_index >= len(node_ids)).any()
+        or not np.array_equal(node_ids[src_index], src_ids)
+        or not np.array_equal(node_ids[dst_index], dst_ids)
+    ):
+        raise ValueError(f"D5 D1 evidence: {label} graph indexes do not match ordered IDs")
+    nnz = int(np.count_nonzero(weights))
+    if record.nnz is None or record.nnz != nnz:
+        raise ValueError(f"D5 D1 evidence: {label} graph nnz differs from its D1 record")
+
+
+def _completed_graph_stage(
+    config: PipelineConfig, stage: StageId
+) -> tuple[BuildRunManifest, ArtifactRecord]:
+    """Read the exact stage result whose files the graph consumer uses."""
+    label = "D0" if stage == StageId.D0_P0 else "D1"
+    path = config.build_root.manifests_dir / f"build_run_{stage.value}.json"
+    if not path.is_file() or path.is_symlink():
+        raise ValueError(f"D5 {label} evidence: missing or unsafe run manifest")
+    try:
+        raw = path.read_bytes()
+        manifest = BuildRunManifest.model_validate_json(raw)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"D5 {label} evidence: invalid run manifest") from exc
+    if (
+        manifest.stage_id != stage
+        or manifest.status != "completed"
+        or manifest.errors
+        or any(finding.severity.lower() == "error" for finding in manifest.findings)
+    ):
+        raise ValueError(f"D5 {label} evidence: an error-free completed run is required")
+    return manifest, ArtifactRecord(
+        path=str(path), sha256=hashlib.sha256(raw).hexdigest(), size_bytes=len(raw)
+    )
+
+
+def _verified_d0_release_records(
+    config: PipelineConfig, registry_record: ArtifactRecord
+) -> list[ArtifactRecord]:
+    """Bind the additional registry, geography and network files used directly by D5."""
+    stage = _stage_dir(config.build_root, StageId.D0_P0)
+    manifest, receipt = _completed_graph_stage(config, StageId.D0_P0)
+    records = [receipt]
+    for name in (
+        "agent_registry_runtime.parquet",
+        "cell_registry_region_sector.parquet",
+        "geo_index_runtime.parquet",
+        "runtime_bundle_manifest.json",
+        "slot_family_manifest.json",
+        "budget_graph_sparse.npz",
+        "procurement_graph_sparse.npz",
+    ):
+        path = stage / name
+        record = _artifact_for_path(manifest.outputs, path, label=name, owner="D0")
+        if name == "agent_registry_runtime.parquet":
+            # Already read and content-verified against the D1 input.
+            if (record.sha256, record.size_bytes) != (
+                registry_record.sha256,
+                registry_record.size_bytes,
+            ):
+                raise ValueError("D5 D0 evidence: D1 used a different agent registry")
+        else:
+            records.append(_require_artifact_current(record, path, label=name, owner="D0"))
+    return records
+
+
+def _verified_d1_graph_inputs(
+    config: PipelineConfig,
+    *,
+    release: bool = False,
+) -> tuple[dict[str, dict[str, Any]], list[ArtifactRecord], pd.DataFrame]:
+    """Recompute D1 linkage and return content-bound inputs and graph arrays."""
+    from polisyos.data_forge.domains.ukraine.builders.sources import (
+        _build_d1_graph_layers,
+        _has_d1_participant_coverage,
+    )
+
+    build_root = config.build_root
+    runtime_stage = _stage_dir(build_root, StageId.D0_P0)
+    d1_stage = _stage_dir(build_root, StageId.D1)
+    d1_manifest, manifest_record = _completed_graph_stage(config, StageId.D1)
+
+    registry_path = runtime_stage / "agent_registry_runtime.parquet"
+    registry_record = _artifact_for_path(
+        d1_manifest.inputs,
+        registry_path,
+        label="runtime registry input",
+    )
+    _require_artifact_current(registry_record, registry_path, label="runtime registry input")
+    try:
+        runtime_agents = pd.read_parquet(registry_path)
+    except Exception as exc:
+        raise ValueError("D5 D1 evidence: cannot read runtime registry input") from exc
+    current_registry_record = ArtifactRecord.from_path(registry_path)
+    if (
+        current_registry_record.sha256 != registry_record.sha256
+        or current_registry_record.size_bytes != registry_record.size_bytes
+    ):
+        raise ValueError("D5 D1 evidence: runtime registry changed while being read")
+    registry = runtime_agents
+    runtime_agents = _ensure_agent_numeric_columns(registry)
+
+    source_frames: dict[str, pd.DataFrame] = {}
+    verified_inputs = [manifest_record, registry_record]
+    for source_id in ("dps_tax_risk", "customs_trade", "nszu_payments"):
+        source = config.sources[source_id]
+        source_path = build_root.normalized_dir / source_id / source.normalized_artifact
+        source_record = _artifact_for_path(
+            d1_manifest.inputs,
+            source_path,
+            label=f"{source_id} input",
+        )
+        _require_artifact_current(source_record, source_path, label=f"{source_id} input")
+        try:
+            frame = pd.read_parquet(source_path)
+        except Exception as exc:
+            raise ValueError(f"D5 D1 evidence: cannot read {source_id} input") from exc
+        current_source_record = ArtifactRecord.from_path(source_path)
+        if (
+            current_source_record.sha256 != source_record.sha256
+            or current_source_record.size_bytes != source_record.size_bytes
+        ):
+            raise ValueError(f"D5 D1 evidence: {source_id} changed while being read")
+        source_frames[source_id] = frame
+        verified_inputs.append(source_record)
+
+    graph_layers, _node_ids, linkage = _build_d1_graph_layers(
+        runtime_agents=runtime_agents,
+        tax_risk=source_frames["dps_tax_risk"],
+        trade=source_frames["customs_trade"],
+        nszu=source_frames["nszu_payments"],
+    )
+    reported_linkage = d1_manifest.metrics.get("participant_linkage")
+    if not isinstance(reported_linkage, dict):
+        raise ValueError("D5 D1 evidence: D1 linkage metrics are absent")
+    threshold = float(config.stages[StageId.D1.value].coverage_threshold)
+    reported_threshold = d1_manifest.metrics.get("participant_row_coverage_threshold")
+    if (
+        not isinstance(reported_threshold, int | float)
+        or isinstance(reported_threshold, bool)
+        or not math.isfinite(float(reported_threshold))
+        or not math.isfinite(threshold)
+        or not math.isclose(float(reported_threshold), threshold, rel_tol=0.0, abs_tol=1e-12)
+    ):
+        raise ValueError("D5 D1 evidence: D1 coverage threshold is stale")
+    if reported_linkage != linkage:
+        raise ValueError("D5 D1 evidence: participant linkage claims do not reconcile")
+    for source_id, metrics in linkage.items():
+        if not _has_d1_participant_coverage(metrics, threshold):
+            raise ValueError(f"D5 D1 evidence: {source_id} linked coverage is below threshold")
+
+    for layer, filename in (
+        ("trade", "trade_graph_sparse.npz"),
+        ("distress", "distress_graph_sparse.npz"),
+        ("public_service", "public_service_graph_sparse.npz"),
+    ):
+        path = d1_stage / filename
+        record = _artifact_for_path(d1_manifest.outputs, path, label=f"{layer} graph output")
+        arrays = graph_layers[layer]
+        _validate_ordered_graph_arrays(arrays, record, label=layer)
+        expected_buffer = BytesIO()
+        np.savez_compressed(expected_buffer, **arrays)
+        expected_size = expected_buffer.tell()
+        expected_digest = hashlib.sha256(expected_buffer.getbuffer()).hexdigest()
+        try:
+            current_record = ArtifactRecord.from_path(path)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"D5 D1 evidence: cannot verify {layer} graph output") from exc
+        if (
+            current_record.sha256 != record.sha256
+            or current_record.size_bytes != record.size_bytes
+            or current_record.sha256 != expected_digest
+            or current_record.size_bytes != expected_size
+        ):
+            raise ValueError(f"D5 D1 evidence: {layer} graph does not match recomputed D1 bytes")
+        verified_inputs.append(record)
+    if release:
+        verified_inputs.extend(_verified_d0_release_records(config, registry_record))
+    return graph_layers, verified_inputs, registry
 
 
 def _stable_bucket_id(value: str, *, bucket_count: int = 64) -> str:
@@ -212,10 +463,14 @@ def _build_graph_compression_bundle(
             0.0,
             1.0 - float(np.abs(original_vector - compressed_vector).sum() / total_degree),
         )
-        total_original_weight = max(float(np.abs(weights).sum()), 1e-9)
+        total_original_weight = float(np.abs(weights).sum())
         total_compressed_weight = float(np.abs(compressed["weight"].to_numpy(dtype=float)).sum())
-        weight_error = float(
+        # An observed zero is conserved exactly. A denominator floor here would
+        # manufacture an error even for a lossless layer of zero-valued edges.
+        weight_error = (
             abs(total_original_weight - total_compressed_weight) / total_original_weight
+            if total_original_weight
+            else float(total_compressed_weight != 0)
         )
         top_original = set(
             grouped.groupby("src_group")["weight"]
@@ -313,11 +568,12 @@ def build_d5_stage(config: PipelineConfig) -> StageBuildResult:
     stage_dir = _stage_dir(build_root, StageId.D5)
     ensure_dirs(stage_dir)
     runtime_stage = _stage_dir(build_root, StageId.D0_P0)
-    d1_stage = _stage_dir(build_root, StageId.D1)
     calibration_stage = _stage_dir(build_root, StageId.D2)
     d3_stage = _stage_dir(build_root, StageId.D3)
     d4_stage = _stage_dir(build_root, StageId.D4)
-    runtime_agents = pd.read_parquet(runtime_stage / "agent_registry_runtime.parquet")
+    d1_graph_layers, d1_input_records, runtime_agents = _verified_d1_graph_inputs(
+        config, release=True
+    )
     cell_registry = pd.read_parquet(runtime_stage / "cell_registry_region_sector.parquet")
     calibrated_household_cells = None
     calibrated_household_cells_path = d3_stage / "calibrated_household_cells.parquet"
@@ -326,9 +582,9 @@ def build_d5_stage(config: PipelineConfig) -> StageBuildResult:
     graph_layers = {
         "budget": _load_npz_artifact(runtime_stage / "budget_graph_sparse.npz"),
         "procurement": _load_npz_artifact(runtime_stage / "procurement_graph_sparse.npz"),
-        "trade": _load_npz_artifact(d1_stage / "trade_graph_sparse.npz"),
-        "distress": _load_npz_artifact(d1_stage / "distress_graph_sparse.npz"),
-        "public_service": _load_npz_artifact(d1_stage / "public_service_graph_sparse.npz"),
+        "trade": d1_graph_layers["trade"],
+        "distress": d1_graph_layers["distress"],
+        "public_service": d1_graph_layers["public_service"],
     }
 
     outputs: dict[str, ArtifactRecord] = {}
@@ -518,6 +774,7 @@ def build_d5_stage(config: PipelineConfig) -> StageBuildResult:
         findings=findings,
         metrics=release_manifest.metrics,
         manifest_paths=[release_manifest_path],
+        inputs=d1_input_records,
     )
 
 

@@ -641,3 +641,237 @@ def test_d2_failure_receipt_preserves_actual_reader_or_mapper_reason(
     if has_partial:
         assert len(partial["confirmed_shard_paths"]) == 1
         assert Path(partial["confirmed_shard_paths"][0]).is_file()
+
+
+def _seed_real_d1_for_resume(
+    tmp_path: Path,
+) -> tuple[UkraineDataOrchestrator, dict[str, Path], BuildRunManifest]:
+    config = build_default_pipeline_config(root=tmp_path / "ukraine")
+    config.server.require_server_for_build = False
+    orchestrator = UkraineDataOrchestrator(config)
+    orchestrator.ensure_layout()
+    write_manifest(config.build_root.part_a_gate_manifest_path, _passing_part_a_gate())
+
+    runtime_dir = config.build_root.runtime_dir / StageId.D0_P0.value
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    registry_path = runtime_dir / "agent_registry_runtime.parquet"
+    pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two", "agent::three"],
+            "cell_id": ["cell::01", "cell::01", "cell::02"],
+            "region_code": ["01", "01", "02"],
+            "revenue": [100.0, 120.0, 80.0],
+            "assets": [50.0, 55.0, 40.0],
+            "liabilities": [10.0, 12.0, 8.0],
+            "employees": [5.0, 6.0, 4.0],
+        }
+    ).to_parquet(registry_path, index=False)
+    d0_extra_paths = {
+        name: runtime_dir / name
+        for name in (
+            "cell_registry_region_sector.parquet",
+            "geo_index_runtime.parquet",
+            "runtime_bundle_manifest.json",
+            "slot_family_manifest.json",
+            "budget_graph_sparse.npz",
+            "procurement_graph_sparse.npz",
+        )
+    }
+    for name, path in d0_extra_paths.items():
+        path.write_bytes(("fixture:" + name).encode("utf-8"))
+    write_manifest(
+        orchestrator.stage_manifest_path(StageId.D0_P0),
+        BuildRunManifest(
+            run_id="d0_resume_fixture",
+            stage_id=StageId.D0_P0,
+            status="completed",
+            started_at="2026-04-05T00:00:00Z",
+            finished_at="2026-04-05T00:00:00Z",
+            outputs=[
+                ArtifactRecord.from_path(path) for path in (registry_path, *d0_extra_paths.values())
+            ],
+        ),
+    )
+
+    frames = {
+        "dps_tax_risk": pd.DataFrame(
+            {
+                "agent_id": ["agent::one", "agent::two", "agent::three"],
+                "period_id": ["2025-01"] * 3,
+                "tax_debt": [1.0, 2.0, 3.0],
+                "risk_score": [0.1, 0.2, 0.3],
+            }
+        ),
+        "customs_trade": pd.DataFrame(
+            {
+                "source_agent_id": ["agent::one", "agent::two"],
+                "target_agent_id": ["agent::two", "agent::three"],
+                "trade_value": [5.0, 7.0],
+                "period_id": ["2025-01", "2025-01"],
+            }
+        ),
+        "nszu_payments": pd.DataFrame(
+            {
+                "source_agent_id": ["agent::one", "agent::two"],
+                "target_agent_id": ["agent::two", "agent::three"],
+                "payment_amount": [2.0, 3.0],
+                "period_id": ["2025-01", "2025-01"],
+            }
+        ),
+    }
+    source_paths: dict[str, Path] = {}
+    for source_id, frame in frames.items():
+        source = config.sources[source_id]
+        source_path = config.build_root.normalized_dir / source_id / source.normalized_artifact
+        source_path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(source_path, index=False)
+        source_paths[source_id] = source_path
+
+    input_paths = [
+        registry_path,
+        *(source_paths[key] for key in ("dps_tax_risk", "customs_trade", "nszu_payments")),
+    ]
+    run = orchestrator._run_stage_with_tracking(
+        StageId.D1,
+        inputs=[ArtifactRecord.from_path(source_path) for source_path in input_paths],
+    )
+    assert run.status == "completed"
+    manifest = load_manifest(orchestrator.stage_manifest_path(StageId.D1), BuildRunManifest)
+    return orchestrator, source_paths, manifest
+
+
+def test_d1_resume_rebuilds_after_current_normalized_input_drift(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    orchestrator, source_paths, previous = _seed_real_d1_for_resume(tmp_path)
+    assert orchestrator.build_stage(StageId.D1, resume=True).manifest == previous
+
+    changed_trade = pd.read_parquet(source_paths["customs_trade"])
+    changed_trade.loc[0, "trade_value"] += 0.5
+    changed_trade.to_parquet(source_paths["customs_trade"], index=False)
+
+    def current_inputs(stage_id: StageId) -> tuple[list[ArtifactRecord], list[str]]:
+        assert stage_id is StageId.D1
+        paths = [
+            *(source_paths[key] for key in ("dps_tax_risk", "customs_trade", "nszu_payments")),
+        ]
+        return [ArtifactRecord.from_path(path) for path in paths], []
+
+    monkeypatch.setattr(orchestrator, "_materialize_source_inputs", current_inputs)
+    resumed = orchestrator.build_stage(StageId.D1, resume=True)
+
+    assert resumed.status == "completed"
+    assert resumed.manifest.run_id != previous.run_id
+    assert resumed.manifest.resume_from == previous.run_id
+    assert {record.path: record.sha256 for record in resumed.manifest.inputs}[
+        str(source_paths["customs_trade"])
+    ] == ArtifactRecord.from_path(source_paths["customs_trade"]).sha256
+
+
+@pytest.mark.parametrize(
+    ("stage_id", "upstream_change"),
+    [
+        (StageId.D2, "failed_d1"),
+        (StageId.D2, "input_drift"),
+        (StageId.D5, "failed_d1"),
+        (StageId.D5, "input_drift"),
+        (StageId.D5, "d0_cell_drift"),
+    ],
+)
+def test_cached_d2_and_d5_resume_revalidate_upstream_before_return(
+    tmp_path: Path,
+    stage_id: StageId,
+    upstream_change: str,
+) -> None:
+    orchestrator, source_paths, d1_manifest = _seed_real_d1_for_resume(tmp_path)
+    d1_manifest_path = orchestrator.stage_manifest_path(StageId.D1)
+    previous_d1_record = ArtifactRecord.from_path(d1_manifest_path)
+    if stage_id is StageId.D5:
+        write_manifest(
+            orchestrator.stage_manifest_path(StageId.D4),
+            BuildRunManifest(
+                run_id="d4_resume_fixture",
+                stage_id=StageId.D4,
+                status="completed",
+                started_at="2026-04-05T00:00:00Z",
+                finished_at="2026-04-05T00:00:00Z",
+            ),
+        )
+
+    stage_root = (
+        orchestrator.config.build_root.calibration_dir
+        if stage_id is StageId.D2
+        else orchestrator.config.build_root.bundles_dir
+    ) / stage_id.value
+    cache_outputs: list[ArtifactRecord] = []
+    for output_name in orchestrator.config.stages[stage_id.value].output_artifacts:
+        if output_name.endswith("/"):
+            output_path = stage_root / output_name.rstrip("/")
+            output_path.mkdir(parents=True, exist_ok=True)
+            (output_path / "cached-content.bin").write_bytes(b"cached")
+        else:
+            output_path = stage_root / output_name
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_bytes(b"cached")
+        cache_outputs.append(ArtifactRecord.from_path(output_path))
+    d0_cache_inputs: list[ArtifactRecord] = []
+    if stage_id is StageId.D5:
+        d0_manifest_path = orchestrator.stage_manifest_path(StageId.D0_P0)
+        d0_manifest = load_manifest(d0_manifest_path, BuildRunManifest)
+        registry_path = (
+            orchestrator.config.build_root.runtime_dir
+            / StageId.D0_P0.value
+            / "agent_registry_runtime.parquet"
+        )
+        d0_cache_inputs = [
+            ArtifactRecord.from_path(d0_manifest_path),
+            *(
+                record
+                for record in d0_manifest.outputs
+                if Path(record.path).resolve() != registry_path.resolve()
+            ),
+        ]
+    cached = BuildRunManifest(
+        run_id=f"cached_{stage_id.value}",
+        stage_id=stage_id,
+        status="completed",
+        started_at="2026-04-05T00:00:00Z",
+        finished_at="2026-04-05T00:00:00Z",
+        inputs=[
+            *d1_manifest.inputs,
+            *d1_manifest.outputs,
+            previous_d1_record,
+            *d0_cache_inputs,
+        ],
+        outputs=cache_outputs,
+    )
+    write_manifest(orchestrator.stage_manifest_path(stage_id), cached)
+    assert orchestrator.build_stage(stage_id, resume=True).manifest == cached
+
+    if upstream_change == "failed_d1":
+        write_manifest(
+            d1_manifest_path,
+            d1_manifest.model_copy(update={"status": "failed"}),
+        )
+    elif upstream_change == "input_drift":
+        changed_trade = pd.read_parquet(source_paths["customs_trade"])
+        changed_trade.loc[0, "trade_value"] += 0.5
+        changed_trade.to_parquet(source_paths["customs_trade"], index=False)
+    else:
+        assert upstream_change == "d0_cell_drift" and stage_id is StageId.D5
+        cells_path = (
+            orchestrator.config.build_root.runtime_dir
+            / StageId.D0_P0.value
+            / "cell_registry_region_sector.parquet"
+        )
+        cells_path.write_bytes(b"changed D0 cell registry")
+
+    summary = orchestrator.build_stage(stage_id, resume=True)
+
+    assert summary.status == "blocked_by_previous_stage"
+    assert summary.manifest.run_id != cached.run_id
+    assert summary.manifest.resume_from == cached.run_id
+    assert summary.manifest.outputs == []
+    expected_owner = "d0" if upstream_change == "d0_cell_drift" else "d1"
+    assert any(expected_owner in error.lower() for error in summary.manifest.errors)

@@ -902,28 +902,25 @@ def _d1_participant_linkage_warning(source_id: str, metrics: dict[str, str | int
     return None
 
 
-def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
-    """Build D1 enrichment graphs, proxy checks, and multiplex manifests."""
-
-    build_root = config.build_root
-    stage_dir = _stage_dir(build_root, StageId.D1)
-    ensure_dirs(stage_dir)
-    agent_registry = pd.read_parquet(
-        _stage_dir(build_root, StageId.D0_P0) / "agent_registry_runtime.parquet"
-    )
-    tax_risk = _load_source_frame(config, "dps_tax_risk")
-    trade = _load_source_frame(config, "customs_trade")
-    nszu = _load_source_frame(config, "nszu_payments")
-    runtime_agents = _ensure_agent_numeric_columns(agent_registry)
+def _build_d1_graph_layers(
+    *,
+    runtime_agents: pd.DataFrame,
+    tax_risk: pd.DataFrame,
+    trade: pd.DataFrame,
+    nszu: pd.DataFrame,
+) -> tuple[
+    dict[str, dict[str, np.ndarray]],
+    list[str],
+    dict[str, dict[str, str | int]],
+]:
+    """Construct the live D1 graph arrays and endpoint linkage metrics."""
     node_ids = list(runtime_agents["agent_id"].astype(str).drop_duplicates())
     lookup = _resolve_agent_lookup(runtime_agents)
 
     trade_linked, trade_linkage = _link_d1_participant_endpoints(trade, lookup=lookup)
     node_ids = _collect_graph_node_ids(
         base_node_ids=list(runtime_agents["agent_id"].astype(str).drop_duplicates()),
-        edge_frames=[
-            (trade_linked, "source_agent_id", "target_agent_id"),
-        ],
+        edge_frames=[(trade_linked, "source_agent_id", "target_agent_id")],
     )
     trade_arrays = _graph_arrays_from_edges(
         trade_linked,
@@ -942,40 +939,37 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
         "period_id",
         pd.Series(pd.NA, index=distress.index, dtype="string"),
     )
+    distress_edges = distress.rename(columns={"agent_id": "src_agent_id"})
     node_ids = _collect_graph_node_ids(
         base_node_ids=node_ids,
-        edge_frames=[
-            (
-                distress.rename(columns={"agent_id": "src_agent_id"}),
-                "src_agent_id",
-                "peer_agent_id",
-            ),
-        ],
+        edge_frames=[(distress_edges, "src_agent_id", "peer_agent_id")],
     )
     distress_arrays = _graph_arrays_from_edges(
-        distress.rename(columns={"agent_id": "src_agent_id"}),
+        distress_edges,
         src_col="src_agent_id",
         dst_col="peer_agent_id",
         weight_col="weight",
         node_ids=node_ids,
     )
 
-    nszu = nszu.copy()
-    if "source_agent_id" not in nszu.columns:
-        nszu["source_agent_id"] = nszu.get("agent_id", pd.Series(["agent::unknown"] * len(nszu)))
-    if "target_agent_id" not in nszu.columns:
-        nszu["target_agent_id"] = nszu.get("agent_id", pd.Series(["agent::unknown"] * len(nszu)))
-    if "payment_amount" not in nszu.columns:
-        nszu["payment_amount"] = 1.0
+    nszu_edges = nszu.copy()
+    if "source_agent_id" not in nszu_edges.columns:
+        nszu_edges["source_agent_id"] = nszu_edges.get(
+            "agent_id", pd.Series(["agent::unknown"] * len(nszu_edges))
+        )
+    if "target_agent_id" not in nszu_edges.columns:
+        nszu_edges["target_agent_id"] = nszu_edges.get(
+            "agent_id", pd.Series(["agent::unknown"] * len(nszu_edges))
+        )
+    if "payment_amount" not in nszu_edges.columns:
+        nszu_edges["payment_amount"] = 1.0
     public_service_linked, nszu_linkage = _link_d1_participant_endpoints(
-        nszu,
+        nszu_edges,
         lookup=lookup,
     )
     node_ids = _collect_graph_node_ids(
         base_node_ids=node_ids,
-        edge_frames=[
-            (public_service_linked, "source_agent_id", "target_agent_id"),
-        ],
+        edge_frames=[(public_service_linked, "source_agent_id", "target_agent_id")],
     )
     public_service_arrays = _graph_arrays_from_edges(
         public_service_linked,
@@ -984,6 +978,50 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
         weight_col="payment_amount",
         node_ids=node_ids,
     )
+    # Matching both parties does not guarantee a usable time interval.
+    trade_linkage["projected_rows"] = len(trade_arrays["weight"])
+    nszu_linkage["projected_rows"] = len(public_service_arrays["weight"])
+    return (
+        {
+            "trade": trade_arrays,
+            "distress": distress_arrays,
+            "public_service": public_service_arrays,
+        },
+        node_ids,
+        {"customs_trade": trade_linkage, "nszu_payments": nszu_linkage},
+    )
+
+
+def _has_d1_participant_coverage(linkage: dict[str, str | int], threshold: float) -> bool:
+    """Require the same denominator before and after filtering invalid periods."""
+    total = int(linkage["input_rows"])
+    linked = int(linkage["linked_rows"])
+    projected = int(linkage["projected_rows"])
+    return 0 < projected <= linked <= total and projected / total >= threshold
+
+
+def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
+    """Build D1 enrichment graphs, proxy checks, and multiplex manifests."""
+
+    build_root = config.build_root
+    stage_dir = _stage_dir(build_root, StageId.D1)
+    ensure_dirs(stage_dir)
+    agent_registry = pd.read_parquet(
+        _stage_dir(build_root, StageId.D0_P0) / "agent_registry_runtime.parquet"
+    )
+    tax_risk = _load_source_frame(config, "dps_tax_risk")
+    trade = _load_source_frame(config, "customs_trade")
+    nszu = _load_source_frame(config, "nszu_payments")
+    runtime_agents = _ensure_agent_numeric_columns(agent_registry)
+    graph_layers, node_ids, linkage_by_source = _build_d1_graph_layers(
+        runtime_agents=runtime_agents,
+        tax_risk=tax_risk,
+        trade=trade,
+        nszu=nszu,
+    )
+    trade_arrays = graph_layers["trade"]
+    distress_arrays = graph_layers["distress"]
+    public_service_arrays = graph_layers["public_service"]
     full_node_count = len(node_ids)
     contract_node_limit = _int_env("POLISYOS_UKRAINE_DATA_D1_CONTRACT_NODE_LIMIT", 1024)
     contract_node_ids = _select_contract_graph_node_ids(
@@ -1156,12 +1194,12 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
     _write_json(multiplex_manifest_path, multiplex_manifest)
     outputs["multiplex_graph_manifest.json"] = ArtifactRecord.from_path(multiplex_manifest_path)
 
-    linkage_by_source = {"customs_trade": trade_linkage, "nszu_payments": nszu_linkage}
     threshold = config.stages[StageId.D1.value].coverage_threshold
     findings: list[ValidationFinding] = []
     for source_id, linkage in linkage_by_source.items():
         total, linked = int(linkage["input_rows"]), int(linkage["linked_rows"])
-        if total == 0 or linked == 0 or linked / total < threshold:
+        projected = int(linkage["projected_rows"])
+        if not _has_d1_participant_coverage(linkage, threshold):
             code = "not_evaluable" if total == 0 else "below_threshold"
             findings.append(
                 _make_validation_finding(
@@ -1169,7 +1207,8 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
                     code=f"{source_id}_participant_coverage_{code}",
                     message=(
                         f"{source_id} links both endpoints for {linked} of {total} source rows. "
-                        f"At least one linked row and coverage of {threshold} are required."
+                        f"{projected} have usable periods. At least one projected row "
+                        f"and coverage of {threshold} are required."
                     ),
                 )
             )

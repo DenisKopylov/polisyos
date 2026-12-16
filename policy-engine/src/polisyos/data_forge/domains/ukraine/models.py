@@ -415,7 +415,7 @@ def _default_stage_configs() -> dict[str, StageConfig]:
         ),
         StageId.D5.value: StageConfig(
             stage_id=StageId.D5,
-            required_previous_stages=[StageId.D4],
+            required_previous_stages=[StageId.D1, StageId.D4],
             output_artifacts=[
                 "agent_embedding_32d.npz",
                 "cell_prototype_embeddings.npz",

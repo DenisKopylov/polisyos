@@ -42,12 +42,20 @@ from polisyos.data_forge.domains.ukraine.builders import (
     build_d5_stage,
 )
 from polisyos.data_forge.domains.ukraine.builders import sources as source_builders
-from polisyos.data_forge.domains.ukraine.manifests import D5ReleaseHandoffRequest
+from polisyos.data_forge.domains.ukraine.manifests import (
+    ArtifactRecord,
+    BuildRunManifest,
+    D5ReleaseHandoffRequest,
+    load_manifest,
+    write_manifest,
+)
 from polisyos.data_forge.domains.ukraine.models import (
+    PipelineConfig,
     SourceConfig,
     StageId,
     build_default_pipeline_config,
 )
+from polisyos.data_forge.domains.ukraine.orchestrator import UkraineDataOrchestrator
 from polisyos.ir.analytics.calibration import (
     CalibrationRunManifest,
     HoldoutScoresManifest,
@@ -1218,16 +1226,20 @@ def test_build_d3_stage_emits_labor_validation_artifacts(tmp_path) -> None:
     assert report["overlap_rows"] >= 1
 
 
-def test_build_d5_stage_emits_only_a_purpose_limited_release_handoff_request(
-    tmp_path,
-) -> None:
+def _seed_d5_builder_inputs(
+    tmp_path: Path,
+    *,
+    unlinked_trade: bool = False,
+    zero_weight: bool = False,
+    offsetting_trade: bool = False,
+    invalid_trade_period: bool = False,
+) -> tuple[PipelineConfig, UkraineDataOrchestrator, str]:
     config = build_default_pipeline_config(root=tmp_path / "ukraine")
-    runtime_dir = config.build_root.runtime_dir / "d0_p0"
-    d1_dir = config.build_root.runtime_dir / "d1"
-    d2_dir = config.build_root.calibration_dir / "d2"
-    d3_dir = config.build_root.calibration_dir / "d3"
-    d4_dir = config.build_root.calibration_dir / "d4"
-    for directory in (runtime_dir, d1_dir, d2_dir, d3_dir, d4_dir):
+    config.server.require_server_for_build = False
+    runtime_dir = config.build_root.runtime_dir / StageId.D0_P0.value
+    d2_dir = config.build_root.calibration_dir / StageId.D2.value
+    d3_dir = config.build_root.calibration_dir / StageId.D3.value
+    for directory in (runtime_dir, d2_dir, d3_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
     runtime_agents = pd.DataFrame(
@@ -1241,7 +1253,8 @@ def test_build_d5_stage_emits_only_a_purpose_limited_release_handoff_request(
             "employees": [5.0, 6.0, 4.0],
         }
     )
-    runtime_agents.to_parquet(runtime_dir / "agent_registry_runtime.parquet", index=False)
+    registry_path = runtime_dir / "agent_registry_runtime.parquet"
+    runtime_agents.to_parquet(registry_path, index=False)
     cell_registry = pd.DataFrame(
         {
             "cell_id": ["cell::01", "cell::02"],
@@ -1258,21 +1271,17 @@ def test_build_d5_stage_emits_only_a_purpose_limited_release_handoff_request(
     (runtime_dir / "runtime_bundle_manifest.json").write_text("{}", encoding="utf-8")
     (runtime_dir / "slot_family_manifest.json").write_text("{}", encoding="utf-8")
 
-    calibrated_cells = pd.DataFrame(
+    pd.DataFrame(
         {
             "cell_id": ["cell::01", "cell::02"],
             "household_income": [1000.0, 800.0],
             "employment_rate": [0.8, 0.75],
         }
-    )
-    calibrated_cells.to_parquet(d3_dir / "calibrated_household_cells.parquet", index=False)
+    ).to_parquet(d3_dir / "calibrated_household_cells.parquet", index=False)
 
     for directory, name in (
         (runtime_dir, "budget_graph_sparse.npz"),
         (runtime_dir, "procurement_graph_sparse.npz"),
-        (d1_dir, "trade_graph_sparse.npz"),
-        (d1_dir, "distress_graph_sparse.npz"),
-        (d1_dir, "public_service_graph_sparse.npz"),
     ):
         np.savez_compressed(
             directory / name,
@@ -1284,6 +1293,51 @@ def test_build_d5_stage_emits_only_a_purpose_limited_release_handoff_request(
             weight=np.asarray([1.0, 2.0], dtype=float),
             period_id=np.asarray(["2025-01", "2025-01"], dtype=object),
         )
+
+    normalized_paths: dict[str, Path] = {}
+    trade_sources = ["agent::1", "agent::2"]
+    trade_targets = ["agent::2", "agent::3"]
+    trade_values = [0.0, 0.0] if zero_weight else [5.0, 7.0]
+    if offsetting_trade:
+        trade_targets = ["agent::3", "agent::3"]
+        trade_values = [1e-12, -1e-12]
+    if unlinked_trade:
+        trade_sources.append("agent::unregistered")
+        trade_targets.append("agent::3")
+        trade_values.append(11.0)
+    trade_period = "not-a-date" if invalid_trade_period else "2025-01"
+    d1_frames = {
+        "dps_tax_risk": pd.DataFrame(
+            {
+                "agent_id": ["agent::1", "agent::2", "agent::3"],
+                "period_id": ["2025-01"] * 3,
+                "tax_debt": [1.0, 2.0, 3.0],
+                "risk_score": [0.1, 0.2, 0.3],
+            }
+        ),
+        "customs_trade": pd.DataFrame(
+            {
+                "source_agent_id": trade_sources,
+                "target_agent_id": trade_targets,
+                "trade_value": trade_values,
+                "period_id": [trade_period] * len(trade_sources),
+            }
+        ),
+        "nszu_payments": pd.DataFrame(
+            {
+                "source_agent_id": ["agent::1", "agent::2"],
+                "target_agent_id": ["agent::2", "agent::3"],
+                "payment_amount": [0.0, 0.0] if zero_weight else [2.0, 3.0],
+                "period_id": ["2025-01", "2025-01"],
+            }
+        ),
+    }
+    for source_id, frame in d1_frames.items():
+        source = config.sources[source_id]
+        path = config.build_root.normalized_dir / source_id / source.normalized_artifact
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(path, index=False)
+        normalized_paths[source_id] = path
 
     (d2_dir / "calibration_bundle_manifest.json").write_text("{}", encoding="utf-8")
     pd.DataFrame({"family": ["budget_flows"], "observed_value": [1.0]}).to_parquet(
@@ -1300,8 +1354,83 @@ def test_build_d5_stage_emits_only_a_purpose_limited_release_handoff_request(
     (d2_dir / "bounds_estimation_bundle_v1.json").write_text("{}", encoding="utf-8")
     (d2_dir / "backtest_plan_bundle.json").write_text("{}", encoding="utf-8")
 
-    d4_result = build_d4_stage(config)
-    assert set(d4_result.outputs) == {"d4_governance_request.json"}
+    orchestrator = UkraineDataOrchestrator(config)
+    orchestrator.ensure_layout()
+    d0_outputs = [
+        registry_path,
+        runtime_dir / "cell_registry_region_sector.parquet",
+        runtime_dir / "geo_index_runtime.parquet",
+        runtime_dir / "runtime_bundle_manifest.json",
+        runtime_dir / "slot_family_manifest.json",
+        runtime_dir / "budget_graph_sparse.npz",
+        runtime_dir / "procurement_graph_sparse.npz",
+    ]
+    write_manifest(
+        orchestrator.stage_manifest_path(StageId.D0_P0),
+        BuildRunManifest(
+            run_id="d0_builder_fixture",
+            stage_id=StageId.D0_P0,
+            status="completed",
+            started_at="2026-04-05T00:00:00Z",
+            finished_at="2026-04-05T00:00:00Z",
+            outputs=[ArtifactRecord.from_path(path) for path in d0_outputs],
+        ),
+    )
+    d1_inputs = [
+        ArtifactRecord.from_path(registry_path),
+        *(
+            ArtifactRecord.from_path(normalized_paths[source_id])
+            for source_id in ("dps_tax_risk", "customs_trade", "nszu_payments")
+        ),
+    ]
+    d1_run = orchestrator._run_stage_with_tracking(StageId.D1, inputs=d1_inputs)
+    build_d4_stage(config)
+    return config, orchestrator, d1_run.status
+
+
+def test_build_d5_stage_emits_only_a_purpose_limited_release_handoff_request(
+    tmp_path: Path,
+) -> None:
+    config, orchestrator, d1_status = _seed_d5_builder_inputs(tmp_path)
+    assert d1_status == "completed"
+    d1_manifest = load_manifest(orchestrator.stage_manifest_path(StageId.D1), BuildRunManifest)
+    assert d1_manifest.status == "completed"
+    assert not d1_manifest.errors
+    assert not any(finding.severity == "error" for finding in d1_manifest.findings)
+    assert d1_manifest.metrics["participant_row_coverage_threshold"] == (
+        config.stages[StageId.D1.value].coverage_threshold
+    )
+    for source_id in ("customs_trade", "nszu_payments"):
+        linkage = d1_manifest.metrics["participant_linkage"][source_id]
+        assert linkage["input_rows"] > 0
+        assert linkage["linked_rows"] > 0
+        assert linkage["linked_rows"] / linkage["input_rows"] >= (
+            config.stages[StageId.D1.value].coverage_threshold
+        )
+    assert {Path(record.path).name for record in d1_manifest.inputs} == {
+        "agent_registry_runtime.parquet",
+        "compliance_distress_signals_monthly.parquet",
+        "trade_exposure_monthly.parquet",
+        "public_service_observation_panel_monthly.parquet",
+    }
+    d0_manifest = load_manifest(
+        orchestrator.stage_manifest_path(StageId.D0_P0),
+        BuildRunManifest,
+    )
+    assert d0_manifest.stage_id == StageId.D0_P0
+    assert d0_manifest.status == "completed"
+    assert not d0_manifest.errors
+    assert not any(finding.severity == "error" for finding in d0_manifest.findings)
+    assert {Path(record.path).name for record in d0_manifest.outputs} == {
+        "agent_registry_runtime.parquet",
+        "cell_registry_region_sector.parquet",
+        "geo_index_runtime.parquet",
+        "runtime_bundle_manifest.json",
+        "slot_family_manifest.json",
+        "budget_graph_sparse.npz",
+        "procurement_graph_sparse.npz",
+    }
+
     result = build_d5_stage(config)
 
     assert not any(finding.severity == "error" for finding in result.findings)
@@ -1396,6 +1525,232 @@ def test_build_d5_stage_emits_only_a_purpose_limited_release_handoff_request(
     assert release_report.foundry_receipt_ref
     assert release_report.postflight_receipt_ref
     assert release_report.packet_ref
+
+
+def test_d5_rejects_linked_trade_rows_without_usable_periods(tmp_path: Path) -> None:
+    config, orchestrator, d1_status = _seed_d5_builder_inputs(
+        tmp_path,
+        invalid_trade_period=True,
+    )
+    assert d1_status == "failed"
+    d1_manifest = load_manifest(orchestrator.stage_manifest_path(StageId.D1), BuildRunManifest)
+    linkage = d1_manifest.metrics["participant_linkage"]["customs_trade"]
+    assert linkage["input_rows"] == 2
+    assert linkage["linked_rows"] == 2
+    assert linkage["projected_rows"] == 0
+
+    with pytest.raises(ValueError, match="D5 D1 evidence:"):
+        build_d5_stage(config)
+    assert not (
+        config.build_root.bundles_dir / StageId.D5.value / "d5_release_handoff_request.json"
+    ).exists()
+
+
+def test_d5_accepts_zero_weight_graphs_with_unchanged_link_coverage(tmp_path: Path) -> None:
+    _, baseline_orchestrator, baseline_status = _seed_d5_builder_inputs(tmp_path / "baseline")
+    zero_weight, zero_orchestrator, zero_status = _seed_d5_builder_inputs(
+        tmp_path / "zero_weight",
+        zero_weight=True,
+    )
+    assert baseline_status == zero_status == "completed"
+    baseline_manifest = load_manifest(
+        baseline_orchestrator.stage_manifest_path(StageId.D1),
+        BuildRunManifest,
+    )
+    zero_manifest = load_manifest(
+        zero_orchestrator.stage_manifest_path(StageId.D1),
+        BuildRunManifest,
+    )
+    for source_id in ("customs_trade", "nszu_payments"):
+        baseline_linkage = baseline_manifest.metrics["participant_linkage"][source_id]
+        zero_linkage = zero_manifest.metrics["participant_linkage"][source_id]
+        assert zero_linkage["input_rows"] == baseline_linkage["input_rows"] > 0
+        assert zero_linkage["linked_rows"] == baseline_linkage["linked_rows"] > 0
+    trade_graph = zero_weight.build_root.runtime_dir / StageId.D1.value / "trade_graph_sparse.npz"
+    trade_record = next(
+        record
+        for record in zero_manifest.outputs
+        if Path(record.path).resolve() == trade_graph.resolve()
+    )
+    assert trade_record.nnz == 0
+    with np.load(trade_graph, allow_pickle=True) as graph:
+        assert (
+            len(graph["src_ids"])
+            == zero_manifest.metrics["participant_linkage"]["customs_trade"]["linked_rows"]
+        )
+        assert np.count_nonzero(graph["weight"]) == 0
+
+    result = build_d5_stage(zero_weight)
+    assert not any(finding.severity == "error" for finding in result.findings)
+    compression = json.loads(
+        (zero_weight.build_root.bundles_dir / "d5" / "graph_compression_bundle.json").read_text()
+    )
+    observed = {row["layer_id"]: row for row in compression["layers"]}
+    for layer in ("trade", "public_service"):
+        assert observed[layer]["n_original_edges"] == 2
+        assert observed[layer]["edge_weight_reconstruction_error"] == 0.0
+    handoff = D5ReleaseHandoffRequest.model_validate_json(
+        (zero_weight.build_root.bundles_dir / "d5" / "d5_release_handoff_request.json").read_bytes()
+    )
+    assert handoff.authority_purpose == "producer_release_handoff_request"
+    assert handoff.capability_state == "bridge_missing"
+    assert handoff.consumer_state == "consumer_missing"
+
+
+def test_d5_rejects_weight_cancellation_even_with_complete_linkage(tmp_path: Path) -> None:
+    config, _, status = _seed_d5_builder_inputs(tmp_path, offsetting_trade=True)
+    assert status == "completed"
+    result = build_d5_stage(config)
+    compression = json.loads(
+        (config.build_root.bundles_dir / "d5" / "graph_compression_bundle.json").read_text()
+    )
+    (trade,) = (row for row in compression["layers"] if row["layer_id"] == "trade")
+    assert trade["edge_weight_reconstruction_error"] == 1.0
+    assert any(
+        finding.code == "compression_edge_weight_error_above_threshold"
+        and finding.severity == "error"
+        for finding in result.findings
+    )
+
+
+@pytest.mark.parametrize(
+    "tampering",
+    [
+        "missing_graph",
+        "changed_graph",
+        "coordinated_graph_manifest",
+        "failed_d1",
+        "stale_input",
+        "forged_coverage",
+        "threshold_drift",
+    ],
+)
+def test_build_d5_stage_rejects_stale_or_unproven_d1_evidence(
+    tmp_path: Path,
+    tampering: str,
+) -> None:
+    config, orchestrator, initial_d1_status = _seed_d5_builder_inputs(
+        tmp_path,
+        unlinked_trade=tampering == "forged_coverage",
+    )
+    d1_path = orchestrator.stage_manifest_path(StageId.D1)
+    d1_manifest = load_manifest(d1_path, BuildRunManifest)
+    graph_path = config.build_root.runtime_dir / StageId.D1.value / "trade_graph_sparse.npz"
+
+    if tampering == "missing_graph":
+        graph_path.unlink()
+    elif tampering == "changed_graph":
+        with np.load(graph_path, allow_pickle=True) as artifact:
+            arrays = {name: artifact[name] for name in artifact.files}
+        arrays["weight"] = arrays["weight"].copy()
+        arrays["weight"][0] += 0.5
+        np.savez_compressed(graph_path, **arrays)
+    elif tampering == "coordinated_graph_manifest":
+        trade_record = next(
+            record
+            for record in d1_manifest.outputs
+            if Path(record.path).resolve() == graph_path.resolve()
+        )
+        with np.load(graph_path, allow_pickle=True) as artifact:
+            arrays = {name: artifact[name] for name in artifact.files}
+        arrays["weight"] = arrays["weight"].copy()
+        arrays["weight"][0] += 0.5
+        np.savez_compressed(graph_path, **arrays)
+        rewritten_record = ArtifactRecord.from_path(graph_path, nnz=trade_record.nnz)
+        assert rewritten_record.sha256 != trade_record.sha256
+        outputs = [
+            rewritten_record if Path(record.path).resolve() == graph_path.resolve() else record
+            for record in d1_manifest.outputs
+        ]
+        write_manifest(d1_path, d1_manifest.model_copy(update={"outputs": outputs}))
+    elif tampering == "failed_d1":
+        d1_manifest = d1_manifest.model_copy(update={"status": "failed"})
+        write_manifest(d1_path, d1_manifest)
+    elif tampering == "stale_input":
+        trade_path = (
+            config.build_root.normalized_dir
+            / "customs_trade"
+            / config.sources["customs_trade"].normalized_artifact
+        )
+        changed = pd.read_parquet(trade_path)
+        changed.loc[0, "trade_value"] += 0.5
+        changed.to_parquet(trade_path, index=False)
+    elif tampering == "forged_coverage":
+        assert initial_d1_status == "failed"
+        metrics = json.loads(json.dumps(d1_manifest.metrics))
+        metrics["participant_linkage"]["customs_trade"]["linked_rows"] = metrics[
+            "participant_linkage"
+        ]["customs_trade"]["input_rows"]
+        metrics["participant_linkage"]["customs_trade"]["unlinked_rows"] = 0
+        metrics["participant_linkage"]["customs_trade"]["unresolved_endpoint_count"] = 0
+        d1_manifest = d1_manifest.model_copy(
+            update={"status": "completed", "errors": [], "findings": [], "metrics": metrics}
+        )
+        write_manifest(d1_path, d1_manifest)
+    elif tampering == "threshold_drift":
+        config.stages[StageId.D1.value] = config.stages[StageId.D1.value].model_copy(
+            update={"coverage_threshold": 1.0}
+        )
+
+    with pytest.raises(ValueError, match="D5 D1 evidence:"):
+        build_d5_stage(config)
+    assert not (
+        config.build_root.bundles_dir / StageId.D5.value / "d5_release_handoff_request.json"
+    ).exists()
+
+
+@pytest.mark.parametrize(
+    "tampering",
+    [
+        "missing_budget",
+        "missing_procurement",
+        "changed_budget",
+        "changed_procurement",
+        "changed_cells",
+        "failed_d0",
+    ],
+)
+def test_build_d5_stage_rejects_unverified_d0_runtime_evidence(
+    tmp_path: Path,
+    tampering: str,
+) -> None:
+    config, orchestrator, _ = _seed_d5_builder_inputs(tmp_path)
+    d0_path = orchestrator.stage_manifest_path(StageId.D0_P0)
+    d0_manifest = load_manifest(d0_path, BuildRunManifest)
+    runtime_dir = config.build_root.runtime_dir / StageId.D0_P0.value
+
+    if tampering in {"missing_budget", "missing_procurement"}:
+        filename = (
+            "budget_graph_sparse.npz"
+            if tampering == "missing_budget"
+            else "procurement_graph_sparse.npz"
+        )
+        (runtime_dir / filename).unlink()
+    elif tampering in {"changed_budget", "changed_procurement"}:
+        filename = (
+            "budget_graph_sparse.npz"
+            if tampering == "changed_budget"
+            else "procurement_graph_sparse.npz"
+        )
+        graph_path = runtime_dir / filename
+        with np.load(graph_path, allow_pickle=True) as artifact:
+            arrays = {name: artifact[name] for name in artifact.files}
+        arrays["weight"] = arrays["weight"].copy()
+        arrays["weight"][0] += 0.5
+        np.savez_compressed(graph_path, **arrays)
+    elif tampering == "changed_cells":
+        cells_path = runtime_dir / "cell_registry_region_sector.parquet"
+        cells = pd.read_parquet(cells_path)
+        cells.loc[0, "agent_count"] += 1
+        cells.to_parquet(cells_path, index=False)
+    elif tampering == "failed_d0":
+        write_manifest(d0_path, d0_manifest.model_copy(update={"status": "failed"}))
+
+    with pytest.raises(ValueError, match="D5 D0 evidence:"):
+        build_d5_stage(config)
+    assert not (
+        config.build_root.bundles_dir / StageId.D5.value / "d5_release_handoff_request.json"
+    ).exists()
 
 
 def test_d5_release_builder_has_no_lex_or_foundry_imports() -> None:

@@ -15,11 +15,11 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from pydantic import ValidationError
 
 from polisyos.core.artifacts import ArtifactRef
-from polisyos.core.contracts.runtime import BureaucraticEditableDocx
+from polisyos.core.contracts.bureaucratic import BureaucraticEditableDocx
 from polisyos.runtime.http.services.citation_language import read_declared_language
 
 if TYPE_CHECKING:
-    from polisyos.core.contracts.runtime import (
+    from polisyos.core.contracts.bureaucratic import (
         BureaucraticBlock,
         BureaucraticDocument,
         QuantityValue,

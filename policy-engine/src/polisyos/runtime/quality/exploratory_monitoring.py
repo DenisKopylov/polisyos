@@ -585,46 +585,32 @@ def _selected_question_value(
     valid_at: datetime | None = None,
 ) -> dict[str, object]:
     """Reopen a bound native VOI report and retain its exact question, value and cost."""
+    import polisyos.scientist.methods.search as search
     from polisyos.core.artifacts import validate_core_model_json_artifact
-    from polisyos.scientist.methods.search.measurement_voi import (
-        MEASUREMENT_BASIS_REF,
-        MEASUREMENT_COST_REF,
-        MEASUREMENT_EXPERIMENT_REF,
-        MeasurementCostBasis,
-        MeasurementDecisionBasis,
-        MeasurementExperiment,
-        read_measurement_decision,
-    )
-    from polisyos.scientist.methods.search.voi_models import VOIDecisionType
-    from polisyos.scientist.methods.search.voi_scheduler import (
-        VOI_RUN_REPORT_KIND,
-        load_voi_run_report,
-        voi_run_report_inputs,
-    )
 
     report_ref = question.value_of_information_ref
     if (
-        report_ref.kind != VOI_RUN_REPORT_KIND
+        report_ref.kind != search.VOI_RUN_REPORT_KIND
         or report_ref.media_type != "application/json"
         or report_ref.manifest_profile_sha256 is None
         or not store.verify(report_ref).ok
     ):
         raise ExploratoryMonitoringError("research_question_voi_report_unverified")
-    report = load_voi_run_report(store, report_ref)
+    report = search.load_voi_run_report(store, report_ref)
     manifest = store.get_manifest(report_ref)
-    if manifest.inputs != voi_run_report_inputs(report):
+    if manifest.inputs != search.voi_run_report_inputs(report):
         raise ExploratoryMonitoringError("research_question_voi_report_lineage_mismatch")
 
     records = tuple(
-        row for row in report.decisions if row.decision_type is VOIDecisionType.MEASUREMENT
+        row for row in report.decisions if row.decision_type is search.VOIDecisionType.MEASUREMENT
     )
     if len(records) != 1:
         raise ExploratoryMonitoringError("research_question_voi_decision_not_unique")
     record = records[0]
     roles_by_kind = {
-        MeasurementDecisionBasis.ARTIFACT_KIND: MEASUREMENT_BASIS_REF,
-        MeasurementExperiment.ARTIFACT_KIND: MEASUREMENT_EXPERIMENT_REF,
-        MeasurementCostBasis.ARTIFACT_KIND: MEASUREMENT_COST_REF,
+        search.MeasurementDecisionBasis.ARTIFACT_KIND: search.MEASUREMENT_BASIS_REF,
+        search.MeasurementExperiment.ARTIFACT_KIND: search.MEASUREMENT_EXPERIMENT_REF,
+        search.MeasurementCostBasis.ARTIFACT_KIND: search.MEASUREMENT_COST_REF,
     }
     selected_inputs: dict[str, ArtifactRef] = {}
     for ref in record.input_refs:
@@ -635,12 +621,12 @@ def _selected_question_value(
     if set(selected_inputs) != set(roles_by_kind.values()):
         raise ExploratoryMonitoringError("research_question_voi_input_set_mismatch")
     experiment = validate_core_model_json_artifact(
-        MeasurementExperiment,
+        search.MeasurementExperiment,
         store,
-        selected_inputs[MEASUREMENT_EXPERIMENT_REF],
+        selected_inputs[search.MEASUREMENT_EXPERIMENT_REF],
     )
 
-    projection = read_measurement_decision(
+    projection = search.read_measurement_decision(
         store,
         report,
         report_ref=report_ref,
@@ -669,7 +655,8 @@ def _selected_question_value(
         or objective.gross_evsi < 0
         or objective.net_value < 0
         or projection.cost_basis is None
-        or projection.cost_basis.experiment_ref != selected_inputs[MEASUREMENT_EXPERIMENT_REF]
+        or projection.cost_basis.experiment_ref
+        != selected_inputs[search.MEASUREMENT_EXPERIMENT_REF]
         or projection.cost_basis.total > projection.cost_basis.cost_ceiling
         or objective.request.scope != projection.scope
         or objective.request.source != experiment.source

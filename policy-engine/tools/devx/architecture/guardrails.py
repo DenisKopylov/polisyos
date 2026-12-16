@@ -4954,10 +4954,11 @@ def _exported_names_have_bindings(source: Path, tree: ast.Module, exports: tuple
     named_routes = _lazy_named_owner_routes(source, tree)
     delegated_routes = _delegated_lazy_owner_routes(source, tree, exports)
     module_info = _module_name_for_path(source)
-    module = None if module_info is None else module_info[0]
     binding_index, wildcard_imports = _module_scope_binding_index(tree)
     child_routes: set[str] = set()
-    if module is not None:
+    # A file facade cannot acquire children from a sibling cache directory.
+    if module_info is not None and module_info[1]:
+        module = module_info[0]
         children = _source_child_module_names(module)
         if children is not None:
             for name in exports:
@@ -5277,7 +5278,11 @@ def _source_child_module_names(module: str) -> tuple[str, ...] | None:
     try:
         if not admitted_is_dir(package_dir, REPO_ROOT):
             return ()
-        children = sorted(package_dir.iterdir(), key=lambda child: child.name)
+        # Defer only same-stem siblings, keeping unrelated read receipts stable.
+        # The facade resolver checks both sources before accepting a child.
+        children = list(package_dir.iterdir())
+        stems = {child.stem for child in children if child.suffix == ".py"}
+        children.sort(key=lambda child: (child.name in stems, child.name))
     except (OSError, ValueError):
         return None
 
@@ -5289,7 +5294,7 @@ def _source_child_module_names(module: str) -> tuple[str, ...] | None:
             if child.suffix == ".py" and child.stem != "__init__":
                 if admitted_is_file(child, REPO_ROOT):
                     names.add(child.stem)
-            elif admitted_is_dir(child, REPO_ROOT):
+            elif child.name not in names and admitted_is_dir(child, REPO_ROOT):
                 names.add(child.name)
         except ValueError:
             # Keep the import spelling as an unresolved candidate without
@@ -6554,6 +6559,11 @@ def _facade_lazy_child_target(
     ):
         return None
     expected_module = f"{module}.{alias_name}"
+    try:
+        _facade_source_for(expected_module, source_scope=scope)
+    except (OSError, ValueError):
+        # A name gate alone cannot distinguish two owners of the same import.
+        return None
     body = _function_body_without_docstring(getter)
 
     for index, statement in enumerate(body):

@@ -17,7 +17,7 @@ from polisyos.core.artifacts import (
     read_core_manifest_profile_bounded,
     validate_core_model_bounded_read,
 )
-from polisyos.core.contracts.decision_validity import (
+from polisyos.core.contracts import (
     DecisionValidityEvaluation,
     DecisionValidityStatus,
 )

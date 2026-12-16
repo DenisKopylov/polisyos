@@ -11,19 +11,15 @@ from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+import polisyos.fabric as fabric
+import polisyos.fabric.world as world
 from polisyos.core import artifacts, canon
-from polisyos.fabric import SimulationDB, WorldQueryRequest, execute_world_query
 from polisyos.fabric.data_plane import parse_datetime_utc
-from polisyos.fabric.world.store import (
-    WorldBranchRecord,
-    WorldSnapshotRecord,
-    get_world_branch,
-    resolve_world_snapshot,
-    update_world_branch_head,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from polisyos.fabric.world import WorldBranchRecord, WorldSnapshotRecord
 
 _SCOPE_DOMAIN = b"polisyos.runtime.regional_transfer.scope.v1"
 _APPROVAL_DOMAIN = b"polisyos.runtime.regional_transfer.approval.v1"
@@ -233,7 +229,12 @@ def pin_regional_snapshot(snapshot_root: Path, snapshot_id: str) -> SnapshotPin:
     """Pin one immutable local snapshot and its logical version coordinates."""
     if not re.fullmatch(_ID_PATTERN, snapshot_id):
         raise RegionalBranchError("regional_snapshot_id_invalid")
-    record = resolve_world_snapshot(snapshot_root, snapshot_id=snapshot_id)
+    try:
+        record = fabric.resolve_world_snapshot(snapshot_root, snapshot_id=snapshot_id)
+    except ModuleNotFoundError as exc:
+        if exc.name != "duckdb":
+            raise
+        raise RegionalBranchError("regional_snapshot_backend_unavailable") from exc
     expected = snapshot_root.resolve() / "snapshots" / f"{snapshot_id}.duckdb"
     if record.snapshot_id != snapshot_id or Path(record.snapshot_path).resolve() != expected:
         raise RegionalBranchError("regional_snapshot_storage_outside_owner")
@@ -259,7 +260,7 @@ def pin_regional_snapshot(snapshot_root: Path, snapshot_id: str) -> SnapshotPin:
 def _require_pinned_snapshot(snapshot_root: Path, pin: SnapshotPin) -> WorldSnapshotRecord:
     if pin_regional_snapshot(snapshot_root, pin.snapshot_id) != pin:
         raise RegionalBranchError("regional_snapshot_bytes_changed")
-    return resolve_world_snapshot(snapshot_root, snapshot_id=pin.snapshot_id)
+    return fabric.resolve_world_snapshot(snapshot_root, snapshot_id=pin.snapshot_id)
 
 
 def _lineage_contains(snapshot_root: Path, child: WorldSnapshotRecord, ancestor: str) -> bool:
@@ -272,7 +273,7 @@ def _lineage_contains(snapshot_root: Path, child: WorldSnapshotRecord, ancestor:
         if not re.fullmatch(_ID_PATTERN, child.base_snapshot_id):
             raise RegionalBranchError("regional_ancestor_id_invalid")
         seen.add(child.snapshot_id)
-        child = resolve_world_snapshot(snapshot_root, snapshot_id=child.base_snapshot_id)
+        child = fabric.resolve_world_snapshot(snapshot_root, snapshot_id=child.base_snapshot_id)
     return False
 
 
@@ -287,10 +288,10 @@ def _read_inputs(snapshot_root: Path, pin: SnapshotPin, question: str) -> Region
     if snapshot.as_of_tx_time is None:
         raise RegionalBranchError("regional_snapshot_transaction_time_unestablished")
     known_at = parse_datetime_utc(snapshot.as_of_tx_time)
-    with SimulationDB(db_path=":memory:") as db:
-        rows = execute_world_query(
+    with fabric.SimulationDB(db_path=":memory:") as db:
+        rows = fabric.execute_world_query(
             db,
-            WorldQueryRequest(
+            fabric.WorldQueryRequest(
                 table="world_facts",
                 columns=("predicate_id", "object_value", "tx_time", "valid_time"),
                 where={"subject_id": question},
@@ -359,7 +360,7 @@ def _recompute(
         raise RegionalBranchError("regional_scope_not_appointed")
     trust.verify(scope, signed_scope.signature, _SCOPE_DOMAIN)
     _require_pinned_snapshot(snapshot_root, scope.ancestor)
-    branch = get_world_branch(snapshot_root, scope.branch)
+    branch = fabric.get_world_branch(snapshot_root, scope.branch)
     if not branch.verified_head_required:
         raise RegionalBranchError("regional_branch_requires_protected_head")
     for pin in (scope.source, scope.current, scope.proposed):
@@ -524,7 +525,7 @@ def activate_regional_world_branch(
             raise RegionalBranchError("regional_appointment_changed_during_readback")
         return f"{record.artifact_id}@{record.manifest_profile_sha256}"
 
-    return update_world_branch_head(
+    return world.update_world_branch_head(
         snapshot_root,
         branch_name=scope.branch,
         head_snapshot_id=scope.proposed.snapshot_id,

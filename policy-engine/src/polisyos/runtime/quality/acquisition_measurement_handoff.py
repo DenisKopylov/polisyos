@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+import polisyos.scientist.methods.search as search
 from polisyos.core import artifacts
 from polisyos.data_forge.read_api import catalog
-from polisyos.scientist.methods import search
 
 if TYPE_CHECKING:
     from datetime import datetime

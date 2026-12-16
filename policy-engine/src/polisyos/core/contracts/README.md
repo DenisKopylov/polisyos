@@ -4,6 +4,13 @@
 models, and provenance payloads that let `fabric`, `foundry`, `scientist`, `lex`, `runtime`, and
 `scholar` talk to each other without ad hoc JSON shapes.
 
+The [draft document contracts](bureaucratic.py) expose the existing types
+shared by the HTTP renderer and editable Word exporter. Blocks retain
+their quantities, units, lineage, uncertainty and time references. Creating
+a draft confers no publication authority. The job status reader uses the
+same `ControlJobState` vocabulary as `ControlJobResponse` through the lazy
+contracts facade.
+
 ## Role in System
 
 - **Depends on:** `core.artifacts` for CAS-backed `ArtifactRef` and `polisyos.ir.registry.refs` for canonical analytics refs.

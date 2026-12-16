@@ -33,18 +33,20 @@ from polisyos.core.contracts import (
 )
 from polisyos.foundry.execute import (
     admit_execution_source,
+    create_program_graph_actuation_selection,
     execute,
     get_state_path,
     load_state_snapshot,
-)
-from polisyos.foundry.execute.actuation import (
-    create_program_graph_actuation_selection,
     resolve_program_graph_actuation,
 )
-from polisyos.ir import LinkedIntervention, NCMSpecRef, load_ncm_spec_default_view
-from polisyos.ir.analytics.interventions import (
+from polisyos.ir import (
     InterventionContext,
+    LinkedIntervention,
+    NCMSpecRef,
     NodeIntervention,
+    load_ncm_spec_default_view,
+)
+from polisyos.ir.analytics import (
     QueryTarget,
     VariableAssignment,
     identification_plan_for_intervention,
@@ -75,8 +77,7 @@ from polisyos.runtime.quality.world_model_record import (
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore, InputRef
-    from polisyos.ir import TrinityBundle
-    from polisyos.ir.analytics.ncm import NCMSpec
+    from polisyos.ir import NCMSpec, TrinityBundle
 
 _KIND = "runtime.quality.n5_modelwise_program_comparison"
 _SCHEMA = SchemaInfo(name="polisyos.runtime.N5ModelwiseProgramComparison", version="1.0")

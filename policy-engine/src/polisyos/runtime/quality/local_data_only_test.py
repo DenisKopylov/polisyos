@@ -18,17 +18,15 @@ from polisyos.core.artifacts import (
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
 )
-from polisyos.scientist.policy_design.current_policy import read_current_policy_comparison
-from polisyos.scientist.policy_design.current_policy_inputs import (
+from polisyos.scientist.policy_design import (
     CurrentPolicyTrust,
     PolicyDeliveryJournal,
     PolicyPopulation,
     PolicySlice,
-    load_policy_input,
-)
-from polisyos.scientist.policy_design.output import (
     load_policy_artifact_bundle,
+    load_policy_input,
     load_replayable_audit_bundle,
+    read_current_policy_comparison,
 )
 
 _KIND = "runtime.quality.local_data_only_test_eligibility"

@@ -163,6 +163,7 @@ _LAZY_EXPORT_MODULES: dict[str, str] = {
     "SearchSpace": "polisyos.scientist.methods.search.strategies",
     "StrategyAdapter": "polisyos.scientist.methods.search.strategies",
     "StrategyState": "polisyos.scientist.methods.search.strategies",
+    "voi_run_report_inputs": "polisyos.scientist.methods.search.voi_scheduler",
 }
 
 __all__ = [
@@ -309,9 +310,43 @@ __all__ = [
     "load_voi_run_report",
     "persist_voi_run_report",
     "scheduling_decision_to_voi_record",
+    "BurnInCohort",
+    "BurnInConfig",
+    "BurnInRunReport",
+    "build_default_burn_in_orchestrator",
+    "load_burn_in_report",
+    "persist_burn_in_report",
+    "run_burn_in",
+    "AcceptanceCriterionStatus",
+    "FunnelCalibrationReport",
+    "build_calibration_report",
+    "load_funnel_calibration_report",
+    "persist_funnel_calibration_report",
+    "render_calibration_report",
+    "MEASUREMENT_BASIS_REF",
+    "MEASUREMENT_COST_REF",
+    "MEASUREMENT_EXPERIMENT_REF",
+    "MeasurementCostBasis",
+    "MeasurementDecisionBasis",
+    "MeasurementExperiment",
+    "MeasurementObjectiveResult",
+    "read_measurement_decision",
+    "VOI_RUN_REPORT_KIND",
+    "AcquisitionType",
+    "BaseSearchStrategy",
+    "Evaluation",
+    "EvaluationStatus",
+    "GridSearchStrategy",
+    "ParameterBounds",
+    "ParameterType",
+    "PolicyCandidate",
+    "RandomSearchStrategy",
+    "ScalarParameterCodec",
+    "SearchSpace",
+    "StrategyAdapter",
+    "StrategyState",
+    "voi_run_report_inputs",
 ]
-
-__all__.extend(name for name in _LAZY_EXPORT_MODULES if name not in __all__)
 
 
 def __getattr__(name: str) -> Any:
@@ -351,24 +386,27 @@ def __getattr__(name: str) -> Any:
         "PromotionEvidenceBundle",
         "load_promotion_evidence_bundle",
         "persist_promotion_evidence_bundle",
+    }:
+        module = importlib.import_module("polisyos.scientist.methods.search.promotion_evidence")
+        value = getattr(module, name)
+        globals()[name] = value
+        return value
+    if name in {
         "LatentGovernanceAssessment",
         "assess_latent_governance",
         "latent_governance_metadata",
     }:
-        module_name = (
-            "polisyos.scientist.methods.search.promotion_evidence"
-            if name
-            in {
-                "PromotionEvidenceBundle",
-                "load_promotion_evidence_bundle",
-                "persist_promotion_evidence_bundle",
-            }
-            else "polisyos.scientist.methods.search.latent_governance"
-        )
-        module = importlib.import_module(module_name)
+        module = importlib.import_module("polisyos.scientist.methods.search.latent_governance")
         value = getattr(module, name)
         globals()[name] = value
         return value
+    if name in {
+        "VOIDecisionRecord",
+        "VOIDecisionType",
+        "VOIRunReport",
+    }:
+        module = importlib.import_module("polisyos.scientist.methods.search.voi_models")
+        return getattr(module, name)
     if name in {
         "ComputeEconomicsDecision",
         "ParetoSnapshot",
@@ -376,12 +414,9 @@ def __getattr__(name: str) -> Any:
         "PromotionObservation",
         "SchedulingDecision",
         "SimpleVOIScheduler",
-        "VOIDecisionRecord",
-        "VOIDecisionType",
         "VOIModelSnapshot",
         "VOIModelStatus",
         "VOIObservation",
-        "VOIRunReport",
         "VOITrainingConfig",
         "build_adversarial_challenge_voi_decision",
         "build_stop_search_voi_decision",
@@ -390,12 +425,7 @@ def __getattr__(name: str) -> Any:
         "persist_voi_run_report",
         "scheduling_decision_to_voi_record",
     }:
-        module_name = (
-            "polisyos.scientist.methods.search.voi_models"
-            if name in {"VOIDecisionRecord", "VOIDecisionType", "VOIRunReport"}
-            else "polisyos.scientist.methods.search.voi_scheduler"
-        )
-        module = importlib.import_module(module_name)
+        module = importlib.import_module("polisyos.scientist.methods.search.voi_scheduler")
         return getattr(module, name)
     if name in {
         "CPBASISConfig",

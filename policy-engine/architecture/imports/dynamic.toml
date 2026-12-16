@@ -412,22 +412,22 @@ allowed_targets = []
 notes = "Entry-point group is registered; no in-repo target is declared in pyproject."
 
 [[pattern]]
-id = "dynamic-440885d5b9e4"
-pattern = "f'polisyos.core.contracts.{name}'"
+id = "dynamic-26e83a2f89ea"
+pattern = "_SUBMODULES[name]"
 source_file = "src/polisyos/core/contracts/__init__.py"
-line = 1410
+line = 2004
 call = "importlib.import_module"
 owner = "team-architecture"
-target = "f'polisyos.core.contracts.{name}'"
+target = "_SUBMODULES[name]"
 verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
 allowed_targets = []
 notes = "Dynamic pattern has no static in-repo target."
 
 [[pattern]]
-id = "dynamic-dd04e9dfef77"
+id = "dynamic-812dabee196a"
 pattern = "_LAZY_IMPORTS[name]"
 source_file = "src/polisyos/core/contracts/__init__.py"
-line = 1415
+line = 2009
 call = "importlib.import_module"
 owner = "team-architecture"
 target = "_LAZY_IMPORTS[name]"
@@ -736,6 +736,18 @@ allowed_targets = []
 notes = "Dynamic pattern has no static in-repo target."
 
 [[pattern]]
+id = "dynamic-122311f03b3b"
+pattern = "module"
+source_file = "src/polisyos/fabric/world/__init__.py"
+line = 211
+call = "importlib.import_module"
+owner = "team-architecture"
+target = "module"
+verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
+allowed_targets = []
+notes = "Dynamic pattern has no static in-repo target."
+
+[[pattern]]
 id = "dynamic-331b96348ae5"
 pattern = "module_name"
 source_file = "src/polisyos/foundry/__init__.py"
@@ -820,10 +832,10 @@ allowed_targets = []
 notes = "User/plugin supplied module name; call site is inventoried for review."
 
 [[pattern]]
-id = "dynamic-f430fe2299e2"
+id = "dynamic-2deb9cc72bb5"
 pattern = "module_name"
 source_file = "src/polisyos/foundry/execute/__init__.py"
-line = 31
+line = 271
 call = "importlib.import_module"
 owner = "team-foundry"
 target = "module_name"
@@ -832,10 +844,10 @@ allowed_targets = []
 notes = "User/plugin supplied module name; call site is inventoried for review."
 
 [[pattern]]
-id = "dynamic-84b26fe192ed"
+id = "dynamic-c91247df4896"
 pattern = "module_name"
 source_file = "src/polisyos/foundry/execute/__init__.py"
-line = 37
+line = 277
 call = "importlib.import_module"
 owner = "team-foundry"
 target = "module_name"
@@ -1588,10 +1600,10 @@ allowed_targets = ["polisyos.foundry.contracts.state"]
 notes = "Fail-closed whitelist: every target must resolve."
 
 [[pattern]]
-id = "dynamic-754da9e1b0fd"
+id = "dynamic-425c2a8de1df"
 pattern = "polisyos.fabric.catalog.data_requirement_adapter"
 source_file = "src/polisyos/runtime/quality/production_data_contract_index.py"
-line = 569
+line = 719
 call = "importlib.import_module"
 owner = "team-architecture"
 target = "polisyos.fabric.catalog.data_requirement_adapter"
@@ -2104,10 +2116,10 @@ allowed_targets = []
 notes = "User/plugin supplied module name; call site is inventoried for review."
 
 [[pattern]]
-id = "dynamic-9b7cb19bacb6"
+id = "dynamic-9f67ec95e5be"
 pattern = "module_name"
 source_file = "src/polisyos/scientist/methods/search/__init__.py"
-line = 282
+line = 356
 call = "importlib.import_module"
 owner = "team-scientist"
 target = "module_name"
@@ -2116,10 +2128,10 @@ allowed_targets = []
 notes = "User/plugin supplied module name; call site is inventoried for review."
 
 [[pattern]]
-id = "dynamic-3bc2d50e659b"
+id = "dynamic-fbb1b7737563"
 pattern = "polisyos.scientist.methods.search.contracts"
 source_file = "src/polisyos/scientist/methods/search/__init__.py"
-line = 293
+line = 368
 call = "importlib.import_module"
 owner = "team-scientist"
 target = "polisyos.scientist.methods.search.contracts"
@@ -2128,10 +2140,10 @@ allowed_targets = ["polisyos.scientist.methods.search.contracts"]
 notes = "Fail-closed whitelist: every target must resolve."
 
 [[pattern]]
-id = "dynamic-8b5b4148ce09"
+id = "dynamic-7b21c6d27e74"
 pattern = "polisyos.scientist.methods.search.portfolio"
 source_file = "src/polisyos/scientist/methods/search/__init__.py"
-line = 306
+line = 381
 call = "importlib.import_module"
 owner = "team-scientist"
 target = "polisyos.scientist.methods.search.portfolio"
@@ -2140,34 +2152,58 @@ allowed_targets = ["polisyos.scientist.methods.search.portfolio"]
 notes = "Fail-closed whitelist: every target must resolve."
 
 [[pattern]]
-id = "dynamic-3c0ab4b9ae70"
-pattern = "module_name"
+id = "dynamic-732f2b041c14"
+pattern = "polisyos.scientist.methods.search.promotion_evidence"
 source_file = "src/polisyos/scientist/methods/search/__init__.py"
-line = 328
+line = 390
 call = "importlib.import_module"
 owner = "team-scientist"
-target = "module_name"
+target = "polisyos.scientist.methods.search.promotion_evidence"
 verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
-allowed_targets = []
-notes = "User/plugin supplied module name; call site is inventoried for review."
+allowed_targets = ["polisyos.scientist.methods.search.promotion_evidence"]
+notes = "Fail-closed whitelist: every target must resolve."
 
 [[pattern]]
-id = "dynamic-7ab369351cc7"
-pattern = "module_name"
+id = "dynamic-727c311f0716"
+pattern = "polisyos.scientist.methods.search.latent_governance"
 source_file = "src/polisyos/scientist/methods/search/__init__.py"
-line = 358
+line = 399
 call = "importlib.import_module"
 owner = "team-scientist"
-target = "module_name"
+target = "polisyos.scientist.methods.search.latent_governance"
 verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
-allowed_targets = []
-notes = "User/plugin supplied module name; call site is inventoried for review."
+allowed_targets = ["polisyos.scientist.methods.search.latent_governance"]
+notes = "Fail-closed whitelist: every target must resolve."
 
 [[pattern]]
-id = "dynamic-66bb6ef121ce"
+id = "dynamic-3ff239d2a03b"
+pattern = "polisyos.scientist.methods.search.voi_models"
+source_file = "src/polisyos/scientist/methods/search/__init__.py"
+line = 408
+call = "importlib.import_module"
+owner = "team-scientist"
+target = "polisyos.scientist.methods.search.voi_models"
+verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
+allowed_targets = ["polisyos.scientist.methods.search.voi_models"]
+notes = "Fail-closed whitelist: every target must resolve."
+
+[[pattern]]
+id = "dynamic-c84e52511b9b"
+pattern = "polisyos.scientist.methods.search.voi_scheduler"
+source_file = "src/polisyos/scientist/methods/search/__init__.py"
+line = 428
+call = "importlib.import_module"
+owner = "team-scientist"
+target = "polisyos.scientist.methods.search.voi_scheduler"
+verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
+allowed_targets = ["polisyos.scientist.methods.search.voi_scheduler"]
+notes = "Fail-closed whitelist: every target must resolve."
+
+[[pattern]]
+id = "dynamic-79f1177b830d"
 pattern = "polisyos.scientist.methods.search.sbi_scheduler"
 source_file = "src/polisyos/scientist/methods/search/__init__.py"
-line = 374
+line = 444
 call = "importlib.import_module"
 owner = "team-scientist"
 target = "polisyos.scientist.methods.search.sbi_scheduler"
@@ -2236,16 +2272,28 @@ allowed_targets = []
 notes = "User/plugin supplied module name; call site is inventoried for review."
 
 [[pattern]]
-id = "dynamic-1f43bf5619bd"
-pattern = "_PUBLISHER_MODULE"
-source_file = "src/polisyos/scientist/publishing/__init__.py"
-line = 33
+id = "dynamic-f52c4c13362f"
+pattern = "_SYMBOL_TO_MODULE[name]"
+source_file = "src/polisyos/scientist/policy_design/__init__.py"
+line = 180
 call = "importlib.import_module"
 owner = "team-scientist"
-target = "_PUBLISHER_MODULE"
+target = "_SYMBOL_TO_MODULE[name]"
 verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
 allowed_targets = []
 notes = "Dynamic pattern has no static in-repo target."
+
+[[pattern]]
+id = "dynamic-6bfa6a3813dc"
+pattern = "polisyos.scientist.publishing.publisher"
+source_file = "src/polisyos/scientist/publishing/__init__.py"
+line = 31
+call = "importlib.import_module"
+owner = "team-scientist"
+target = "polisyos.scientist.publishing.publisher"
+verifier = "tools/quality/validation/decomposition_preflight.py::validate_dynamic_imports"
+allowed_targets = ["polisyos.scientist.publishing.publisher"]
+notes = "Fail-closed whitelist: every target must resolve."
 
 [[pattern]]
 id = "dynamic-407e33a7724a"

@@ -161,6 +161,7 @@ supported_entrypoints = [
   "polisyos.core.compiler",
   "polisyos.core.components",
   "polisyos.core.contracts",
+  "polisyos.core.contracts.bureaucratic",
   "polisyos.core.contracts.forecast_profile_member",
   "polisyos.core.contracts.memory_influence",
   "polisyos.core.contracts.variable_binding",
@@ -191,6 +192,7 @@ supported_entrypoints = [
   "polisyos.ir.analytics",
   "polisyos.ir.analytics.calibration_diagnostics",
   "polisyos.ir.api",
+  "polisyos.ir.artifacts",
   "polisyos.ir.governance",
   "polisyos.ir.observation",
 
@@ -312,6 +314,8 @@ supported_entrypoints = [
   "polisyos.scientist.governance.continuous",
   "polisyos.scientist.methods.backtesting",
   "polisyos.scientist.methods.research_dag",
+  "polisyos.scientist.methods.search",
+  "polisyos.scientist.nodes.builtins.state_keys",
   "polisyos.scientist.orchestration.engine",
   "polisyos.scientist.replay",
   "polisyos.scientist.replay.deterministic",
@@ -319,6 +323,7 @@ supported_entrypoints = [
 
   "polisyos.scientist.agent",
   "polisyos.scientist.policy_design",
+  "polisyos.scientist.publishing",
 ]
 major_subsystem = true
 notes = "Workflow orchestration and policy-verified artifact facades, including typed legal retrieval status on candidate packs."

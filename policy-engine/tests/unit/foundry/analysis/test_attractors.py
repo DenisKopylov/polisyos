@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts.canonical_profile import artifact_ref_for_manifest
 from polisyos.core.artifacts.manifest import ArtifactRef, CanonInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -316,8 +317,9 @@ def test_typed_analysis_loader_refuses_wrong_kind_media_schema_and_payload_versi
         canon_spec=canon_spec,
         return_selected_profile=True,
     )
-    with pytest.raises(ValueError, match="payload schema_version"):
+    with pytest.raises(CanonicalProfileRefusalError) as refusal:
         loader(store, mismatched_payload_ref)
+    assert refusal.value.code == "canon_profile_typed_artifact_schema_version_mismatch"
 
 
 @pytest.mark.parametrize(

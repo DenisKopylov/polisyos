@@ -10,7 +10,8 @@ import uuid
 from pathlib import Path
 
 import pytest
-from devx.architecture import guardrails
+
+from tools.devx.architecture import guardrails
 
 
 def _guardrails():
@@ -340,10 +341,18 @@ assert all(getattr(facade, name) is getattr(owner, name) for name in family)
     assert result.returncode == 0, result.stderr
 
 
-def test_loader_proof_follows_the_returned_module_and_rejects_helper_drift() -> None:
-    prove = getattr(_guardrails(), "_facade_lazy_child_target", None)
-    assert callable(prove), "the source-backed lazy child resolver is missing"
-    source = SRC_ROOT / "example_facade" / "__init__.py"
+def test_loader_proof_follows_the_returned_module_and_rejects_helper_drift(tmp_path: Path) -> None:
+    guard = _guardrails()
+    scope = guard._SelectedSourceScope(tmp_path, tmp_path / "src")
+    source = scope.src_root / "polisyos" / "example_facade" / "__init__.py"
+    source.parent.mkdir(parents=True)
+
+    def prove(tree: ast.Module) -> str | None:
+        source.write_text(ast.unparse(tree), encoding="utf-8")
+        return guard._facade_lazy_child_target(
+            "polisyos.example_facade", source, tree, "child", source_scope=scope
+        )
+
     good = ast.parse(
         """
 from importlib import import_module
@@ -370,10 +379,10 @@ def __getattr__(name):
     return module
 """
     )
-    assert prove("polisyos.example_facade", source, good, "child") == (
-        "polisyos.example_facade.child"
-    )
-    assert prove("polisyos.example_facade", source, drifted, "child") is None
+    assert prove(good) is None
+    (source.parent / "child.py").write_text("VALUE = 1\n", encoding="utf-8")
+    assert prove(good) == "polisyos.example_facade.child"
+    assert prove(drifted) is None
     escaped_manifest = ast.parse(
         """
 from importlib import import_module
@@ -388,7 +397,7 @@ def __getattr__(name):
     return module
 """
     )
-    assert prove("polisyos.example_facade", source, escaped_manifest, "child") is None
+    assert prove(escaped_manifest) is None
     indexed_mutation = ast.parse(
         """
 from importlib import import_module
@@ -400,7 +409,7 @@ def __getattr__(name):
     return import_module(f"{__name__}.{name}")
 """
     )
-    assert prove("polisyos.example_facade", source, indexed_mutation, "child") is None
+    assert prove(indexed_mutation) is None
     early_exception = ast.parse(
         """
 from importlib import import_module
@@ -415,7 +424,7 @@ def __getattr__(name):
     return _load_child(name)
 """
     )
-    assert prove("polisyos.example_facade", source, early_exception, "child") is None
+    assert prove(early_exception) is None
 
     surfaces = SRC_ROOT / "data_forge" / "read_api" / "surfaces.py"
     records = getattr(_guardrails(), "_read_api_surface_records", None)

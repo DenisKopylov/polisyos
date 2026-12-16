@@ -24,13 +24,11 @@ __all__ = (
     "publish_decision",
 )
 
-_PUBLISHER_MODULE = "polisyos.scientist.publishing.publisher"
-
 
 def __getattr__(name: str) -> Any:
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(importlib.import_module(_PUBLISHER_MODULE), name)
+    value = getattr(importlib.import_module("polisyos.scientist.publishing.publisher"), name)
     globals()[name] = value
     return value
 

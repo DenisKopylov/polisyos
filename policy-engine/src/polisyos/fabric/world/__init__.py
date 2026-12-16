@@ -62,14 +62,14 @@ if TYPE_CHECKING:
     from polisyos.fabric.world.store import create_world_snapshot as create_world_snapshot
     from polisyos.fabric.world.store import update_world_branch_head as update_world_branch_head
 
-_SNAPSHOT_EXPORTS = (
-    "WorldBranchGovernanceEvidence",
-    "WorldBranchRecord",
-    "WorldSnapshotRecord",
-    "create_world_branch",
-    "create_world_snapshot",
-    "update_world_branch_head",
-)
+_SNAPSHOT_ROUTES = {
+    "WorldBranchGovernanceEvidence": "polisyos.fabric.world.store",
+    "WorldBranchRecord": "polisyos.fabric.world.store",
+    "WorldSnapshotRecord": "polisyos.fabric.world.store",
+    "create_world_branch": "polisyos.fabric.world.store",
+    "create_world_snapshot": "polisyos.fabric.world.store",
+    "update_world_branch_head": "polisyos.fabric.world.store",
+}
 
 _DUCKDB_AVAILABLE = _importlib_util.find_spec("duckdb") is not None
 if _DUCKDB_AVAILABLE:
@@ -201,13 +201,14 @@ if _MATERIALIZE_AVAILABLE:
     __all__.extend(_MATERIALIZE_EXPORTS)
 
 if _DUCKDB_AVAILABLE:
-    __all__.extend(_SNAPSHOT_EXPORTS)
+    __all__.extend([*_SNAPSHOT_ROUTES])
 
 
 def __getattr__(name: str) -> object:
     """Resolve retained snapshot and branch controls on demand."""
-    if _DUCKDB_AVAILABLE and name in _SNAPSHOT_EXPORTS:
-        value = getattr(_import_module("polisyos.fabric.world.store"), name)
+    if _DUCKDB_AVAILABLE and name in _SNAPSHOT_ROUTES:
+        module = _SNAPSHOT_ROUTES[name]
+        value = getattr(_import_module(module), name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

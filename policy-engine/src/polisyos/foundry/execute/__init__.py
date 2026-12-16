@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from polisyos.foundry.execute._internal.labor_income import replay_selected_labor_income
     from polisyos.foundry.execute.executor import load_model, load_payload
+    from polisyos.foundry.methods.exceptions import StatePathTraversalError
 
 __all__ = [
     "BoundedNumericNPZError",
@@ -28,6 +29,7 @@ __all__ = [
     "StateSnapshotInputReadUsage",
     "StateSnapshotInputReadRefusal",
     "SnapshotStateLayoutError",
+    "StatePathTraversalError",
     "admit_execution_source",
     "admit_execution_source_bounded",
     "apply_state_delta",
@@ -163,6 +165,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "SnapshotStateLayoutError": (
         "polisyos.foundry.execute._internal.snapshots",
         "_SnapshotStateLayoutError",
+    ),
+    "StatePathTraversalError": (
+        "polisyos.foundry.methods.exceptions",
+        "StatePathTraversalError",
     ),
     "admit_execution_source_bounded": (
         "polisyos.foundry.execute.api",

@@ -190,3 +190,29 @@ def test_proof_gate_from_bridge_revalidates_model_construct_bypass() -> None:
 
 def test_search_facade_lazy_exports_cp_basis_scheduler() -> None:
     assert FacadeScheduler is ProofAwareSBIScheduler
+
+
+def test_search_measurement_facade_exports_are_exact_owner_objects() -> None:
+    import polisyos.scientist.methods.search as search
+    import polisyos.scientist.methods.search.measurement_voi as measurement_voi
+    import polisyos.scientist.methods.search.voi_models as voi_models
+    import polisyos.scientist.methods.search.voi_scheduler as voi_scheduler
+
+    owner_exports = (
+        ("MEASUREMENT_BASIS_REF", measurement_voi.MEASUREMENT_BASIS_REF),
+        ("MEASUREMENT_COST_REF", measurement_voi.MEASUREMENT_COST_REF),
+        ("MEASUREMENT_EXPERIMENT_REF", measurement_voi.MEASUREMENT_EXPERIMENT_REF),
+        ("MeasurementCostBasis", measurement_voi.MeasurementCostBasis),
+        ("MeasurementDecisionBasis", measurement_voi.MeasurementDecisionBasis),
+        ("MeasurementExperiment", measurement_voi.MeasurementExperiment),
+        ("MeasurementObjectiveResult", measurement_voi.MeasurementObjectiveResult),
+        ("read_measurement_decision", measurement_voi.read_measurement_decision),
+        ("VOIDecisionType", voi_models.VOIDecisionType),
+        ("VOI_RUN_REPORT_KIND", voi_scheduler.VOI_RUN_REPORT_KIND),
+        ("load_voi_run_report", voi_scheduler.load_voi_run_report),
+        ("voi_run_report_inputs", voi_scheduler.voi_run_report_inputs),
+    )
+
+    for name, owner_export in owner_exports:
+        assert name in search.__all__
+        assert getattr(search, name) is owner_export

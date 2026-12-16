@@ -19,8 +19,8 @@ from polisyos.core.artifacts import (
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
+    resolve_manifest_by_profile,
 )
-from polisyos.core.artifacts.protocol import resolve_manifest_by_profile
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.foundry.methods.causal import NCMEngineMethod
 from polisyos.ir import NCMSpec, NCMSpecRef, load_ncm_spec_default_view
@@ -292,7 +292,7 @@ class _Generated(_ScaleModel):
 def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> None:
     """Reopen declared model inputs and their Fabric data-owner bindings."""
     from polisyos.core.artifacts import validate_core_model_json_artifact
-    from polisyos.core.contracts.fabric import DataSnapshot
+    from polisyos.core.contracts import DataSnapshot
     from polisyos.runtime.quality.data_snapshot_lineage import validate_data_snapshot_owner_lineage
 
     for edge in store.get_manifest(model_ref).inputs:

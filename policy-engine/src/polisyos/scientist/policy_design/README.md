@@ -6,6 +6,11 @@ outside this package: outputs here are candidate or analytic material until
 they are bound by governed runtime-quality producers and closeout gates.
 The `polisyos.scientist.policy_design` package facade is the supported import path for policy candidate schemas, builders, and `derive_phase2_parameter_bounds()`. The latter is the same owner function defined in `search.py`. LLM-authored values remain candidate-grade until grounded and separately admitted.
 
+The same facade exposes `load_replayable_audit_bundle(store, ref)` for a
+selected audit artifact. Runtime also checks the returned run identity
+before using the bundle for local eligibility. Admission of the underlying
+evidence stays with the output owner.
+
 For a scoped policy translator call, `materialize_translator_inputs(store, bundle)`
 persists the exact six known input roles as selected CAS views, recording absence of an
 optional implementation plan. Pass the returned `TranslatorMaterialization` to

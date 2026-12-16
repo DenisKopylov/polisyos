@@ -15,6 +15,7 @@ from polisyos.common.canonical_profile import (
     CanonicalProfileRefusalError,
 )
 from polisyos.core.artifacts import (
+    ArtifactID,
     ArtifactIntegrityError,
     ArtifactManifest,
     ArtifactOwnershipError,
@@ -24,7 +25,6 @@ from polisyos.core.artifacts import (
     artifact_manifest_profile_sha256,
     read_core_manifest_profile_bounded,
 )
-from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.contracts.runtime import (
     ArtifactBatchRequest,
     ArtifactBatchResponse,

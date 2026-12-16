@@ -979,11 +979,20 @@ def test_current_world_has_complete_conditional_source_profiles_and_separate_nat
     assert row.exports == tuple(literal_names)
     assert row.export_resolution["complete"] is True
     profiles = row.source_export_profiles
+    snapshot_names = (
+        "WorldBranchGovernanceEvidence",
+        "WorldBranchRecord",
+        "WorldSnapshotRecord",
+        "create_world_branch",
+        "create_world_snapshot",
+        "update_world_branch_head",
+    )
+    assert len(conditional_names) == 18
     assert [profile.exports for profile in profiles] == [
         tuple(literal_names),
-        (*literal_names, *conditional_names),
+        (*literal_names, *conditional_names, *snapshot_names),
     ]
-    assert [len(profile.exports) for profile in profiles] == [41, 59]
+    assert [len(profile.exports) for profile in profiles] == [41, 65]
     assert [profile.conditions[0].value for profile in profiles] == [False, True]
     assert all(
         len(profile.conditions) == 1
@@ -1021,7 +1030,7 @@ def test_conditional_profiles_reach_json_markdown_and_the_public_surface_check()
         for profile in served["source_export_profiles"]
     )
     markdown = guardrails.render_public_surface_markdown(inventory)
-    assert "conditional (41/59)" in markdown
+    assert "conditional (41/65)" in markdown
     assert "there is no single unconditional export count" in markdown
     assert "runtime condition evaluation: `UNRUN`" in markdown
     assert guardrails._check_public_surface_contracts(inventory) == []
@@ -1496,3 +1505,38 @@ def test_public_inventory_readset_is_independent_of_directory_enumeration_order(
         row["path"] == "src/polisyos/fixture/added.py"
         for row in changed.export_resolution["inputs"]
     )
+
+
+def test_public_inventory_distinguishes_a_sibling_cache_from_a_second_facade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An adjacent cache does not turn a file module into a package."""
+    facade, leaf = _fixture(tmp_path, monkeypatch)
+    leaf.write_text("Current = 1\n__all__ = ['Current']\n", encoding="utf-8")
+    facade.write_text(
+        "import importlib\n"
+        "__all__ = ['exports']\n"
+        "def __getattr__(name):\n"
+        "    if name not in __all__:\n"
+        "        raise AttributeError(name)\n"
+        "    module = importlib.import_module(f'polisyos.fixture.{name}')\n"
+        "    globals()[name] = module\n"
+        "    return module\n",
+        encoding="utf-8",
+    )
+    modules = ("polisyos.fixture", "polisyos.fixture.exports")
+    before = [guardrails._entrypoint_inventory(module) for module in modules]
+    sibling = leaf.with_suffix("")
+    (sibling / "__pycache__").mkdir(parents=True)
+    after = [guardrails._entrypoint_inventory(module) for module in modules]
+    for parent, child in (before, after):
+        assert parent.exports == ("exports",)
+        assert child.exports == ("Current",)
+    assert [entry.export_resolution for entry in after] == [
+        entry.export_resolution for entry in before
+    ]
+
+    (sibling / "__init__.py").write_text(leaf.read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="exactly one facade source"):
+        guardrails._entrypoint_inventory(modules[1])
+    assert guardrails._entrypoint_inventory(modules[0]).export_resolution["complete"] is False

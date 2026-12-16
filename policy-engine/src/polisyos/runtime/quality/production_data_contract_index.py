@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from polisyos.data_requirement import DataRequirementBasisResolution, DataRequirementSpec
 
 if TYPE_CHECKING:
-    from polisyos.fabric.connectors.contracts import SourceContract
+    from polisyos.fabric import SourceContract
 
 from polisyos.runtime.quality.production_data_paths import (
     bundle_checksum_path,
@@ -1918,7 +1918,7 @@ def _source_contract_evidence(record: Mapping[str, Any]) -> dict[str, Any]:
 def _validate_source_contract_model(payload: Mapping[str, Any]) -> SourceContract:
     """Validate a persisted source contract through its public typed owner."""
 
-    from polisyos.fabric.connectors.contracts import SourceContract
+    from polisyos.fabric import SourceContract
 
     return SourceContract.model_validate(payload)
 

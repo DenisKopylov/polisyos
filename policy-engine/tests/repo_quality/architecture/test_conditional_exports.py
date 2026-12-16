@@ -159,11 +159,20 @@ def test_world_facade_profiles_use_the_existing_static_export_binding_proof() ->
         tree, lambda profile_tree: guardrails._extract_exports(profile_tree, source)
     )
 
+    snapshot_names = (
+        "WorldBranchGovernanceEvidence",
+        "WorldBranchRecord",
+        "WorldSnapshotRecord",
+        "create_world_branch",
+        "create_world_snapshot",
+        "update_world_branch_head",
+    )
+    assert len(optional_exports) == 18
     assert [profile.exports for profile in profiles] == [
         tuple(base_exports),
-        (*base_exports, *optional_exports),
+        (*base_exports, *optional_exports, *snapshot_names),
     ]
-    assert [len(profile.exports) for profile in profiles] == [41, 59]
+    assert [len(profile.exports) for profile in profiles] == [41, 65]
 
 
 @pytest.mark.parametrize(

@@ -23,8 +23,7 @@ from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts import ExecPlan, ProgramGraph
 from polisyos.foundry import read_legal_correspondence_result
 from polisyos.ir import NormPack, PolicySpec, TrinityBundle
-from polisyos.ir.world.claim import Claim, ClaimSourceKind
-from polisyos.ir.world.ids import claim_id_from_payload, doc_fragment_id
+from polisyos.ir.world import Claim, ClaimSourceKind, claim_id_from_payload, doc_fragment_id
 from polisyos.lex import LegalCorpusTrust, read_legal_corpus_review
 from polisyos.scientist.orchestration.engine import (
     REPORT_LEGAL_REPORT_REF,

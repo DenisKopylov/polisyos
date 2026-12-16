@@ -1409,7 +1409,7 @@ def _replay_world_correction_source(
     *,
     predecessor_world_ref: ArtifactRef | None = None,
 ) -> tuple[ArtifactRef, CompositionResolution]:
-    from polisyos.core.contracts.fabric import data_snapshot_reference_input_roles
+    from polisyos.core.contracts import data_snapshot_reference_input_roles
     from polisyos.core.derivations import (
         DERIVATION_CERTIFICATE_KIND,
         resolve_certified_composition,
@@ -1463,8 +1463,11 @@ def _verify_world_correction_slot(
     valid_at: datetime,
 ) -> Decimal:
     from polisyos.fabric import SimulationDB, WorldQueryRequest, execute_world_query
-    from polisyos.foundry.execute import get_state_path, load_state_snapshot
-    from polisyos.foundry.methods.exceptions import StatePathTraversalError
+    from polisyos.foundry.execute import (
+        StatePathTraversalError,
+        get_state_path,
+        load_state_snapshot,
+    )
 
     series = result.series
     slot = world.slot_binding(series.variable_id)

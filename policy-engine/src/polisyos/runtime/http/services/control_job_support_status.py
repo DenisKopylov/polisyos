@@ -7,8 +7,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from polisyos.core.contracts.control import ControlJobState
-from polisyos.core.contracts.runtime import ApiMeta
+from polisyos.core.contracts import ApiMeta, ControlJobState
 
 if TYPE_CHECKING:
     from polisyos.runtime.http.services.control_plane_store import ControlJobRecord

@@ -9,8 +9,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat
 
 from polisyos.core import artifacts, canon
-from polisyos.core.artifacts import ArtifactRef
-from polisyos.core.artifacts.protocol import resolve_manifest_by_profile
+from polisyos.core.artifacts import ArtifactRef, resolve_manifest_by_profile
 from polisyos.runtime.quality.problem_framing import (
     CAPACITY_CANDIDATE_CONTEXT_KEY as CAPACITY_CANDIDATE_CONTEXT_KEY,
 )

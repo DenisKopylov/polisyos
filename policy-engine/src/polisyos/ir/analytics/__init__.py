@@ -65,6 +65,15 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.distributional import (
         reconcile_modeled_cohort_denominator as reconcile_modeled_cohort_denominator,
     )
+    from polisyos.ir.analytics.interventions import (
+        QueryTarget as QueryTarget,
+    )
+    from polisyos.ir.analytics.interventions import (
+        VariableAssignment as VariableAssignment,
+    )
+    from polisyos.ir.analytics.interventions import (
+        identification_plan_for_intervention as identification_plan_for_intervention,
+    )
     from polisyos.ir.analytics.partial_identification import (
         BoundMethod as BoundMethod,
     )

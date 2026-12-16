@@ -22,12 +22,24 @@ from polisyos.scientist.orchestration.engine.protocol import NodeEvent
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from typing import Protocol
 
+    from polisyos.core import RunManifest
     from polisyos.core.artifacts import ArtifactStore
-    from polisyos.core.run import RunContext
     from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
     from polisyos.scientist.orchestration.llm.factory import GatewayLLMConfig
     from polisyos.scientist.orchestration.llm.fallback_router import GatewayDispatch
+
+    class _CandidateJudgeRunOwner(Protocol):
+        @property
+        def run_manifest(self) -> RunManifest: ...
+
+        @property
+        def store(self) -> ArtifactStore: ...
+
+        def read_runtime_owner_output_refs(self) -> tuple[ArtifactRef, ...]: ...
+
+        def add_output(self, ref: ArtifactRef) -> None: ...
 
 
 NORMATIVE_JUDGE_BINDING = "normative_arbitration_judge_binding_ref"
@@ -122,7 +134,7 @@ def _write_options(
 
 async def produce_candidate_judge_binding(
     *,
-    run: RunContext,
+    run: _CandidateJudgeRunOwner,
     basis_ref: ArtifactRef,
     config: GatewayLLMConfig,
     model: str,
@@ -244,7 +256,7 @@ async def produce_candidate_judge_binding(
 
 
 def _read_candidate(
-    run: RunContext, *, basis: ArtifactRef, binding_ref: ArtifactRef
+    run: _CandidateJudgeRunOwner, *, basis: ArtifactRef, binding_ref: ArtifactRef
 ) -> CandidateJudgeReading:
     owned = run.read_runtime_owner_output_refs()
     if binding_ref not in owned:
@@ -278,7 +290,7 @@ def _read_candidate(
 
 
 def attach_candidate_judge_reading(
-    run: RunContext,
+    run: _CandidateJudgeRunOwner,
     outcome: NodeOutcome,
     *,
     basis: ArtifactRef | Mapping[str, object],

@@ -465,3 +465,29 @@ def test_new_region_distinguishes_data_calibration_and_wrong_scope(
     assert ws.activate(accepted).head_snapshot_id == "coast-valid"
     with pytest.raises(WorldBranchHeadConflictError, match="world_branch_expected_head_changed"):
         ws.activate(accepted)
+
+
+def test_missing_snapshot_backend_blocks_pinning_before_read(tmp_path: Path) -> None:
+    """Keep the review module importable without the optional world backend."""
+    script = """
+import sys
+from pathlib import Path
+
+sys.modules["duckdb"] = None
+from polisyos.runtime.quality.world_branch_comparison import RegionalBranchError, pin_regional_snapshot
+
+try:
+    pin_regional_snapshot(Path(sys.argv[1]), "source")
+except RegionalBranchError as exc:
+    assert str(exc) == "regional_snapshot_backend_unavailable"
+else:
+    raise AssertionError("snapshot admitted without its backend")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert not list(tmp_path.iterdir())

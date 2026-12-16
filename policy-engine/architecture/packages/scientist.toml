@@ -153,12 +153,15 @@ supported_entrypoints = [
   "polisyos.scientist.governance.continuous",
   "polisyos.scientist.methods.backtesting",
   "polisyos.scientist.methods.research_dag",
+  "polisyos.scientist.methods.search",
+  "polisyos.scientist.nodes.builtins.state_keys",
   "polisyos.scientist.orchestration.engine",
   "polisyos.scientist.replay",
   "polisyos.scientist.replay.deterministic",
   "polisyos.scientist.validation.policy_verified",
   "polisyos.scientist.agent",
   "polisyos.scientist.policy_design",
+  "polisyos.scientist.publishing",
 ]
 major_subsystem = true
 notes = "Workflow orchestration and policy-verified artifact facades, including typed legal retrieval status on candidate packs."

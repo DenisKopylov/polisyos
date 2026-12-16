@@ -157,7 +157,7 @@ class BindFoundryInputsNode:
         if INPUT_INPUT_BINDINGS_REF in state.inputs and intake_config is None:
             if self.strict_model_spec_match and trinity_bundle is not None:
                 try:
-                    from polisyos.core.contracts.fabric import DataSnapshotRef
+                    from polisyos.core.contracts import DataSnapshotRef
 
                     prebuilt_bindings = load_input_bindings(
                         ctx.store,
@@ -475,9 +475,8 @@ def _load_verified_trinity_bundle(ctx: ExecutionContext, state: ExperimentState)
     if raw_ref is None:
         return None
 
-    from polisyos.core.artifacts import ensure_ir_artifact_store
-    from polisyos.core.artifacts.manifest import ArtifactRef
-    from polisyos.ir.registry.refs import ArtifactRefModel
+    from polisyos.core.artifacts import ArtifactRef, ensure_ir_artifact_store
+    from polisyos.ir.registry import ArtifactRefModel
     from polisyos.ir.trinity import load_trinity_bundle_artifact
 
     model_dump = getattr(raw_ref, "model_dump", None)

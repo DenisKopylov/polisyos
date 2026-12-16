@@ -24,8 +24,15 @@ from polisyos.foundry.runtime.numeric import (
     require_finite_numpy,
     validate_quantile,
 )
-from polisyos.ir.kernel import SlotRegistry, SlotSpec, UnitsRegistry
-from polisyos.ir.kernel.units import CountUnit, DurationUnit, MoneyUnit, RateUnit
+from polisyos.ir.kernel import (
+    CountUnit,
+    DurationUnit,
+    MoneyUnit,
+    RateUnit,
+    SlotRegistry,
+    SlotSpec,
+    UnitsRegistry,
+)
 from polisyos.ir.kernel.values import CountValue, DurationValue, MoneyValue, RateValue
 
 _TypedThreshold = MoneyValue | RateValue | CountValue | DurationValue

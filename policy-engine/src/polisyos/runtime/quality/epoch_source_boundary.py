@@ -37,13 +37,13 @@ from polisyos.fabric.docs.epoch_source_basis import (
     read_document_source_observation,
     resolve_document_source_basis,
 )
+from polisyos.fabric.ingestion import (
+    read_verified_partition_capture,
+    require_current_partition_capture,
+)
 from polisyos.fabric.ingestion.finite_source_owner import (
     FiniteJsonlSourceOwner,
     FiniteSourceOwnerError,
-)
-from polisyos.fabric.ingestion.partition_capture import (
-    read_verified_partition_capture,
-    require_current_partition_capture,
 )
 from polisyos.fabric.ingestion.source_rights import (
     SourceAccessRefusal,
@@ -88,7 +88,7 @@ if TYPE_CHECKING:
         FileSystemCAS,
         InputRef,
     )
-    from polisyos.fabric.connectors.base import ConnectionConfig
+    from polisyos.fabric.connectors import ConnectionConfig
     from polisyos.fabric.data_plane.cursor_store import CursorStore
     from polisyos.fabric.docs.epoch_source_basis import ReadOnlySourceRightsReader
     from polisyos.fabric.ingestion.source_rights import SourceRightsHead

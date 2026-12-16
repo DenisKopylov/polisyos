@@ -10,8 +10,11 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from polisyos.core.artifacts.canonical_profile import read_core_json_artifact
-from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    artifact_ref_identity_key,
+    read_core_json_artifact,
+)
 from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
 from polisyos.runtime.quality.source_truth import DEFAULT_SOURCE_TRUTH_LATTICE_PATH
 from polisyos.runtime.quality.workspace.scientist_node_adapters import (
@@ -25,13 +28,13 @@ from polisyos.runtime.quality.workspace.workflow_playbook_projection import (
     build_workflow_playbook_registry,
 )
 from polisyos.scientist.nodes.builtins.state_keys import ARTIFACT_POLICY_REQUEST_FRAME_REF
-from polisyos.scientist.validation.policy_verified.models import PolicyRequestFrame
+from polisyos.scientist.validation.policy_verified import PolicyRequestFrame
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.core.artifacts import ArtifactStore
-    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.core.security import AccessScope
     from polisyos.runtime.http.services.adapters.core_run import TerminalCoreRunSource
     from polisyos.runtime.http.services.cycle_board_health import DemandReadingId
     from polisyos.runtime.quality.grounding_effort import GroundingEffortReading

@@ -98,6 +98,11 @@ scientific adequacy.
 
 ### Prospective measurement decisions
 
+Runtime readback uses the lazy
+`polisyos.scientist.methods.search` facade. `voi_run_report_inputs(report)`
+rebuilds the report's ordered input references so consumers can compare them
+with the persisted manifest lineage.
+
 The blueprint runtime can carry `measurement_decision_basis_ref`,
 `measurement_experiment_ref`, and `measurement_cost_basis_ref` in its selected
 artifact index. The Scientist producer accepts exact CAS views for these inputs

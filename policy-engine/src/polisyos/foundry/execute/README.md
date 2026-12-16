@@ -9,6 +9,7 @@ facade; `_internal/` contains the shared graph, patch and snapshot owners.
 | Entry point | Responsibility |
 | --- | --- |
 | `execute(store, request)` | Resolve an `ExecuteRequest`, run the compiled plan, apply its delta and persist a `SimulationResult` plus derived artifacts. |
+| `StatePathTraversalError` | Typed validation refusal when a Foundry state path cannot be resolved; available here for consumers of the state readers. |
 | `admit_execution_source()` / `admit_execution_source_bounded()` | Reopen a saved result and reconcile its selected execution-input basis. Admission of source facts is separate from current permission or publication authority. |
 | `execute_semantic_horizon_step()` | Run one explicitly selected semantic horizon step through the existing predecessor/input reconciliation. |
 | `create_program_graph_actuation_selection()` / `resolve_program_graph_actuation()` | Persist or replay a candidate-only whole-binding selection against the exact compiled graph, plan and lowered rows. |

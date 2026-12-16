@@ -18,7 +18,7 @@ from polisyos.common.canonical_profile import (
 )
 from polisyos.core import artifacts  # Pydantic resolves the public DTO at runtime.
 from polisyos.core.artifacts import read_core_json_artifact
-from polisyos.core.security.identity import UserIdentityClaims
+from polisyos.core.security import UserIdentityClaims
 from polisyos.runtime.http.authorization import (
     DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
     BoundActionPermissionVerification,

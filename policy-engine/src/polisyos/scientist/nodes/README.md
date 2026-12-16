@@ -22,7 +22,10 @@ surface for the `data`, `planning`, `compile`, `causal`, `simulate`,
 - `builtin_node_components()` in [`components.py`](components.py): builtin nodes as `ComponentProvider` instances loaded through the same discovery path as external nodes
 - `discover_scientist_nodes()` in [`__init__.py`](__init__.py): explicit node discovery for builtin and `polisyos.scientist_nodes` providers
 - `NodeSpec`, `NodeOutcome`, `NodeError`, and `NodeEvent` in [`../orchestration/engine/protocol.py`](../orchestration/engine/protocol.py): contracts every builtin node must honor
-- State alias registry in [`builtins/state_keys.py`](builtins/state_keys.py): canonical input/artifact/report keys reused by workflows and decision outputs
+- State alias registry in [`builtins/state_keys.py`](builtins/state_keys.py): canonical input/artifact/report keys reused by workflows and decision outputs.
+  Runtime uses `polisyos.scientist.nodes.builtins.state_keys` to select the
+  request frame and parameter override slots. Consumers still validate the
+  referenced artifacts independently.
 - Family-specific node implementations in [`builtins/`](builtins/): import concrete node classes directly from their family modules when editing behavior
 
 ## Internal Layout

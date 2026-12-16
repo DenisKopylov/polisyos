@@ -1,0 +1,41 @@
+"""Core contracts shared by the draft renderer and editable document exporter."""
+
+from .runtime import (
+    BureaucraticAuthorship,
+    BureaucraticBlock,
+    BureaucraticDocument,
+    BureaucraticEditableDocx,
+    BureaucraticEpistemicKind,
+    BureaucraticEpistemicSummary,
+    BureaucraticExportFormat,
+    BureaucraticExportResponse,
+    BureaucraticGenre,
+    BureaucraticRenderRequest,
+    BureaucraticTemplateRef,
+    LineageCompactSummaryItem,
+    LineageRef,
+    QuantityUncertainty,
+    QuantityValue,
+    TemporalRef,
+    UnitRef,
+)
+
+__all__ = [
+    "BureaucraticAuthorship",
+    "BureaucraticBlock",
+    "BureaucraticDocument",
+    "BureaucraticEditableDocx",
+    "BureaucraticEpistemicKind",
+    "BureaucraticEpistemicSummary",
+    "BureaucraticExportFormat",
+    "BureaucraticExportResponse",
+    "BureaucraticGenre",
+    "BureaucraticRenderRequest",
+    "BureaucraticTemplateRef",
+    "LineageCompactSummaryItem",
+    "LineageRef",
+    "QuantityUncertainty",
+    "QuantityValue",
+    "TemporalRef",
+    "UnitRef",
+]

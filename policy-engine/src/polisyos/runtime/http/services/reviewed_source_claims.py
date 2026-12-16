@@ -18,8 +18,10 @@ from polisyos.scientist.evidence.claims import (
 )
 
 if TYPE_CHECKING:
+    from typing import Protocol
+
+    from polisyos.core import RunManifest
     from polisyos.core.contracts import DataSnapshotRef
-    from polisyos.core.run import RunContext
     from polisyos.core.security import AccessScope
     from polisyos.runtime.http.routes.source_claims import (
         SourceClaimReadProfile,
@@ -28,6 +30,18 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.source_retirement import SourceRetirementService
     from polisyos.runtime.quality import DesignProblem
     from polisyos.runtime.quality.problem_framing import ProblemFramingSelectionRequest
+
+    class _ReviewedSourceRunOwner(Protocol):
+        @property
+        def run_manifest(self) -> RunManifest: ...
+
+        @property
+        def tenant_id(self) -> str | None: ...
+
+        @property
+        def cell_id(self) -> str | None: ...
+
+        def add_input(self, ref: ArtifactRef) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +117,7 @@ def attach_reviewed_factual_measure(
     problem: DesignProblem,
     control_run_id: str,
     job_id: str,
-    core: RunContext,
+    core: _ReviewedSourceRunOwner,
 ) -> None:
     """Reopen the owned frame and record its exact reviewed ledger as a Core input.
 

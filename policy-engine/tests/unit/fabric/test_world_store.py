@@ -448,6 +448,18 @@ def _world_facade_export_sets() -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(base), frozenset(materialization)
 
 
+_SNAPSHOT_NAMES = frozenset(
+    {
+        "WorldBranchGovernanceEvidence",
+        "WorldBranchRecord",
+        "WorldSnapshotRecord",
+        "create_world_branch",
+        "create_world_snapshot",
+        "update_world_branch_head",
+    }
+)
+
+
 def _world_facade_subprocess(*, block_duckdb: bool, expected: frozenset[str]) -> dict[str, object]:
     blocker = ""
     if block_duckdb:
@@ -477,6 +489,13 @@ import os
 import polisyos.fabric.world as world
 
 expected = set(json.loads(os.environ["POLISYOS_EXPECTED_WORLD_EXPORTS"]))
+snapshots = set(json.loads(os.environ["POLISYOS_WORLD_SNAPSHOT_NAMES"]))
+from polisyos.fabric.world import store
+for name in snapshots:
+    if name in expected:
+        assert getattr(world, name) is getattr(store, name)
+    else:
+        assert not hasattr(world, name), name
 payload = {
     "all": sorted(world.__all__),
     "available": sorted(name for name in expected if hasattr(world, name)),
@@ -486,6 +505,7 @@ print(json.dumps(payload, sort_keys=True))
     )
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT / "src"), env.get("PYTHONPATH", "")])
+    env["POLISYOS_WORLD_SNAPSHOT_NAMES"] = json.dumps(sorted(_SNAPSHOT_NAMES))
     env["POLISYOS_EXPECTED_WORLD_EXPORTS"] = json.dumps(sorted(expected))
     completed = subprocess.run(
         [sys.executable, "-c", script],
@@ -508,7 +528,8 @@ def test_world_facade_executes_source_derived_normal_and_blocked_branches() -> N
     assert "WorldMaterializationPolicy" in materialization
     assert base.isdisjoint(materialization)
 
-    normal_expected = base | materialization
+    assert _SNAPSHOT_NAMES.isdisjoint(base | materialization)
+    normal_expected = base | materialization | _SNAPSHOT_NAMES
     blocked_expected = base
     normal = _world_facade_subprocess(block_duckdb=False, expected=normal_expected)
     blocked = _world_facade_subprocess(block_duckdb=True, expected=blocked_expected)

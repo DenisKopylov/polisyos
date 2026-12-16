@@ -116,6 +116,7 @@ _SYMBOL_TO_MODULE = {
         "polisyos.scientist.policy_design.claim_decomposition"
     ),
     "load_adversarial_scenario_bundle": "polisyos.scientist.policy_design.adversary",
+    "load_replayable_audit_bundle": "polisyos.scientist.policy_design.output",
     "load_policy_artifact_bundle": "polisyos.scientist.policy_design.output",
     "load_policy_brief": "polisyos.scientist.policy_design.output",
     "load_policy_candidate_schema": "polisyos.scientist.policy_design.schema",

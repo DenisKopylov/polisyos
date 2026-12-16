@@ -374,6 +374,126 @@
                 "operation": "is_dir",
                 "status": "present",
                 "result": true
+              },
+              {
+                "path": "src/polisyos/common/async_tools.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/async_tools/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/config.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/config/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/exception_metadata.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/exception_metadata/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/jax_env.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/jax_env/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/logger.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/logger/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/migrations.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/migrations/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/producer_request.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/producer_request/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/serialization.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/serialization/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/text.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/text/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/timestamps.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/timestamps/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               }
             ],
             "unresolved_by_construction": [
@@ -628,12 +748,6 @@
                 "status": "read",
                 "bytes": 41477,
                 "sha256": "84dafbfed8852efdab14727600ce17dd1bb29783c614216c069adafb2448090c"
-              },
-              {
-                "path": "src/polisyos/common/canonical",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -686,12 +800,6 @@
                 "status": "read",
                 "bytes": 17125,
                 "sha256": "7fdcd41b3b415441214893e76c6c0ec6b461f920b8d1ddf106b7f67ce975f85a"
-              },
-              {
-                "path": "src/polisyos/common/canonical_profile",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -749,12 +857,6 @@
                 "status": "read",
                 "bytes": 1919,
                 "sha256": "ee330319ede297b95511756ce174cd112e540bfd737003f56d82803cace9a300"
-              },
-              {
-                "path": "src/polisyos/common/producer_request",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -803,12 +905,6 @@
                 "status": "read",
                 "bytes": 3383,
                 "sha256": "c5b6e883821a3e11c11c361cd2aebec80002095304b7ed7592d7ca77be299c5d"
-              },
-              {
-                "path": "src/polisyos/common/hashing",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -978,6 +1074,7 @@
         "polisyos.core.compiler",
         "polisyos.core.components",
         "polisyos.core.contracts",
+        "polisyos.core.contracts.bureaucratic",
         "polisyos.core.contracts.forecast_profile_member",
         "polisyos.core.contracts.memory_influence",
         "polisyos.core.contracts.variable_binding",
@@ -1452,6 +1549,210 @@
               {
                 "path": "src/polisyos/core/trace",
                 "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/artifacts.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/artifacts/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/backends.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/backends/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/cache.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/cache/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/canon.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/canon/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/components.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/components/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/contracts/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/derivations.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/derivations/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/discovery.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/discovery/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/errors.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/errors/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/evaluation.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/evaluation/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/llm.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/llm/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/observability.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/observability/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/pipeline.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/pipeline/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/registry.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/registry/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/resilience.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/resilience/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/run.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/run/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/security.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/security/__init__.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               }
@@ -2244,8 +2545,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 1016,
-          "known_export_count": 1016,
+          "export_count": 1017,
+          "known_export_count": 1017,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -2580,6 +2881,7 @@
             "ControlFailureEnvelope",
             "ControlJobCancellationRequest",
             "ControlJobResponse",
+            "ControlJobState",
             "ControlPreAdmissionAttemptEventInfo",
             "ControlPreAdmissionAttemptResponse",
             "ControlPreAdmissionOwnerBinding",
@@ -3288,8 +3590,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 111291,
-                "sha256": "8c23ebebc7abc32835ac421ba355f0f56b2f1f12f73be62abc4eb64d234f86f2"
+                "bytes": 111366,
+                "sha256": "1c22d604fa9a6ded8616ed9725cc613174e1aa82031fee476d86d3ee59d25727"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -3317,6 +3619,12 @@
               },
               {
                 "path": "src/polisyos/core/contracts/bounded_liveness.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/bureaucratic.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -3638,6 +3946,90 @@
                 "operation": "is_file",
                 "status": "present",
                 "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/chronology.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/chronology/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/contracts/epoch.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/epoch/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.core.contracts.bureaucratic",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 17,
+          "known_export_count": 17,
+          "exports": [
+            "BureaucraticAuthorship",
+            "BureaucraticBlock",
+            "BureaucraticDocument",
+            "BureaucraticEditableDocx",
+            "BureaucraticEpistemicKind",
+            "BureaucraticEpistemicSummary",
+            "BureaucraticExportFormat",
+            "BureaucraticExportResponse",
+            "BureaucraticGenre",
+            "BureaucraticRenderRequest",
+            "BureaucraticTemplateRef",
+            "LineageCompactSummaryItem",
+            "LineageRef",
+            "QuantityUncertainty",
+            "QuantityValue",
+            "TemporalRef",
+            "UnitRef"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/core/contracts/bureaucratic.py",
+          "summary": "Core contracts shared by the draft renderer and editable document exporter.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/core/contracts/bureaucratic.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/bureaucratic/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/contracts/bureaucratic.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1033,
+                "sha256": "0b0a1719c3b805bec9a01c2a5fc1b452f86b40728bdbc766f9afaf734c23c66b"
               }
             ],
             "unresolved_by_construction": [
@@ -3689,12 +4081,6 @@
                 "status": "read",
                 "bytes": 5529,
                 "sha256": "aca9eb0cfc21f2349c35af52dd1569809b24bf4b2f0123b188f79a75eaa0ea37"
-              },
-              {
-                "path": "src/polisyos/core/contracts/forecast_profile_member",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -3751,12 +4137,6 @@
                 "status": "read",
                 "bytes": 18026,
                 "sha256": "ce5ff1aac80db9554c673a8ecb59183c796be189ccfdf4db2f6487eb139bf3ee"
-              },
-              {
-                "path": "src/polisyos/core/contracts/memory_influence",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -3848,12 +4228,6 @@
                 "status": "read",
                 "bytes": 115115,
                 "sha256": "b6735ad4fa15db2ead9617674b5df70129229cc43d2a889a00fc0d9f49c15fd2"
-              },
-              {
-                "path": "src/polisyos/core/contracts/variable_binding",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -3969,12 +4343,6 @@
                 "status": "read",
                 "bytes": 163595,
                 "sha256": "d4503159857bfee7d259cc987226121a16e135aae0e9ccb2ad18aeea8fefb1f9"
-              },
-              {
-                "path": "src/polisyos/core/derivations",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -4254,12 +4622,6 @@
                 "status": "read",
                 "bytes": 17844,
                 "sha256": "fde6449b48571ec167e3ee4ee462476ca948026e3f33b6725c6205842b9b0473"
-              },
-              {
-                "path": "src/polisyos/core/llm/cache_settlement",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -4989,12 +5351,6 @@
                 "status": "read",
                 "bytes": 4436,
                 "sha256": "1f9f362124fe2d60d23ac03591582d5d49e7c00097dbcd08409f673bbfc5682f"
-              },
-              {
-                "path": "src/polisyos/core/run/custody",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -5042,12 +5398,6 @@
                 "status": "read",
                 "bytes": 19637,
                 "sha256": "2ba6f518ea40315f879aaa12ba9b73f64ac4d1da7cf15d2002f1e9feef90d01a"
-              },
-              {
-                "path": "src/polisyos/core/run/worker_lifecycle",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -5073,6 +5423,7 @@
         "polisyos.ir.analytics",
         "polisyos.ir.analytics.calibration_diagnostics",
         "polisyos.ir.api",
+        "polisyos.ir.artifacts",
         "polisyos.ir.governance",
         "polisyos.ir.observation",
         "polisyos.ir.connectors",
@@ -6364,8 +6715,8 @@
         {
           "module": "polisyos.ir.analytics",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 342,
-          "known_export_count": 342,
+          "export_count": 345,
+          "known_export_count": 345,
           "exports": [
             "ABMBifurcationReport",
             "ABMIdentifiabilityCertificate",
@@ -6580,6 +6931,7 @@
             "PrivacyObservedMode",
             "ProofKernelInterventionType",
             "PropagationMethod",
+            "QueryTarget",
             "QueryType",
             "ReadinessImpact",
             "ReconciliationCertificate",
@@ -6663,6 +7015,7 @@
             "TruthfulnessTier",
             "UncertaintyEnvelope",
             "UncertaintySource",
+            "VariableAssignment",
             "VersionedClaimVocabularyEnvelope",
             "WelfareBundle",
             "WelfareBundleRef",
@@ -6675,6 +7028,7 @@
             "WinnersLosersTable",
             "adapt_legacy_claim_occurrence_as_v2_absence",
             "extract_truthfulness_receipt",
+            "identification_plan_for_intervention",
             "load_ate_inference_basis",
             "load_backtest_pooling_policy",
             "load_backtest_report_candidate",
@@ -6734,8 +7088,8 @@
                 "path": "src/polisyos/ir/analytics/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 4388,
-                "sha256": "8cfe0c576d4bf06c1f590fc003eb9f8207f1f1e3f3c69a9bb42ecad052a12e57"
+                "bytes": 4740,
+                "sha256": "415bb966ccd230d7a1d8946c0b0ce7cf7babe297f695d4656749846e8d5873a7"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -6753,8 +7107,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -6767,37 +7121,6 @@
                 "operation": "is_file",
                 "status": "absent",
                 "result": false
-              },
-              {
-                "path": "src/polisyos/ir/api.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/ir/api/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/ir/api.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/ir/api/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/ir/api.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -6827,8 +7150,39 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+              },
+              {
+                "path": "src/polisyos/ir/api.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/api/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/api.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/api/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/api.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/analytics",
@@ -7490,12 +7844,6 @@
                 "status": "read",
                 "bytes": 14067,
                 "sha256": "d62583344c7a85ebc25869adc65917bfbcd0d1419f1824877d1fd81635ff5e95"
-              },
-              {
-                "path": "src/polisyos/ir/analytics/calibration_diagnostics",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -7551,14 +7899,133 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
-              },
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.ir.artifacts",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 34,
+          "known_export_count": 34,
+          "exports": [
+            "OBSERVATION_STREAM_TRANSPORT",
+            "ArtifactDeltaEntry",
+            "ArtifactDeltaEnvelope",
+            "ArtifactID",
+            "ArtifactLineageEdge",
+            "ArtifactLineageGraph",
+            "ArtifactLineageNode",
+            "ArtifactLineageNodeKind",
+            "ArtifactLineageRelationKind",
+            "ArtifactStore",
+            "ArtifactTaskBinding",
+            "BinaryWireFormat",
+            "CanonInfo",
+            "DeltaSemantics",
+            "IncrementalRelinkManifest",
+            "InputRef",
+            "InputRefLike",
+            "ObservationBinaryBatchArtifact",
+            "ObservationStreamCheckpoint",
+            "ObservationStreamEntry",
+            "ObservationStreamUpdate",
+            "PutOptions",
+            "SchemaInfo",
+            "StorePutOptions",
+            "StreamUpdateOperation",
+            "TransportDescriptor",
+            "TransportMode",
+            "build_artifact_lineage_graph",
+            "get_json_artifact",
+            "normalize_artifact_ref",
+            "normalize_input_refs",
+            "normalize_input_sequence",
+            "put_json_artifact",
+            "to_store_put_options"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/ir/artifacts/__init__.py",
+          "summary": "Public IR CAS boundary for artifact metadata, ref normalization, and JSON persistence helpers.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
               {
-                "path": "src/polisyos/ir/api",
-                "operation": "is_dir",
+                "path": "src/polisyos/ir/artifacts.py",
+                "operation": "is_file",
                 "status": "absent",
                 "result": false
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/__init__.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1970,
+                "sha256": "1b55134cc5823c08f2ec8a17ba72af26b04b87b87725912828d180fd707689a0"
+              },
+              {
+                "path": "src/polisyos/ir/artifacts",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/README.md",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/_lineage.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/contracts.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/io.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/lineage.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/artifacts/transport.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               }
             ],
             "unresolved_by_construction": [
@@ -8180,12 +8647,6 @@
                 "status": "read",
                 "bytes": 36970,
                 "sha256": "23c98454aa822dabb903e68de82372fce3aeb57b3cf195d9100cf3d8abc8a5d4"
-              },
-              {
-                "path": "src/polisyos/ir/connectors",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -8327,8 +8788,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8370,8 +8831,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8401,8 +8862,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/kernel",
@@ -8571,8 +9032,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8614,8 +9075,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8645,8 +9106,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/loading",
@@ -8773,8 +9234,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8816,8 +9277,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8847,8 +9308,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/model_layer",
@@ -9093,8 +9554,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9136,8 +9597,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9167,8 +9628,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/registry",
@@ -9399,8 +9860,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9442,8 +9903,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9473,8 +9934,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 72997,
-                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+                "bytes": 73309,
+                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/world",
@@ -10612,12 +11073,6 @@
                 "status": "read",
                 "bytes": 15827,
                 "sha256": "107d1000cb6d9eb3e2f8d292ea207603168172d9f9f9afb567d5922328cdc041"
-              },
-              {
-                "path": "src/polisyos/fabric/api",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -10833,6 +11288,12 @@
               },
               {
                 "path": "src/polisyos/fabric/connectors/_components_bootstrap.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/connectors/_http_date.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -11255,16 +11716,58 @@
         },
         {
           "module": "polisyos.fabric.world",
-          "facade_mode_observed": "unresolved_exports",
+          "facade_mode_observed": "lazy_facade",
           "export_count": null,
-          "known_export_count": 0,
-          "exports": [],
+          "known_export_count": 41,
+          "exports": [
+            "SEGMENTS_INDEX_NAME",
+            "WorldFactError",
+            "WorldIDError",
+            "WorldSegmentError",
+            "WorldSnapshotBackendUnavailable",
+            "WorldSnapshotFactWrite",
+            "WorldSnapshotNodeWrite",
+            "WorldSnapshotWriteRequest",
+            "WorldStoreError",
+            "WorldValidationError",
+            "append_world_segment_index",
+            "emit_attr_fact",
+            "emit_claim_facts",
+            "emit_doc_fragment_facts",
+            "emit_doc_meta_facts",
+            "emit_edge_fact",
+            "emit_world_event_facts",
+            "emit_world_node_facts",
+            "event_world_provenance_v1",
+            "load_world_fact_manifests",
+            "load_world_facts",
+            "persist_claim",
+            "persist_conflict_set",
+            "persist_doc_fragment",
+            "persist_doc_meta",
+            "persist_fact_segment_manifest",
+            "persist_quality_report",
+            "persist_trust_assessment",
+            "persist_world_event",
+            "stable_world_provenance_v1",
+            "validate_claim_id",
+            "validate_conflict_set_id",
+            "validate_doc_fragment_ids",
+            "validate_doc_meta_ids",
+            "validate_fact_is_world_abi",
+            "validate_quality_report_id",
+            "validate_trust_assessment_id",
+            "validate_world_event_id",
+            "validate_world_facts",
+            "write_world_fact_segment",
+            "write_world_snapshot"
+          ],
           "has___getattr__": true,
           "has___dir__": false,
           "source_file": "src/polisyos/fabric/world/__init__.py",
           "summary": "Facade for emitting, validating, persisting, and materializing world facts.",
           "export_resolution": {
-            "complete_verdict": false,
+            "complete_verdict": true,
             "finding_coverage": "explicit file-reader operations only",
             "inputs": [
               {
@@ -11283,68 +11786,8 @@
                 "path": "src/polisyos/fabric/world/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 6976,
-                "sha256": "a038df3565a769061046acfee1503e8b902a35f409ab512f449f5ccd712094ff"
-              },
-              {
-                "path": "src/polisyos/fabric/world",
-                "operation": "is_dir",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/world/README.md",
-                "operation": "is_dir",
-                "status": "present",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/fabric/world/__init__.py",
-                "operation": "is_dir",
-                "status": "present",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/fabric/world/ddl",
-                "operation": "is_dir",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/world/events.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/world/materialize",
-                "operation": "is_dir",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/world/providers.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/world/query.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/world/store",
-                "operation": "is_dir",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/world/write.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
+                "bytes": 7179,
+                "sha256": "33e31f3d4a6de9a95b728041087d466e3273d3b96a7b2594cdc3391dc85f7658"
               },
               {
                 "path": "src/polisyos/fabric/world",
@@ -11470,56 +11913,142 @@
             "unresolved_by_construction": [
               "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
             ],
-            "complete": false,
-            "reason": "Unresolved conditional/mutated exports: src/polisyos/fabric/world/__init__.py:__all__",
-            "exports_scope": "no names proven by the bounded parser; not an empty runtime namespace",
-            "declared_export_candidates": [
-              "SEGMENTS_INDEX_NAME",
-              "WorldFactError",
-              "WorldIDError",
-              "WorldSegmentError",
-              "WorldSnapshotBackendUnavailable",
-              "WorldSnapshotFactWrite",
-              "WorldSnapshotNodeWrite",
-              "WorldSnapshotWriteRequest",
-              "WorldStoreError",
-              "WorldValidationError",
-              "append_world_segment_index",
-              "emit_attr_fact",
-              "emit_claim_facts",
-              "emit_doc_fragment_facts",
-              "emit_doc_meta_facts",
-              "emit_edge_fact",
-              "emit_world_event_facts",
-              "emit_world_node_facts",
-              "event_world_provenance_v1",
-              "load_world_fact_manifests",
-              "load_world_facts",
-              "persist_claim",
-              "persist_conflict_set",
-              "persist_doc_fragment",
-              "persist_doc_meta",
-              "persist_fact_segment_manifest",
-              "persist_quality_report",
-              "persist_trust_assessment",
-              "persist_world_event",
-              "stable_world_provenance_v1",
-              "validate_claim_id",
-              "validate_conflict_set_id",
-              "validate_doc_fragment_ids",
-              "validate_doc_meta_ids",
-              "validate_fact_is_world_abi",
-              "validate_quality_report_id",
-              "validate_trust_assessment_id",
-              "validate_world_event_id",
-              "validate_world_facts",
-              "write_world_fact_segment",
-              "write_world_snapshot"
-            ],
-            "candidate_scope": "Names in a finite source declaration before effect audit; not proved native exports, not included in known_export_count and not a completeness verdict.",
+            "complete": true,
+            "exports_scope": "Complete finite source-conditioned export profiles; exports lists only their common names. No backend condition or native availability was evaluated.",
             "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
           },
-          "source_export_profiles": []
+          "source_export_profiles": [
+            {
+              "schema_version": "policyos.source-export-profile.v1",
+              "conditions": [
+                {
+                  "expression": "_importlib_util.find_spec('duckdb') is not None",
+                  "value": false
+                }
+              ],
+              "exports": [
+                "SEGMENTS_INDEX_NAME",
+                "WorldFactError",
+                "WorldIDError",
+                "WorldSegmentError",
+                "WorldSnapshotBackendUnavailable",
+                "WorldSnapshotFactWrite",
+                "WorldSnapshotNodeWrite",
+                "WorldSnapshotWriteRequest",
+                "WorldStoreError",
+                "WorldValidationError",
+                "append_world_segment_index",
+                "emit_attr_fact",
+                "emit_claim_facts",
+                "emit_doc_fragment_facts",
+                "emit_doc_meta_facts",
+                "emit_edge_fact",
+                "emit_world_event_facts",
+                "emit_world_node_facts",
+                "event_world_provenance_v1",
+                "load_world_fact_manifests",
+                "load_world_facts",
+                "persist_claim",
+                "persist_conflict_set",
+                "persist_doc_fragment",
+                "persist_doc_meta",
+                "persist_fact_segment_manifest",
+                "persist_quality_report",
+                "persist_trust_assessment",
+                "persist_world_event",
+                "stable_world_provenance_v1",
+                "validate_claim_id",
+                "validate_conflict_set_id",
+                "validate_doc_fragment_ids",
+                "validate_doc_meta_ids",
+                "validate_fact_is_world_abi",
+                "validate_quality_report_id",
+                "validate_trust_assessment_id",
+                "validate_world_event_id",
+                "validate_world_facts",
+                "write_world_fact_segment",
+                "write_world_snapshot"
+              ],
+              "runtime_condition_evaluation": "UNRUN"
+            },
+            {
+              "schema_version": "policyos.source-export-profile.v1",
+              "conditions": [
+                {
+                  "expression": "_importlib_util.find_spec('duckdb') is not None",
+                  "value": true
+                }
+              ],
+              "exports": [
+                "SEGMENTS_INDEX_NAME",
+                "WorldFactError",
+                "WorldIDError",
+                "WorldSegmentError",
+                "WorldSnapshotBackendUnavailable",
+                "WorldSnapshotFactWrite",
+                "WorldSnapshotNodeWrite",
+                "WorldSnapshotWriteRequest",
+                "WorldStoreError",
+                "WorldValidationError",
+                "append_world_segment_index",
+                "emit_attr_fact",
+                "emit_claim_facts",
+                "emit_doc_fragment_facts",
+                "emit_doc_meta_facts",
+                "emit_edge_fact",
+                "emit_world_event_facts",
+                "emit_world_node_facts",
+                "event_world_provenance_v1",
+                "load_world_fact_manifests",
+                "load_world_facts",
+                "persist_claim",
+                "persist_conflict_set",
+                "persist_doc_fragment",
+                "persist_doc_meta",
+                "persist_fact_segment_manifest",
+                "persist_quality_report",
+                "persist_trust_assessment",
+                "persist_world_event",
+                "stable_world_provenance_v1",
+                "validate_claim_id",
+                "validate_conflict_set_id",
+                "validate_doc_fragment_ids",
+                "validate_doc_meta_ids",
+                "validate_fact_is_world_abi",
+                "validate_quality_report_id",
+                "validate_trust_assessment_id",
+                "validate_world_event_id",
+                "validate_world_facts",
+                "write_world_fact_segment",
+                "write_world_snapshot",
+                "MergeStrategy",
+                "WorldArtifactReadError",
+                "WorldKuzuCopyError",
+                "WorldKuzuImportError",
+                "WorldKuzuNotAvailable",
+                "WorldMaterializationError",
+                "WorldMaterializationPolicy",
+                "WorldMaterializeSegmentStats",
+                "WorldMaterializeStats",
+                "WorldMergeConflict",
+                "WorldSchemaError",
+                "WorldSegmentHashMismatch",
+                "apply_world_segment",
+                "ensure_world_kuzu_schema",
+                "ensure_world_materialized",
+                "ensure_world_schema",
+                "materialize_world_duckdb_from_fact_log",
+                "materialize_world_kuzu_from_duckdb",
+                "WorldBranchGovernanceEvidence",
+                "WorldBranchRecord",
+                "WorldSnapshotRecord",
+                "create_world_branch",
+                "create_world_snapshot",
+                "update_world_branch_head"
+              ],
+              "runtime_condition_evaluation": "UNRUN"
+            }
+          ]
         },
         {
           "module": "polisyos.fabric.docs",
@@ -11667,8 +12196,8 @@
         {
           "module": "polisyos.fabric.ingestion",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 17,
-          "known_export_count": 17,
+          "export_count": 20,
+          "known_export_count": 20,
           "exports": [
             "ConnectorManifestSpec",
             "DatasetFetchSpec",
@@ -11678,12 +12207,15 @@
             "SourceCollection",
             "SourceCollectionMember",
             "SourceRightsJournal",
+            "VerifiedPartitionCapture",
             "build_connector_provenance_graph",
             "build_filesystem_artifact_store",
             "canonicalize_ingestion_scalar",
             "load_provenance_graph",
             "load_source_collection",
             "load_source_evidence_bundle",
+            "read_verified_partition_capture",
+            "require_current_partition_capture",
             "resolve_ingestion_dependencies",
             "run_connectors_ingestion",
             "verify_live_ingestion_evidence_profile"
@@ -11712,8 +12244,74 @@
                 "path": "src/polisyos/fabric/ingestion/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 1647,
-                "sha256": "c41b334a1a4f1b882acf4fdb600aaca1abe8e27a4fcef20a345a351e5e742670"
+                "bytes": 2450,
+                "sha256": "2df7594802841bfd3e04380c78706c24b0c83bc501644ddd0a06a0a2f8fbed33"
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/_source_evidence_schema.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/finite_source_owner.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/ingestion.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/ingestion_providers.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/partition_capture.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/private_source.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/source_collection.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/source_progress.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/ingestion/source_rights.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               },
               {
                 "path": "src/polisyos/fabric/ingestion",
@@ -12259,6 +12857,30 @@
                 "operation": "is_dir",
                 "status": "present",
                 "result": true
+              },
+              {
+                "path": "src/polisyos/foundry/compile.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/foundry/compile/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/foundry/execute.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/foundry/execute/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               }
             ],
             "unresolved_by_construction": [
@@ -12305,12 +12927,6 @@
                 "status": "read",
                 "bytes": 287,
                 "sha256": "e0b6d24717028a59ff53a184e064e0f53b5eb726f3e868deec67aed006e6e35a"
-              },
-              {
-                "path": "src/polisyos/foundry/api",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -13040,8 +13656,8 @@
         {
           "module": "polisyos.foundry.execute",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 52,
-          "known_export_count": 52,
+          "export_count": 53,
+          "known_export_count": 53,
           "exports": [
             "BoundedNumericNPZError",
             "BoundedStateSnapshotInputs",
@@ -13059,6 +13675,7 @@
             "StateSnapshotInputReadUsage",
             "StateSnapshotInputReadRefusal",
             "SnapshotStateLayoutError",
+            "StatePathTraversalError",
             "admit_execution_source",
             "admit_execution_source_bounded",
             "apply_state_delta",
@@ -13120,8 +13737,8 @@
                 "path": "src/polisyos/foundry/execute/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10818,
-                "sha256": "96a4b5088fd908ed1fe911b22cbe0cb79097736f18a18c5480ea5f371209681b"
+                "bytes": 11047,
+                "sha256": "32d4a92826a199070debd606afeec38303f36d23fce1203477792bb2ca7ae8d3"
               },
               {
                 "path": "src/polisyos/foundry/execute",
@@ -15046,12 +15663,15 @@
         "polisyos.scientist.governance.continuous",
         "polisyos.scientist.methods.backtesting",
         "polisyos.scientist.methods.research_dag",
+        "polisyos.scientist.methods.search",
+        "polisyos.scientist.nodes.builtins.state_keys",
         "polisyos.scientist.orchestration.engine",
         "polisyos.scientist.replay",
         "polisyos.scientist.replay.deterministic",
         "polisyos.scientist.validation.policy_verified",
         "polisyos.scientist.agent",
-        "polisyos.scientist.policy_design"
+        "polisyos.scientist.policy_design",
+        "polisyos.scientist.publishing"
       ],
       "major_subsystem": true,
       "export_count": 67,
@@ -16385,6 +17005,723 @@
           "source_export_profiles": []
         },
         {
+          "module": "polisyos.scientist.methods.search",
+          "facade_mode_observed": "lazy_facade",
+          "export_count": 179,
+          "known_export_count": 179,
+          "exports": [
+            "StressObjectiveDirectionError",
+            "SENTINEL_METADATA_KEY",
+            "ActionableSideInformation",
+            "BaseObjective",
+            "BenchmarkRegistry",
+            "BenchmarkRegistryContract",
+            "BenchmarkRegistryEntry",
+            "BenchmarkRegistrySnapshot",
+            "BudgetDeficitObjective",
+            "CandidateProposal",
+            "CandidateStrategyContext",
+            "ChampionRegistryContract",
+            "CheapStage",
+            "ComplianceAuditEntry",
+            "CompositeObjective",
+            "CompositeStoppingCriterion",
+            "ComputeEconomicsDecision",
+            "CorrelationRecord",
+            "CorrelationRecordSnapshot",
+            "CPBASISConfig",
+            "CPBASISPlan",
+            "CPBASISScore",
+            "CorrelationTracker",
+            "CorrelationTrackerSnapshot",
+            "DiscoveryHypothesisRegistryContract",
+            "DiversityTracker",
+            "DriftAlert",
+            "EmploymentObjective",
+            "EvaluationBundle",
+            "ExclusionListBuilder",
+            "ExpensiveStage",
+            "GDPGrowthObjective",
+            "ImprovementPlateau",
+            "PlateauToleranceProfile",
+            "InequalityObjective",
+            "LatentGovernanceAssessment",
+            "LessonCard",
+            "LessonIndexEntry",
+            "LessonIndexSnapshot",
+            "LessonKind",
+            "LessonPattern",
+            "LessonQuery",
+            "LessonRegistry",
+            "LessonRegistryContract",
+            "LessonTrustLevel",
+            "LessonTransferBundle",
+            "MaxIterations",
+            "MaxWallTime",
+            "NegatedCompositeObjective",
+            "ObjectivePresets",
+            "MethodMetricObservation",
+            "MethodMetricPredicateEvidence",
+            "MethodMetricSourceUnit",
+            "ObjectiveScoreStatus",
+            "SelectedMethodMetricArtifactRef",
+            "ObjectiveValue",
+            "OptimizationDirection",
+            "OrchestratorFunnelService",
+            "ParetoRegistryContract",
+            "ParetoSnapshot",
+            "PlatformAttackResult",
+            "PlatformMetaEvaluationConfig",
+            "PlatformMetaEvaluationInput",
+            "PlatformMetaEvaluationReport",
+            "PlatformMetaEvaluator",
+            "PortfolioCombination",
+            "PortfolioEvaluationResult",
+            "PortfolioSearchMode",
+            "PortfolioSearchSpace",
+            "PortfolioSweep",
+            "PortfolioSweepConfig",
+            "PortfolioSweepReport",
+            "PredictiveVOIScheduler",
+            "PromotionEvidenceBundle",
+            "PromotionObservation",
+            "ProofAwareSBIScheduler",
+            "ProofGateReceipt",
+            "ProofGateStatus",
+            "SchedulingDecision",
+            "SearchService",
+            "SearchStage",
+            "SensitivityAwareCandidateGenerator",
+            "SBICalibrationPolicy",
+            "SBICalibrationSummary",
+            "SBIDesignCandidate",
+            "SBIInferenceFamily",
+            "SentinelCandidate",
+            "SentinelInjector",
+            "SentinelKind",
+            "SentinelObservation",
+            "SentinelSet",
+            "SimpleVOIScheduler",
+            "StageResult",
+            "StoppingCondition",
+            "StoppingCriterion",
+            "StoppingPresets",
+            "TargetAchieved",
+            "TellResult",
+            "TransferAuditHop",
+            "TransferContext",
+            "TransferPathBinding",
+            "TransferPolicy",
+            "TransferTenantScopeStatus",
+            "TransferScopeRefusal",
+            "TransferScopeRefusalReason",
+            "TransferScopeRefusedError",
+            "TransferSourceScope",
+            "VOIModelSnapshot",
+            "VOIModelStatus",
+            "VOIObservation",
+            "VOIRunReport",
+            "VOITrainingConfig",
+            "VOIDecisionRecord",
+            "VOIDecisionType",
+            "VulnerabilityFound",
+            "assess_latent_governance",
+            "build_cp_basis_design_plan",
+            "build_adversarial_challenge_voi_decision",
+            "build_stop_search_voi_decision",
+            "enrich_context_with_diversity",
+            "extract_sentinel_metadata",
+            "latent_governance_metadata",
+            "lesson_from_failure_card",
+            "load_actionable_side_information",
+            "load_lesson_card",
+            "load_platform_meta_evaluation_report",
+            "load_promotion_evidence_bundle",
+            "load_sentinel_set",
+            "persist_actionable_side_information",
+            "persist_lesson_card",
+            "persist_platform_meta_evaluation_report",
+            "persist_promotion_evidence_bundle",
+            "persist_sentinel_set",
+            "proof_gate_from_bridge",
+            "resolve_actionable_store",
+            "run_stress_test",
+            "scientist_blueprint_compliance_audit",
+            "strip_internal_candidate_metadata",
+            "success_lesson_from_outcome",
+            "build_voi_run_report",
+            "load_voi_run_report",
+            "persist_voi_run_report",
+            "scheduling_decision_to_voi_record",
+            "BurnInCohort",
+            "BurnInConfig",
+            "BurnInRunReport",
+            "build_default_burn_in_orchestrator",
+            "load_burn_in_report",
+            "persist_burn_in_report",
+            "run_burn_in",
+            "AcceptanceCriterionStatus",
+            "FunnelCalibrationReport",
+            "build_calibration_report",
+            "load_funnel_calibration_report",
+            "persist_funnel_calibration_report",
+            "render_calibration_report",
+            "MEASUREMENT_BASIS_REF",
+            "MEASUREMENT_COST_REF",
+            "MEASUREMENT_EXPERIMENT_REF",
+            "MeasurementCostBasis",
+            "MeasurementDecisionBasis",
+            "MeasurementExperiment",
+            "MeasurementObjectiveResult",
+            "read_measurement_decision",
+            "VOI_RUN_REPORT_KIND",
+            "AcquisitionType",
+            "BaseSearchStrategy",
+            "Evaluation",
+            "EvaluationStatus",
+            "GridSearchStrategy",
+            "ParameterBounds",
+            "ParameterType",
+            "PolicyCandidate",
+            "RandomSearchStrategy",
+            "ScalarParameterCodec",
+            "SearchSpace",
+            "StrategyAdapter",
+            "StrategyState",
+            "voi_run_report_inputs"
+          ],
+          "has___getattr__": true,
+          "has___dir__": false,
+          "source_file": "src/polisyos/scientist/methods/search/__init__.py",
+          "summary": "Stable search facade for candidate generation, funnel evaluation, and VOI routing.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/scientist/methods/search.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/__init__.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 15564,
+                "sha256": "89be47251be23dae68e771a643875b79e6fcd72761ed13931eeae07c1c9eba01"
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/AUTHORING.md",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/README.md",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/actionable_side_information.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/adapters.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/adversarial.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/artifact_minimality.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/benchmark_registry.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/blueprint_profile.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/calibration_report.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/cold_start.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/compliance_audit.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/contracts.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/controller.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/diversity.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/finite_programs.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/frontier.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/funnel",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/index.md",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/judge_passes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/judge_stack.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/judge_thresholds.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/latent_governance.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/latent_promotion.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/lessons.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/lifecycle.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/lifecycle_support.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/measured_decision.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/measurement_voi.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/objective.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/pareto_registry.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/portfolio.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/promotion_evidence.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/readiness.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/registry_contracts.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/run_state.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/sbi_scheduler.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/sensitivity_adapter.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/sentinels.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/service.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/stage_contracts.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/stages.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/stopping.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/strategies",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/transfer_context.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/uncertainty.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/voi_calibration.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/voi_models.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/methods/search/voi_scheduler.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.scientist.nodes.builtins.state_keys",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 152,
+          "known_export_count": 152,
+          "exports": [
+            "ARTIFACT_ABM_ALIGNMENT_REPORT_REF",
+            "ARTIFACT_ABSTRACTION_CERTIFICATE_REF",
+            "ARTIFACT_ALIGNMENT_REPORT_REF",
+            "ARTIFACT_BACKTEST_REPORT_REF",
+            "ARTIFACT_BOUNDS_BUNDLE_REF",
+            "ARTIFACT_CALIBRATION_VALIDATION_BUNDLE_REF",
+            "ARTIFACT_CAUSAL_CAPABILITY_CONTRACT_REF",
+            "ARTIFACT_CAUSAL_ENSEMBLE_ENVELOPE_REF",
+            "ARTIFACT_CAUSAL_ENSEMBLE_REF",
+            "ARTIFACT_BINARY_RISK_SENSITIVITY_RESULT_REF",
+            "ARTIFACT_CAUSAL_ENVELOPE_REF",
+            "ARTIFACT_CAUSAL_EVIDENCE_BUNDLE_REF",
+            "ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF",
+            "ARTIFACT_CAUSAL_METHOD_EVIDENCE_REF",
+            "ARTIFACT_CAUSAL_METHOD_RESULT_REF",
+            "ARTIFACT_CAUSAL_QUERY_ENVELOPE_REF",
+            "ARTIFACT_CAUSAL_QUERY_METHOD_EVIDENCE_REF",
+            "ARTIFACT_CAUSAL_QUERY_METHOD_RESULT_REF",
+            "ARTIFACT_CAUSAL_QUERY_RESULT_REF",
+            "ARTIFACT_CAUSAL_READINESS_BUNDLE_REF",
+            "ARTIFACT_CAUSAL_REPORT_REF",
+            "ARTIFACT_CAUSAL_VALIDITY_BUNDLE_REF",
+            "ARTIFACT_CHAMPION_POLICY_DOSSIER_REF",
+            "ARTIFACT_CLAIM_LEDGER_V2_REF",
+            "ARTIFACT_CLAIMS_REF",
+            "ARTIFACT_COMPOSITION_CERTIFICATE_REF",
+            "ARTIFACT_COMPOSITION_FAILURE_CARD_BUNDLE_REF",
+            "ARTIFACT_CONSTRAINT_REPORT_REF",
+            "ARTIFACT_CONSTRAINT_SATISFACTION_REPORT_REF",
+            "ARTIFACT_CONTINUOUS_GOVERNANCE_REPORT_REF",
+            "ARTIFACT_CONTEXT_ADAPTIVE_PARAMETER_BUNDLE_REF",
+            "ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF",
+            "ARTIFACT_DECISION_CARD_REF",
+            "ARTIFACT_DECISION_PACKET_REF",
+            "ARTIFACT_DECISION_READINESS_CONTRACT_REF",
+            "ARTIFACT_DISCOVERY_ARTIFACT_BUNDLE_REF",
+            "ARTIFACT_DRIFT_READINESS_REF",
+            "ARTIFACT_DISTRIBUTIONAL_EFFECT_BUNDLE_REF",
+            "ARTIFACT_DISTRIBUTIONAL_REPORT_REF",
+            "ARTIFACT_DYNAMIC_TREATMENT_REGIME_REF",
+            "ARTIFACT_ECONOMETRIC_ENVELOPE_REF",
+            "ARTIFACT_ECONOMETRIC_EVIDENCE_REF",
+            "ARTIFACT_ECONOMETRIC_RESULT_REF",
+            "ARTIFACT_EFFECT_TRAJECTORY_BUNDLE_REF",
+            "ARTIFACT_ENVIRONMENT_MANIFEST_REF",
+            "ARTIFACT_EVALUATOR_REPORT_REF",
+            "ARTIFACT_EXPLANATION_BUNDLE_REF",
+            "ARTIFACT_EXECUTION_PLAN_REF",
+            "ARTIFACT_EXEC_PLAN_REF",
+            "ARTIFACT_FAIRNESS_AUDIT_REPORT_REF",
+            "ARTIFACT_FINITE_STATE_ABSTRACTION_MAP_REF",
+            "ARTIFACT_FISCAL_FEEDBACK_LINK_REF",
+            "ARTIFACT_GOVERNANCE_GATE_PACKET_REF",
+            "ARTIFACT_HTE_RESULT_REF",
+            "ARTIFACT_HUMAN_REVIEW_DECISION_REF",
+            "ARTIFACT_HUMAN_REVIEW_PACKET_REF",
+            "ARTIFACT_IMPLEMENTATION_PLAN_REF",
+            "ARTIFACT_INPUT_BINDING_REPORT_REF",
+            "ARTIFACT_INTERFACE_MAPPING_REF",
+            "ARTIFACT_ITERATION_STATE_REF",
+            "ARTIFACT_JUDGE_VERDICT_REF",
+            "ARTIFACT_LEGAL_CANDIDATE_PACK_REF",
+            "ARTIFACT_LEGAL_SOURCE_PACK_REF",
+            "ARTIFACT_LITERATURE_PRIOR_GRAPH_REF",
+            "ARTIFACT_LITERATURE_PRIOR_REF",
+            "ARTIFACT_LOWERED_IR_REF",
+            "ARTIFACT_METHOD_CATALOG_SNAPSHOT_REF",
+            "ARTIFACT_METRICS_REF",
+            "ARTIFACT_METHOD_EXECUTION_BUNDLE_REF",
+            "ARTIFACT_METHOD_METRIC_BINDING_SET_REF",
+            "ARTIFACT_METRIC_OBSERVATION_BUNDLE_REF",
+            "ARTIFACT_METRIC_VALIDATION_REPORT_REF",
+            "ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF",
+            "ARTIFACT_NORM_IMPACT_REPORT_REF",
+            "ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF",
+            "ARTIFACT_PLATFORM_META_EVALUATION_REPORT_REF",
+            "ARTIFACT_POLICY_BRIEF_REF",
+            "ARTIFACT_POLICY_FRONTIER_REPORT_REF",
+            "ARTIFACT_POLICY_OPTION_SET_REF",
+            "ARTIFACT_POLICY_OUTPUT_BUNDLE_REF",
+            "ARTIFACT_POLICY_RECOMMENDATION_REF",
+            "ARTIFACT_POLICY_REQUEST_FRAME_REF",
+            "ARTIFACT_POLICY_TRANSPORTABILITY_REPORT_REF",
+            "ARTIFACT_POLICY_UNCERTAINTY_REPORT_REF",
+            "ARTIFACT_PREFLIGHT_REPORT_REF",
+            "ARTIFACT_PROGRAM_GRAPH_REF",
+            "ARTIFACT_PROOF_BUNDLE_REF",
+            "ARTIFACT_PROOF_COMPOSABILITY_CERTIFICATE_REF",
+            "ARTIFACT_PROOF_WITNESS_INDEX_REF",
+            "ARTIFACT_PROMOTION_EVIDENCE_BUNDLE_REF",
+            "ARTIFACT_PROPAGATION_REPORT_REF",
+            "ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF",
+            "ARTIFACT_REJECTED_ALTERNATIVES_SUMMARY_REF",
+            "ARTIFACT_RESEARCH_DAG_REF",
+            "ARTIFACT_REISSUE_PACKET_REF",
+            "ARTIFACT_REPLAYABLE_AUDIT_BUNDLE_REF",
+            "ARTIFACT_REPRODUCIBILITY_MANIFEST_REF",
+            "ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF",
+            "ARTIFACT_SBOM_REF",
+            "ARTIFACT_SELECTED_BASELINE_INCOME_DISTRIBUTION_REF",
+            "ARTIFACT_SELECTED_COUNTERFACTUAL_INCOME_DISTRIBUTION_REF",
+            "ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF",
+            "ARTIFACT_SENSITIVITY_RESULT_REF",
+            "ARTIFACT_SHIFT_DIAGNOSTIC_REPORT_REF",
+            "ARTIFACT_SIMULATION_CALIBRATION_RECEIPT_REF",
+            "ARTIFACT_SIMULATION_PROOF_BRIDGE_REF",
+            "ARTIFACT_SIMULATION_RESULT_REF",
+            "ARTIFACT_SIMULATION_SUMMARY_REF",
+            "ARTIFACT_SLOT_LAYOUT_REF",
+            "ARTIFACT_SOURCE_VERIFICATION_REPORT_REF",
+            "ARTIFACT_STATE_DELTA_REF",
+            "ARTIFACT_STATE_SNAPSHOT_REF",
+            "ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF",
+            "ARTIFACT_STRATEGIC_SCM_REF",
+            "ARTIFACT_STRESS_TEST_REPORT_REF",
+            "ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF",
+            "ARTIFACT_SUBGROUP_IMPACT_REPORT_REF",
+            "ARTIFACT_TEE_ATTESTATION_REF",
+            "ARTIFACT_TRANSPORTABILITY_RESULT_REF",
+            "ARTIFACT_TREASURY_PLAN_REF",
+            "ARTIFACT_VERIFIED_POLICY_REPORT_REF",
+            "ARTIFACT_VALIDATION_REPORT_REF",
+            "ARTIFACT_VOI_RUN_REPORT_REF",
+            "ARTIFACT_WELFARE_BUNDLE_REF",
+            "ARTIFACT_WITHDRAWAL_RECORD_REF",
+            "INPUT_CALIBRATION_REPORT_REF",
+            "INPUT_DATA_SNAPSHOT_REF",
+            "INPUT_DECISION_CUSTODY_ASSIGNMENT_REF",
+            "INPUT_REGISTERED_SQL_ADMISSION_REF",
+            "INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF",
+            "INPUT_DATA_VIEW_REQUEST_REF",
+            "INPUT_EXECUTION_PLAN_REF",
+            "INPUT_GRAPH_PRIOR_BUNDLE_REF",
+            "INPUT_INPUT_BINDINGS_REF",
+            "INPUT_KNOWLEDGE_BUNDLE_REF",
+            "INPUT_MODEL_SPEC_REF",
+            "INPUT_NORM_PACK_REF",
+            "INPUT_PARAMETER_OVERRIDE_BUNDLE_REF",
+            "INPUT_POLICY_SPEC_REF",
+            "INPUT_PRIOR_KNOWLEDGE_BUNDLE_REF",
+            "INPUT_PROMOTION_EVIDENCE_BUNDLE_REF",
+            "INPUT_REGISTRY_BUNDLE_REF",
+            "INPUT_RESEARCH_INTENT_REF",
+            "INPUT_STATE_SNAPSHOT_REF",
+            "INPUT_TRINITY_BUNDLE_REF",
+            "INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF",
+            "INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF",
+            "REPORT_CHANGE_PROPOSAL_REF",
+            "REPORT_COMPILE_REPORT_REF",
+            "REPORT_GOVERNANCE_REPORT_REF",
+            "REPORT_LEGAL_REPORT_REF",
+            "REPORT_LINK_REPORT_REF"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/scientist/nodes/builtins/state_keys.py",
+          "summary": "Public builtins state keys module API.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/scientist/nodes/builtins/state_keys.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/nodes/builtins/state_keys/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/nodes/builtins/state_keys.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 16058,
+                "sha256": "3b0bb43b0dd65b70c065a404a7633cbf603999e9cd86f6ecc1fe9062b7c70b00"
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
           "module": "polisyos.scientist.orchestration.engine",
           "facade_mode_observed": "lazy_facade",
           "export_count": 138,
@@ -17046,12 +18383,6 @@
                 "status": "read",
                 "bytes": 46734,
                 "sha256": "eb4a3ad1605f8244ac46717089df63d324e20bd965883944fff5561a9d6bacf1"
-              },
-              {
-                "path": "src/polisyos/scientist/replay/deterministic",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -17649,8 +18980,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 150,
-          "known_export_count": 150,
+          "export_count": 151,
+          "known_export_count": 151,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -17786,6 +19117,7 @@
             "load_policy_brief",
             "load_policy_candidate_schema",
             "load_policy_input",
+            "load_replayable_audit_bundle",
             "materialize_measured_decision",
             "materialize_translator_inputs",
             "persist_adversarial_scenario_bundle",
@@ -17827,8 +19159,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 12813,
-                "sha256": "bf0d3dc1d6762802561b1871d1fbbec94bb2a7d4f91249562106a38ddd243407"
+                "bytes": 12892,
+                "sha256": "2e28fd7be1eba3602199142de4c8ae0d6217ec4ccd418118d37d1be6286d9dd3"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",
@@ -17952,6 +19284,108 @@
               },
               {
                 "path": "src/polisyos/scientist/policy_design/translator.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.scientist.publishing",
+          "facade_mode_observed": "lazy_facade",
+          "export_count": 16,
+          "known_export_count": 16,
+          "exports": [
+            "COMPILER_BACKED_DECISION_CARD_FLAG",
+            "DECISION_GRADE_COMPILER_FLAG",
+            "DECISION_GRADE_EXPORT_KIND",
+            "DECISION_GRADE_EXPORT_SCHEMA_NAME",
+            "DECISION_GRADE_EXPORT_SCHEMA_VERSION",
+            "FORBIDDEN_PUBLIC_EXPORT_TOKENS",
+            "DecisionGradeExport",
+            "OutputAudience",
+            "OutputOmissionRecord",
+            "assert_decision_grade_exports_consistent",
+            "compile_decision_grade_export",
+            "compile_decision_grade_exports",
+            "decision_grade_export_inputs",
+            "load_decision_grade_export",
+            "persist_decision_grade_export",
+            "publish_decision"
+          ],
+          "has___getattr__": true,
+          "has___dir__": true,
+          "source_file": "src/polisyos/scientist/publishing/__init__.py",
+          "summary": "Canonical Scientist publishing package.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/scientist/publishing.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/__init__.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1066,
+                "sha256": "c4a9d2ee68b3466d39e4b737a7d0c8b911cb1ef9319b2f3ced18804d2827489d"
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/publisher.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/publisher/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/publisher.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 47140,
+                "sha256": "df55d2ac5114bb64ab8320f7ae2dd724d2e4e99c4f749c60e728cb2f4b2e0c6a"
+              },
+              {
+                "path": "src/polisyos/scientist/publishing",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/README.md",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/scientist/publishing/publisher.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -22736,6 +24170,18 @@
                 "operation": "is_dir",
                 "status": "present",
                 "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               }
             ],
             "unresolved_by_construction": [
@@ -22927,166 +24373,16 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "path": "src/polisyos/data_forge/read_api/academic.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
               },
               {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "path": "src/polisyos/data_forge/read_api/academic/__init__.py",
                 "operation": "is_file",
                 "status": "absent",
                 "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1913,
-                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1913,
-                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
@@ -23251,166 +24547,16 @@
                 "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
               },
               {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "path": "src/polisyos/data_forge/read_api/catalog.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
               },
               {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "path": "src/polisyos/data_forge/read_api/catalog/__init__.py",
                 "operation": "is_file",
                 "status": "absent",
                 "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1913,
-                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surfaces.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1913,
-                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
@@ -23575,6 +24721,18 @@
                 "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
               },
               {
+                "path": "src/polisyos/data_forge/read_api/compliance.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/compliance/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
                 "operation": "is_file",
                 "status": "present",
@@ -23737,6 +24895,18 @@
                 "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
               },
               {
+                "path": "src/polisyos/data_forge/read_api/legal.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/legal/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
                 "operation": "is_file",
                 "status": "present",
@@ -23816,6 +24986,366 @@
                 "status": "read",
                 "bytes": 1047,
                 "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/provenance.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/provenance/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/ukraine.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/ukraine/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
               },
               {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
@@ -24224,12 +25754,6 @@
                 "status": "read",
                 "bytes": 30574,
                 "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/academic",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -24546,12 +26070,6 @@
                 "status": "read",
                 "bytes": 25816,
                 "sha256": "61dbbb383bba4b116f276c84c33571a8530b4054156a102441031402315a0b66"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/catalog",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -24761,12 +26279,6 @@
                 "status": "read",
                 "bytes": 30574,
                 "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/legal",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -24923,12 +26435,6 @@
                 "status": "read",
                 "bytes": 30574,
                 "sha256": "977b98acd31f342f475b2d67d2ecea74aa875d63f32a475c20b76d48b7ebc082"
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/ukraine",
-                "operation": "is_dir",
-                "status": "absent",
-                "result": false
               }
             ],
             "unresolved_by_construction": [

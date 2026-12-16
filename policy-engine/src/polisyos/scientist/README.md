@@ -55,7 +55,7 @@ governance, and publishes replayable decision artifacts across the `ir`,
 - Governance lifecycle hubs in [`governance/continuous/`](governance/continuous/) and [`governance/human_review/`](governance/human_review/): post-publication validity, reissue, withdrawal, and human oversight
 - Validation hubs in [`validation/decision_validity.py`](validation/decision_validity.py), [`validation/policy_verified/`](validation/policy_verified/), and [`validation/verification/`](validation/verification/): decision lifecycle validation, verified-policy models/services, and proof-carrying verification
 - `builtin_nodes()` and `discover_scientist_nodes()` in [`nodes/__init__.py`](nodes/__init__.py): builtin node inventory and explicit `polisyos.scientist_nodes` component discovery
-- Publishing helpers in [`publishing/`](publishing/): canonical decision-grade export surface; legacy `publisher` imports are compatibility shims
+- Publishing helpers in [`publishing/`](publishing/): canonical decision-grade export surface. The former `polisyos.scientist.publisher` module has been retired.
 
 Runtime uses the first-party lazy advisory-memory bindings to select an
 explicitly requested lesson and reopen its evidence. The Scientist memory owner

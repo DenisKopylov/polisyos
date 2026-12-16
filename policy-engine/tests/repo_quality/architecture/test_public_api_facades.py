@@ -78,6 +78,12 @@ def test_normative_job_surface_uses_the_core_contract_facade() -> None:
     owner = importlib.import_module("polisyos.core.contracts.control")
     response = contracts.ControlJobResponse
     assert response is owner.ControlJobResponse
+    status = importlib.import_module("polisyos.runtime.http.services.control_job_support_status")
+    assert "ControlJobState" in contracts.__all__
+    assert (
+        status.ControlJobSupportStatusResponse.model_fields["state"].annotation
+        is owner.ControlJobState
+    )
     consumer = importlib.import_module("polisyos.runtime.http.services.control.generation_cycle")
     assert consumer.NormativeEvidenceSubmissionResponse.model_fields["job"].annotation is response
 
@@ -90,3 +96,47 @@ def test_governed_public_record_facade_preserves_owner_objects() -> None:
     assert set(owner.__all__) <= set(facade.__all__)
     for name in owner.__all__:
         assert getattr(facade, name) is getattr(owner, name)
+
+
+def test_cross_package_readers_use_the_declared_owner_objects() -> None:
+    """An importable implementation alone cannot satisfy the consumer contract."""
+    from polisyos.ir import artifacts
+    from polisyos.ir.artifacts import contracts
+    from polisyos.runtime.http.services import cycle_board_local_history
+    from polisyos.runtime.quality import local_data_only_test
+    from polisyos.scientist import policy_design, publishing
+    from polisyos.scientist.methods.backtesting import dated_replay
+    from polisyos.scientist.nodes.builtins import state_keys
+    from polisyos.scientist.policy_design import output
+    from polisyos.scientist.publishing import publisher
+    from polisyos.scientist.validation import policy_verified
+
+    assert "normalize_input_refs" in artifacts.__all__
+    assert artifacts.normalize_input_refs is contracts.normalize_input_refs
+    assert dated_replay.normalize_input_refs is artifacts.normalize_input_refs
+    assert "ARTIFACT_POLICY_REQUEST_FRAME_REF" in state_keys.__all__
+    assert (
+        cycle_board_local_history.ARTIFACT_POLICY_REQUEST_FRAME_REF
+        is state_keys.ARTIFACT_POLICY_REQUEST_FRAME_REF
+    )
+    assert "PolicyRequestFrame" in policy_verified.__all__
+    assert cycle_board_local_history.PolicyRequestFrame is policy_verified.PolicyRequestFrame
+    assert "load_replayable_audit_bundle" in policy_design.__all__
+    assert policy_design.load_replayable_audit_bundle is output.load_replayable_audit_bundle
+    assert local_data_only_test.load_replayable_audit_bundle is output.load_replayable_audit_bundle
+    assert "DecisionGradeExport" in publishing.__all__
+    for name in publishing.__all__:
+        assert getattr(publishing, name) is getattr(publisher, name)
+
+
+def test_document_exporters_share_owner_types_without_publishing_the_runtime_module() -> None:
+    from polisyos.core.contracts import bureaucratic, runtime
+    from polisyos.runtime.http.services import bureaucratic_docx, bureaucratic_rendering
+
+    assert "BureaucraticEditableDocx" in bureaucratic.__all__
+    assert "BureaucraticDocument" in bureaucratic.__all__
+    assert "ControlJobResponse" not in bureaucratic.__all__
+    assert bureaucratic_docx.BureaucraticEditableDocx is runtime.BureaucraticEditableDocx
+    assert bureaucratic_rendering.BureaucraticDocument is runtime.BureaucraticDocument
+    for name in bureaucratic.__all__:
+        assert getattr(bureaucratic, name) is getattr(runtime, name)

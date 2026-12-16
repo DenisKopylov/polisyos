@@ -363,7 +363,7 @@ timestamps
 ## `polisyos.core`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.contracts.memory_influence`, `polisyos.core.contracts.variable_binding`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
+- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.bureaucratic`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.contracts.memory_influence`, `polisyos.core.contracts.variable_binding`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/core/README.md`
@@ -380,7 +380,8 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1016 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1017 |
+| `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 17 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
 | `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 48 |
@@ -830,7 +831,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1016)</summary>
+<details><summary>Entrypoint exports (1017)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -1166,6 +1167,7 @@ ContinuationBranchRef
 ControlFailureEnvelope
 ControlJobCancellationRequest
 ControlJobResponse
+ControlJobState
 ControlPreAdmissionAttemptEventInfo
 ControlPreAdmissionAttemptResponse
 ControlPreAdmissionOwnerBinding
@@ -1853,6 +1855,36 @@ is_memory_influence_ref
 
 </details>
 
+#### `polisyos.core.contracts.bureaucratic`
+
+- Source: `src/polisyos/core/contracts/bureaucratic.py`
+- Facade: `eager_exports`
+- Summary: Core contracts shared by the draft renderer and editable document exporter.
+
+<details><summary>Entrypoint exports (17)</summary>
+
+```text
+BureaucraticAuthorship
+BureaucraticBlock
+BureaucraticDocument
+BureaucraticEditableDocx
+BureaucraticEpistemicKind
+BureaucraticEpistemicSummary
+BureaucraticExportFormat
+BureaucraticExportResponse
+BureaucraticGenre
+BureaucraticRenderRequest
+BureaucraticTemplateRef
+LineageCompactSummaryItem
+LineageRef
+QuantityUncertainty
+QuantityValue
+TemporalRef
+UnitRef
+```
+
+</details>
+
 #### `polisyos.core.contracts.forecast_profile_member`
 
 - Source: `src/polisyos/core/contracts/forecast_profile_member.py`
@@ -2528,7 +2560,7 @@ security
 ## `polisyos.ir`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.ir`, `polisyos.ir.analytics`, `polisyos.ir.analytics.calibration_diagnostics`, `polisyos.ir.api`, `polisyos.ir.governance`, `polisyos.ir.observation`, `polisyos.ir.connectors`, `polisyos.ir.kernel`, `polisyos.ir.loading`, `polisyos.ir.model_layer`, `polisyos.ir.registry`, `polisyos.ir.trinity`, `polisyos.ir.world`
+- Supported entrypoints: `polisyos.ir`, `polisyos.ir.analytics`, `polisyos.ir.analytics.calibration_diagnostics`, `polisyos.ir.api`, `polisyos.ir.artifacts`, `polisyos.ir.governance`, `polisyos.ir.observation`, `polisyos.ir.connectors`, `polisyos.ir.kernel`, `polisyos.ir.loading`, `polisyos.ir.model_layer`, `polisyos.ir.registry`, `polisyos.ir.trinity`, `polisyos.ir.world`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/ir/README.md`
@@ -2541,9 +2573,10 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 549 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 342 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 345 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
+| `polisyos.ir.artifacts` | `src/polisyos/ir/artifacts/__init__.py` | `eager_exports` | 34 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 107 |
 | `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 171 |
 | `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 52 |
@@ -3122,7 +3155,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (342)</summary>
+<details><summary>Entrypoint exports (345)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3338,6 +3371,7 @@ PrivacyAwareTransportCertificateRef
 PrivacyObservedMode
 ProofKernelInterventionType
 PropagationMethod
+QueryTarget
 QueryType
 ReadinessImpact
 ReconciliationCertificate
@@ -3421,6 +3455,7 @@ TruthfulnessStatus
 TruthfulnessTier
 UncertaintyEnvelope
 UncertaintySource
+VariableAssignment
 VersionedClaimVocabularyEnvelope
 WelfareBundle
 WelfareBundleRef
@@ -3433,6 +3468,7 @@ WinnersLosersEntry
 WinnersLosersTable
 adapt_legacy_claim_occurrence_as_v2_absence
 extract_truthfulness_receipt
+identification_plan_for_intervention
 load_ate_inference_basis
 load_backtest_pooling_policy
 load_backtest_report_candidate
@@ -3513,6 +3549,53 @@ RegistryItemId
 facade_export_names
 lazy_dir
 resolve_lazy_export
+```
+
+</details>
+
+#### `polisyos.ir.artifacts`
+
+- Source: `src/polisyos/ir/artifacts/__init__.py`
+- Facade: `eager_exports`
+- Summary: Public IR CAS boundary for artifact metadata, ref normalization, and JSON persistence helpers.
+
+<details><summary>Entrypoint exports (34)</summary>
+
+```text
+OBSERVATION_STREAM_TRANSPORT
+ArtifactDeltaEntry
+ArtifactDeltaEnvelope
+ArtifactID
+ArtifactLineageEdge
+ArtifactLineageGraph
+ArtifactLineageNode
+ArtifactLineageNodeKind
+ArtifactLineageRelationKind
+ArtifactStore
+ArtifactTaskBinding
+BinaryWireFormat
+CanonInfo
+DeltaSemantics
+IncrementalRelinkManifest
+InputRef
+InputRefLike
+ObservationBinaryBatchArtifact
+ObservationStreamCheckpoint
+ObservationStreamEntry
+ObservationStreamUpdate
+PutOptions
+SchemaInfo
+StorePutOptions
+StreamUpdateOperation
+TransportDescriptor
+TransportMode
+build_artifact_lineage_graph
+get_json_artifact
+normalize_artifact_ref
+normalize_input_refs
+normalize_input_sequence
+put_json_artifact
+to_store_put_options
 ```
 
 </details>
@@ -5135,9 +5218,9 @@ write_participation_requirement_bundle
 | `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 69 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
-| `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `unresolved_exports` | unknown (no names proven) |
+| `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (41/65) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 28 |
-| `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
+| `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 20 |
 | `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 21 |
 | `polisyos.fabric.product_integration` | `src/polisyos/fabric/product_integration/__init__.py` | `eager_exports` | 3 |
 
@@ -5537,14 +5620,138 @@ verify_live_ingestion_snapshot_profile
 #### `polisyos.fabric.world`
 
 - Source: `src/polisyos/fabric/world/__init__.py`
-- Facade: `unresolved_exports`
+- Facade: `lazy_facade`
 - Summary: Facade for emitting, validating, persisting, and materializing world facts.
-- Export resolution incomplete: `Unresolved conditional/mutated exports: src/polisyos/fabric/world/__init__.py:__all__`.
-- Export scope: `no names proven by the bounded parser; not an empty runtime namespace`
-- Candidate scope: `Names in a finite source declaration before effect audit; not proved native exports, not included in known_export_count and not a completeness verdict.`
-- Source evidence: 1 measured source reads; full path, byte-length, and SHA-256 receipts are in the companion inventory JSON.
+- Complete finite source-conditioned export profiles follow. These conditions were not evaluated against a native environment.
+- Common source exports: 41; there is no single unconditional export count.
 
-<details><summary>Source-declared candidates (41; native exports unproved)</summary>
+- Source conditions: `_importlib_util.find_spec('duckdb') is not None` = `false`
+- Profile schema: `policyos.source-export-profile.v1`; runtime condition evaluation: `UNRUN`.
+
+<details><summary>Conditional source exports (41)</summary>
+
+```text
+SEGMENTS_INDEX_NAME
+WorldFactError
+WorldIDError
+WorldSegmentError
+WorldSnapshotBackendUnavailable
+WorldSnapshotFactWrite
+WorldSnapshotNodeWrite
+WorldSnapshotWriteRequest
+WorldStoreError
+WorldValidationError
+append_world_segment_index
+emit_attr_fact
+emit_claim_facts
+emit_doc_fragment_facts
+emit_doc_meta_facts
+emit_edge_fact
+emit_world_event_facts
+emit_world_node_facts
+event_world_provenance_v1
+load_world_fact_manifests
+load_world_facts
+persist_claim
+persist_conflict_set
+persist_doc_fragment
+persist_doc_meta
+persist_fact_segment_manifest
+persist_quality_report
+persist_trust_assessment
+persist_world_event
+stable_world_provenance_v1
+validate_claim_id
+validate_conflict_set_id
+validate_doc_fragment_ids
+validate_doc_meta_ids
+validate_fact_is_world_abi
+validate_quality_report_id
+validate_trust_assessment_id
+validate_world_event_id
+validate_world_facts
+write_world_fact_segment
+write_world_snapshot
+```
+
+</details>
+
+- Source conditions: `_importlib_util.find_spec('duckdb') is not None` = `true`
+- Profile schema: `policyos.source-export-profile.v1`; runtime condition evaluation: `UNRUN`.
+
+<details><summary>Conditional source exports (65)</summary>
+
+```text
+SEGMENTS_INDEX_NAME
+WorldFactError
+WorldIDError
+WorldSegmentError
+WorldSnapshotBackendUnavailable
+WorldSnapshotFactWrite
+WorldSnapshotNodeWrite
+WorldSnapshotWriteRequest
+WorldStoreError
+WorldValidationError
+append_world_segment_index
+emit_attr_fact
+emit_claim_facts
+emit_doc_fragment_facts
+emit_doc_meta_facts
+emit_edge_fact
+emit_world_event_facts
+emit_world_node_facts
+event_world_provenance_v1
+load_world_fact_manifests
+load_world_facts
+persist_claim
+persist_conflict_set
+persist_doc_fragment
+persist_doc_meta
+persist_fact_segment_manifest
+persist_quality_report
+persist_trust_assessment
+persist_world_event
+stable_world_provenance_v1
+validate_claim_id
+validate_conflict_set_id
+validate_doc_fragment_ids
+validate_doc_meta_ids
+validate_fact_is_world_abi
+validate_quality_report_id
+validate_trust_assessment_id
+validate_world_event_id
+validate_world_facts
+write_world_fact_segment
+write_world_snapshot
+MergeStrategy
+WorldArtifactReadError
+WorldKuzuCopyError
+WorldKuzuImportError
+WorldKuzuNotAvailable
+WorldMaterializationError
+WorldMaterializationPolicy
+WorldMaterializeSegmentStats
+WorldMaterializeStats
+WorldMergeConflict
+WorldSchemaError
+WorldSegmentHashMismatch
+apply_world_segment
+ensure_world_kuzu_schema
+ensure_world_materialized
+ensure_world_schema
+materialize_world_duckdb_from_fact_log
+materialize_world_kuzu_from_duckdb
+WorldBranchGovernanceEvidence
+WorldBranchRecord
+WorldSnapshotRecord
+create_world_branch
+create_world_snapshot
+update_world_branch_head
+```
+
+</details>
+
+<details><summary>Common source exports (41)</summary>
 
 ```text
 SEGMENTS_INDEX_NAME
@@ -5639,7 +5846,7 @@ structure_doc
 - Facade: `lazy_facade`
 - Summary: Fabric ingestion runtime and provider dependencies.
 
-<details><summary>Entrypoint exports (17)</summary>
+<details><summary>Entrypoint exports (20)</summary>
 
 ```text
 ConnectorManifestSpec
@@ -5650,12 +5857,15 @@ RawFetchResultSink
 SourceCollection
 SourceCollectionMember
 SourceRightsJournal
+VerifiedPartitionCapture
 build_connector_provenance_graph
 build_filesystem_artifact_store
 canonicalize_ingestion_scalar
 load_provenance_graph
 load_source_collection
 load_source_evidence_bundle
+read_verified_partition_capture
+require_current_partition_capture
 resolve_ingestion_dependencies
 run_connectors_ingestion
 verify_live_ingestion_evidence_profile
@@ -5811,7 +6021,7 @@ world
 | `polisyos.foundry.analysis` | `src/polisyos/foundry/analysis/__init__.py` | `eager_exports` | 19 |
 | `polisyos.foundry.calibration` | `src/polisyos/foundry/calibration/__init__.py` | `eager_exports` | 115 |
 | `polisyos.foundry.data_plane` | `src/polisyos/foundry/data_plane/__init__.py` | `eager_exports` | 34 |
-| `polisyos.foundry.execute` | `src/polisyos/foundry/execute/__init__.py` | `lazy_facade` | 52 |
+| `polisyos.foundry.execute` | `src/polisyos/foundry/execute/__init__.py` | `lazy_facade` | 53 |
 | `polisyos.foundry.methods` | `src/polisyos/foundry/methods/__init__.py` | `lazy_facade` | 237 |
 | `polisyos.foundry.methods.artifacts` | `src/polisyos/foundry/methods/artifacts/__init__.py` | `eager_exports` | 15 |
 | `polisyos.foundry.methods.backends` | `src/polisyos/foundry/methods/backends/__init__.py` | `lazy_facade` | 25 |
@@ -6151,7 +6361,7 @@ selected_tensor_value_sha256
 - Facade: `lazy_facade`
 - Summary: Stable execute facade for compiled Foundry plans.
 
-<details><summary>Entrypoint exports (52)</summary>
+<details><summary>Entrypoint exports (53)</summary>
 
 ```text
 BoundedNumericNPZError
@@ -6170,6 +6380,7 @@ SnapshotStateInputReadRefusal
 StateSnapshotInputReadUsage
 StateSnapshotInputReadRefusal
 SnapshotStateLayoutError
+StatePathTraversalError
 admit_execution_source
 admit_execution_source_bounded
 apply_state_delta
@@ -6957,7 +7168,7 @@ validate_source_bound_gcm_spec
 ## `polisyos.scientist`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.scientist`, `polisyos.scientist.adapters`, `polisyos.scientist.compute`, `polisyos.scientist.evidence.claims`, `polisyos.scientist.governance.continuous`, `polisyos.scientist.methods.backtesting`, `polisyos.scientist.methods.research_dag`, `polisyos.scientist.orchestration.engine`, `polisyos.scientist.replay`, `polisyos.scientist.replay.deterministic`, `polisyos.scientist.validation.policy_verified`, `polisyos.scientist.agent`, `polisyos.scientist.policy_design`
+- Supported entrypoints: `polisyos.scientist`, `polisyos.scientist.adapters`, `polisyos.scientist.compute`, `polisyos.scientist.evidence.claims`, `polisyos.scientist.governance.continuous`, `polisyos.scientist.methods.backtesting`, `polisyos.scientist.methods.research_dag`, `polisyos.scientist.methods.search`, `polisyos.scientist.nodes.builtins.state_keys`, `polisyos.scientist.orchestration.engine`, `polisyos.scientist.replay`, `polisyos.scientist.replay.deterministic`, `polisyos.scientist.validation.policy_verified`, `polisyos.scientist.agent`, `polisyos.scientist.policy_design`, `polisyos.scientist.publishing`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/scientist/README.md`
@@ -6976,12 +7187,15 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 92 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
+| `polisyos.scientist.methods.search` | `src/polisyos/scientist/methods/search/__init__.py` | `lazy_facade` | 179 |
+| `polisyos.scientist.nodes.builtins.state_keys` | `src/polisyos/scientist/nodes/builtins/state_keys.py` | `eager_exports` | 152 |
 | `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 138 |
 | `polisyos.scientist.replay` | `src/polisyos/scientist/replay/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 150 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 151 |
+| `polisyos.scientist.publishing` | `src/polisyos/scientist/publishing/__init__.py` | `lazy_facade` | 16 |
 
 #### `polisyos.scientist`
 
@@ -7432,6 +7646,363 @@ validate_source_invalidation_event
 
 </details>
 
+#### `polisyos.scientist.methods.search`
+
+- Source: `src/polisyos/scientist/methods/search/__init__.py`
+- Facade: `lazy_facade`
+- Summary: Stable search facade for candidate generation, funnel evaluation, and VOI routing.
+
+<details><summary>Entrypoint exports (179)</summary>
+
+```text
+StressObjectiveDirectionError
+SENTINEL_METADATA_KEY
+ActionableSideInformation
+BaseObjective
+BenchmarkRegistry
+BenchmarkRegistryContract
+BenchmarkRegistryEntry
+BenchmarkRegistrySnapshot
+BudgetDeficitObjective
+CandidateProposal
+CandidateStrategyContext
+ChampionRegistryContract
+CheapStage
+ComplianceAuditEntry
+CompositeObjective
+CompositeStoppingCriterion
+ComputeEconomicsDecision
+CorrelationRecord
+CorrelationRecordSnapshot
+CPBASISConfig
+CPBASISPlan
+CPBASISScore
+CorrelationTracker
+CorrelationTrackerSnapshot
+DiscoveryHypothesisRegistryContract
+DiversityTracker
+DriftAlert
+EmploymentObjective
+EvaluationBundle
+ExclusionListBuilder
+ExpensiveStage
+GDPGrowthObjective
+ImprovementPlateau
+PlateauToleranceProfile
+InequalityObjective
+LatentGovernanceAssessment
+LessonCard
+LessonIndexEntry
+LessonIndexSnapshot
+LessonKind
+LessonPattern
+LessonQuery
+LessonRegistry
+LessonRegistryContract
+LessonTrustLevel
+LessonTransferBundle
+MaxIterations
+MaxWallTime
+NegatedCompositeObjective
+ObjectivePresets
+MethodMetricObservation
+MethodMetricPredicateEvidence
+MethodMetricSourceUnit
+ObjectiveScoreStatus
+SelectedMethodMetricArtifactRef
+ObjectiveValue
+OptimizationDirection
+OrchestratorFunnelService
+ParetoRegistryContract
+ParetoSnapshot
+PlatformAttackResult
+PlatformMetaEvaluationConfig
+PlatformMetaEvaluationInput
+PlatformMetaEvaluationReport
+PlatformMetaEvaluator
+PortfolioCombination
+PortfolioEvaluationResult
+PortfolioSearchMode
+PortfolioSearchSpace
+PortfolioSweep
+PortfolioSweepConfig
+PortfolioSweepReport
+PredictiveVOIScheduler
+PromotionEvidenceBundle
+PromotionObservation
+ProofAwareSBIScheduler
+ProofGateReceipt
+ProofGateStatus
+SchedulingDecision
+SearchService
+SearchStage
+SensitivityAwareCandidateGenerator
+SBICalibrationPolicy
+SBICalibrationSummary
+SBIDesignCandidate
+SBIInferenceFamily
+SentinelCandidate
+SentinelInjector
+SentinelKind
+SentinelObservation
+SentinelSet
+SimpleVOIScheduler
+StageResult
+StoppingCondition
+StoppingCriterion
+StoppingPresets
+TargetAchieved
+TellResult
+TransferAuditHop
+TransferContext
+TransferPathBinding
+TransferPolicy
+TransferTenantScopeStatus
+TransferScopeRefusal
+TransferScopeRefusalReason
+TransferScopeRefusedError
+TransferSourceScope
+VOIModelSnapshot
+VOIModelStatus
+VOIObservation
+VOIRunReport
+VOITrainingConfig
+VOIDecisionRecord
+VOIDecisionType
+VulnerabilityFound
+assess_latent_governance
+build_cp_basis_design_plan
+build_adversarial_challenge_voi_decision
+build_stop_search_voi_decision
+enrich_context_with_diversity
+extract_sentinel_metadata
+latent_governance_metadata
+lesson_from_failure_card
+load_actionable_side_information
+load_lesson_card
+load_platform_meta_evaluation_report
+load_promotion_evidence_bundle
+load_sentinel_set
+persist_actionable_side_information
+persist_lesson_card
+persist_platform_meta_evaluation_report
+persist_promotion_evidence_bundle
+persist_sentinel_set
+proof_gate_from_bridge
+resolve_actionable_store
+run_stress_test
+scientist_blueprint_compliance_audit
+strip_internal_candidate_metadata
+success_lesson_from_outcome
+build_voi_run_report
+load_voi_run_report
+persist_voi_run_report
+scheduling_decision_to_voi_record
+BurnInCohort
+BurnInConfig
+BurnInRunReport
+build_default_burn_in_orchestrator
+load_burn_in_report
+persist_burn_in_report
+run_burn_in
+AcceptanceCriterionStatus
+FunnelCalibrationReport
+build_calibration_report
+load_funnel_calibration_report
+persist_funnel_calibration_report
+render_calibration_report
+MEASUREMENT_BASIS_REF
+MEASUREMENT_COST_REF
+MEASUREMENT_EXPERIMENT_REF
+MeasurementCostBasis
+MeasurementDecisionBasis
+MeasurementExperiment
+MeasurementObjectiveResult
+read_measurement_decision
+VOI_RUN_REPORT_KIND
+AcquisitionType
+BaseSearchStrategy
+Evaluation
+EvaluationStatus
+GridSearchStrategy
+ParameterBounds
+ParameterType
+PolicyCandidate
+RandomSearchStrategy
+ScalarParameterCodec
+SearchSpace
+StrategyAdapter
+StrategyState
+voi_run_report_inputs
+```
+
+</details>
+
+#### `polisyos.scientist.nodes.builtins.state_keys`
+
+- Source: `src/polisyos/scientist/nodes/builtins/state_keys.py`
+- Facade: `eager_exports`
+- Summary: Public builtins state keys module API.
+
+<details><summary>Entrypoint exports (152)</summary>
+
+```text
+ARTIFACT_ABM_ALIGNMENT_REPORT_REF
+ARTIFACT_ABSTRACTION_CERTIFICATE_REF
+ARTIFACT_ALIGNMENT_REPORT_REF
+ARTIFACT_BACKTEST_REPORT_REF
+ARTIFACT_BOUNDS_BUNDLE_REF
+ARTIFACT_CALIBRATION_VALIDATION_BUNDLE_REF
+ARTIFACT_CAUSAL_CAPABILITY_CONTRACT_REF
+ARTIFACT_CAUSAL_ENSEMBLE_ENVELOPE_REF
+ARTIFACT_CAUSAL_ENSEMBLE_REF
+ARTIFACT_BINARY_RISK_SENSITIVITY_RESULT_REF
+ARTIFACT_CAUSAL_ENVELOPE_REF
+ARTIFACT_CAUSAL_EVIDENCE_BUNDLE_REF
+ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF
+ARTIFACT_CAUSAL_METHOD_EVIDENCE_REF
+ARTIFACT_CAUSAL_METHOD_RESULT_REF
+ARTIFACT_CAUSAL_QUERY_ENVELOPE_REF
+ARTIFACT_CAUSAL_QUERY_METHOD_EVIDENCE_REF
+ARTIFACT_CAUSAL_QUERY_METHOD_RESULT_REF
+ARTIFACT_CAUSAL_QUERY_RESULT_REF
+ARTIFACT_CAUSAL_READINESS_BUNDLE_REF
+ARTIFACT_CAUSAL_REPORT_REF
+ARTIFACT_CAUSAL_VALIDITY_BUNDLE_REF
+ARTIFACT_CHAMPION_POLICY_DOSSIER_REF
+ARTIFACT_CLAIM_LEDGER_V2_REF
+ARTIFACT_CLAIMS_REF
+ARTIFACT_COMPOSITION_CERTIFICATE_REF
+ARTIFACT_COMPOSITION_FAILURE_CARD_BUNDLE_REF
+ARTIFACT_CONSTRAINT_REPORT_REF
+ARTIFACT_CONSTRAINT_SATISFACTION_REPORT_REF
+ARTIFACT_CONTINUOUS_GOVERNANCE_REPORT_REF
+ARTIFACT_CONTEXT_ADAPTIVE_PARAMETER_BUNDLE_REF
+ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF
+ARTIFACT_DECISION_CARD_REF
+ARTIFACT_DECISION_PACKET_REF
+ARTIFACT_DECISION_READINESS_CONTRACT_REF
+ARTIFACT_DISCOVERY_ARTIFACT_BUNDLE_REF
+ARTIFACT_DRIFT_READINESS_REF
+ARTIFACT_DISTRIBUTIONAL_EFFECT_BUNDLE_REF
+ARTIFACT_DISTRIBUTIONAL_REPORT_REF
+ARTIFACT_DYNAMIC_TREATMENT_REGIME_REF
+ARTIFACT_ECONOMETRIC_ENVELOPE_REF
+ARTIFACT_ECONOMETRIC_EVIDENCE_REF
+ARTIFACT_ECONOMETRIC_RESULT_REF
+ARTIFACT_EFFECT_TRAJECTORY_BUNDLE_REF
+ARTIFACT_ENVIRONMENT_MANIFEST_REF
+ARTIFACT_EVALUATOR_REPORT_REF
+ARTIFACT_EXPLANATION_BUNDLE_REF
+ARTIFACT_EXECUTION_PLAN_REF
+ARTIFACT_EXEC_PLAN_REF
+ARTIFACT_FAIRNESS_AUDIT_REPORT_REF
+ARTIFACT_FINITE_STATE_ABSTRACTION_MAP_REF
+ARTIFACT_FISCAL_FEEDBACK_LINK_REF
+ARTIFACT_GOVERNANCE_GATE_PACKET_REF
+ARTIFACT_HTE_RESULT_REF
+ARTIFACT_HUMAN_REVIEW_DECISION_REF
+ARTIFACT_HUMAN_REVIEW_PACKET_REF
+ARTIFACT_IMPLEMENTATION_PLAN_REF
+ARTIFACT_INPUT_BINDING_REPORT_REF
+ARTIFACT_INTERFACE_MAPPING_REF
+ARTIFACT_ITERATION_STATE_REF
+ARTIFACT_JUDGE_VERDICT_REF
+ARTIFACT_LEGAL_CANDIDATE_PACK_REF
+ARTIFACT_LEGAL_SOURCE_PACK_REF
+ARTIFACT_LITERATURE_PRIOR_GRAPH_REF
+ARTIFACT_LITERATURE_PRIOR_REF
+ARTIFACT_LOWERED_IR_REF
+ARTIFACT_METHOD_CATALOG_SNAPSHOT_REF
+ARTIFACT_METRICS_REF
+ARTIFACT_METHOD_EXECUTION_BUNDLE_REF
+ARTIFACT_METHOD_METRIC_BINDING_SET_REF
+ARTIFACT_METRIC_OBSERVATION_BUNDLE_REF
+ARTIFACT_METRIC_VALIDATION_REPORT_REF
+ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF
+ARTIFACT_NORM_IMPACT_REPORT_REF
+ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF
+ARTIFACT_PLATFORM_META_EVALUATION_REPORT_REF
+ARTIFACT_POLICY_BRIEF_REF
+ARTIFACT_POLICY_FRONTIER_REPORT_REF
+ARTIFACT_POLICY_OPTION_SET_REF
+ARTIFACT_POLICY_OUTPUT_BUNDLE_REF
+ARTIFACT_POLICY_RECOMMENDATION_REF
+ARTIFACT_POLICY_REQUEST_FRAME_REF
+ARTIFACT_POLICY_TRANSPORTABILITY_REPORT_REF
+ARTIFACT_POLICY_UNCERTAINTY_REPORT_REF
+ARTIFACT_PREFLIGHT_REPORT_REF
+ARTIFACT_PROGRAM_GRAPH_REF
+ARTIFACT_PROOF_BUNDLE_REF
+ARTIFACT_PROOF_COMPOSABILITY_CERTIFICATE_REF
+ARTIFACT_PROOF_WITNESS_INDEX_REF
+ARTIFACT_PROMOTION_EVIDENCE_BUNDLE_REF
+ARTIFACT_PROPAGATION_REPORT_REF
+ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF
+ARTIFACT_REJECTED_ALTERNATIVES_SUMMARY_REF
+ARTIFACT_RESEARCH_DAG_REF
+ARTIFACT_REISSUE_PACKET_REF
+ARTIFACT_REPLAYABLE_AUDIT_BUNDLE_REF
+ARTIFACT_REPRODUCIBILITY_MANIFEST_REF
+ARTIFACT_RETAINED_FABRIC_INPUT_SCOPE_REF
+ARTIFACT_SBOM_REF
+ARTIFACT_SELECTED_BASELINE_INCOME_DISTRIBUTION_REF
+ARTIFACT_SELECTED_COUNTERFACTUAL_INCOME_DISTRIBUTION_REF
+ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF
+ARTIFACT_SENSITIVITY_RESULT_REF
+ARTIFACT_SHIFT_DIAGNOSTIC_REPORT_REF
+ARTIFACT_SIMULATION_CALIBRATION_RECEIPT_REF
+ARTIFACT_SIMULATION_PROOF_BRIDGE_REF
+ARTIFACT_SIMULATION_RESULT_REF
+ARTIFACT_SIMULATION_SUMMARY_REF
+ARTIFACT_SLOT_LAYOUT_REF
+ARTIFACT_SOURCE_VERIFICATION_REPORT_REF
+ARTIFACT_STATE_DELTA_REF
+ARTIFACT_STATE_SNAPSHOT_REF
+ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF
+ARTIFACT_STRATEGIC_SCM_REF
+ARTIFACT_STRESS_TEST_REPORT_REF
+ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF
+ARTIFACT_SUBGROUP_IMPACT_REPORT_REF
+ARTIFACT_TEE_ATTESTATION_REF
+ARTIFACT_TRANSPORTABILITY_RESULT_REF
+ARTIFACT_TREASURY_PLAN_REF
+ARTIFACT_VERIFIED_POLICY_REPORT_REF
+ARTIFACT_VALIDATION_REPORT_REF
+ARTIFACT_VOI_RUN_REPORT_REF
+ARTIFACT_WELFARE_BUNDLE_REF
+ARTIFACT_WITHDRAWAL_RECORD_REF
+INPUT_CALIBRATION_REPORT_REF
+INPUT_DATA_SNAPSHOT_REF
+INPUT_DECISION_CUSTODY_ASSIGNMENT_REF
+INPUT_REGISTERED_SQL_ADMISSION_REF
+INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF
+INPUT_DATA_VIEW_REQUEST_REF
+INPUT_EXECUTION_PLAN_REF
+INPUT_GRAPH_PRIOR_BUNDLE_REF
+INPUT_INPUT_BINDINGS_REF
+INPUT_KNOWLEDGE_BUNDLE_REF
+INPUT_MODEL_SPEC_REF
+INPUT_NORM_PACK_REF
+INPUT_PARAMETER_OVERRIDE_BUNDLE_REF
+INPUT_POLICY_SPEC_REF
+INPUT_PRIOR_KNOWLEDGE_BUNDLE_REF
+INPUT_PROMOTION_EVIDENCE_BUNDLE_REF
+INPUT_REGISTRY_BUNDLE_REF
+INPUT_RESEARCH_INTENT_REF
+INPUT_STATE_SNAPSHOT_REF
+INPUT_TRINITY_BUNDLE_REF
+INPUT_UKRAINE_FOUNDRY_METHOD_BUNDLE_REF
+INPUT_UKRAINE_SELECTED_METHOD_CONTRACT_REF
+REPORT_CHANGE_PROPOSAL_REF
+REPORT_COMPILE_REPORT_REF
+REPORT_GOVERNANCE_REPORT_REF
+REPORT_LEGAL_REPORT_REF
+REPORT_LINK_REPORT_REF
+```
+
+</details>
+
 #### `polisyos.scientist.orchestration.engine`
 
 - Source: `src/polisyos/scientist/orchestration/engine/__init__.py`
@@ -7818,7 +8389,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (150)</summary>
+<details><summary>Entrypoint exports (151)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -7955,6 +8526,7 @@ load_policy_artifact_bundle
 load_policy_brief
 load_policy_candidate_schema
 load_policy_input
+load_replayable_audit_bundle
 materialize_measured_decision
 materialize_translator_inputs
 persist_adversarial_scenario_bundle
@@ -7971,6 +8543,35 @@ select_current_policy_rule
 trace_to_mutation_hints
 validate_selected_workflow_stress_intent
 verify_selected_normative_decision
+```
+
+</details>
+
+#### `polisyos.scientist.publishing`
+
+- Source: `src/polisyos/scientist/publishing/__init__.py`
+- Facade: `lazy_facade`
+- Summary: Canonical Scientist publishing package.
+
+<details><summary>Entrypoint exports (16)</summary>
+
+```text
+COMPILER_BACKED_DECISION_CARD_FLAG
+DECISION_GRADE_COMPILER_FLAG
+DECISION_GRADE_EXPORT_KIND
+DECISION_GRADE_EXPORT_SCHEMA_NAME
+DECISION_GRADE_EXPORT_SCHEMA_VERSION
+FORBIDDEN_PUBLIC_EXPORT_TOKENS
+DecisionGradeExport
+OutputAudience
+OutputOmissionRecord
+assert_decision_grade_exports_consistent
+compile_decision_grade_export
+compile_decision_grade_exports
+decision_grade_export_inputs
+load_decision_grade_export
+persist_decision_grade_export
+publish_decision
 ```
 
 </details>

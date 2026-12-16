@@ -7436,7 +7436,7 @@ class AcquisitionWorldGrowthBridge:
     ) -> tuple[WorldModelRecord, artifacts.ArtifactRef, artifacts.ArtifactRef, Decimal]:
         import numpy as np
 
-        from polisyos.core.contracts.fabric import AcquiredObservationDataSnapshotLineage
+        from polisyos.core.contracts import AcquiredObservationDataSnapshotLineage
         from polisyos.foundry.execute import get_state_path, load_state_snapshot
         from polisyos.runtime.quality.candidate_simulation import CandidateSimulationN5InputV5
         from polisyos.runtime.quality.generation_source import GenerationSourceRepository

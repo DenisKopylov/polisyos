@@ -47,7 +47,9 @@ is metadata and does not certify that a backend can be used.
 | `ensure_world_materialized()` / `materialize_world_duckdb_from_fact_log()` | Materialize a fact-log root into DuckDB projections.               |
 | `materialize_world_kuzu_from_duckdb()`                                     | Optional graph-export path for Kuzu.                               |
 | `MergeStrategy` / `WorldMergeConflict`                                     | Conflict model for repeated materialization and branch merges.     |
-| `polisyos.fabric.world.store.create_world_snapshot()` and related helpers  | Snapshot, branch, GC, and merge helpers used by time-travel flows. |
+| `polisyos.fabric.world.create_world_snapshot()` | Retain a snapshot with the optional DuckDB backend. |
+| `polisyos.fabric.resolve_world_snapshot()`, `polisyos.fabric.get_world_branch()` | Read retained snapshot metadata and branch state. |
+| `polisyos.fabric.world.update_world_branch_head()` | Apply the store's revision and evidence checks before changing a branch. |
 
 ## Depends On / Depended On By
 

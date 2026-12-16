@@ -90,6 +90,24 @@ from tests._helpers.world_model_record import (
 SNAPSHOT_ID = "snapshot-2026-05-24"
 
 
+def test_foundry_execute_facade_preserves_state_path_error_identity() -> None:
+    from importlib import import_module
+    from types import SimpleNamespace
+
+    from polisyos.foundry.methods.exceptions import (
+        StatePathTraversalError as CanonicalStatePathTraversalError,
+    )
+
+    execute = import_module("polisyos.foundry.execute")
+    assert "StatePathTraversalError" in execute.__all__
+    assert execute.StatePathTraversalError is CanonicalStatePathTraversalError
+    state = SimpleNamespace(snapshot_id=SNAPSHOT_ID)
+    assert execute.get_state_path(state, "snapshot_id") == SNAPSHOT_ID
+    with pytest.raises(execute.StatePathTraversalError) as caught:
+        execute.get_state_path(state, "missing_slot")
+    assert type(caught.value) is CanonicalStatePathTraversalError
+
+
 def _future_substrate_registration() -> SubstrateRegistration:
     return SubstrateRegistration(
         source_id="acquisition:test_future_source",

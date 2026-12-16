@@ -67,8 +67,7 @@ from polisyos.ir import InputRef as IRInputRef
 from polisyos.ir.analytics.phase4_dynamics import persist_abm_result
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts.protocol import ArtifactStore
-    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.artifacts import ArtifactStore, FileSystemCAS
     from polisyos.ir.registry.refs import ABMResultRef
 
 

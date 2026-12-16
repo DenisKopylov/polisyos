@@ -40,13 +40,23 @@ from polisyos.fabric.docs.epoch_source_basis import (
     read_document_source_observation,
 )
 from polisyos.fabric.docs.library import document_representation_sha256
+from polisyos.fabric.ingestion import (
+    VerifiedPartitionCapture,
+    read_verified_partition_capture,
+    require_current_partition_capture,
+)
 from polisyos.fabric.ingestion.finite_source_owner import (
     FiniteJsonlSourceOwner,
     FiniteSourceOwnerError,
 )
 from polisyos.fabric.ingestion.partition_capture import (
-    read_verified_partition_capture,
-    require_current_partition_capture,
+    VerifiedPartitionCapture as _CanonicalVerifiedPartitionCapture,
+)
+from polisyos.fabric.ingestion.partition_capture import (
+    read_verified_partition_capture as _canonical_read_verified_partition_capture,
+)
+from polisyos.fabric.ingestion.partition_capture import (
+    require_current_partition_capture as _canonical_require_current_partition_capture,
 )
 from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
 from polisyos.fabric.ingestion.source_rights import (
@@ -241,6 +251,9 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
     ],
 ) -> None:
     root = tmp_path.resolve()
+    assert VerifiedPartitionCapture is _CanonicalVerifiedPartitionCapture
+    assert read_verified_partition_capture is _canonical_read_verified_partition_capture
+    assert require_current_partition_capture is _canonical_require_current_partition_capture
     decision_validity = mode in ("decision-validity", "decision-validity-http")
     purpose = "decision_validity_epoch_transition" if decision_validity else _PURPOSE
     now = datetime.now(UTC)
@@ -684,7 +697,13 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             ) as held_commit,
         ):
             capture = read_verified_partition_capture(frontier, held_commit.capture_ref)
+            assert type(capture) is VerifiedPartitionCapture
             require_current_partition_capture(capture, reader=owner.reader, connection=connection)
+            transport_path = owner.reader.transport_path
+            transport_stat = transport_path.stat()
+            assert capture.transport_identity.path == str(transport_path)
+            assert capture.transport_identity.device == str(transport_stat.st_dev)
+            assert capture.transport_identity.inode == str(transport_stat.st_ino)
             assert held_grant.grant_event_sha256 == event
             assert held_grant.grant.legal_profile == _LEGAL_PROFILE
             assert held_grant.grant.recipient.matches(user)

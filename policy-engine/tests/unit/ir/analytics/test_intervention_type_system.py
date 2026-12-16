@@ -45,6 +45,32 @@ from polisyos.ir.analytics.interventions import (
 )
 
 
+def test_selected_intervention_symbols_are_curated_facade_exports_by_identity() -> None:
+    import polisyos.ir.analytics as analytics
+    from polisyos.ir.analytics import interventions
+    from polisyos.ir.api import ANALYTICS_FACADE_EXPORTS
+
+    expected = {
+        "QueryTarget": ("polisyos.ir.analytics.interventions", "QueryTarget"),
+        "VariableAssignment": (
+            "polisyos.ir.analytics.interventions",
+            "VariableAssignment",
+        ),
+        "identification_plan_for_intervention": (
+            "polisyos.ir.analytics.interventions",
+            "identification_plan_for_intervention",
+        ),
+    }
+    missing = set(expected).difference(analytics.__all__)
+    assert not missing, f"missing curated exports: {sorted(missing)}"
+    assert {name: ANALYTICS_FACADE_EXPORTS.get(name) for name in expected} == expected
+    for name in expected:
+        assert getattr(analytics, name) is getattr(interventions, name)
+
+    assert "QueryTargetKind" not in analytics.__all__
+    assert getattr(analytics, "QueryTargetKind", None) is None
+
+
 def _target() -> QueryTarget:
     return QueryTarget(outcome_variables=("Y",))
 

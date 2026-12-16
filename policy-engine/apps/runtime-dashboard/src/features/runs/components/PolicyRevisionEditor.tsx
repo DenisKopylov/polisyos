@@ -47,12 +47,19 @@ const MAX_DOCUMENT_BYTES = 16_384;
 const INPUT_CLASS = "w-full rounded-lg border border-line bg-surface p-2";
 const OFFLINE_DOCUMENT_SCHEMA = "policy_revision.offline_document.v1";
 
+type OfflineFailureKey =
+  | "policyRevision.offlineAuthorityUnavailable"
+  | "policyRevision.branchSaveFailed";
+
 type LocalEdit = {
   source: PolicyRevisionDocument;
   title: string;
   maximumWaitDays: string;
   sourceBranch?: PolicyRevisionLocator;
   sourceBranchBaseEdition?: number;
+  sourceVerified?: boolean;
+  offlineSubmission?: PolicyRevisionSubmission;
+  offlineFailure?: OfflineFailureKey;
 };
 
 function CalculationBasis({
@@ -331,6 +338,7 @@ async function readStaleLocalEdit(runId: string, contents: string) {
     source: original,
     title: candidate.title,
     maximumWaitDays: String(candidate.maximum_wait_days),
+    sourceVerified: true,
   } satisfies LocalEdit;
 }
 
@@ -393,6 +401,61 @@ function fileSubmission(contents: string): PolicyRevisionSubmission {
   return { origin: "editable_document", document: contents };
 }
 
+function offlineCandidateEdit(
+  submission: PolicyRevisionSubmission,
+  current: PolicyRevisionDocument,
+): LocalEdit | null {
+  if (submission.origin !== "offline_reconnect") return null;
+  const grant = submission.offline_grant;
+  if (!grant) return null;
+  try {
+    const parsed: unknown = JSON.parse(submission.document);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return null;
+    const candidate = parsed as Record<string, unknown>;
+    const base = candidate.base;
+    if (
+      candidate.schema_version !== "policy_revision.document.v1" ||
+      candidate.run_id !== current.run_id ||
+      typeof candidate.base_edition !== "number" ||
+      !Number.isSafeInteger(candidate.base_edition) ||
+      candidate.base_edition < 1 ||
+      typeof candidate.title !== "string" ||
+      !candidate.title.trim() ||
+      typeof candidate.maximum_wait_days !== "number" ||
+      !Number.isSafeInteger(candidate.maximum_wait_days) ||
+      candidate.maximum_wait_days < 0 ||
+      candidate.maximum_wait_days > 3650 ||
+      !base ||
+      typeof base !== "object" ||
+      Array.isArray(base)
+    )
+      return null;
+    const locator = base as Record<string, unknown>;
+    if (
+      typeof locator.artifact_id !== "string" ||
+      !/^sha256:[0-9a-f]{64}$/.test(locator.artifact_id) ||
+      typeof locator.manifest_profile_sha256 !== "string" ||
+      !/^sha256:[0-9a-f]{64}$/.test(locator.manifest_profile_sha256) ||
+      grant.artifact_id !== locator.artifact_id ||
+      grant.manifest_profile_sha256 !== locator.manifest_profile_sha256
+    )
+      return null;
+    const document = candidate as PolicyRevisionDocument;
+    if (!sameTarget(document, current)) return null;
+    const sourceVerified = sameBase(document, current);
+    return {
+      source: sourceVerified ? current : document,
+      title: document.title,
+      maximumWaitDays: String(document.maximum_wait_days),
+      sourceVerified,
+      offlineSubmission: submission,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function errorKey(error: unknown) {
   if (isRuntimeApiRequestError(error)) {
     if (error.code === "policy_revision_offline_window_closed")
@@ -427,6 +490,7 @@ function PolicyRevisionForm({
   headingRef,
   localEdit,
   setLocalEdit,
+  markOfflineFailure,
   revalidationRequired,
   branchLink,
   clearBranch,
@@ -440,6 +504,7 @@ function PolicyRevisionForm({
   headingRef: RefObject<HTMLHeadingElement | null>;
   localEdit: LocalEdit | null;
   setLocalEdit: (edit: LocalEdit | null) => void;
+  markOfflineFailure: (key: OfflineFailureKey) => void;
   revalidationRequired: boolean;
   branchLink: (branch: PolicyRevisionLocator) => string;
   clearBranch: () => void;
@@ -476,6 +541,8 @@ function PolicyRevisionForm({
     "preview" | "confirm" | "offline" | null
   >(null);
   const [message, setMessage] = useState<string | null>(null);
+  const displayedMessage =
+    message ?? (!operation ? (localEdit?.offlineFailure ?? null) : null);
   const value = Number(days);
   const usableInput =
     title.trim().length > 0 &&
@@ -498,6 +565,7 @@ function PolicyRevisionForm({
     !revalidationRequired &&
     localEdit !== null &&
     !sameBase(localEdit.source, document) &&
+    localEdit.sourceVerified !== false &&
     sameTarget(localEdit.source, document);
   const scope = [document.district, document.group, document.channel]
     .filter(Boolean)
@@ -536,7 +604,11 @@ function PolicyRevisionForm({
       setMessage("policyRevision.invalidDocument");
       return false;
     }
-    if (submission.origin !== "offline_reconnect") setLocalEdit(retained);
+    setLocalEdit(
+      submission.origin === "offline_reconnect"
+        ? { ...retained, offlineSubmission: submission }
+        : retained,
+    );
     const branch = await retainPolicyRevisionBranch(
       document.run_id,
       submission,
@@ -554,6 +626,7 @@ function PolicyRevisionForm({
       ...retained,
       sourceBranch: branch.branch,
       sourceBranchBaseEdition: branch.before.base_edition,
+      sourceVerified: true,
     });
     return true;
   }
@@ -593,7 +666,20 @@ function PolicyRevisionForm({
           return;
         }
       }
-      setMessage(errorKey(error));
+      if (
+        submission?.origin === "offline_reconnect" &&
+        isRuntimeApiRequestError(error) &&
+        error.status === 503
+      ) {
+        const failureKey: OfflineFailureKey =
+          error.code === "organization_authority_unavailable"
+            ? "policyRevision.offlineAuthorityUnavailable"
+            : "policyRevision.branchSaveFailed";
+        markOfflineFailure(failureKey);
+        setMessage(failureKey);
+      } else {
+        setMessage(errorKey(error));
+      }
     } finally {
       setOperation(null);
     }
@@ -617,7 +703,18 @@ function PolicyRevisionForm({
         const contents = new TextDecoder("utf-8", { fatal: true }).decode(
           await file.arrayBuffer(),
         );
-        return fileSubmission(contents);
+        const submission = fileSubmission(contents);
+        if (submission.origin === "offline_reconnect") {
+          const candidate = offlineCandidateEdit(submission, document);
+          if (!candidate)
+            throw new RuntimeApiRequestError(null, 422, "Invalid offline file");
+          setLocalEdit(candidate);
+          if (candidate.sourceVerified) {
+            setTitle(candidate.title);
+            setDays(candidate.maximumWaitDays);
+          }
+        }
+        return submission;
       } catch {
         throw new RuntimeApiRequestError(null, 422, "Invalid UTF-8 JSON");
       }
@@ -1208,13 +1305,40 @@ function PolicyRevisionForm({
           </div>
         </div>
       ) : null}
-      {message ? (
+      {displayedMessage ? (
         <div className="text-sm">
           <p id={statusId} role="status">
-            {t(message)}
+            {t(displayedMessage)}
           </p>
-          {message === "policyRevision.stale" ||
-          message === "policyRevision.unavailable" ? (
+          {localEdit?.offlineSubmission && localEdit.offlineFailure ? (
+            <div className="mt-2 space-y-2">
+              <p>
+                {t("policyRevision.localBase")} {localEdit.source.base_edition}
+                {" · "}
+                {localEdit.title} · {localEdit.maximumWaitDays}
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={
+                  operation !== null ||
+                  !online ||
+                  !mayEdit ||
+                  revalidationRequired
+                }
+                aria-describedby={statusId}
+                onClick={() =>
+                  void review(() =>
+                    Promise.resolve(localEdit.offlineSubmission!),
+                  )
+                }
+              >
+                {t("policyRevision.retryOffline")}
+              </Button>
+            </div>
+          ) : null}
+          {displayedMessage === "policyRevision.stale" ||
+          displayedMessage === "policyRevision.unavailable" ? (
             <Button
               type="button"
               variant="ghost"
@@ -1278,6 +1402,14 @@ export function PolicyRevisionEditor({
     scopeKey: string;
     edit: LocalEdit;
   } | null>(null);
+  const heldOfflineEdit =
+    retainedEdit &&
+    retainedEdit.generation === generation &&
+    retainedEdit.runId === runId &&
+    retainedEdit.scopeKey === scopeKey &&
+    retainedEdit.edit.offlineSubmission
+      ? retainedEdit.edit
+      : null;
   const headingRef = useRef<HTMLHeadingElement>(null);
   const previousEdition = useRef<string | undefined>(undefined);
   const query = useGovernedQuery(
@@ -1388,12 +1520,43 @@ export function PolicyRevisionEditor({
     setSearch(changed, { replace: true });
   }
 
+  function markOfflineFailure(key: OfflineFailureKey) {
+    setRetainedEdit((current) =>
+      current &&
+      current.generation === generation &&
+      current.runId === runId &&
+      current.scopeKey === scopeKey &&
+      current.edit.offlineSubmission
+        ? {
+            ...current,
+            edit: { ...current.edit, offlineFailure: key },
+          }
+        : current,
+    );
+  }
+
   if (!canView || generation === null || (requested === null && !query.data))
     return null;
   if (!valid || query.isError || query.isPaused || query.data === null) {
     return (
       <Card role="status" className="space-y-2">
-        <p>{t("policyRevision.unavailable")}</p>
+        {heldOfflineEdit ? (
+          <>
+            <p>
+              {t(
+                heldOfflineEdit.offlineFailure ?? "policyRevision.unavailable",
+              )}
+            </p>
+            <p>
+              {t("policyRevision.localBase")}{" "}
+              {heldOfflineEdit.source.base_edition}
+              {" · "}
+              {heldOfflineEdit.title} · {heldOfflineEdit.maximumWaitDays}
+            </p>
+          </>
+        ) : (
+          <p>{t("policyRevision.unavailable")}</p>
+        )}
         <Link className="underline" to={historyLink()}>
           {t("policyRevision.current")}
         </Link>
@@ -1456,6 +1619,7 @@ export function PolicyRevisionEditor({
         online && (requiresRevalidation || query.isFetching)
       }
       localEdit={currentEdit}
+      markOfflineFailure={markOfflineFailure}
       setLocalEdit={(edit) => {
         if (!edit) clearBranch();
         setRetainedEdit(

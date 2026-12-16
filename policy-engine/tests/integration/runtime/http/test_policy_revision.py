@@ -54,6 +54,7 @@ from polisyos.runtime.http.services.organization_appointments import (
 from polisyos.runtime.http.services.organization_authority import (
     MembershipGroupBinding,
     OrganizationAuthorityLedger,
+    OrganizationAuthorityUnavailable,
     OrganizationMembershipEvent,
     OrganizationMembershipSource,
     OrganizationPrincipal,
@@ -775,6 +776,87 @@ def test_signed_offline_grant_and_keep_decision_survive_independent_reconnect(
         grant = PolicyRevisionOfflineGrant.model_validate_json(issued.text)
         assert grant.base == first.document.base
         assert grant.expires_at - grant.issued_at == timedelta(hours=1)
+
+        service = client.app.state.runtime_container.policy_revision_service
+        with tenant_scope(None, tenant_id=profile.tenant_id, cell_id=profile.cell_id):
+            kind = revision_service._OFFLINE_GRANT
+            record = service._open(grant.grant, kind, revision_service._OfflineGrantRecord)
+            missing_operation = record.model_dump(mode="json", exclude={"operation"})
+            incomplete = PolicyRevisionLocator.selected(
+                service._store.put_json(
+                    missing_operation,
+                    revision_service.PutOptions(
+                        kind=kind,
+                        schema=revision_service.SchemaInfo(name=kind, version="1.0"),
+                        media_type="application/json",
+                        producer=revision_service._PRODUCER,
+                        inputs=service._inputs(record),
+                        tenant_context=service._tenant,
+                    ),
+                    return_selected_profile=True,
+                )
+            )
+            service._store.sign_artifact(
+                incomplete.ref(kind),
+                service._offline_signer,
+                signer_identity=revision_service._OFFLINE_SIGNER,
+            )
+            assert service._store.verify_signature(
+                incomplete.ref(kind), revision_service._offline_verifier(authority.public_key_hex)
+            ).ok
+        incomplete_response = client.post(
+            f"{api}/branches",
+            json={
+                "origin": "offline_reconnect",
+                "document": first.document.model_copy(
+                    update={"maximum_wait_days": 8}
+                ).model_dump_json(),
+                "offline_grant": incomplete.model_dump(mode="json"),
+            },
+            headers=author,
+        )
+        assert incomplete_response.status_code == 403, incomplete_response.text
+        assert incomplete_response.json()["code"] == "policy_revision_offline_grant_unverified"
+        with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
+            assert conn.execute("SELECT COUNT(*) FROM policy_revision_branches").fetchone() == (0,)
+
+        # Reusing the same signing key and base in another enrollment must not
+        # authorize a branch under that enrollment's distinct identity.
+        replay_profile = profile.model_copy(
+            update={
+                "trust": profile.trust.model_copy(
+                    update={"public_key_pem": profile.trust.public_key_pem + "\n"}
+                )
+            }
+        )
+        replay_profile_path = tmp_path / "policy-revision-replay-enrollment.json"
+        replay_profile_path.write_text(replay_profile.model_dump_json(), encoding="utf-8")
+        replay_document = first.document.model_copy(update={"maximum_wait_days": 8})
+        replay_submission = {
+            "origin": "offline_reconnect",
+            "document": replay_document.model_dump_json(),
+            "offline_grant": grant.grant.model_dump(mode="json"),
+        }
+        with monkeypatch.context() as alternate:
+            alternate.setenv("POLISYOS_POLICY_REVISION_PROFILE_FILE", str(replay_profile_path))
+            with TestClient(_app(tmp_path, provider)) as replay_client:
+                original_identity = (
+                    client.app.state.runtime_container.policy_revision_service._identity
+                )
+                replay_identity = (
+                    replay_client.app.state.runtime_container.policy_revision_service._identity
+                )
+                assert replay_identity != original_identity
+                replayed = replay_client.post(
+                    f"{api}/branches", json=replay_submission, headers=author
+                )
+                assert replayed.status_code == 403, replayed.text
+                # The shared snapshot reader rejects the wrong enrollment before subject binding.
+                assert replayed.json()["code"] == "policy_revision_offline_grant_unverified"
+                with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
+                    assert conn.execute(
+                        "SELECT count(*) FROM policy_revision_branches"
+                    ).fetchone() == (0,)
         manager_edit = first.document.model_copy(update={"maximum_wait_days": 15})
         reviewed = client.post(
             f"{api}/preview",
@@ -829,7 +911,7 @@ def test_signed_offline_grant_and_keep_decision_survive_independent_reconnect(
             @classmethod
             def now(cls, tz: object = None) -> datetime:
                 del tz
-                return grant.expires_at
+                return grant.expires_at + timedelta(seconds=1)
 
         with monkeypatch.context() as controlled:
             controlled.setattr(revision_service, "datetime", ExpiredGrantTime)
@@ -839,7 +921,27 @@ def test_signed_offline_grant_and_keep_decision_survive_independent_reconnect(
             and denied.json()["code"] == "policy_revision_offline_window_closed"
         )
 
-        response = restored.post(f"{api}/branches", json=offline_submission, headers=author)
+        class ExpiryInstant(datetime):
+            @classmethod
+            def now(cls, tz: object = None) -> datetime:
+                del tz
+                return grant.expires_at
+
+        with monkeypatch.context() as controlled:
+            controlled.setattr(revision_service, "datetime", ExpiryInstant)
+            exact_expiry = restored.post(f"{api}/branches", json=offline_submission, headers=author)
+        assert exact_expiry.status_code == 403
+        assert exact_expiry.json()["code"] == "policy_revision_offline_window_closed"
+
+        class LastAllowedGrantSecond(datetime):
+            @classmethod
+            def now(cls, tz: object = None) -> datetime:
+                del tz
+                return grant.expires_at - timedelta(seconds=1)
+
+        with monkeypatch.context() as controlled:
+            controlled.setattr(revision_service, "datetime", LastAllowedGrantSecond)
+            response = restored.post(f"{api}/branches", json=offline_submission, headers=author)
         assert response.status_code == 200, response.text
         branch = PolicyRevisionBranch.model_validate_json(response.text)
         assert branch.offline_grant == grant.grant and branch.before == first.document
@@ -886,6 +988,9 @@ def test_signed_offline_grant_and_keep_decision_survive_independent_reconnect(
             _read(restored.post(f"{api}/confirm", json=confirm, headers=author)).document
             == current.document
         )
+        original_enrollment_identity = (
+            restored.app.state.runtime_container.policy_revision_service._identity
+        )
 
     # Withdraw only offline authority and preserve online edit access and historical read.
     revoked = authority.model_copy(update={"subjects": frozenset({_AUTHOR})})
@@ -894,6 +999,10 @@ def test_signed_offline_grant_and_keep_decision_survive_independent_reconnect(
         encoding="utf-8",
     )
     with TestClient(_app(tmp_path, provider)) as fresh:
+        assert (
+            fresh.app.state.runtime_container.policy_revision_service._identity
+            == original_enrollment_identity
+        )
         kept_read = fresh.get(f"{api}/branches", params=params, headers=reader)
         assert kept_read.status_code == 200, kept_read.text
         kept = PolicyRevisionBranch.model_validate_json(kept_read.text)
@@ -929,7 +1038,13 @@ def test_signed_offline_grant_and_keep_decision_survive_independent_reconnect(
         )
 
     with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
-        assert conn.execute("SELECT COUNT(*) FROM policy_revision_editions").fetchone() == (2,)
+        # Each independently initialized enrollment has its own first edition.
+        editions = conn.execute(
+            "SELECT enrollment, number FROM policy_revision_editions ORDER BY enrollment, number"
+        ).fetchall()
+        assert editions == sorted(
+            [(original_identity, 1), (original_identity, 2), (replay_identity, 1)]
+        )
         assert conn.execute("SELECT COUNT(*) FROM policy_revision_branches").fetchone() == (1,)
         assert conn.execute("SELECT COUNT(*) FROM policy_revision_keep_decisions").fetchone() == (
             1,
@@ -975,6 +1090,22 @@ def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
     profile_path = seed_policy_revision_case(
         tmp_path, reader_subjects=subjects, editor_subjects=subjects
     )
+    offline_key = Ed25519PrivateKey.generate()
+    offline_key_path = tmp_path / "revision-offline-operator.pem"
+    offline_key_path.write_bytes(
+        offline_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    )
+    offline_key_path.chmod(0o600)
+    enrollment = PolicyRevisionEnrollment.model_validate_json(profile_path.read_bytes())
+    enrollment = enrollment.model_copy(
+        update={
+            "offline_authority": PolicyRevisionOfflineAuthority(
+                public_key_hex=offline_key.public_key().public_bytes_raw().hex(),
+                subjects=subjects,
+            )
+        }
+    )
+    profile_path.write_text(enrollment.model_dump_json(), encoding="utf-8")
     for name, value in {
         "POLISYOS_EXECUTION_PROFILE": "dev",
         "POLISYOS_CONTROL_WORKER_BACKEND": "external",
@@ -987,6 +1118,7 @@ def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
         "POLISYOS_LLM_GATEWAY_API_KEY": "branch-revocation-local",
         "POLISYOS_POLICY_REVISION_PROFILE_FILE": str(profile_path),
         "POLISYOS_POLICY_REVISION_SQLITE_PATH": str(tmp_path / "editor.sqlite3"),
+        "POLISYOS_POLICY_REVISION_OFFLINE_KEY_FILE": str(offline_key_path),
     }.items():
         monkeypatch.setenv(name, value)
     login_key, membership_key, issuer_key, verifier_key = (
@@ -1085,6 +1217,13 @@ def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
     monkeypatch.setattr(revision_routes, "_current_authority", revoke_after_admission)
     with TestClient(_app(tmp_path, provider, organization=directory)) as client:
         current = _read(client.get(_API, headers=headers))
+        grant_response = client.post(
+            f"{_API}/offline-grants",
+            json=current.document.base.model_dump(mode="json"),
+            headers=headers,
+        )
+        assert grant_response.status_code == 200, grant_response.text
+        grant = PolicyRevisionOfflineGrant.model_validate_json(grant_response.text)
         local = current.document.model_copy(update={"maximum_wait_days": 9})
         response = client.post(
             f"{_API}/branches",
@@ -1119,13 +1258,38 @@ def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
         appointment(3, cancelled=False)
         pending.append(("/branches", 4))
         new_local = local.model_copy(update={"maximum_wait_days": 10})
-        denied_branch = client.post(
-            f"{_API}/branches",
-            json={"origin": "editable_document", "document": new_local.model_dump_json()},
-            headers=headers,
-        )
+        offline_submission = {
+            "origin": "offline_reconnect",
+            "document": new_local.model_dump_json(),
+            "offline_grant": grant.grant.model_dump(mode="json"),
+        }
+        denied_branch = client.post(f"{_API}/branches", json=offline_submission, headers=headers)
         assert not pending
         assert denied_branch.status_code == 403, denied_branch.text
+        assert _read(client.get(_API, headers=headers)).document == current.document
+        with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
+            assert conn.execute("SELECT count(*) FROM policy_revision_branches").fetchone() == (1,)
+            assert conn.execute("SELECT count(*) FROM policy_revision_editions").fetchone() == (1,)
+
+        # If the current owner cannot be read, retain this exact request at the
+        # reconnecting client and leave both the server candidate index and the
+        # current edition untouched until authority can be checked again.
+        appointment(5, cancelled=False)
+
+        @contextmanager
+        def hold_unavailable(*args, **kwargs):
+            del args, kwargs
+            raise OrganizationAuthorityUnavailable("organization_authority_unavailable")
+            yield
+
+        with monkeypatch.context() as unavailable:
+            unavailable.setattr(directory, "hold_active_subject", hold_unavailable)
+            unavailable_response = client.post(
+                f"{_API}/branches", json=offline_submission, headers=headers
+            )
+        assert unavailable_response.status_code == 503, unavailable_response.text
+        assert unavailable_response.json()["code"] == "organization_authority_unavailable"
+        assert _read(client.get(_API, headers=headers)).document == current.document
         with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
             assert conn.execute("SELECT count(*) FROM policy_revision_branches").fetchone() == (1,)
             assert conn.execute("SELECT count(*) FROM policy_revision_editions").fetchone() == (1,)

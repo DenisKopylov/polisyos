@@ -302,7 +302,7 @@ class _OfflineGrantRecord(_Record):
     base: PolicyRevisionLocator
     issued_at: AwareDatetime
     expires_at: AwareDatetime
-    operation: Literal["retain_candidate_branch"] = "retain_candidate_branch"
+    operation: Literal["retain_candidate_branch"]
 
 
 class _KeepDecisionRecord(_Record):
@@ -815,6 +815,7 @@ class PolicyRevisionService:
             revalidate()
             now = datetime.now(UTC)
             record = _OfflineGrantRecord(
+                operation="retain_candidate_branch",
                 enrollment=self._identity,
                 tenant_id=self._profile.tenant_id,
                 cell_id=self._profile.cell_id,

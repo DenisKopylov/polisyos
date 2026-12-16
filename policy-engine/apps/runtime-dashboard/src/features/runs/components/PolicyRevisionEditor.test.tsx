@@ -463,6 +463,96 @@ describe("PolicyRevisionEditor", () => {
     expect(confirmation).not.toHaveBeenCalled();
   });
 
+  it("keeps the signed file candidate and retries the same request after a 503", async () => {
+    const current = issuedPolicyRevision;
+    const candidate = {
+      ...initialPolicyRevision.document,
+      maximum_wait_days: 9,
+    };
+    const grant = {
+      artifact_id: `sha256:${"a".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+    };
+    let authorityAvailable = false;
+    const retain = vi.fn();
+    server.use(
+      http.get(route, ({ request }) =>
+        HttpResponse.json(
+          new URL(request.url).searchParams.get("revision") === "1"
+            ? { ...initialPolicyRevision, current_edition: 2 }
+            : current,
+        ),
+      ),
+      http.post(`${route}/branches`, async ({ request }) => {
+        retain(await request.json());
+        if (!authorityAvailable)
+          return HttpResponse.json(
+            { code: "organization_authority_unavailable" },
+            { status: 503 },
+          );
+        return HttpResponse.json({
+          ...savedBranch(candidate),
+          offline_grant: grant,
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter>
+          <LocaleProvider>
+            <PolicyRevisionEditor runId={runId} />
+          </LocaleProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const editor = within(await screen.findByTestId("policy-revision-editor"));
+    await editor.findByText("Current edition 2");
+    const contents = JSON.stringify({
+      schema_version: "policy_revision.offline_document.v1",
+      grant,
+      document: candidate,
+    });
+    const file = new File([contents], "signed-offline.json", {
+      type: "application/json",
+    });
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => new TextEncoder().encode(contents).buffer,
+    });
+    await user.upload(
+      screen.getByLabelText("Review an edited JSON file"),
+      file,
+    );
+
+    await screen.findByText(
+      "Current authority could not be checked. The current edition is unchanged. This file remains a candidate on this page. Retry the same candidate when authority is available.",
+    );
+    const local = screen.getByRole("region", {
+      name: "Local file and current edition",
+    });
+    expect(local).toHaveTextContent("20 / 9");
+    expect(editor.getByText("Current edition 2")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Retry the same offline candidate" }),
+    ).toBeEnabled();
+    expect(retain).toHaveBeenCalledExactlyOnceWith({
+      origin: "offline_reconnect",
+      document: JSON.stringify(candidate),
+      offline_grant: grant,
+    });
+
+    authorityAvailable = true;
+    await user.click(
+      screen.getByRole("button", { name: "Retry the same offline candidate" }),
+    );
+    await screen.findByText(
+      "The offline candidate is saved. Review it against the current edition.",
+    );
+    expect(retain).toHaveBeenCalledTimes(2);
+    expect(retain.mock.calls[1]?.[0]).toEqual(retain.mock.calls[0]?.[0]);
+    expect(editor.getByText("Current edition 2")).toBeVisible();
+  });
+
   it("reconnects the signed file and confirms a keep decision for the exact candidate", async () => {
     const current = issuedPolicyRevision;
     const keepPreview = {

@@ -1,28 +1,35 @@
+"""The legacy Common manifest module preserves only its version constant."""
+
 from __future__ import annotations
 
-from typing import Any
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.unit
+PRODUCT_ROOT = Path(__file__).resolve().parents[4]
 
 
-def _legacy_manifest(**extra: Any) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "schema_version": "0.9",
-        "datasetName": "baseline",
-        "rawHash": "sha256:abc",
-    }
-    payload.update(extra)
-    return payload
-
-
-def test_legacy_common_manifest_module_remains_a_compatibility_adapter() -> None:
-    """The old import path remains a narrow adapter while callers transition."""
-    from polisyos.common.migrations.manifest import (
-        MANIFEST_CURRENT_VERSION,
-        migrate_manifest_0_9_to_1_0,
+def test_common_manifest_compatibility_import_has_no_converter_or_registration() -> None:
+    """A legacy import cannot create or expose a parallel Common-owned route."""
+    code = """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "src"))
+import polisyos.common.migrations.manifest as legacy
+import polisyos.common.migrations.base as common_base
+assert legacy.MANIFEST_CURRENT_VERSION == "1.0"
+assert not hasattr(legacy, "migrate_manifest_0_9_to_1_0")
+assert "dataset_manifest" not in common_base._MIGRATIONS
+assert not any(name.startswith("polisyos.fabric") for name in sys.modules)
+"""
+    completed = subprocess.run(
+        [sys.executable, "-IB", "-c", code],
+        cwd=PRODUCT_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
     )
-
-    assert MANIFEST_CURRENT_VERSION == "1.0"
-    assert migrate_manifest_0_9_to_1_0(_legacy_manifest())["dataset_name"] == "baseline"
+    assert completed.returncode == 0, completed.stderr or completed.stdout

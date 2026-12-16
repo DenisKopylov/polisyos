@@ -68,6 +68,29 @@ def test_cli_executes_contract_selected_callable(
         assert result["schema_version"] == "1.0"
 
 
+def test_dataset_cli_uses_contract_fabric_owner_without_common_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real contract-selected Fabric converter works with no global Common edge."""
+    from polisyos.common.migrations import base as common_migrations
+    from polisyos.common.migrations import migrate_artifact
+
+    monkeypatch.setattr(common_migrations, "_MIGRATIONS", {})
+    payload = {"schema_version": "0.9", "datasetName": "baseline", "rawHash": "sha256:abc"}
+    with pytest.raises(ValueError, match="No migrator"):
+        migrate_artifact(payload, "dataset_manifest", "1.0")
+
+    input_path, output_path = tmp_path / "legacy.json", tmp_path / "current.json"
+    input_path.write_text(json.dumps(payload))
+    assert migrate.main(["dataset_manifest", str(input_path), str(output_path)]) == 0
+    assert json.loads(output_path.read_text()) == {
+        "schema_version": "1.0",
+        "dataset_name": "baseline",
+        "raw_hash": "sha256:abc",
+    }
+    assert "dataset_manifest" not in common_migrations._MIGRATIONS
+
+
 @pytest.mark.parametrize(
     "implementation",
     [

@@ -53,7 +53,7 @@ callbacks unsupported or claim they do not exist.
 | `ir.migrations` and `policy_ir` | Policy IR baseline `1.0`; import installs schema compatibility declarations from `policy_ir.py` and `schema_registry.py`. A schema rule is not a conversion callback. `migrate_policy_ir` and the loader/Trinity helpers retain the [helper matrix](../../../../tools/ops_runners/migrations/README.md). |
 | `ir.migrations.register_migration` / `base.register_migration` | Explicit caller-supplied edges in the IR registry; supported descriptor equality, conflict, cycle, empty-cell and unsupported-capture outcomes are exercised. Importing the facade is not permission to reinterpret legacy non-Trinity payloads. |
 | `common.migrations.register_migration` | Neutral Common profile with its own replacement, copy, stamping and error ABI; shared traversal does not erase those differences. |
-| Common legacy adapter / Fabric explicit registration / CLI per-call edge | The dataset `0.9 -> 1.0` composition and two import orders are enumerated in [Common adapter support](../../common/migrations/README.md). |
+| Common generic engine / Fabric registration / CLI per-call edge | Fabric owns the only dataset `0.9 -> 1.0` callback; imports in either order create no fallback, and explicit registration installs the owner edge. See [Fabric-owned manifest route](../../common/migrations/README.md#fabric-owned-manifest-route). |
 | `data_forge.kernel.schemas.migrations.SchemaMigrationRegistry` | Explicit instance-owned `SchemaMigrationPlan` registrations use three-component versions and deterministic shortest-path traversal. This graph is not silently replaced by the Common/IR linear profile. |
 
 The finite callback/configuration corpus is

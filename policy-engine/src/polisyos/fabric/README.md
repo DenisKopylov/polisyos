@@ -353,9 +353,9 @@ rename contract. It mutates/returns its input without stamping the version;
 Common's public migration engine deep-copies caller data and stamps the selected
 edge. The canonical migration CLI binds its Fabric converter per call through
 `selected_edges`, avoiding shared-registry replacement between concurrent calls.
-An explicit Fabric registration API and the deprecated explicit-import Common
-adapter remain available; generic Common imports do not initialize Fabric.
-The adapter is retained because no external-caller retirement window is established.
+An explicit Fabric registration API remains available; generic Common imports
+do not initialize Fabric, and Common defines no fallback converter. Its legacy
+manifest module retains only the deprecated version-constant import.
 
 Conversion remains format-only. Complete converted JSON can be read by the
 native `ManifestRegistry`; conflicting/equal duplicate aliases and unknown fields

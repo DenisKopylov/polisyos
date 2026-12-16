@@ -166,85 +166,84 @@ def test_common_engine_preserves_current_noop_and_schema_errors() -> None:
         migrate_artifact(_legacy_manifest(), "dataset_manifest", "2.0")
 
 
-def test_legacy_common_adapter_matches_fabric_callback_profile() -> None:
-    """The bounded compatibility duplicate keeps the supported rename equal."""
-    from polisyos.common.migrations.manifest import (
-        migrate_manifest_0_9_to_1_0 as common_converter,
-    )
-    from polisyos.fabric.identity.migrations import (
-        migrate_manifest_0_9_to_1_0 as fabric_converter,
-    )
+@pytest.mark.parametrize("order", ["common_first", "fabric_first"])
+def test_fabric_owner_is_the_only_manifest_edge_in_fresh_process(order: str) -> None:
+    """Import order leaves no fallback; explicit Fabric registration installs one owner."""
+    code = r"""
+import copy
+import importlib
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "src"))
 
-    common_payload = _legacy_manifest(unknown_field={"keep": True})
-    fabric_payload = _legacy_manifest(unknown_field={"keep": True})
+if sys.argv[1] == "common_first":
+    legacy = importlib.import_module("polisyos.common.migrations.manifest")
+    fabric = importlib.import_module("polisyos.fabric.identity.migrations")
+else:
+    fabric = importlib.import_module("polisyos.fabric.identity.migrations")
+    legacy = importlib.import_module("polisyos.common.migrations.manifest")
+common = importlib.import_module("polisyos.common.migrations")
+common_base = importlib.import_module("polisyos.common.migrations.base")
 
-    assert common_converter(common_payload) == fabric_converter(fabric_payload)
-
-
-def test_explicit_fabric_registration_is_required_for_common_engine() -> None:
-    """The generic Common engine stays neutral until composition registers Fabric."""
-    code = """
-from polisyos.common.migrations.base import migrate_artifact
-from polisyos.fabric.identity.migrations import register_manifest_migration
-
+assert legacy.MANIFEST_CURRENT_VERSION == fabric.MANIFEST_CURRENT_VERSION == "1.0"
+assert not hasattr(legacy, "migrate_manifest_0_9_to_1_0")
+assert "dataset_manifest" not in common_base._MIGRATIONS
 payload = {"schema_version": "0.9", "datasetName": "baseline", "rawHash": "sha256:abc"}
 try:
-    migrate_artifact(payload, "dataset_manifest", "1.0")
+    common.migrate_artifact(payload, "dataset_manifest", "1.0")
 except ValueError as exc:
     assert "No migrator" in str(exc)
 else:
-    raise AssertionError("Common engine registered Fabric converter implicitly")
+    raise AssertionError("Common exposed a dataset_manifest fallback")
 
-register_manifest_migration()
-assert migrate_artifact(payload, "dataset_manifest", "1.0") == {
-    "schema_version": "1.0",
-    "dataset_name": "baseline",
-    "raw_hash": "sha256:abc",
-}
+fabric.register_manifest_migration()
+target, callback = common_base._MIGRATIONS["dataset_manifest"]["0.9"]
+assert target == "1.0"
+assert callback is fabric.migrate_manifest_0_9_to_1_0
+
+corpus = [
+    {"schema_version":"0.9", "datasetName":"baseline", "rawHash":"a"},
+    {"schema_version":"0.9", "dataset_name":"baseline", "raw_hash":"a"},
+    {"schema_version":"0.9", "datasetName":"baseline", "dataset_name":"baseline"},
+    {"schema_version":"0.9", "datasetName":"baseline", "dataset_name":"other"},
+    {"schema_version":"0.9", "unknown":{"nested":[1]}},
+    {"schema_version":"0.9"},
+]
+for original in corpus:
+    before = copy.deepcopy(original)
+    expected = fabric.migrate_manifest_0_9_to_1_0(copy.deepcopy(original))
+    expected["schema_version"] = "1.0"
+    converted = common.migrate_artifact(original, "dataset_manifest", "1.0")
+    assert original == before
+    assert converted == expected
 """
     completed = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-IB", "-B", "-c", code, order],
+        cwd=Path(__file__).resolve().parents[3],
         check=False,
         capture_output=True,
         text=True,
+        timeout=20,
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
 
 
 def test_common_migrations_import_does_not_eagerly_import_fabric() -> None:
-    """Importing generic migration primitives does not initialize Fabric."""
+    """The neutral Common import neither loads Fabric nor installs its migration."""
     code = """
 import sys
-import polisyos.common.migrations
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "src"))
+import polisyos.common.migrations as common
+import polisyos.common.migrations.base as common_base
 from polisyos.common.migrations import MANIFEST_CURRENT_VERSION
 assert MANIFEST_CURRENT_VERSION == "1.0"
-assert "polisyos.fabric" not in sys.modules
+assert "dataset_manifest" not in common_base._MIGRATIONS
+assert not any(name.startswith("polisyos.fabric") for name in sys.modules)
 """
     completed = subprocess.run(
-        [sys.executable, "-c", code],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert completed.returncode == 0, completed.stderr or completed.stdout
-
-
-def test_legacy_common_adapter_registers_without_importing_fabric() -> None:
-    """The deprecated import path stays a local compatibility registration."""
-    code = """
-import sys
-from polisyos.common.migrations.manifest import migrate_manifest_0_9_to_1_0
-
-payload = {"schema_version": "0.9", "datasetName": "baseline", "rawHash": "sha256:abc"}
-assert migrate_manifest_0_9_to_1_0(payload) == {
-    "schema_version": "0.9",
-    "dataset_name": "baseline",
-    "raw_hash": "sha256:abc",
-}
-assert "polisyos.fabric" not in sys.modules
-"""
-    completed = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-IB", "-B", "-c", code],
+        cwd=Path(__file__).resolve().parents[3],
         check=False,
         capture_output=True,
         text=True,
@@ -536,56 +535,3 @@ def test_callback_engine_and_noop_keep_distinct_nested_copy_contracts() -> None:
     assert noop == converted
     assert noop is not converted
     assert noop["quality"] is not converted["quality"]
-
-
-@pytest.mark.parametrize("order", ["legacy_first", "fabric_first"])
-def test_bounded_callback_profiles_and_import_order_in_fresh_process(order: str) -> None:
-    """Both explicit registration orders retain equivalent bounded callbacks."""
-    code = r"""
-import copy
-import importlib
-import sys
-from polisyos.common.migrations import migrate_artifact
-assert not any(name.startswith("polisyos.fabric") for name in sys.modules)
-names = ["polisyos.common.migrations.manifest", "polisyos.fabric.identity.migrations"]
-if sys.argv[1] == "fabric_first":
-    names.reverse()
-modules = {name: importlib.import_module(name) for name in names}
-legacy = modules["polisyos.common.migrations.manifest"]
-fabric = modules["polisyos.fabric.identity.migrations"]
-assert legacy.MANIFEST_CURRENT_VERSION == fabric.MANIFEST_CURRENT_VERSION == "1.0"
-fabric.register_manifest_migration()
-corpus = [
-    {"schema_version":"0.9", "datasetName":"baseline", "rawHash":"a"},
-    {"schema_version":"0.9", "dataset_name":"baseline", "raw_hash":"a"},
-    {"schema_version":"0.9", "datasetName":"baseline", "dataset_name":"baseline"},
-    {"schema_version":"0.9", "datasetName":"baseline", "dataset_name":"other"},
-    {"schema_version":"0.9", "unknown":{"nested":[1]}},
-    {"schema_version":"0.9"},
-]
-for original in corpus:
-    left, right = copy.deepcopy(original), copy.deepcopy(original)
-    assert legacy.migrate_manifest_0_9_to_1_0(left) is left
-    assert fabric.migrate_manifest_0_9_to_1_0(right) is right
-    assert left == right
-    assert left["schema_version"] == "0.9"
-    before = copy.deepcopy(original)
-    converted = migrate_artifact(original, "dataset_manifest", "1.0")
-    assert original == before
-    assert converted == {**right, "schema_version":"1.0"}
-for callback in (legacy.migrate_manifest_0_9_to_1_0, fabric.migrate_manifest_0_9_to_1_0):
-    try:
-        callback(None)
-    except TypeError:
-        pass
-    else:
-        raise AssertionError("unsupported input no longer raises TypeError")
-"""
-    completed = subprocess.run(
-        [sys.executable, "-B", "-c", code, order],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert completed.returncode == 0, completed.stderr or completed.stdout

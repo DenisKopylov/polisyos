@@ -1,72 +1,66 @@
 # Common Migrations (`polisyos.common.migrations`)
 
-`polisyos.common.migrations` owns the neutral local migration registry.  The
-`dataset_manifest` schema is owned by Fabric identity; Common retains only a
-deprecated compatibility callback for callers that still import the old
-manifest module.
+`polisyos.common.migrations` owns the neutral local migration registry and
+shared traversal. The `dataset_manifest` schema and converter are owned by
+Fabric identity. Common defines no `dataset_manifest` callback and registers no
+fallback edge. Its deprecated `MANIFEST_CURRENT_VERSION` export remains only for
+legacy imports.
 
 ## Role in System
 
 - **Depends on:** the local migration registry and artifact-specific migration handlers.
-- **Used by:** bootstrap and migration tooling that needs to rewrite common-owned artifact payloads.
-- **Boundary function:** keeps common-owned migration logic separate from `polisyos.ir.migrations`.
+- **Used by:** migration tooling that applies owner-selected version edges.
+- **Boundary function:** provides shared traversal without importing artifact owners.
 
 ## Key Concepts
 
 - **Registry** - migrations are registered per artifact and chained by version.
-- **Executor** - `migrate_artifact()` applies the chain to a target version.
-  An optional `selected_edges` mapping supplies per-call version edges, merged
-  into a snapshot of the registered artifact graph, without changing the global
-  registry. Callers without this option retain the existing registry behavior.
-- **Manifest compatibility** - the old `dataset_manifest` import path remains
-  temporarily registered without importing Fabric; the canonical callback is
-  owned by `polisyos.fabric.identity.migrations`. The operational CLI supplies
-  its contract-selected callback through the per-call edge.
+- **Executor** - `migrate_artifact()` applies a selected chain to a target version.
+  An optional `selected_edges` mapping supplies per-call version edges without
+  changing the global registry. Calls without a selected or registered edge fail
+  closed.
+- **Manifest routing** - only `polisyos.fabric.identity.migrations` defines the
+  `dataset_manifest` converter. The operational CLI resolves that callable from
+  its contract and passes it through `selected_edges`; Common has no parallel
+  callback or implicit fallback.
 
 ## Public API
 
 - `register_migration`
 - `migrate_artifact`
-- `LinearMigrationProfile` and `run_linear_migration` expose the shared traversal objects used
-  by artifact-specific migration owners such as IR. The facade exports the same objects rather
-  than copying the traversal implementation.
-- `MANIFEST_CURRENT_VERSION` (deprecated compatibility export)
+- `LinearMigrationProfile` and `run_linear_migration` expose the shared traversal
+  objects used by artifact-specific migration owners such as IR.
+- `MANIFEST_CURRENT_VERSION` remains as a deprecated compatibility constant; it
+  does not register or select a migration.
 
-## Explicit adapter support (REQ-MIG-04-03)
+## Fabric-owned manifest route
 
-The finite provided dataset-manifest composition is the following Python import
-and registration set. Both version constants remain `1.0`; the conversion edge is
-`0.9 -> 1.0`.
+The supported conversion edge remains `0.9 -> 1.0`.
 
-| Entry/import order | Effect |
+| Import or action | Effect |
 | --- | --- |
-| `polisyos.common.migrations` | Exports the neutral engine and compatibility constant; does not import Fabric or register the dataset edge. |
-| Explicit `polisyos.common.migrations.manifest` | Retains the deprecated callback FQN and its registration side effect without importing Fabric. |
-| `polisyos.fabric.identity.migrations` then `register_manifest_migration()` | Explicitly registers the schema-owner callback in Common. Merely importing that Fabric module does not register it. |
-| Legacy/Fabric module imports in either order, followed by explicit Fabric registration | The tests retain the same bounded callback rename/error behavior and Common's existing replacement semantics. |
-| Operational artifact CLI | Selects the contract-bound Fabric callable per call via `selected_edges`; it does not replace the process-global callback. |
+| `polisyos.common.migrations` | Loads the neutral engine; does not import Fabric or register `dataset_manifest`. |
+| `polisyos.common.migrations.manifest` | Re-exports only the deprecated version constant; defines no converter and has no registration side effect. |
+| `polisyos.fabric.identity.migrations` | Defines the owner converter and explicit registration function; importing it alone does not register the edge. |
+| `polisyos.fabric.identity.migrations.register_manifest_migration()` | Explicitly installs the Fabric-owned converter in Common's generic registry. |
+| Operational artifact CLI | Resolves the contract-bound Fabric callable and supplies it per call through `selected_edges`; it does not mutate the process-global registry. |
 
-[MIG-04 tests](../../../../tests/unit/remediation/test_mig_04.py)
-exercise both fresh-process orders and six named payload vectors: legacy aliases,
-canonical names, equal duplicate spelling, conflicting duplicate spelling, unknown
-nested content, and missing fields, plus unsupported-input errors. Their separate
-persisted-registry matrix checks real Fabric admission. The raw callback mutates
-its supplied mapping; the Common engine deep-copies, stamps the target and keeps
-its no-op copy contract. Neither callback invents missing provenance/timestamps nor
-silently resolves duplicate aliases; conversion is not DTO/registry admission.
+[MIG-04 tests](../../../../tests/unit/remediation/test_mig_04.py) exercise
+both fresh-process import orders, prove that neither import order creates a
+fallback, and verify that explicit Fabric registration installs the sole edge.
+The converter retains the finite rename behavior: equal or conflicting aliases,
+unknown nested content, and missing fields remain visible; no provenance or
+timestamps are fabricated. The Common engine copies caller data and stamps the
+selected target version.
 
-This finite set covers those named Python modules/tests and their operational TOML
-and Markdown bindings, not every external import string or plugin. Those external
-callers and original historical dataset manifests have not been supplied and remain
-unqualified. Synthetic alias vectors are not historical production evidence.
-The explicit legacy adapter and compatibility constant remain supported until a
-separate approved caller/retirement window; there is no accepted sunset date.
-An actual shared installed run is required to extend source/native results to the
-noneditable package profile. See [release bindings and windows](../../../../tools/ops_runners/migrations/README.md)
+This evidence covers the named modules and supplied synthetic cases, not all
+external import strings or historical production manifests. The complete
+historical corpus and non-editable installed-package behavior remain
+unqualified. See [release bindings and windows](../../../../tools/ops_runners/migrations/README.md)
 and [callback configuration boundary](../../ir/migrations/README.md).
 
 ## Current State
 
-- The supported compatibility profile remains `dataset_manifest` with a
-  `0.9 -> 1.0` rename; the complete historical corpus is not established.
+- The supported format conversion is the Fabric-owned `dataset_manifest` `0.9 -> 1.0` edge.
+- Common has no default manifest migration or alternate callback.
 - The package does not export `POLICY_IR_CURRENT_VERSION`; IR migrations remain owned by `polisyos.ir.migrations`.

@@ -493,8 +493,16 @@ def test_ir_duplicate_registration_refuses_conflicting_callback_and_preserves_or
     assert called == ["old"]
 
 
-def test_real_common_manifest_callback_remains_registered_and_isolated() -> None:
-    from polisyos.common.migrations.manifest import MANIFEST_CURRENT_VERSION
+def test_dataset_manifest_route_requires_explicit_fabric_owner_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Common engine has no fallback; its only registered edge is Fabric-owned."""
+    monkeypatch.setattr(common_migrations, "_MIGRATIONS", {})
+    from polisyos.fabric.identity.migrations import (
+        MANIFEST_CURRENT_VERSION,
+        migrate_manifest_0_9_to_1_0,
+        register_manifest_migration,
+    )
 
     original = {
         "schema_version": "0.9",
@@ -502,7 +510,17 @@ def test_real_common_manifest_callback_remains_registered_and_isolated() -> None
         "rawHash": "sha256:abc",
     }
     before = deepcopy(original)
+    with pytest.raises(ValueError, match="No migrator"):
+        common_migrations.migrate_artifact(
+            original,
+            artifact="dataset_manifest",
+            target_version=MANIFEST_CURRENT_VERSION,
+        )
+    assert original == before
 
+    register_manifest_migration()
+    edge = common_migrations._MIGRATIONS["dataset_manifest"]["0.9"]
+    assert edge == (MANIFEST_CURRENT_VERSION, migrate_manifest_0_9_to_1_0)
     migrated = common_migrations.migrate_artifact(
         original,
         artifact="dataset_manifest",
@@ -510,9 +528,11 @@ def test_real_common_manifest_callback_remains_registered_and_isolated() -> None
     )
 
     assert original == before
-    assert migrated["schema_version"] == MANIFEST_CURRENT_VERSION
-    assert migrated["dataset_name"] == "baseline"
-    assert migrated["raw_hash"] == "sha256:abc"
+    assert migrated == {
+        "schema_version": MANIFEST_CURRENT_VERSION,
+        "dataset_name": "baseline",
+        "raw_hash": "sha256:abc",
+    }
 
 
 def _canonical_trinity_payload() -> dict[str, Any]:

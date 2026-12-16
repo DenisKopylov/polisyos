@@ -3,7 +3,6 @@ from __future__ import annotations
 from copy import deepcopy
 
 from polisyos.common.migrations.base import migrate_artifact
-from polisyos.common.migrations.manifest import MANIFEST_CURRENT_VERSION
 
 
 def test_migrate_artifact_does_not_mutate_input() -> None:
@@ -15,10 +14,16 @@ def test_migrate_artifact_does_not_mutate_input() -> None:
     }
     before = deepcopy(original)
 
+    from polisyos.fabric.identity.migrations import (
+        MANIFEST_CURRENT_VERSION,
+        migrate_manifest_0_9_to_1_0,
+    )
+
     migrated = migrate_artifact(
         original,
         artifact="dataset_manifest",
         target_version=MANIFEST_CURRENT_VERSION,
+        selected_edges={"0.9": (MANIFEST_CURRENT_VERSION, migrate_manifest_0_9_to_1_0)},
     )
 
     assert original == before
@@ -28,6 +33,8 @@ def test_migrate_artifact_does_not_mutate_input() -> None:
 
 
 def test_migrate_artifact_is_idempotent_for_current_version() -> None:
+    from polisyos.fabric.identity.migrations import MANIFEST_CURRENT_VERSION
+
     current = {
         "schema_version": MANIFEST_CURRENT_VERSION,
         "dataset_name": "baseline",

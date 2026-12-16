@@ -155,10 +155,10 @@ Run commands from the repository root `policy-engine/`.
 - Smoke-tested:
   `PYTHONPATH=src:. uv run python -c "from polisyos.common.migrations.manifest import MANIFEST_CURRENT_VERSION; print(MANIFEST_CURRENT_VERSION)"`
 
-The legacy manifest import above is a deprecated compatibility adapter.  The
-schema-owner converter is
-`polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0`; generic
-Common migration imports stay Fabric-neutral.
+The legacy manifest import above re-exports only the deprecated version
+constant; it defines no converter and registers no route. Use the Fabric-owned
+converter `polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0` for
+conversion. Generic Common migration imports stay Fabric-neutral.
 
 ## Tests
 

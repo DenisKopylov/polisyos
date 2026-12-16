@@ -59,7 +59,7 @@ route prior versions only through the registered forward converter before
 upgrading the serving application. Apply the
 [release decision table](../../../docs/runbooks/migration-release-promotion.md#admission-before-and-after-first-publication)
 to every outcome. These rules do not silently retire Python call sites.
-See [Common adapter support](../../../src/polisyos/common/migrations/README.md)
+See [Fabric-owned manifest route](../../../src/polisyos/common/migrations/README.md#fabric-owned-manifest-route)
 and [IR callback support](../../../src/polisyos/ir/migrations/README.md).
 The shared noneditable installed I06-E run remains a separate qualification; the
 source/native corpus and installed-shaped resolver test do not establish it.

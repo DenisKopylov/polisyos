@@ -6,6 +6,7 @@ import {
   isCandidateCausalArtifactView,
   isExactDecisionPacketRef,
   useArtifactContent,
+  useTechnicalInspection,
 } from "@/api/hooks/useArtifactContent";
 import { useArtifactLineage } from "@/api/hooks/useArtifactLineage";
 import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
@@ -25,6 +26,8 @@ import {
   type ArtifactView,
   parseArtifactReferenceSelection,
   parseArtifactSearchParams,
+  parseTechnicalInspection,
+  type InspectionSelection,
 } from "@/features/artifacts/domain/searchParams";
 import { resolveArtifactPreviewPayload } from "@/features/artifacts/domain/typedPreview";
 import {
@@ -48,6 +51,7 @@ import {
   TimeSemanticsLabel,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { Card, EmptyState } from "@polisyos/atlas-ui";
+import { LocalizedJsonPreview } from "@/shared/ui/LocalizedJsonPreview";
 import { ApiErrorAlert, LineageGraph } from "@/shared/ui";
 
 const PREVIEW_LIMITS = [64 * 1024, 256 * 1024, 1024 * 1024, 2_000_000] as const;
@@ -62,7 +66,80 @@ function nextPreviewLimit(current: number): number | null {
   return null;
 }
 
+function InspectionRefused() {
+  const { t } = useI18n();
+  return (
+    <Card>
+      <p role="alert" data-testid="technical-inspection-refused">
+        {t("pages.artifacts.inspectionUnavailable")}
+      </p>
+    </Card>
+  );
+}
+
+function TechnicalInspection({
+  selection,
+}: {
+  selection: InspectionSelection;
+}) {
+  const { t } = useI18n();
+  const { subject, evidenceId, evidenceProfile } = selection;
+  const read = useTechnicalInspection(
+    subject,
+    { evidenceId, evidenceProfile },
+    PREVIEW_LIMITS[0],
+  );
+  if (read.status === "refused") return <InspectionRefused />;
+  if (read.status === "loading")
+    return <Card>{t("pages.artifacts.loadingContent")}</Card>;
+
+  return (
+    <Card>
+      <section className="space-y-3" data-testid="technical-inspection">
+        <h1 className="text-xl font-semibold">
+          {t("pages.artifacts.technicalInspection")}
+        </h1>
+        <p>{t("pages.artifacts.inspectionScope")}</p>
+        <dl className="space-y-2 text-sm">
+          <dt className="font-semibold">
+            {t("pages.artifacts.inspectionSubject")}
+          </dt>
+          <dd className="font-mono break-all">
+            {subject.artifact_id}
+            <br />
+            {subject.manifest_profile_sha256}
+          </dd>
+          <dt className="font-semibold">
+            {t("pages.artifacts.inspectionEvidence")}
+          </dt>
+          <dd className="font-mono break-all">
+            {evidenceId}
+            <br />
+            {evidenceProfile}
+          </dd>
+        </dl>
+        <LocalizedJsonPreview data={read.preview} />
+      </section>
+    </Card>
+  );
+}
+
 export default function ArtifactInspector() {
+  const { artifactId } = useParams();
+  const [params] = useSearchParams();
+  const selection = parseTechnicalInspection(params, artifactId);
+  if (selection === "invalid") return <InspectionRefused />;
+  if (selection)
+    return (
+      <TechnicalInspection
+        key={JSON.stringify(selection)}
+        selection={selection}
+      />
+    );
+  return <StandardArtifactInspector />;
+}
+
+function StandardArtifactInspector() {
   const { t, label } = useI18n();
   const authz = useAuthz();
   const queryClient = useQueryClient();

@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { onTestFinished } from "vitest";
 
 import { RuntimeApiRequestError } from "@/api/http";
@@ -152,11 +153,23 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
   const actual = await vi.importActual<
     typeof import("@/shared/i18n/LocaleProvider")
   >("@/shared/i18n/LocaleProvider");
+  const localizedInspectionKeys = new Set([
+    "pages.artifacts.technicalInspection",
+    "pages.artifacts.inspectionScope",
+    "pages.artifacts.inspectionSubject",
+    "pages.artifacts.inspectionEvidence",
+    "pages.artifacts.inspectionUnavailable",
+  ]);
   function useI18n() {
+    const current = actual.useI18n();
     return {
-      ...actual.useI18n(),
+      ...current,
       t: (key: string, payload?: Record<string, unknown>) =>
-        payload ? `${key}:${JSON.stringify(payload)}` : key,
+        localizedInspectionKeys.has(key)
+          ? current.t(key)
+          : payload
+            ? `${key}:${JSON.stringify(payload)}`
+            : key,
     };
   }
   return {
@@ -591,6 +604,128 @@ function SwitchToUkrainian() {
     <button type="button" onClick={() => setLocale("uk")}>
       Switch to Ukrainian
     </button>
+  );
+}
+
+type TechnicalInspectionRef = EvidenceArtifactRef & {
+  artifact_id: string;
+  kind: string;
+  media_type: string;
+  manifest_profile_sha256: string;
+};
+
+const TECHNICAL_INSPECTION_SUBJECT = {
+  artifact_id: `sha256:${"a".repeat(64)}`,
+  kind: "foundry.method_artifact_output",
+  media_type: "application/json",
+  manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+} satisfies TechnicalInspectionRef;
+const TECHNICAL_INSPECTION_EVIDENCE_ID = `sha256:${"c".repeat(64)}`;
+const TECHNICAL_INSPECTION_EVIDENCE_PROFILE = `sha256:${"d".repeat(64)}`;
+const TECHNICAL_INSPECTION_MAX_BYTES = 64 * 1024;
+const TECHNICAL_INSPECTION_PREVIEW = {
+  schema_version: "1.0",
+  occurrence_id: "occurrence-technical-inspection",
+  invocation_id: "invocation-technical-inspection",
+  node_id: "method-node-technical-inspection",
+  artifact_key: "method-output-technical-inspection",
+  payload: {
+    result: "read-only preview",
+    witness: "technical-inspection-raw-json-visible",
+  },
+};
+
+type TechnicalInspectionResponse = ReturnType<typeof HttpResponse.json>;
+
+function technicalInspectionHref(
+  subject: TechnicalInspectionRef = TECHNICAL_INSPECTION_SUBJECT,
+  evidenceId = TECHNICAL_INSPECTION_EVIDENCE_ID,
+  evidenceProfile = TECHNICAL_INSPECTION_EVIDENCE_PROFILE,
+) {
+  const params = new URLSearchParams({
+    tab: "content",
+    artifactRefKey: evidenceArtifactRefKey(subject),
+    technical_inspection_evidence_id: evidenceId,
+    technical_inspection_evidence_profile_sha256: evidenceProfile,
+  });
+  return `/artifacts/${subject.artifact_id}?${params.toString()}`;
+}
+
+function technicalInspectionContent(
+  subject: TechnicalInspectionRef = TECHNICAL_INSPECTION_SUBJECT,
+  preview: unknown = TECHNICAL_INSPECTION_PREVIEW,
+) {
+  return {
+    meta: {
+      generated_at: "2026-12-16T12:00:00Z",
+      request_id: "req-technical-inspection",
+      source_kinds: [],
+    },
+    artifact: {
+      ...subject,
+      canon_read_status: "not_evaluated",
+      max_bytes: TECHNICAL_INSPECTION_MAX_BYTES,
+      mode: "json",
+      preview,
+      size_bytes: 384,
+      truncated: false,
+    },
+  } satisfies components["schemas"]["ArtifactContentResponse"];
+}
+
+function installTechnicalInspectionHandlers(
+  respond: (
+    request: Request,
+    readNumber: number,
+  ) => TechnicalInspectionResponse | Promise<TechnicalInspectionResponse>,
+) {
+  const requests: Array<{ method: string; url: URL }> = [];
+  server.use(
+    http.get("*/api/v1/auth/me", () =>
+      HttpResponse.json(TEST_AUTH_ME_RESPONSE),
+    ),
+    http.get("*/api/v1/artifacts/:artifactId/content", ({ request }) => {
+      requests.push({ method: request.method, url: new URL(request.url) });
+      return respond(request, requests.length);
+    }),
+  );
+  return requests;
+}
+
+function TechnicalInspectionRouteProbe({
+  nextEvidenceId,
+  nextEvidenceProfile,
+}: {
+  nextEvidenceId?: string;
+  nextEvidenceProfile?: string;
+}) {
+  const location = useLocation();
+  const [, setSearchParams] = useSearchParams();
+  return (
+    <>
+      <output data-testid="technical-inspection-url">
+        {location.pathname}
+        {location.search}
+      </output>
+      {nextEvidenceId && nextEvidenceProfile ? (
+        <button
+          type="button"
+          onClick={() =>
+            setSearchParams((current) => {
+              const next = new URLSearchParams(current);
+              next.set("technical_inspection_evidence_id", nextEvidenceId);
+              next.set(
+                "technical_inspection_evidence_profile_sha256",
+                nextEvidenceProfile,
+              );
+              return next;
+            })
+          }
+        >
+          Select another inspection proof
+        </button>
+      ) : null}
+    </>
   );
 }
 
@@ -2242,5 +2377,283 @@ describe("ArtifactInspectorPage", () => {
       screen.getByTestId("artifact-profile-mismatch-content"),
     ).toBeInTheDocument();
     expect(screen.queryByTestId("artifact-viewer")).not.toBeInTheDocument();
+  });
+
+  it("reads the exact selected Foundry output only through technical inspection", async () => {
+    await installActualArtifactQueries();
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    const requests = installTechnicalInspectionHandlers(() =>
+      HttpResponse.json(technicalInspectionContent()),
+    );
+    const href = technicalInspectionHref();
+    mountArtifactPage(href, <TechnicalInspectionRouteProbe />);
+
+    const view = await screen.findByTestId("technical-inspection");
+    expect(
+      screen.getByRole("heading", { name: "Technical inspection" }),
+    ).toBeVisible();
+    expect(view).toHaveTextContent("technical-inspection-raw-json-visible");
+    expect(view).toHaveTextContent('"artifact_key"');
+    expect(view).toHaveTextContent('"payload"');
+    expect(view).toHaveTextContent(
+      "The API checked the selected file against the inspection record. This check grants no approval or publication rights.",
+    );
+    expect(screen.getByTestId("technical-inspection-url")).toHaveTextContent(
+      href,
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("GET");
+    const requestUrl = requests[0]?.url;
+    expect(requestUrl).toBeDefined();
+    expect(decodeURIComponent(requestUrl!.pathname)).toBe(
+      `/api/v1/artifacts/${TECHNICAL_INSPECTION_SUBJECT.artifact_id}/content`,
+    );
+    expect(requestUrl!.searchParams.get("max_bytes")).toBe(
+      String(TECHNICAL_INSPECTION_MAX_BYTES),
+    );
+    expect(requestUrl!.searchParams.get("manifest_profile_sha256")).toBe(
+      TECHNICAL_INSPECTION_SUBJECT.manifest_profile_sha256,
+    );
+    expect(
+      requestUrl!.searchParams.getAll("technical_inspection_evidence_id"),
+    ).toEqual([TECHNICAL_INSPECTION_EVIDENCE_ID]);
+    expect(
+      requestUrl!.searchParams.getAll(
+        "technical_inspection_evidence_profile_sha256",
+      ),
+    ).toEqual([TECHNICAL_INSPECTION_EVIDENCE_PROFILE]);
+    expect(requestUrl!.searchParams.has("candidate_causal_preview")).toBe(
+      false,
+    );
+
+    expect(useArtifactContentMock).not.toHaveBeenCalled();
+    expect(useArtifactManifestMock).not.toHaveBeenCalled();
+    expect(useArtifactSchemaMock).not.toHaveBeenCalled();
+    expect(useArtifactLineageMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: /download|approve|publish|promote|authorize/iu,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/\b(approved|publishable|authoritative)\b/iu),
+    ).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("link", { hidden: true })).toHaveLength(0);
+    expect(
+      screen.queryByTestId("temporary-artifact-download"),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      label: "duplicate proof id",
+      makeHref: (href: string) => {
+        const url = new URL(href, "http://localhost");
+        url.searchParams.append(
+          "technical_inspection_evidence_id",
+          TECHNICAL_INSPECTION_EVIDENCE_ID,
+        );
+        return `${url.pathname}${url.search}`;
+      },
+    },
+    {
+      label: "missing proof profile",
+      makeHref: (href: string) => {
+        const url = new URL(href, "http://localhost");
+        url.searchParams.delete("technical_inspection_evidence_profile_sha256");
+        return `${url.pathname}${url.search}`;
+      },
+    },
+    {
+      label: "unsupported selected kind",
+      makeHref: (_href: string) =>
+        technicalInspectionHref({
+          ...TECHNICAL_INSPECTION_SUBJECT,
+          kind: "foundry.unsupported_output",
+        }),
+    },
+  ])(
+    "refuses $label without reading ordinary artifact views",
+    async ({ makeHref }) => {
+      await installActualArtifactQueries();
+      const requests = installTechnicalInspectionHandlers(() =>
+        HttpResponse.json(technicalInspectionContent()),
+      );
+      mountArtifactPage(makeHref(technicalInspectionHref()));
+
+      expect(
+        await screen.findByTestId("technical-inspection-refused"),
+      ).toBeVisible();
+      expect(
+        screen.queryByTestId("technical-inspection"),
+      ).not.toBeInTheDocument();
+      expect(requests).toHaveLength(0);
+      expect(useArtifactContentMock).not.toHaveBeenCalled();
+      expect(useArtifactManifestMock).not.toHaveBeenCalled();
+      expect(useArtifactSchemaMock).not.toHaveBeenCalled();
+      expect(useArtifactLineageMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a mismatched response and withholds its JSON payload", async () => {
+    await installActualArtifactQueries();
+    const wrongSubject = {
+      ...TECHNICAL_INSPECTION_SUBJECT,
+      artifact_id: `sha256:${"e".repeat(64)}`,
+    };
+    const requests = installTechnicalInspectionHandlers(() =>
+      HttpResponse.json(
+        technicalInspectionContent(wrongSubject, {
+          payload: "mismatched-response-must-not-be-shown",
+        }),
+      ),
+    );
+    mountArtifactPage(technicalInspectionHref());
+
+    expect(
+      await screen.findByTestId("technical-inspection-refused"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("technical-inspection"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/mismatched-response-must-not-be-shown/iu),
+    ).not.toBeInTheDocument();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("GET");
+    expect(useArtifactContentMock).not.toHaveBeenCalled();
+    expect(useArtifactManifestMock).not.toHaveBeenCalled();
+    expect(useArtifactSchemaMock).not.toHaveBeenCalled();
+    expect(useArtifactLineageMock).not.toHaveBeenCalled();
+  });
+
+  it("does not reveal ordinary cached bytes after a 409 inspection refusal", async () => {
+    await installActualArtifactQueries();
+    let releaseRefusal!: () => void;
+    const refusalGate = new Promise<void>((resolve) => {
+      releaseRefusal = resolve;
+    });
+    const requestStarted = vi.fn();
+    const requests = installTechnicalInspectionHandlers(async () => {
+      requestStarted();
+      await refusalGate;
+      return HttpResponse.json(
+        {
+          type: "about:blank",
+          title: "Technical inspection refused",
+          status: 409,
+          status_code: 409,
+          detail: "The selected inspection proof does not verify this output.",
+          code: "technical_inspection_evidence_mismatch",
+        },
+        { status: 409 },
+      );
+    });
+    const { queryClient } = mountArtifactPage(technicalInspectionHref());
+    await waitFor(() => expect(requestStarted).toHaveBeenCalledTimes(1));
+
+    const ordinaryCacheKey = queryKeys.artifactContent(
+      TECHNICAL_INSPECTION_SUBJECT,
+      TECHNICAL_INSPECTION_MAX_BYTES,
+    );
+    queryClient.setQueryData(
+      ordinaryCacheKey,
+      technicalInspectionContent(TECHNICAL_INSPECTION_SUBJECT, {
+        verdict: "APPROVE",
+        marker: "ordinary-cache-must-not-be-shown",
+      }),
+    );
+    expect(
+      screen.queryByText(/ordinary-cache-must-not-be-shown/iu),
+    ).not.toBeInTheDocument();
+    releaseRefusal();
+
+    expect(
+      await screen.findByTestId("technical-inspection-refused"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("technical-inspection"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/ordinary-cache-must-not-be-shown/iu),
+    ).not.toBeInTheDocument();
+    expect(queryClient.getQueryData(ordinaryCacheKey)).toBeDefined();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("GET");
+    expect(useArtifactContentMock).not.toHaveBeenCalled();
+    expect(useArtifactManifestMock).not.toHaveBeenCalled();
+    expect(useArtifactSchemaMock).not.toHaveBeenCalled();
+    expect(useArtifactLineageMock).not.toHaveBeenCalled();
+  });
+
+  it("withdraws the previous preview when the proof selector changes", async () => {
+    await installActualArtifactQueries();
+    const nextEvidenceId = `sha256:${"f".repeat(64)}`;
+    const nextEvidenceProfile = `sha256:${"1".repeat(64)}`;
+    const requests = installTechnicalInspectionHandlers(
+      (_request, readNumber) => {
+        if (readNumber === 1) {
+          return HttpResponse.json(
+            technicalInspectionContent(TECHNICAL_INSPECTION_SUBJECT, {
+              payload: "previous-proof-preview-must-be-withdrawn",
+            }),
+          );
+        }
+        return HttpResponse.json(
+          {
+            type: "about:blank",
+            title: "Technical inspection refused",
+            status: 409,
+            status_code: 409,
+            detail: "The changed proof does not verify this output.",
+            code: "technical_inspection_evidence_mismatch",
+          },
+          { status: 409 },
+        );
+      },
+    );
+    const href = technicalInspectionHref();
+    mountArtifactPage(
+      href,
+      <TechnicalInspectionRouteProbe
+        nextEvidenceId={nextEvidenceId}
+        nextEvidenceProfile={nextEvidenceProfile}
+      />,
+    );
+    const user = userEvent.setup();
+
+    const firstView = await screen.findByTestId("technical-inspection");
+    expect(firstView).toHaveTextContent(
+      "previous-proof-preview-must-be-withdrawn",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Select another inspection proof" }),
+    );
+
+    expect(
+      await screen.findByTestId("technical-inspection-refused"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("technical-inspection"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/previous-proof-preview-must-be-withdrawn/iu),
+    ).not.toBeInTheDocument();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.method).toBe("GET");
+    expect(
+      requests[1]?.url.searchParams.getAll("technical_inspection_evidence_id"),
+    ).toEqual([nextEvidenceId]);
+    expect(
+      requests[1]?.url.searchParams.getAll(
+        "technical_inspection_evidence_profile_sha256",
+      ),
+    ).toEqual([nextEvidenceProfile]);
+    expect(useArtifactContentMock).not.toHaveBeenCalled();
+    expect(useArtifactManifestMock).not.toHaveBeenCalled();
+    expect(useArtifactSchemaMock).not.toHaveBeenCalled();
+    expect(useArtifactLineageMock).not.toHaveBeenCalled();
   });
 });

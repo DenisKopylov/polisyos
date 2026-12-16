@@ -90,6 +90,46 @@ export function parseArtifactReferenceSelection(
   return { kind: "selected", ref };
 }
 
+export type InspectionSelection = Readonly<{
+  subject: EvidenceArtifactRef;
+  evidenceId: string;
+  evidenceProfile: string;
+}>;
+
+/** Explicit proof selectors never fall back to ordinary artifact access. */
+export function parseTechnicalInspection(
+  params: URLSearchParams,
+  artifactId?: string,
+): InspectionSelection | "invalid" | null {
+  const ids = params.getAll("technical_inspection_evidence_id");
+  const profiles = params.getAll(
+    "technical_inspection_evidence_profile_sha256",
+  );
+  if (!ids.length && !profiles.length) return null;
+
+  const selected = parseArtifactReferenceSelection(params, artifactId);
+  const [id] = ids;
+  const [profile] = profiles;
+  if (
+    !id ||
+    !profile ||
+    ids.length !== 1 ||
+    profiles.length !== 1 ||
+    !MANIFEST_PROFILE_SHA256.test(id) ||
+    !MANIFEST_PROFILE_SHA256.test(profile) ||
+    params.getAll("tab").length > 1 ||
+    (params.has("tab") && params.get("tab") !== "content") ||
+    params.has("candidate_causal_preview") ||
+    selected.kind !== "selected" ||
+    !MANIFEST_PROFILE_SHA256.test(selected.ref.artifact_id) ||
+    !selected.ref.manifest_profile_sha256 ||
+    selected.ref.kind !== "foundry.method_artifact_output" ||
+    selected.ref.media_type !== "application/json"
+  )
+    return "invalid";
+  return { subject: selected.ref, evidenceId: id, evidenceProfile: profile };
+}
+
 export function parseArtifactSearchParams(
   input: string | URLSearchParams | URL,
 ): { tab: ArtifactTab; view: ArtifactView } {

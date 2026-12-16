@@ -24,6 +24,11 @@ import {
   useArtifactReadScope,
 } from "./useArtifactReadScope";
 
+type InspectionEvidence = Readonly<{
+  evidenceId: string;
+  evidenceProfile: string;
+}>;
+
 type CandidateCausalPreviewMode = "only" | "fallback";
 
 export function isExactDecisionPacketRef(ref?: EvidenceArtifactRef) {
@@ -60,6 +65,7 @@ async function fetchArtifactContent(
   maxBytes: number | null,
   signal: AbortSignal,
   candidate: boolean,
+  inspection?: InspectionEvidence,
 ) {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/artifacts/{artifact_id}/content",
@@ -68,6 +74,11 @@ async function fetchArtifactContent(
         query: {
           max_bytes: maxBytes ?? undefined,
           ...(candidate ? { candidate_causal_preview: true } : {}),
+          ...(inspection && {
+            technical_inspection_evidence_id: inspection.evidenceId,
+            technical_inspection_evidence_profile_sha256:
+              inspection.evidenceProfile,
+          }),
           manifest_profile_sha256:
             expectedRef.manifest_profile_sha256 ?? undefined,
         },
@@ -189,6 +200,54 @@ function artifactContentQueryOptions(
       }
     },
   });
+}
+
+/** A proof selects one read-only preview. It cannot populate ordinary content caches. */
+export function useTechnicalInspection(
+  subject: EvidenceArtifactRef,
+  evidence: InspectionEvidence,
+  maxBytes: number,
+) {
+  const owner = useArtifactReadScope();
+  const enabled =
+    owner !== null && !owner.permissions.includes("artifacts.temporary_read");
+  const query = useQuery({
+    queryKey: scopedArtifactReadKey(
+      [
+        ...queryKeys.artifactContent(subject, maxBytes),
+        { technicalInspection: evidence },
+      ],
+      owner,
+    ),
+    enabled,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
+    refetchOnMount: "always",
+    queryFn: ({ signal }) =>
+      readInArtifactScope(owner, () =>
+        fetchArtifactContent(subject, maxBytes, signal, false, evidence),
+      ),
+  });
+  if (!enabled || query.isError) return { status: "refused" } as const;
+  if (
+    !query.isSuccess ||
+    query.fetchStatus !== "idle" ||
+    !query.isFetchedAfterMount ||
+    query.isPlaceholderData
+  ) {
+    return { status: "loading" } as const;
+  }
+  const view = query.data.artifact;
+  if (
+    !artifactRefMatchesResolvedView(subject, view) ||
+    view.truncated ||
+    view.mode !== "json" ||
+    view.preview == null
+  ) {
+    return { status: "refused" } as const;
+  }
+  return { status: "ready", preview: view.preview } as const;
 }
 
 export function useArtifactContent(

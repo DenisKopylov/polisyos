@@ -1069,8 +1069,13 @@ const V32_ACTIVE_LOCALE_ADDITIONS = new Set([
   "policyRevision.retryOffline",
 ]);
 
-// New 07.02 copy remains separate from both the original base and V32 cohorts.
+// New block 07 copy remains separate from both the original base and V32 cohorts.
 const R07_ACTIVE_LOCALE_ADDITIONS = new Set([
+  "pages.artifacts.inspectionEvidence",
+  "pages.artifacts.inspectionScope",
+  "pages.artifacts.inspectionSubject",
+  "pages.artifacts.inspectionUnavailable",
+  "pages.artifacts.technicalInspection",
   "pages.runs.report.humanDecision.gate.actionFailed",
   "pages.runs.report.humanDecision.gate.decisionModeOption.blocking",
   "pages.runs.report.humanDecision.gate.decisionModeOption.ordinary",
@@ -4256,7 +4261,7 @@ describe("locale catalogs", () => {
       "b88159901b83f061df1989c9617a6ad9ef47dc071d9abfc18e16d1a501e64931",
     );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
-      "5c1a489cc483fa7c6c263f9854ea1f283258b8703dc4836a132a3a8704567330",
+      "8cebdd80be727efff27ca937f5e9cd04fe3fb31a97e53b2519596cd0af477e60",
     );
     expect(
       activeLocaleKeys.filter((path) => ADDITIVE_ACTIVE_LOCALE_KEYS.has(path)),

@@ -269,6 +269,20 @@ describe("ArtifactViewerRegistry", () => {
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
+  it("keeps malformed translator diagnostics out of the untyped JSON fallback", async () => {
+    renderViewer("scientist.translator_compliance_diagnostic", {
+      schema_version: "1.0",
+      publication_status: "authorized",
+      candidate_brief: { executive_summary: "unchecked candidate content" },
+    });
+    expect(
+      await screen.findByTestId("translator-compliance-invalid"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/unchecked candidate content/u),
+    ).not.toBeInTheDocument();
+  });
+
   it("falls back to the raw JSON viewer for untyped artifact kinds", () => {
     renderViewer("custom.preview", { foo: "bar" });
 

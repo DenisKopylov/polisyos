@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from polisyos.core.artifacts import (
     ArtifactStore,
+    ProducerInfo,
     artifact_ref_for_manifest,
     read_core_manifest_profile,
 )
@@ -158,6 +159,111 @@ class PolicyBrief(ArtifactMinimalityMixin):
     tradeoffs: list[TradeoffRow] = Field(default_factory=list)
     risks: list[PolicyRiskNote] = Field(default_factory=list)
     recommended_actions: list[RecommendedAction] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+PolicyBriefTextField = Literal[
+    "title",
+    "audience",
+    "executive_summary",
+    "readiness_level",
+    "surfaced_assumptions",
+    "uncertainty_highlights",
+    "subgroup_harms",
+    "hard_constraint_notes",
+    "tradeoffs",
+    "risks",
+    "recommended_actions",
+]
+
+
+class TranslatorClaimBasis(BaseModel):
+    """A typed report field available to constrain translated policy text.
+
+    This basis describes what the report records. It does not certify that the
+    report's underlying evidence is true or independently verified.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: Literal[
+        "objective", "constraint", "subgroup_impact", "uncertainty", "assumption", "human_review"
+    ]
+    source_field: str = Field(min_length=1)
+    source_schema_version: str = Field(min_length=1)
+    source: str | None = None
+    subject: str = Field(min_length=1)
+    direction: str | None = None
+    status: str | None = None
+    observed_value: bool | float | str | None = None
+    threshold: float | None = None
+    group: str | None = None
+    unit: str | None = None
+    time_scope: str | None = None
+    modality: str | None = None
+    unresolved_dimensions: list[str] = Field(default_factory=list)
+    limitation: str = Field(min_length=1)
+
+    def render_caption(self) -> str:
+        """Render a literal caption from the recorded fields and name missing scope."""
+        if self.kind == "human_review":
+            return (
+                "Human review is required by the readiness contract; completion is not established."
+            )
+        if self.kind == "assumption":
+            return f"Required assumption recorded: {self.subject}. Its validity is not established here."
+        if self.kind == "constraint":
+            parts = [f"{self.subject}: status {self.status or 'unknown'}"]
+            if self.observed_value is not None:
+                parts.append(f"observed {self.observed_value}")
+            if self.threshold is not None:
+                parts.append(f"threshold {self.threshold}")
+            parts.extend(["unit not established", "time scope not established"])
+            return "; ".join(parts) + "."
+        if self.kind == "subgroup_impact":
+            direction = self.direction or "direction unknown"
+            magnitude = (
+                f", reported value {self.observed_value}" if self.observed_value is not None else ""
+            )
+            return (
+                f"{self.group or self.subject}: reported {direction} impact{magnitude}; "
+                "unit and time scope are not established."
+            )
+        if self.kind == "uncertainty":
+            value = f" {self.observed_value}" if self.observed_value is not None else " unknown"
+            return (
+                f"{self.subject}: reported uncertainty level{value}; scale and time scope "
+                "are not established."
+            )
+        value = f" {self.observed_value}" if self.observed_value is not None else " unknown"
+        return (
+            f"{self.subject}: reported objective value{value}; direction, unit, and time scope "
+            "are not established."
+        )
+
+
+class TranslatorCandidateSection(BaseModel):
+    """Text that remains a candidate or conflicts with its typed report basis."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    field: PolicyBriefTextField
+    item_index: int | None = Field(default=None, ge=0)
+    disposition: Literal["candidate", "conflicted"] = "candidate"
+    finding_codes: list[str] = Field(default_factory=list)
+    candidate_text: str | None = None
+
+
+class TranslatorComplianceFinding(BaseModel):
+    """One bounded contradiction found in candidate PolicyBrief text."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    code: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+    severity: str = Field(default="blocker", min_length=1)
+    candidate_fields: list[PolicyBriefTextField] = Field(default_factory=list)
+    candidate_item_index: int | None = Field(default=None, ge=0)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -407,6 +513,61 @@ class UncertaintyReport(ArtifactMinimalityMixin):
     binding_types: list[str] = Field(default_factory=list)
 
 
+class TranslatorComplianceDiagnosticReport(BaseModel):
+    """Persist structured compliance inputs and candidate text without granting authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    run_id: str = Field(min_length=1)
+    candidate_id: str = Field(min_length=1)
+    candidate_hash: str = Field(min_length=1)
+    candidate: PolicyCandidateSchema
+    candidate_audience: str = Field(min_length=1)
+    authority_purpose: Literal["translator_compliance_diagnostic_only"] = (
+        "translator_compliance_diagnostic_only"
+    )
+    promotion_effect: Literal["none"] = "none"
+    publication_status: Literal["not_published"] = "not_published"
+    outcome: Literal["candidate", "blocked"]
+    compliance_passed: bool
+    candidate_brief: PolicyBrief
+    constraint_report: ConstraintSatisfactionReport
+    subgroup_report: SubgroupImpactReport
+    uncertainty_report: UncertaintyReport
+    frontier_report: PolicyFrontierReport | None = None
+    claim_basis: list[TranslatorClaimBasis] = Field(default_factory=list)
+    candidate_sections: list[TranslatorCandidateSection] = Field(default_factory=list)
+    findings: list[TranslatorComplianceFinding] = Field(default_factory=list)
+    source_refs: dict[str, ArtifactRef] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_report_bindings(self) -> TranslatorComplianceDiagnosticReport:
+        if self.candidate.candidate_id != self.candidate_id:
+            raise ValueError("diagnostic candidate id does not match its typed candidate")
+        if self.candidate.candidate_hash() != self.candidate_hash:
+            raise ValueError("diagnostic candidate hash does not match its typed candidate")
+        if self.candidate_audience != self.candidate_brief.audience:
+            raise ValueError("diagnostic audience does not match its candidate brief")
+        if self.compliance_passed != (self.outcome == "candidate"):
+            raise ValueError("diagnostic outcome does not match compliance status")
+        for report_name, report in (
+            ("constraint", self.constraint_report),
+            ("subgroup", self.subgroup_report),
+            ("uncertainty", self.uncertainty_report),
+        ):
+            if report.candidate_id != self.candidate_id:
+                raise ValueError(f"diagnostic {report_name} report belongs to another candidate")
+        frontier_ref = self.source_refs.get("frontier_report")
+        if self.frontier_report is None and frontier_ref is not None:
+            raise ValueError("diagnostic frontier ref has no validated report")
+        if self.frontier_report is not None and (
+            frontier_ref is None or frontier_ref.kind != "scientist.policy_frontier_report"
+        ):
+            raise ValueError("diagnostic frontier report lacks its validated source ref")
+        return self
+
+
 class TransportabilityReport(ArtifactMinimalityMixin):
     """Assessment of whether supporting evidence transfers to the target deployment context."""
 
@@ -445,6 +606,8 @@ class GovernanceGatePacket(ArtifactMinimalityMixin):
     warnings: list[str] = Field(default_factory=list)
     translator_compliance_passed: bool | None = None
     translator_compliance_failures: list[str] = Field(default_factory=list)
+    translator_claim_basis: list[TranslatorClaimBasis] = Field(default_factory=list)
+    translator_candidate_sections: list[TranslatorCandidateSection] = Field(default_factory=list)
     defer_to_human: bool = False
     phase3_gate: Phase3CertificateStatus = Field(default_factory=Phase3CertificateStatus.missing)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -1248,11 +1411,25 @@ class PolicyArtifactBuilder:
         )
         compliance_passed = None
         compliance_failures: list[str] = []
+        translator_claim_basis: list[TranslatorClaimBasis] = []
+        translator_candidate_sections: list[TranslatorCandidateSection] = []
         if source.translator_compliance is not None:
             compliance_passed = bool(getattr(source.translator_compliance, "passed", False))
             compliance_failures = [
                 str(getattr(item, "code", item))
                 for item in getattr(source.translator_compliance, "findings", [])
+            ]
+            translator_claim_basis = [
+                item
+                if isinstance(item, TranslatorClaimBasis)
+                else TranslatorClaimBasis.model_validate(item)
+                for item in getattr(source.translator_compliance, "claim_basis", [])
+            ]
+            translator_candidate_sections = [
+                item
+                if isinstance(item, TranslatorCandidateSection)
+                else TranslatorCandidateSection.model_validate(item)
+                for item in getattr(source.translator_compliance, "candidate_sections", [])
             ]
         phase3_gate = source.phase3_gate or (
             source.readiness_contract.phase3_gate
@@ -1277,6 +1454,8 @@ class PolicyArtifactBuilder:
             ],
             translator_compliance_passed=compliance_passed,
             translator_compliance_failures=compliance_failures,
+            translator_claim_basis=translator_claim_basis,
+            translator_candidate_sections=translator_candidate_sections,
             defer_to_human=(
                 verdict.composite_decision == "defer_to_human" if verdict is not None else False
             ),
@@ -1555,6 +1734,34 @@ def persist_policy_brief(
         schema_name="polisyos.scientist.policy_design.PolicyBrief",
         ref_cls=PolicyBriefRef,
         inputs=inputs,
+    )
+
+
+def persist_translator_compliance_diagnostic_report(
+    store: ArtifactStore,
+    payload: TranslatorComplianceDiagnosticReport,
+) -> ArtifactRef:
+    """Persist candidate compliance evidence with explicit no-authority semantics."""
+    inputs = [
+        input_ref_from_artifact_ref(ref, role=role) for role, ref in payload.source_refs.items()
+    ]
+    return store.put_json(
+        payload,
+        PutOptions(
+            kind="scientist.translator_compliance_diagnostic",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name="polisyos.scientist.policy_design.TranslatorComplianceDiagnosticReport",
+                version=payload.schema_version,
+            ),
+            producer=ProducerInfo(
+                component="scientist.node_run_translator_compliance",
+                version="1.0.0",
+            ),
+            inputs=inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
     )
 
 
@@ -2058,6 +2265,14 @@ def load_policy_brief(
     return _load_model(store, ref, PolicyBrief)
 
 
+def load_translator_compliance_diagnostic_report(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+) -> TranslatorComplianceDiagnosticReport:
+    """Read back the exact typed diagnostic report from its selected CAS view."""
+    return _load_model(store, ref, TranslatorComplianceDiagnosticReport)
+
+
 def load_constraint_satisfaction_report(
     store: FileSystemCAS,
     ref: ArtifactRef,
@@ -2340,6 +2555,7 @@ __all__ = [
     "PolicyArtifactBuilder",
     "PolicyArtifactBundle",
     "PolicyBrief",
+    "PolicyBriefTextField",
     "PolicyFrontierEntry",
     "PolicyFrontierReport",
     "PolicyRiskNote",
@@ -2350,6 +2566,10 @@ __all__ = [
     "SubgroupImpactEntry",
     "SubgroupImpactReport",
     "TradeoffRow",
+    "TranslatorCandidateSection",
+    "TranslatorClaimBasis",
+    "TranslatorComplianceDiagnosticReport",
+    "TranslatorComplianceFinding",
     "TransportabilityReport",
     "UncertaintyReport",
     "load_champion_policy_dossier",
@@ -2359,6 +2579,7 @@ __all__ = [
     "load_policy_artifact_bundle",
     "load_policy_brief",
     "load_policy_frontier_report",
+    "load_translator_compliance_diagnostic_report",
     "load_rejected_alternatives_summary",
     "load_replayable_audit_bundle",
     "load_subgroup_impact_report",
@@ -2371,6 +2592,7 @@ __all__ = [
     "persist_policy_artifact_bundle",
     "persist_policy_brief",
     "persist_policy_frontier_report",
+    "persist_translator_compliance_diagnostic_report",
     "persist_rejected_alternatives_summary",
     "persist_replayable_audit_bundle",
     "persist_subgroup_impact_report",

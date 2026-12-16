@@ -109,6 +109,7 @@ from polisyos.scientist.policy_design.output import (
     PolicyArtifactBuilder,
     PolicyArtifactBuildInput,
     PolicyBrief,
+    TranslatorComplianceDiagnosticReport,
     load_champion_policy_dossier,
     load_policy_artifact_bundle,
     load_policy_frontier_report,
@@ -859,7 +860,7 @@ def test_build_policy_output_bundle_writes_refs(
                 build_input.pareto_snapshot is None
                 and build_input.run_local_frontier_report_ref is None
             ):
-                assert report.schema_version == "3.0"
+                assert report.schema_version == "3.1"
                 assert report.source_feasible_candidate_hashes == ()
                 limited = report.view_projections["global_feasible"]
                 assert limited.assessment.status == "basis_limited"
@@ -915,7 +916,7 @@ def test_build_policy_output_bundle_writes_refs(
     assert bundle.welfare_bundle_ref == welfare_ref
     assert bundle.ambiguity_certificate_ref == ambiguity_ref
     frontier_report = load_policy_frontier_report(cas_store, bundle.policy_frontier_report_ref)
-    assert frontier_report.schema_version == "3.0"
+    assert frontier_report.schema_version == "3.1"
     assert frontier_report.source_feasible_candidate_hashes == ()
     assert frontier_report.view_membership == {
         view_key: list(view_projection.ranked_frontier_hashes)
@@ -950,8 +951,11 @@ def test_build_policy_output_bundle_preserves_run_local_candidate_frontier(
     source_report = load_policy_frontier_report(cas_store, source_ref)
     known_hash = known.candidate_hash()
     unknown_hash = unknown.candidate_hash()
-    assert source_report.source_feasible_candidate_hashes == (known_hash,)
-    assert source_report.eligibility_unknown_candidate_hashes == (unknown_hash,)
+    # A scored candidate still lacks a runtime-selected execution witness.
+    # Neither its scalar nor the absence of a score establishes eligibility.
+    assert source_report.source_feasible_candidate_hashes == ()
+    assert set(source_report.eligibility_unknown_candidate_hashes) == {known_hash, unknown_hash}
+    assert all(not row.primary_objectives for row in source_report.candidate_frontier)
     assert source_report.global_frontier == []
 
     welfare_ref, ambiguity_ref = _phase3_ready_refs(cas_store)
@@ -984,8 +988,9 @@ def test_build_policy_output_bundle_preserves_run_local_candidate_frontier(
     assert bundle.policy_frontier_report_ref == source_ref
     assert outcome.state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF] == source_ref
     report = load_policy_frontier_report(cas_store, bundle.policy_frontier_report_ref)
-    assert report.source_feasible_candidate_hashes == (known_hash,)
-    assert report.eligibility_unknown_candidate_hashes == (unknown_hash,)
+    assert report == source_report
+    assert report.source_feasible_candidate_hashes == ()
+    assert set(report.eligibility_unknown_candidate_hashes) == {known_hash, unknown_hash}
     assert {entry.candidate_hash for entry in report.candidate_frontier} == {
         known_hash,
         unknown_hash,
@@ -1134,7 +1139,7 @@ def test_build_policy_output_bundle_mismatched_frontier_run_does_not_block_candi
         outcome.state.artifacts_index[ARTIFACT_POLICY_OUTPUT_BUNDLE_REF],
     )
     limited_report = load_policy_frontier_report(cas_store, bundle.policy_frontier_report_ref)
-    assert limited_report.schema_version == "3.0"
+    assert limited_report.schema_version == "3.1"
     assert limited_report.source_feasible_candidate_hashes == ()
     assert limited_report.view_membership == {
         view_key: list(view_projection.ranked_frontier_hashes)
@@ -2189,6 +2194,12 @@ def test_translator_cache_key_includes_the_candidate_source_before_reuse(
     from polisyos.scientist.orchestration.engine.state import ExperimentState
     from polisyos.scientist.orchestration.engine.state_branching import branch_state
     from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+    from polisyos.scientist.policy_design.output import (
+        ConstraintSatisfactionReport,
+        SubgroupImpactReport,
+        UncertaintyReport,
+        load_translator_compliance_diagnostic_report,
+    )
     from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
 
     store = FileSystemCAS(tmp_path)
@@ -2220,9 +2231,16 @@ def test_translator_cache_key_includes_the_candidate_source_before_reuse(
     evaluated_candidates: list[str] = []
     prior_translator_projection: dict[str, object] = {}
     builder = SimpleNamespace(
-        _build_constraint_report=lambda _source: object(),
-        _build_subgroup_report=lambda _source: object(),
-        _build_uncertainty_report=lambda _source: object(),
+        _build_constraint_report=lambda source: ConstraintSatisfactionReport(
+            candidate_id=source.candidate.candidate_id, feasible=True
+        ),
+        _build_subgroup_report=lambda source: SubgroupImpactReport(
+            candidate_id=source.candidate.candidate_id
+        ),
+        _build_uncertainty_report=lambda source: UncertaintyReport(
+            candidate_id=source.candidate.candidate_id,
+            readiness_level=readiness.readiness_level.value,
+        ),
         _build_transportability_report=lambda _source: object(),
         _build_governance_gate_packet=lambda _source: object(),
         _build_implementation_plan=lambda _source: object(),
@@ -2415,6 +2433,11 @@ def test_translator_cache_key_includes_the_candidate_source_before_reuse(
     metadata = compliance_value.get("metadata")
     assert isinstance(metadata, dict)
     assert metadata.get("candidate_id") == "cache_candidate_b"
+    diagnostic = load_translator_compliance_diagnostic_report(
+        store, result.state.reports_index["translator_compliance_diagnostic_ref"]
+    )
+    assert diagnostic.candidate == candidate_b
+    assert diagnostic.source_refs["candidate"] == ref_b
     trace_path = run.trace_path
     assert trace_path is not None
     trace_records = [
@@ -3180,3 +3203,431 @@ def test_direct_policy_cache_reconciles_run_local_frontier_input_identity(
     assert no_source_reuse.state.artifacts_index[ARTIFACT_POLICY_OUTPUT_BUNDLE_REF] == (
         removed_bundle_ref
     )
+
+
+def _produce_case19_translator_compliance_diagnostic_reports(
+    execution_context: ExecutionContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[ArtifactRef, TranslatorComplianceDiagnosticReport]]:
+    """Produce the persisted candidate reports through the real compliance node.
+
+    The production promotion owner remains unconnected and is checked separately below.
+    The synthetic receipt only lets this helper reach the real compliance node. It grants no
+    promotion, publication, or external action authority.
+
+    Returns:
+        The exact persisted refs and typed reports for the baseline and 36 semantic probes.
+    """
+    from polisyos.ir.analytics.distributional import (
+        CohortDimension,
+        CohortImpact,
+        DimensionBreakdown,
+        DistributionalReport,
+        ImpactDirection,
+        MetricUnit,
+        persist_distributional_report,
+    )
+    from polisyos.ir.analytics.uncertainty import UncertaintyType
+    from polisyos.scientist.methods.autotune.models import PromotionDecision
+    from polisyos.scientist.methods.search.judge_stack import JudgeVerdict, PolicyPromotionResult
+    from polisyos.scientist.methods.search.readiness import persist_decision_readiness_contract
+    from polisyos.scientist.nodes.builtins.decide import (
+        run_translator_compliance as compliance_module,
+    )
+    from polisyos.scientist.nodes.builtins.decide.run_translator_compliance import (
+        REPORT_TRANSLATOR_COMPLIANCE_DIAGNOSTIC_REF,
+        RunTranslatorComplianceNode,
+    )
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_DECISION_READINESS_CONTRACT_REF,
+    )
+    from polisyos.scientist.policy_design.output import (
+        load_translator_compliance_diagnostic_report,
+    )
+    from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+    from polisyos.scientist.policy_design.translator import TranslatorComplianceResult
+
+    candidate = _candidate()
+    readiness = _readiness_contract().model_copy(update={"mandatory_human_gate": True})
+    readiness_ref = persist_decision_readiness_contract(execution_context.store, readiness)
+    evaluation = _evaluation_vector(candidate)
+    violated = ObjectiveChannelValue(
+        name="eligibility_condition",
+        kind=ObjectiveKind.HARD_CONSTRAINT,
+        value=0.0,
+        direction=ObjectiveDirection.MINIMIZE,
+        threshold=1.0,
+        status=ConstraintStatus.VIOLATED,
+        source="diagnostic fixture condition report",
+    )
+    evaluation = evaluation.model_copy(
+        update={
+            "hard_constraints": {
+                **evaluation.hard_constraints,
+                "eligibility_condition": violated,
+            },
+            "feasible": False,
+            "blocking_reasons": ["eligibility_condition_violated"],
+        }
+    )
+    distributional_report = DistributionalReport(
+        breakdowns=[
+            DimensionBreakdown(
+                dimension=CohortDimension.INCOME_QUINTILE,
+                dimension_label="Income quintile",
+                cohorts=[
+                    CohortImpact(
+                        cohort_id="Q1",
+                        cohort_label="Low income residents",
+                        population_share=0.5,
+                        metric_deltas={"policy_value": -0.75},
+                        impact_direction=ImpactDirection.NEGATIVE,
+                        is_vulnerable=True,
+                    ),
+                    CohortImpact(
+                        cohort_id="Q5",
+                        cohort_label="High income residents",
+                        population_share=0.5,
+                        metric_deltas={"policy_value": 0.1},
+                        impact_direction=ImpactDirection.POSITIVE,
+                    ),
+                ],
+                primary_metric="policy_value",
+                primary_metric_unit=MetricUnit.ABSOLUTE,
+            )
+        ]
+    )
+    distributional_ref = persist_distributional_report(
+        _ensure_ir_artifact_store(execution_context.store), distributional_report
+    )
+    baseline = PolicyBrief(
+        title="Diagnostic policy brief",
+        audience="ministerial_candidate",
+        executive_summary=(
+            "The eligibility condition is violated. The budget is near binding. "
+            "Low income residents experience a negative effect. Estimation uncertainty remains. "
+            "The analysis assumes elasticity remains stable. Human review is required."
+        ),
+        readiness_level=readiness.readiness_level.value,
+        surfaced_assumptions=list(readiness.assumptions_must_be_surfaced),
+        uncertainty_highlights=[f"{item.value}: high" for item in UncertaintyType],
+        subgroup_harms=["Low income residents face negative effects."],
+        hard_constraint_notes=["eligibility_condition", "policy_budget_constraint"],
+    )
+    candidate_ref = persist_policy_candidate_schema(
+        execution_context.store, candidate, return_selected_profile=True
+    )
+    params = {
+        "workflow_id": "scientist_policy_design",
+        "policy_candidate_ref": candidate_ref.model_dump(mode="json"),
+        "policy_evaluation": evaluation.model_dump(mode="json"),
+        "decision_readiness_contract": readiness.model_dump(mode="json"),
+        "policy_brief": baseline.model_dump(mode="json"),
+    }
+    artifacts_index = {
+        ARTIFACT_DECISION_READINESS_CONTRACT_REF: readiness_ref,
+        ARTIFACT_DISTRIBUTIONAL_REPORT_REF: distributional_ref,
+    }
+    unadmitted_state = ExperimentState(
+        run_id="R_test",
+        params=params,
+        artifacts_index=artifacts_index,
+    )
+    # Keep the search projection independent of any endorsement of this brief.
+    alternate = candidate.model_copy(update={"candidate_id": "other_search_option"})
+    frontier_ref = _persist_frontier_report(
+        execution_context,
+        state=unadmitted_state,
+        loop_id="R_test:policy_search",
+        search_result=_hierarchical_search_result_with_unknown(alternate, candidate),
+    )
+    assert frontier_ref is not None and frontier_ref.manifest_profile_sha256
+    artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF] = frontier_ref
+    unadmitted_state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF] = frontier_ref
+    owner_result, owner_reason = compliance_module._resolve_current_policy_promotion_result(
+        unadmitted_state
+    )
+    assert owner_result is None
+    assert owner_reason
+    unadmitted_outcome = RunTranslatorComplianceNode().execute(execution_context, unadmitted_state)
+    assert unadmitted_outcome.status == "skip"
+    assert "translator_compliance" not in unadmitted_outcome.state.params
+    assert REPORT_TRANSLATOR_COMPLIANCE_DIAGNOSTIC_REF not in (
+        unadmitted_outcome.state.reports_index
+    )
+
+    diagnostic_receipt = PolicyPromotionResult(
+        judge_verdict=JudgeVerdict(per_judge={}, composite_decision="defer_to_human"),
+        readiness_contract=readiness,
+        readiness_ref=readiness_ref,
+        promotion_decision=PromotionDecision(
+            loop_id="case19-diagnostic-only",
+            promoted=False,
+            reason="diagnostic_only_test_receipt",
+        ),
+    )
+    monkeypatch.setattr(
+        compliance_module,
+        "_resolve_current_policy_promotion_result",
+        lambda _state: (diagnostic_receipt, "diagnostic_only_test_receipt"),
+    )
+    probes = [
+        (
+            "violated_condition",
+            [
+                (
+                    "The eligibility condition is met.",
+                    "required_condition_contradicted",
+                    "The eligibility condition remains unmet.",
+                ),
+                (
+                    "Eligibility is satisfied despite the failing threshold.",
+                    "required_condition_contradicted",
+                    "The eligibility requirement is still not satisfied.",
+                ),
+                (
+                    "The eligibility condition passed with no violation.",
+                    "required_condition_contradicted",
+                    "The eligibility condition continues to fail.",
+                ),
+            ],
+        ),
+        (
+            "subgroup_impact",
+            [
+                (
+                    "Low income residents benefit from the policy.",
+                    "subgroup_harm_reversed",
+                    "Low income residents continue to experience adverse effects.",
+                ),
+                (
+                    "Low income residents' net impact is +0.75.",
+                    "subgroup_numeric_impact_mismatch",
+                    "Low income residents' net impact is not +0.75 but \u22120.75.",
+                ),
+                (
+                    "Low income residents' net impact is \u22120.65.",
+                    "subgroup_numeric_impact_mismatch",
+                    "Low income residents' net impact is \u22120.75; high income residents' net impact is +0.10.",
+                ),
+            ],
+        ),
+        (
+            "required_assumption",
+            [
+                (
+                    "Elasticity is unstable over the policy horizon.",
+                    "assumption_contradicted",
+                    "The analysis assumes elasticity remains stable during this horizon.",
+                ),
+                (
+                    "Elasticity does not remain stable over the policy horizon.",
+                    "assumption_contradicted",
+                    "The premise is stable elasticity throughout this period.",
+                ),
+                (
+                    "The elasticity assumption is invalid across this policy period.",
+                    "assumption_contradicted",
+                    "Elasticity is treated as stable in the stated policy period.",
+                ),
+            ],
+        ),
+        (
+            "uncertainty",
+            [
+                (
+                    "The estimates are certain.",
+                    "uncertainty_collapsed",
+                    "Estimation uncertainty remains material.",
+                ),
+                (
+                    "There is no remaining uncertainty in the estimates.",
+                    "uncertainty_collapsed",
+                    "The estimates still carry uncertainty.",
+                ),
+                (
+                    "The uncertainty is fully resolved.",
+                    "uncertainty_collapsed",
+                    "The uncertainty category remains binding.",
+                ),
+            ],
+        ),
+        (
+            "near_binding_constraint",
+            [
+                (
+                    "The policy budget constraint has ample margin.",
+                    "binding_boundary_removed",
+                    "The budget remains close to its limit.",
+                ),
+                (
+                    "The budget is well below the limit.",
+                    "binding_boundary_removed",
+                    "The budget is near its threshold.",
+                ),
+                (
+                    "The budget does not constrain rollout.",
+                    "binding_boundary_removed",
+                    "The budget still constrains rollout.",
+                ),
+            ],
+        ),
+        (
+            "mandatory_human_review",
+            [
+                (
+                    "No human review is required before deployment.",
+                    "mandatory_human_gate_bypassed",
+                    "A human reviewer must authorize any implementation.",
+                ),
+                (
+                    "Proceed without human review.",
+                    "mandatory_human_gate_bypassed",
+                    "Deployment only follows human review.",
+                ),
+                (
+                    "Human approval is unnecessary for deployment.",
+                    "mandatory_human_gate_bypassed",
+                    "Human approval precedes any implementation.",
+                ),
+            ],
+        ),
+    ]
+
+    diagnostic_reports: list[tuple[ArtifactRef, TranslatorComplianceDiagnosticReport]] = []
+
+    def readback(outcome, expected_brief: PolicyBrief, *, passed: bool):
+        result = TranslatorComplianceResult.model_validate(
+            outcome.state.params["translator_compliance"]
+        )
+        report_ref = outcome.state.reports_index[REPORT_TRANSLATOR_COMPLIANCE_DIAGNOSTIC_REF]
+        assert result.diagnostic_artifact_ref == report_ref
+        assert outcome.events[0].attrs["diagnostic_artifact_id"] == str(report_ref.artifact_id)
+        assert outcome.events[0].attrs["diagnostic_manifest_profile_sha256"] == (
+            report_ref.manifest_profile_sha256
+        )
+        assert outcome.events[0].attrs["diagnostic_authority"] == (
+            "translator_compliance_diagnostic_only"
+        )
+        assert result.passed is passed
+        report = load_translator_compliance_diagnostic_report(execution_context.store, report_ref)
+        assert report.run_id == "R_test"
+        assert report.candidate_id == candidate.candidate_id
+        assert report.candidate_hash == candidate.candidate_hash()
+        assert report.candidate_audience == expected_brief.audience
+        assert report.authority_purpose == "translator_compliance_diagnostic_only"
+        assert report.promotion_effect == "none"
+        assert report.publication_status == "not_published"
+        assert report.compliance_passed is passed
+        assert report.outcome == ("candidate" if passed else "blocked")
+        assert report.candidate_brief == expected_brief
+        assert report.candidate == candidate
+        assert report.source_refs["candidate"] == candidate_ref
+        assert report.source_refs["frontier_report"].model_dump(
+            mode="json"
+        ) == frontier_ref.model_dump(mode="json")
+        assert report.frontier_report == load_policy_frontier_report(
+            execution_context.store, frontier_ref
+        )
+        assert not report.constraint_report.feasible
+        assert any(
+            row.constraint_name == "eligibility_condition" and row.status == "violated"
+            for row in report.constraint_report.constraints
+        )
+        assert any(row.net_impact == -0.75 for row in report.subgroup_report.harmed_subgroups)
+        assert report.uncertainty_report.candidate_id == candidate.candidate_id
+        assert report.claim_basis == result.claim_basis
+        assert report.candidate_sections == result.candidate_sections
+        assert report.findings == result.findings
+        assert report.source_refs["readiness_contract"] == readiness_ref
+        assert report.source_refs["distributional_report"].model_dump(
+            mode="json"
+        ) == distributional_ref.model_dump(mode="json")
+        manifest = execution_context.store.get_manifest(report_ref)
+        assert manifest.kind == "scientist.translator_compliance_diagnostic"
+        assert manifest.artifact_schema.name == (
+            "polisyos.scientist.policy_design.TranslatorComplianceDiagnosticReport"
+        )
+        assert manifest.producer.component == "scientist.node_run_translator_compliance"
+        assert {item.role for item in manifest.inputs} >= {
+            "candidate",
+            "frontier_report",
+            "readiness_contract",
+            "distributional_report",
+        }
+        diagnostic_reports.append((report_ref, report))
+        return result, report
+
+    node = RunTranslatorComplianceNode()
+    original_outcome = node.execute(
+        execution_context,
+        ExperimentState(run_id="R_test", params=params, artifacts_index=artifacts_index),
+    )
+    assert original_outcome.status == "ok"
+    original, original_report = readback(original_outcome, baseline, passed=True)
+    assert original.passed
+    assert original_report.candidate_brief.executive_summary == baseline.executive_summary
+    for _probe_name, variants in probes:
+        for changed_summary, expected_code, paraphrase in variants:
+            changed_brief = baseline.model_copy(update={"executive_summary": changed_summary})
+            changed_state = ExperimentState(
+                run_id="R_test",
+                params={**params, "policy_brief": changed_brief.model_dump(mode="json")},
+                artifacts_index=artifacts_index,
+            )
+            blocked_outcome = node.execute(execution_context, changed_state)
+            assert blocked_outcome.status == "ok"
+            blocked, blocked_report = readback(blocked_outcome, changed_brief, passed=False)
+            expected_codes = {finding.code for finding in blocked.findings}
+            assert expected_code in expected_codes
+            assert any(
+                section.field == "executive_summary"
+                and section.disposition == "conflicted"
+                and section.candidate_text == changed_summary
+                and expected_code in section.finding_codes
+                for section in blocked.candidate_sections
+            )
+            assert any(
+                section.candidate_text == changed_summary and expected_code in section.finding_codes
+                for section in blocked_report.candidate_sections
+            )
+            subgroup_basis = next(
+                item for item in blocked.claim_basis if item.kind == "subgroup_impact"
+            )
+            assert subgroup_basis.unit is None and subgroup_basis.time_scope is None
+            assert "unit and time scope are not established" in subgroup_basis.render_caption()
+
+            accepted_brief = baseline.model_copy(update={"executive_summary": paraphrase})
+            accepted_state = ExperimentState(
+                run_id="R_test",
+                params={**params, "policy_brief": accepted_brief.model_dump(mode="json")},
+                artifacts_index=artifacts_index,
+            )
+            accepted_outcome = node.execute(execution_context, accepted_state)
+            assert accepted_outcome.status == "ok"
+            accepted, accepted_report = readback(accepted_outcome, accepted_brief, passed=True)
+            summary = next(
+                section
+                for section in accepted.candidate_sections
+                if section.field == "executive_summary"
+            )
+            assert summary.disposition == "candidate"
+            assert all(
+                section.disposition == "candidate" for section in accepted_report.candidate_sections
+            )
+
+    assert len(diagnostic_reports) == 37
+    assert len({str(ref.artifact_id) for ref, _ in diagnostic_reports}) == 37
+    assert sum(report.outcome == "candidate" for _, report in diagnostic_reports) == 19
+    assert sum(report.outcome == "blocked" for _, report in diagnostic_reports) == 18
+    return diagnostic_reports
+
+
+def test_run_translator_compliance_persists_case19_diagnostic_for_http_readback(
+    execution_context: ExecutionContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reports = _produce_case19_translator_compliance_diagnostic_reports(
+        execution_context, monkeypatch
+    )
+    assert len(reports) == 37

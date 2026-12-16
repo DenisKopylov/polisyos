@@ -809,10 +809,49 @@ def test_partial_pareto_view_is_not_promoted_to_global_frontier(tmp_path) -> Non
     store = FileSystemCAS(tmp_path)
     candidate = _candidate()
     template = _evaluation_vector(candidate)
+    runtime_invocation = {
+        "evaluation_attempt_id": "partial-view-attempt-01",
+        "requested_draw_count": 0,
+        "requested_draw_source": "effective_estimation_config",
+        "effective_estimation_config_sha256": "a" * 64,
+    }
+
+    def bind_runtime_source(evaluation: PolicyEvaluationVector) -> PolicyEvaluationVector:
+        primary = {
+            name: channel.model_copy(update={"expected_unit": "fixture-unit"})
+            for name, channel in evaluation.primary.items()
+        }
+        selected = evaluation.model_copy(update={"primary": primary})
+        source = {
+            "objective_channels": {
+                channel.name: channel.value for channel in selected.all_channels().values()
+            },
+            "metric_units": {
+                f"channel:primary:{name}": channel.expected_unit
+                for name, channel in selected.primary.items()
+            },
+            "feasible": selected.feasible,
+            "blocking_reasons": selected.blocking_reasons,
+            "bootstrap": runtime_invocation,
+        }
+        return selected.with_runtime_score_assessment(runtime_invocation).with_score_source_results(
+            source
+        )
+
+    def entry(evaluation: PolicyEvaluationVector) -> ParetoRegistryEntry:
+        subject = {"candidate_id": evaluation.candidate_id}
+        candidate_hash = policy_candidate_hash(subject)
+        return ParetoRegistryEntry(
+            candidate_hash=candidate_hash,
+            candidate_id=evaluation.candidate_id,
+            identity_origin="payload",
+            seed_payload=subject,
+            evaluation=evaluation.model_copy(
+                update={"metadata": {**evaluation.metadata, "candidate_hash": candidate_hash}}
+            ),
+        )
+
     selected_hash = candidate.candidate_hash()
-    complete_hash = "sha256:" + "a" * 64
-    omitted_hash = "sha256:" + "b" * 64
-    nonfinite_hash = "sha256:" + "c" * 64
     declared_basis = ParetoBasisScope(
         scope="declared",
         coordinate_ids=["policy_value", "employment"],
@@ -836,6 +875,8 @@ def test_partial_pareto_view_is_not_promoted_to_global_frontier(tmp_path) -> Non
             "primary": {"policy_value": template.primary["policy_value"]},
         }
     )
+    complete_evaluation = bind_runtime_source(complete_evaluation)
+    omitted_evaluation = bind_runtime_source(omitted_evaluation)
     nonfinite_evaluation = template.model_copy(
         update={
             "candidate_id": "nonfinite",
@@ -845,35 +886,35 @@ def test_partial_pareto_view_is_not_promoted_to_global_frontier(tmp_path) -> Non
             },
         }
     )
+    with pytest.raises(ValueError, match="Out of range float"):
+        bind_runtime_source(nonfinite_evaluation)
+    complete = entry(complete_evaluation)
+    omitted = entry(omitted_evaluation)
+    nonfinite = entry(nonfinite_evaluation)
+    complete_hash, omitted_hash, nonfinite_hash = (
+        complete.candidate_hash,
+        omitted.candidate_hash,
+        nonfinite.candidate_hash,
+    )
     registry = ParetoRegistry(root=tmp_path / "registry")
     snapshot = registry._recompute(
         ParetoRegistrySnapshot(
             loop_id="b111-partial",
-            entries={
-                candidate_hash: ParetoRegistryEntry(
-                    candidate_hash=candidate_hash,
-                    candidate_id=evaluation.candidate_id,
-                    evaluation=evaluation,
-                )
-                for candidate_hash, evaluation in (
-                    (complete_hash, complete_evaluation),
-                    (omitted_hash, omitted_evaluation),
-                    (nonfinite_hash, nonfinite_evaluation),
-                )
-            },
+            entries={item.candidate_hash: item for item in (complete, omitted, nonfinite)},
             objective_basis_by_view={"global_feasible": declared_basis},
         )
     )
-    registry_assessment = snapshot.view_assessments["global_feasible"]
+    registry_assessment = snapshot.candidate_assessments_by_view["global_feasible"]
     assert registry_assessment.status == "partial"
-    assert set(registry_assessment.missing_coordinate_ids_by_candidate_hash) == {omitted_hash}
-    missing_coordinate_ids = registry_assessment.missing_coordinate_ids_by_candidate_hash[
-        omitted_hash
-    ]
-    assert len(missing_coordinate_ids) == 1
-    assert registry_assessment.non_finite_coordinate_ids_by_candidate_hash == {
-        nonfinite_hash: missing_coordinate_ids
-    }
+    assert (registry_assessment.input_count, registry_assessment.assessed_count) == (3, 1)
+    missing = registry_assessment.missing_coordinate_ids_by_candidate_hash
+    assert set(missing) == {omitted_hash, nonfinite_hash}
+    assert len(missing[omitted_hash]) == 1
+    # The invalid vector could not acquire a JSON source binding. Both
+    # coordinates are unavailable, including the one with a finite raw value.
+    assert len(missing[nonfinite_hash]) == 2
+    assert set(missing[omitted_hash]) < set(missing[nonfinite_hash])
+    assert registry_assessment.non_finite_coordinate_ids_by_candidate_hash == {}
     source = PolicyArtifactBuildInput(
         loop_id="b111-partial",
         run_id="b111-partial",
@@ -889,15 +930,17 @@ def test_partial_pareto_view_is_not_promoted_to_global_frontier(tmp_path) -> Non
 
     assert report.global_frontier == []
     projection = report.view_projections["global_feasible"]
-    assert projection.assessment.status == "partial"
+    assert projection.assessment.status == "no_usable_inputs"
+    assert projection.candidate_assessment == registry_assessment
+    assert not projection.ranked_frontier_hashes
     assert projection.candidate_frontier_hashes == (complete_hash,)
-    assert projection.eligible_candidate_hashes == (
+    assert set(projection.eligible_candidate_hashes) == {
         complete_hash,
         omitted_hash,
         nonfinite_hash,
-    )
+    }
     assert {item.candidate_hash: item.disposition for item in summary.alternatives} == {
-        complete_hash: "candidate_only",
+        complete_hash: "unassessed",
         omitted_hash: "unassessed",
         nonfinite_hash: "unassessed",
     }
@@ -909,15 +952,18 @@ def test_partial_pareto_view_is_not_promoted_to_global_frontier(tmp_path) -> Non
     replayed_summary = load_rejected_alternatives_summary(store, summary_ref)
     assert replayed_report.global_frontier == []
     assert [item.candidate_hash for item in replayed_report.candidate_frontier] == [complete_hash]
-    assert replayed_report.view_projections["global_feasible"].assessment.status == "partial"
+    assert replayed_report.view_projections["global_feasible"] == projection
+    # The v3.0 rejection summary has no candidate diagnostics. Its governed
+    # disposition must agree with the v3.1 report without elevating coverage.
+    assert replayed_summary.view_projection.candidate_assessment is None
+    assert replayed_summary.view_projection.assessment == projection.assessment
     assert {item.candidate_hash: item.disposition for item in replayed_summary.alternatives} == {
-        complete_hash: "candidate_only",
+        complete_hash: "unassessed",
         omitted_hash: "unassessed",
         nonfinite_hash: "unassessed",
     }
-    assert (
-        replayed_summary.view_projection.assessment.non_finite_coordinate_ids_by_candidate_hash
-        == registry_assessment.non_finite_coordinate_ids_by_candidate_hash
+    assert replayed_report.view_projections["global_feasible"].candidate_assessment == (
+        registry_assessment
     )
     assert store.get_manifest(report_ref.artifact_id).artifact_schema.version == "3.1"
     assert store.get_manifest(summary_ref.artifact_id).artifact_schema.version == "3.0"
@@ -931,21 +977,12 @@ def test_partial_pareto_view_is_not_promoted_to_global_frontier(tmp_path) -> Non
             },
         }
     )
+    finite_low = bind_runtime_source(finite_low)
+    low = entry(finite_low)
     finite_snapshot = registry._recompute(
         ParetoRegistrySnapshot(
             loop_id="b111-finite-control",
-            entries={
-                complete_hash: ParetoRegistryEntry(
-                    candidate_hash=complete_hash,
-                    candidate_id="complete",
-                    evaluation=complete_evaluation,
-                ),
-                "sha256:" + "d" * 64: ParetoRegistryEntry(
-                    candidate_hash="sha256:" + "d" * 64,
-                    candidate_id="finite_low",
-                    evaluation=finite_low,
-                ),
-            },
+            entries={complete_hash: complete, low.candidate_hash: low},
             objective_basis_by_view={"global_feasible": declared_basis},
         )
     )
@@ -958,10 +995,18 @@ def test_partial_pareto_view_is_not_promoted_to_global_frontier(tmp_path) -> Non
             }
         )
     )
-    assert finite_projection.assessment.status == "complete"
-    assert finite_projection.ranked_frontier_hashes == (complete_hash,)
-    assert finite_snapshot.hypervolume_by_view["global_feasible"] == pytest.approx(0.28)
-    assert [item.candidate_hash for item in finite_report.global_frontier] == [complete_hash]
+    assert finite_projection.candidate_assessment is not None
+    assert finite_projection.candidate_assessment.status == "complete"
+    assert finite_projection.candidate_frontier_hashes == (complete_hash,)
+    assert finite_snapshot.candidate_hypervolume_by_view["global_feasible"].value == pytest.approx(
+        0.28
+    )
+    assert [item.candidate_hash for item in finite_report.candidate_frontier] == [complete_hash]
+    # Complete numerical coverage does not grant an execution witness.
+    assert finite_projection.assessment.status == "no_usable_inputs"
+    assert finite_projection.ranked_frontier_hashes == ()
+    assert "global_feasible" not in finite_snapshot.hypervolume_by_view
+    assert finite_report.global_frontier == []
 
 
 def test_rejected_summary_rejects_partial_projection_that_drops_assessment_identity() -> None:

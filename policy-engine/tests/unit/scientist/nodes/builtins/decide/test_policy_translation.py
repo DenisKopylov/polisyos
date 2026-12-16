@@ -15,6 +15,7 @@ from polisyos.scientist.nodes.builtins.decide.run_policy_translation import (
     RunPolicyTranslationNode,
 )
 from polisyos.scientist.nodes.builtins.decide.run_translator_compliance import (
+    REPORT_TRANSLATOR_COMPLIANCE_DIAGNOSTIC_REF,
     RunTranslatorComplianceNode,
 )
 from polisyos.scientist.nodes.builtins.state_keys import ARTIFACT_POLICY_BRIEF_REF
@@ -70,11 +71,7 @@ def _expected_branch_write_paths(*output_paths: str) -> tuple[str, ...]:
     """Return the explicit output contract plus complete promotion invalidation scope."""
     return (
         *output_paths,
-        *(
-            path
-            for path in _POLICY_PROMOTION_PROJECTION_WRITE_PATHS
-            if path not in output_paths
-        ),
+        *(path for path in _POLICY_PROMOTION_PROJECTION_WRITE_PATHS if path not in output_paths),
     )
 
 
@@ -285,35 +282,106 @@ def test_policy_translation_uses_branch_state_for_declared_outputs(
 
 
 def test_translator_compliance_uses_branch_state_for_declared_outputs(
-    execution_context, minimal_state, artifact_ref_factory
+    execution_context, minimal_state
 ):
-    candidate_ref = artifact_ref_factory(kind="scientist.policy_candidate")
-    candidate = MagicMock()
-    candidate.candidate_hash.return_value = "cand-456"
-    brief = _policy_brief()
-    promotion_result = SimpleNamespace(
-        promotion_decision=SimpleNamespace(promoted=True),
-        readiness_ref=None,
-        judge_verdict=MagicMock(),
+    from polisyos.scientist.methods.autotune.models import PromotionDecision
+    from polisyos.scientist.methods.search.contracts import (
+        ParetoBasisScope,
+        ParetoViewAssessment,
+        ParetoViewProjection,
     )
+    from polisyos.scientist.methods.search.judge_stack import JudgeVerdict, PolicyPromotionResult
+    from polisyos.scientist.methods.search.readiness import persist_decision_readiness_contract
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_DECISION_READINESS_CONTRACT_REF,
+        ARTIFACT_POLICY_FRONTIER_REPORT_REF,
+    )
+    from polisyos.scientist.policy_design.output import (
+        PolicyFrontierReport,
+        load_policy_frontier_report,
+        load_translator_compliance_diagnostic_report,
+        persist_policy_frontier_report,
+    )
+    from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+    from polisyos.scientist.policy_design.translator import TranslatorComplianceResult
+    from tests.unit.scientist.nodes.test_build_policy_output_bundle import _candidate
+
+    candidate = _candidate()
+    candidate_ref = persist_policy_candidate_schema(
+        execution_context.store, candidate, return_selected_profile=True
+    )
+    brief = _policy_brief()
     readiness = _readiness_contract()
+    readiness_ref = persist_decision_readiness_contract(execution_context.store, readiness)
+    frontier_loop_id = f"{minimal_state.run_id}:policy_search"
+    frontier_report = PolicyFrontierReport(
+        schema_version="3.0",
+        loop_id=frontier_loop_id,
+        source_feasible_candidate_hashes=(),
+        eligibility_unknown_candidate_hashes=(),
+        view_membership={"global_feasible": []},
+        view_projections={
+            "global_feasible": ParetoViewProjection(
+                view="global_feasible",
+                assessment=ParetoViewAssessment(
+                    status="basis_limited",
+                    coverage_status="no_usable_inputs",
+                    basis_scope=ParetoBasisScope(scope="not_established"),
+                    input_count=0,
+                    assessed_count=0,
+                ),
+                eligible_candidate_hashes=(),
+            )
+        },
+        metadata={
+            "source": "c6c_hierarchical_policy_search",
+            "source_run_id": minimal_state.run_id,
+        },
+    )
+    frontier_ref = persist_policy_frontier_report(execution_context.store, frontier_report)
+    promotion_result = PolicyPromotionResult(
+        judge_verdict=JudgeVerdict.model_validate(_passing_judge_verdict()),
+        readiness_contract=readiness,
+        readiness_ref=readiness_ref,
+        promotion_decision=PromotionDecision(
+            loop_id=frontier_loop_id,
+            promoted=True,
+            reason="branch_state_isolation_fixture",
+        ),
+    )
     builder = MagicMock()
-    builder._build_constraint_report.return_value = _constraint_report("cand-456")
-    builder._build_subgroup_report.return_value = _subgroup_report("cand-456")
-    builder._build_uncertainty_report.return_value = _uncertainty_report("cand-456")
+    builder._build_constraint_report.return_value = _constraint_report(candidate.candidate_id)
+    builder._build_subgroup_report.return_value = _subgroup_report(candidate.candidate_id)
+    builder._build_uncertainty_report.return_value = _uncertainty_report(candidate.candidate_id)
     builder._build_transportability_report.return_value = MagicMock()
     builder._build_governance_gate_packet.return_value = MagicMock()
-    builder._build_implementation_plan.return_value = _implementation_plan("cand-456")
-    builder._build_dossier.return_value = _dossier("cand-456", candidate.candidate_hash())
-    compliance = MagicMock()
-    compliance.passed = True
-    compliance.findings = []
-    compliance.model_dump.return_value = {"passed": True}
+    builder._build_implementation_plan.return_value = _implementation_plan(candidate.candidate_id)
+    builder._build_dossier.return_value = _dossier(
+        candidate.candidate_id, candidate.candidate_hash()
+    )
+    compliance = TranslatorComplianceResult(passed=True)
 
     state = minimal_state.model_copy(deep=True)
-    state.params["nested"] = {"baseline": True}
+    state.params.update(
+        {
+            "nested": {"baseline": True},
+            "workflow_id": "scientist_policy_design",
+            "policy_mode": True,
+            "policy_candidate_schema": candidate.model_dump(mode="json"),
+            "policy_candidate_ref": candidate_ref.model_dump(mode="json"),
+            "policy_loop_id": frontier_loop_id,
+            "decision_readiness_contract": readiness.model_dump(mode="json"),
+            "policy_brief": brief.model_dump(mode="json"),
+            "judge_verdict": _passing_judge_verdict(),
+        }
+    )
+    state.artifacts_index[ARTIFACT_DECISION_READINESS_CONTRACT_REF] = readiness_ref
+    state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF] = frontier_ref
     observed: dict[str, tuple[str, ...]] = {}
-    expected_write_paths = _expected_branch_write_paths("params.translator_compliance")
+    expected_write_paths = _expected_branch_write_paths(
+        "params.translator_compliance",
+        "reports_index.translator_compliance_diagnostic_ref",
+    )
     node = RunTranslatorComplianceNode()
     assert tuple(node.spec.state_writes) == expected_write_paths
 
@@ -351,10 +419,6 @@ def test_translator_compliance_uses_branch_state_for_declared_outputs(
             return_value=(candidate, candidate_ref),
         ),
         patch(
-            "polisyos.scientist.nodes.builtins.decide.run_translator_compliance._policy_build_input",
-            return_value=MagicMock(),
-        ),
-        patch(
             "polisyos.scientist.nodes.builtins.decide.run_translator_compliance.PolicyArtifactBuilder",
             return_value=builder,
         ),
@@ -370,7 +434,42 @@ def test_translator_compliance_uses_branch_state_for_declared_outputs(
     assert outcome.state.params is not state.params
     assert outcome.state.params["nested"] is state.params["nested"]
     assert state.params["nested"] == {"baseline": True}
-    assert outcome.state.params["translator_compliance"] == {"passed": True}
+    assert ARTIFACT_POLICY_BRIEF_REF not in state.artifacts_index
+    assert outcome.state.params["translator_compliance"]["passed"] is True
+
+    diagnostic_ref = outcome.state.reports_index[REPORT_TRANSLATOR_COMPLIANCE_DIAGNOSTIC_REF]
+    compliance_result = TranslatorComplianceResult.model_validate(
+        outcome.state.params["translator_compliance"]
+    )
+    assert compliance_result.diagnostic_artifact_ref == diagnostic_ref
+    assert diagnostic_ref.manifest_profile_sha256 is not None
+    diagnostic = load_translator_compliance_diagnostic_report(
+        execution_context.store, diagnostic_ref
+    )
+    assert diagnostic.run_id == state.run_id
+    assert diagnostic.candidate == candidate
+    assert diagnostic.candidate_hash == candidate.candidate_hash()
+    assert diagnostic.constraint_report == builder._build_constraint_report.return_value
+    assert diagnostic.subgroup_report == builder._build_subgroup_report.return_value
+    assert diagnostic.uncertainty_report == builder._build_uncertainty_report.return_value
+    assert diagnostic.frontier_report == frontier_report
+    assert diagnostic.source_refs["candidate"] == candidate_ref
+    assert diagnostic.source_refs["readiness_contract"] == readiness_ref
+    assert diagnostic.source_refs["frontier_report"].model_dump(mode="json") == (
+        frontier_ref.model_dump(mode="json")
+    )
+    reopened_frontier = load_policy_frontier_report(execution_context.store, frontier_ref)
+    assert reopened_frontier.metadata["source_run_id"] == state.run_id
+    assert reopened_frontier.loop_id == frontier_loop_id
+    assert reopened_frontier.global_frontier == []
+    assert reopened_frontier.candidate_frontier == []
+    manifest = execution_context.store.get_manifest(diagnostic_ref)
+    assert manifest.kind == "scientist.translator_compliance_diagnostic"
+    assert {item.role for item in manifest.inputs} >= {
+        "candidate",
+        "readiness_contract",
+        "frontier_report",
+    }
 
 
 def test_stale_positive_promotion_and_cached_brief_remain_report_only(

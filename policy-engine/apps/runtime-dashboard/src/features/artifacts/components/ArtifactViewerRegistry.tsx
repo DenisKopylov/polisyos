@@ -23,6 +23,9 @@ import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
 
 import { Badge } from "@polisyos/atlas-ui";
 
+const TranslatorComplianceView = lazy(
+  () => import("./TranslatorComplianceView"),
+);
 const DecisionCardView = lazy(() => import("./DecisionCardView"));
 const SimulationResultsViewer = lazy(
   () => import("./simulation/SimulationResultsViewer"),
@@ -778,6 +781,7 @@ function artifactPresentationPreview(kind: string, preview: unknown): unknown {
 
 function hasTypedViewer(kind: string): boolean {
   return (
+    kind === "scientist.translator_compliance_diagnostic" ||
     kind === "ir.trinity_bundle" ||
     kind === "scientist.decision_card" ||
     kind === "scientist.decision_packet" ||
@@ -798,6 +802,18 @@ function buildTypedViewerNode({
   preview,
   view,
 }: ArtifactViewerProps): ReactNode {
+  if (kind === "scientist.translator_compliance_diagnostic") {
+    return (
+      <Suspense
+        fallback={
+          <ArtifactViewerFallback messageKey="pages.artifacts.viewers.loadingTranslationCheck" />
+        }
+      >
+        <TranslatorComplianceView payload={preview} />
+      </Suspense>
+    );
+  }
+
   if (kind === "ir.trinity_bundle") {
     return (
       <Suspense
@@ -1087,7 +1103,12 @@ function ArtifactViewerDescriptorAdapter({
   const title = label("artifactKinds", kind, descriptor.title);
   const summaryItems = buildSummaryItems(kind, presentationPreview, t);
 
-  if (!hasTypedViewer(kind)) {
+  // The diagnostic owns its text disposition. Generic highlights and raw JSON
+  // would repeat a rejected quotation without the attached conflict.
+  if (
+    !hasTypedViewer(kind) ||
+    kind === "scientist.translator_compliance_diagnostic"
+  ) {
     return descriptor.node;
   }
 

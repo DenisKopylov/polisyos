@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { Button, Card } from "@polisyos/atlas-ui";
 
 import { captureAuthSessionGuard } from "@/app/auth/authSession";
-import { buildArtifactHref } from "@/features/artifacts/domain/searchParams";
+import { buildArtifactHref } from "@/features/artifacts";
 import {
   type RunDesignWorkspace as Workspace,
   useRunDesignWorkspace,

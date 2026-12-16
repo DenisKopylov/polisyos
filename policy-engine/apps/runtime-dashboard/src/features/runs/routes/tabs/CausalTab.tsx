@@ -10,8 +10,10 @@ import { useParams } from "react-router-dom";
 
 import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useRunDetails } from "@/api/hooks/useRunDetails";
-import { buildArtifactHref } from "@/features/artifacts";
-import { resolveArtifactPreviewPayload } from "@/features/artifacts/domain/typedPreview";
+import {
+  buildArtifactHref,
+  resolveArtifactPreviewPayload,
+} from "@/features/artifacts";
 import { coreRunIdFromDetails } from "@/features/runs/routes/useRunDetailSummary";
 import {
   parseRunConditionalTransportCandidateProjection,

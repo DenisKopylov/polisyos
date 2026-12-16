@@ -10,7 +10,7 @@ import {
   useRuntimeApiIncident,
 } from "@/app/providers/RuntimeApiProvider";
 import { emitRuntimeApiEvent } from "@/api/runtimeApiEvents";
-import * as loginNavigation from "@/features/auth/domain/loginRedirect";
+import * as loginNavigation from "@/features/auth";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from polisyos.scholar.search.models import SearchBudgetControls, SearchConstraints
+from polisyos.scholar.search.scoped import ScopedSearchRequest
 from polisyos.scientist.agent.protocols import (
     CritiqueIssue,
     CritiqueReport,
@@ -74,6 +75,10 @@ class WorkerSourcePolicy(BaseModel):
     locale: str = "en-US"
     user_location: str | None = None
     allow_private_networks: bool = False
+    scoped_query: ScopedSearchRequest | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
     @field_validator("allowed_domains", "blocked_domains", "source_types")
     @classmethod
@@ -258,20 +263,38 @@ def build_scholar_search_worker_handler(
     """Adapt `ScholarDeepSearchService.deep_search()` to a generic worker tool."""
 
     async def _handler(task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        scoped_query = task.source_policy.scoped_query
+        if scoped_query is not None and scoped_query.original_question != task.objective:
+            raise ValueError("scoped_search_question_mismatch")
+        claim_texts = (
+            [scoped_query.original_question]
+            if scoped_query is not None
+            else [task.objective, *task.constraints]
+        )
         bundle = await search_service.deep_search(
             question=task.objective,
-            claim_texts=[task.objective, *task.constraints],
+            claim_texts=claim_texts,
             constraints=SearchConstraints(
                 allowed_domains=list(task.source_policy.allowed_domains),
                 blocked_domains=list(task.source_policy.blocked_domains),
                 source_types=list(task.source_policy.source_types),
                 recency_days=task.source_policy.recency_days,
                 locale=task.source_policy.locale,
+                scoped_query=scoped_query,
                 user_location=task.source_policy.user_location,
                 allow_private_networks=task.source_policy.allow_private_networks,
             ),
             budgets=_search_budgets_from_hints(task.budget_hints),
         )
+        if scoped_query is not None:
+            if (
+                not bundle.is_scoped_discovery
+                or bundle.brief.scoped_query != scoped_query
+                or bundle.brief.question != scoped_query.original_question
+            ):
+                raise ValueError("scoped_search_response_mismatch")
+        elif bundle.is_scoped_discovery:
+            raise ValueError("scoped_search_requires_explicit_worker_request")
         from polisyos.scientist.evidence.safe_fetch import detect_prompt_injection
         from polisyos.scientist.evidence.source_quality import score_web_evidence_bundle_sources
 
@@ -288,6 +311,84 @@ def build_scholar_search_worker_handler(
         title_by_source_id = {
             source.source_id: source.title for source in bundle.sources if source.title
         }
+        if scoped_query is not None:
+            from polisyos.scientist.agent.knowledge_tools import (
+                KnowledgeToolkit,
+                _validated_scoped_discovery_candidates,
+            )
+
+            scoped_candidates = _validated_scoped_discovery_candidates(bundle)
+            citations = [
+                WorkerCitation(
+                    url=str(candidate.source.url),
+                    title=candidate.source.title or candidate.source.source_id,
+                    snippet=candidate.snippet.text,
+                    source_id=candidate.source.source_id,
+                    start_char=candidate.snippet.start_char,
+                    end_char=candidate.snippet.end_char,
+                    score=0.0,
+                )
+                for candidate in scoped_candidates[: task.source_policy.max_citations]
+            ]
+            support = bundle.claim_supports[0]
+            scoped_discovery = support.metadata.get("scoped_discovery")
+            output_text = KnowledgeToolkit().format_web_evidence_context(
+                bundle,
+                max_snippets=task.source_policy.max_citations,
+            )
+            return WorkerTaskResult(
+                task_id=task.task_id,
+                worker_name=task.worker_name,
+                success=True,
+                output_text=output_text,
+                output_data={
+                    "bundle_id": bundle.bundle_id,
+                    "query_traces": [
+                        trace.model_dump(mode="json") for trace in bundle.query_traces
+                    ],
+                    "claim_supports": [
+                        link.model_dump(mode="json") for link in bundle.claim_supports
+                    ],
+                    "sources": [source.model_dump(mode="json") for source in bundle.sources],
+                    "source_quality_signals": [
+                        signal.model_dump(mode="json") for signal in bundle.source_quality_signals
+                    ],
+                    "fetch_safety_events": [
+                        event.model_dump(mode="json") for event in bundle.fetch_safety_events
+                    ],
+                    "uncertainty_notes": list(bundle.uncertainty_notes),
+                    "partial": bundle.partial,
+                    "scoped_search_request": scoped_query.model_dump(mode="json"),
+                    "scoped_discovery": scoped_discovery,
+                    "candidate_snippet_refs": [
+                        {
+                            "source_id": candidate.source.source_id,
+                            "snippet_id": candidate.snippet.snippet_id,
+                            "scope_id": candidate.scope_id,
+                            "query": candidate.query,
+                            "query_locale": candidate.query_locale,
+                            "quote_locale": candidate.quote_locale,
+                            "provenance_ref": candidate.provenance_ref,
+                            "start_char": candidate.snippet.start_char,
+                            "end_char": candidate.snippet.end_char,
+                        }
+                        for candidate in scoped_candidates[: task.source_policy.max_citations]
+                    ],
+                },
+                citations=citations,
+                confidence=0.0,
+                section_id=task.section_id,
+                vote_group_id=task.vote_group_id,
+                metadata={
+                    **task.metadata,
+                    "mode": task.mode.value,
+                    "scoped_search_request": scoped_query.model_dump(mode="json"),
+                },
+                warnings=[
+                    "scoped_candidate_discovery_only",
+                    "claim_gap_remains_open",
+                ],
+            )
         citations = [
             WorkerCitation(
                 url=str(snippet.url),

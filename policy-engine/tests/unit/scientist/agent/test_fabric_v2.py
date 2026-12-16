@@ -113,3 +113,134 @@ async def test_scientist_agent_fabric_runs_with_web_swarm_and_reflexion(monkeypa
     assert "memory_index_ref" in result.traces
     assert result.draft.citations
     assert result.critique.citations
+
+
+@pytest.mark.asyncio
+async def test_scoped_candidate_discovery_stays_non_authoritative_through_fabric(
+    monkeypatch,
+    tmp_path,
+):
+    from polisyos.scientist.agent.protocols import ProblemFrame
+    from tests.unit.scholar.search.test_scoped_search import build_scoped_search_fixture
+
+    fixture = build_scoped_search_fixture(tmp_path)
+
+    async def unexpected_tool_loop(**kwargs):
+        raise AssertionError("scoped candidate discovery must not start an unscoped tool loop")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.fabric.run_tool_loop",
+        unexpected_tool_loop,
+    )
+
+    class CapturingDrafter(MockDrafterAgent):
+        last_problem_frame = None
+
+        async def draft_policy(self, problem_frame, **kwargs):
+            self.last_problem_frame = problem_frame
+            draft = await super().draft_policy(problem_frame, **kwargs)
+            draft.citations = [{"source_id": "forged", "url": "https://invalid.test/fake"}]
+            draft.claim_supports = [
+                {
+                    "claim_id": fixture.request.claim_id,
+                    "source_ids": ["forged"],
+                    "snippet_ids": [fixture.wrong_group_snippet_id],
+                    "support_score": 1.0,
+                }
+            ]
+            return draft
+
+    drafter = CapturingDrafter()
+    problem_frame = ProblemFrame(
+        frame_id="scoped-fabric-frame",
+        domain="social_policy",
+        problem_statement=fixture.original_question,
+        goals=("Identify the responsible public body.",),
+        constraints=("Retain the original language and scope.",),
+    )
+
+    def fabric(*, enabled=True, swarm=True):
+        return ScientistAgentFabric(
+            config=ScientistAgentFabricConfig(
+                enabled=True,
+                web_search_enabled=enabled,
+                swarm_enabled=swarm,
+                reflexion_enabled=False,
+                memory_index_path=tmp_path / "memory_index.txt",
+            )
+        )
+
+    request = ScientistAgentFabricRequest(
+        run_id="scoped-fabric",
+        variant_id="scope-1",
+        model_name="test-tool-model",
+        llm_client=object(),
+        problem_frame=problem_frame,
+        data_context={},
+        drafter=drafter,
+        formalizer=MockFormalizerAgent(),
+        critic=MockCriticAgent(),
+        artifact_store=fixture.cas,
+        max_iterations=1,
+        search_service=fixture.service,
+        search_constraints=SearchConstraints(
+            locale="uk",
+            scoped_query=fixture.request,
+        ),
+    )
+    with pytest.raises(ValueError, match="scoped_search_disabled"):
+        await fabric(enabled=False).run(request)
+    assert drafter.last_problem_frame is None
+
+    for swarm in (False, True):
+        result = await fabric(swarm=swarm).run(request)
+        assert not result.draft.citations
+        (link,) = result.draft.claim_supports
+        assert link["claim_id"] == fixture.request.claim_id
+        assert link["metadata"]["support_status"] == "unsupported"
+        assert link["metadata"]["scoped_discovery"]["authority_purpose"] == "candidate_discovery"
+        assert not link["source_ids"] and not link["snippet_ids"] and link["support_score"] == 0
+        grounding = result.result["grounding"]
+        assert not grounding["citations"]
+        (projected,) = grounding["claim_links"]
+        assert not projected["source_ids"] and not projected["snippet_span"]["snippet_ids"]
+        assert projected["support_state"] == "insufficient"
+    drafting = result.traces["supervisor"]["drafting"]["worker_results"]
+    assert drafting
+    for row in drafting:
+        assert row["success"] and not row["citations"]
+        assert row["output_data"]["claim_supports"] == result.draft.claim_supports
+    web_trace = result.traces["web_evidence"]
+    assert web_trace["claim_supports"] == 0
+    assert web_trace["scoped_search_request"]["original_question"] == fixture.original_question
+    assert web_trace["scoped_discovery"]["gap"] == fixture.request.gap
+    assert web_trace["claim_gap_remains_open"] is True
+    assert result.traces["tool_loop"]["used"] is False
+    assert result.result["tool_loop_used"] is False
+
+    worker = result.traces["supervisor"]["search"]["worker_results"][0]
+    assert worker["output_data"]["scoped_search_request"] == fixture.request.model_dump(mode="json")
+    assert worker["output_data"]["scoped_discovery"]["authority_purpose"] == "candidate_discovery"
+    assert worker["confidence"] == 0
+    assert all(item["score"] == 0 for item in worker["citations"])
+    assert {row["snippet_id"] for row in worker["output_data"]["candidate_snippet_refs"]} == set(
+        fixture.expected_snippet_ids
+    )
+    assert fixture.wrong_group_snippet_id not in {
+        row["snippet_id"] for row in worker["output_data"]["candidate_snippet_refs"]
+    }
+
+    assert result.metrics["citation_count"] == 0
+    assert result.metrics["candidate_snippet_count"] == len(fixture.expected_snippet_ids)
+    assert result.metrics["citation_coverage"] == 0
+    assert all(
+        link["support_state"] == "insufficient"
+        for link in result.result["grounding"]["claim_links"]
+    )
+    captured_frame = drafter.last_problem_frame
+    assert captured_frame is not None
+    assert captured_frame.goals == problem_frame.goals
+    assert captured_frame.constraints == problem_frame.constraints
+    assert "Candidate discovery only" in captured_frame.context["web_evidence_context"]
+    assert fixture.request.gap in captured_frame.context["web_evidence_context"]
+    assert fixture.provider.calls == []

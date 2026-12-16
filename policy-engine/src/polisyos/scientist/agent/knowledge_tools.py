@@ -15,6 +15,7 @@ Usage::
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -75,7 +76,7 @@ if TYPE_CHECKING:
         LegalSourceAnchor,
         LegalSourceBundle,
     )
-    from polisyos.scholar.search.models import WebEvidenceBundle
+    from polisyos.scholar.search.models import SourceMetadata, SourceSnippet, WebEvidenceBundle
     from polisyos.scientist.validation.policy_verified.models import (
         LegalCandidatePack,
         LegalSourcePack,
@@ -849,6 +850,8 @@ class KnowledgeToolkit:
         max_snippets: int = 8,
     ) -> str:
         """Format deep-search claim snippets as untrusted evidence data."""
+        if bundle.is_scoped_discovery:
+            return _format_scoped_discovery_context(bundle, max_snippets=max_snippets)
         if not bundle.sources and not bundle.snippets and not bundle.claim_supports:
             return ""
 
@@ -895,3 +898,206 @@ class KnowledgeToolkit:
         if bundle.uncertainty_notes:
             lines.append(f"Bundle notes: {', '.join(bundle.uncertainty_notes[:8])}")
         return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class _ScopedDiscoveryCandidate:
+    """A consumer-validated, candidate-only source snippet."""
+
+    source: SourceMetadata
+    snippet: SourceSnippet
+    query: str
+    query_locale: str
+    quote_locale: str | None
+    scope_id: str
+    node_id: str
+    provenance_ref: str
+
+
+def _validated_scoped_discovery_candidates(
+    bundle: WebEvidenceBundle,
+) -> tuple[_ScopedDiscoveryCandidate, ...]:
+    """Return only candidate rows bound to the request, planned query, and source."""
+    try:
+        bundle = type(bundle).model_validate(bundle.model_dump(mode="python"))
+    except (TypeError, ValueError):
+        return ()
+    if not bundle.is_scoped_discovery:
+        return ()
+    request = bundle.brief.scoped_query
+    if request is None:
+        return ()
+
+    support = bundle.claim_supports[0]
+    discovery = support.metadata.get("scoped_discovery")
+    if not isinstance(discovery, dict) or not isinstance(discovery.get("candidates"), list):
+        return ()
+
+    from polisyos.scholar.search.planner import plan_query_graph
+
+    expected_nodes = plan_query_graph(bundle.brief).nodes
+    expected_by_id = {node.node_id: node for node in expected_nodes}
+    actual_by_id = {node.node_id: node for node in bundle.query_graph.nodes}
+    trace_by_id = {trace.query_node_id: trace for trace in bundle.query_traces}
+    if (
+        len(expected_by_id) != len(expected_nodes)
+        or len(actual_by_id) != len(bundle.query_graph.nodes)
+        or len(trace_by_id) != len(bundle.query_traces)
+        or set(expected_by_id) != set(actual_by_id)
+    ):
+        return ()
+    try:
+        variants = request.variants()
+    except ValueError:
+        return ()
+    if len(expected_nodes) != len(variants):
+        return ()
+    variant_by_node = {
+        node.node_id: variant for node, variant in zip(expected_nodes, variants, strict=True)
+    }
+
+    sources = {source.source_id: source for source in bundle.sources}
+    snippets = {snippet.snippet_id: snippet for snippet in bundle.snippets}
+    if len(sources) != len(bundle.sources) or len(snippets) != len(bundle.snippets):
+        return ()
+    citations = {
+        (citation.source_id, citation.snippet_id): citation for citation in request.citations
+    }
+
+    candidates: list[_ScopedDiscoveryCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for row in discovery["candidates"]:
+        if not isinstance(row, dict) or row.get("reasons") != []:
+            continue
+        source_id = row.get("source_id")
+        snippet_id = row.get("snippet_id")
+        query = row.get("query")
+        query_locale = row.get("locale")
+        scope_id = row.get("scope_id")
+        node_id = row.get("node_id")
+        quote_locale = row.get("quote_locale")
+        if not all(
+            isinstance(value, str) and value
+            for value in (source_id, snippet_id, query, query_locale, scope_id, node_id)
+        ):
+            continue
+        if quote_locale is not None and not isinstance(quote_locale, str):
+            continue
+        key = (source_id, snippet_id)
+        if key in seen:
+            continue
+        source = sources.get(source_id)
+        snippet = snippets.get(snippet_id)
+        citation = citations.get(key)
+        expected_node = expected_by_id.get(node_id)
+        actual_node = actual_by_id.get(node_id)
+        trace = trace_by_id.get(node_id)
+        variant = variant_by_node.get(node_id)
+        if (
+            source is None
+            or snippet is None
+            or citation is None
+            or expected_node is None
+            or actual_node is None
+            or trace is None
+            or variant is None
+        ):
+            continue
+        if (
+            query != variant.query
+            or query_locale != variant.locale
+            or scope_id != variant.scope_id
+            or expected_node.query != query
+            or expected_node.perspective != f"exact:{query_locale}"
+            or expected_node.rationale != variant.provenance_ref
+            or actual_node.query != expected_node.query
+            or actual_node.perspective != expected_node.perspective
+            or actual_node.rationale != expected_node.rationale
+            or trace.query != query
+            or trace.perspective != expected_node.perspective
+            or snippet.source_id != source_id
+            or snippet.perspective != f"exact:{query_locale}"
+            or citation.entity.scope_id != scope_id
+            or citation.quote_locale != quote_locale
+            or request.match(citation, text=snippet.text, variant=variant)
+        ):
+            continue
+        seen.add(key)
+        candidates.append(
+            _ScopedDiscoveryCandidate(
+                source=source,
+                snippet=snippet,
+                query=query,
+                query_locale=query_locale,
+                quote_locale=quote_locale,
+                scope_id=scope_id,
+                node_id=node_id,
+                provenance_ref=variant.provenance_ref,
+            )
+        )
+    return tuple(candidates)
+
+
+def _format_scoped_discovery_context(
+    bundle: WebEvidenceBundle,
+    *,
+    max_snippets: int,
+) -> str:
+    """Describe scoped matches as candidates while keeping the claim gap open."""
+    from polisyos.scientist.evidence.safe_fetch import neutralize_instruction_markers
+
+    request = bundle.brief.scoped_query
+    lines = [
+        "## SCOPED WEB CANDIDATE DISCOVERY",
+        "Candidate discovery only. These matches do not establish claim support or close the gap.",
+    ]
+    if request is None:
+        lines.append("The scoped request could not be verified; no candidate text is available.")
+        return "\n".join(lines)
+    lines.extend(
+        [
+            f"Original question (verbatim): {request.original_question}",
+            f"Open evidence gap: {request.gap}",
+            (
+                "Requested scope: "
+                f"source={request.source}; namespace={request.namespace}; "
+                f"entity_id={request.entity_id}; jurisdiction={request.jurisdiction}; "
+                f"population_scope={request.population_scope}; negated={str(request.negated).lower()}; "
+                f"as_of={request.as_of.isoformat()}"
+            ),
+            f"Rule version: {request.rule_version}",
+            f"Corpus artifact: {request.corpus_ref.artifact_id}",
+        ]
+    )
+    candidates = _validated_scoped_discovery_candidates(bundle)
+    for index, candidate in enumerate(candidates[: max(0, max_snippets)], start=1):
+        source = candidate.source
+        snippet = candidate.snippet
+        title = neutralize_instruction_markers(
+            (source.title or str(source.url)).replace("\n", " ").strip()
+        )
+        quote = neutralize_instruction_markers(snippet.text.replace("\n", " ").strip())
+        raw_ref = source.raw_artifact_ref
+        lines.extend(
+            [
+                f"Candidate {index}; this is not claim support:",
+                (
+                    f"  Name query={candidate.query!r}; query locale={candidate.query_locale}; "
+                    f"quote locale={candidate.quote_locale or 'unknown'}; "
+                    f"scope_id={candidate.scope_id}; query_node_id={candidate.node_id}; "
+                    f"owner-name provenance={candidate.provenance_ref}"
+                ),
+                (
+                    f"  Source={title}; url={source.url}; source_id={source.source_id}; "
+                    f"raw_artifact_id={raw_ref.artifact_id if raw_ref is not None else 'unavailable'}"
+                ),
+                (
+                    f"  snippet_id={snippet.snippet_id}; "
+                    f"span=[{snippet.start_char}:{snippet.end_char}]; candidate quote: {quote}"
+                ),
+            ]
+        )
+    if not candidates:
+        lines.append("No exact-scope candidate matched or could be verified; the gap remains open.")
+    lines.append(f"Claim status: unsupported. The gap remains open: {request.gap}")
+    return "\n".join(lines)

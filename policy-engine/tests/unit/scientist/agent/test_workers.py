@@ -238,3 +238,105 @@ async def test_reflexion_evaluator_worker_handler_returns_scorecard() -> None:
     assert result.success is True
     assert result.confidence == result.output_data["scorecard"]["overall_score"]
     assert "grounding_score" in result.output_data["scorecard"]
+
+
+@pytest.mark.asyncio
+async def test_scoped_search_worker_keeps_candidate_boundary(tmp_path) -> None:
+    from tests.unit.scholar.search.test_scoped_search import build_scoped_search_fixture
+
+    fixture = build_scoped_search_fixture(tmp_path)
+
+    class RecordingSearchService:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def deep_search(self, **kwargs):
+            self.calls.append(kwargs)
+            return await fixture.service.deep_search(**kwargs)
+
+    search_service = RecordingSearchService()
+    handler = build_scholar_search_worker_handler(search_service)
+    task = WorkerTaskEnvelope(
+        task_id="scoped-worker",
+        worker_name="scholar_search_worker",
+        objective=fixture.original_question,
+        constraints=["This task text must not become a second claim."],
+        source_policy=WorkerSourcePolicy(
+            require_citations=True,
+            require_snippets=True,
+            min_citations=1,
+            allowed_domains=[fixture.source.domain],
+            locale="uk",
+            scoped_query=fixture.request,
+        ),
+    )
+
+    result = await handler(task)
+
+    assert "scoped_query" not in WorkerSourcePolicy().model_dump()
+    assert len(search_service.calls) == 1
+    assert search_service.calls[0]["question"] == fixture.original_question
+    assert search_service.calls[0]["claim_texts"] == [fixture.original_question]
+    assert search_service.calls[0]["constraints"].scoped_query == fixture.request
+    assert result.success is True
+    assert result.confidence == 0
+    assert result.warnings == [
+        "scoped_candidate_discovery_only",
+        "claim_gap_remains_open",
+    ]
+    assert "Candidate discovery only" in result.output_text
+    assert fixture.original_question in result.output_text
+    assert fixture.request.gap in result.output_text
+    assert "gap remains open" in result.output_text
+    assert fixture.wrong_group_snippet_id not in result.output_text
+    assert len(result.citations) == len(fixture.expected_snippet_ids)
+    assert all(citation.score == 0 for citation in result.citations)
+
+    support = result.output_data["claim_supports"][0]
+    assert support["source_ids"] == []
+    assert support["snippet_ids"] == []
+    assert support["support_score"] == 0
+    assert support["metadata"]["support_status"] == "unsupported"
+    discovery = result.output_data["scoped_discovery"]
+    assert discovery["authority_purpose"] == "candidate_discovery"
+    assert {row["snippet_id"] for row in result.output_data["candidate_snippet_refs"]} == set(
+        fixture.expected_snippet_ids
+    )
+    excluded = [
+        row for row in discovery["excluded"] if row["snippet_id"] == fixture.wrong_group_snippet_id
+    ]
+    assert len(excluded) == 1
+    assert {"entity_id_mismatch", "namespace_mismatch"} <= set(excluded[0]["reasons"])
+    assert fixture.provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_scoped_search_worker_rejects_question_mismatch_before_search(
+    tmp_path,
+) -> None:
+    from tests.unit.scholar.search.test_scoped_search import build_scoped_search_fixture
+
+    fixture = build_scoped_search_fixture(tmp_path)
+    fixture_request = fixture.request
+
+    class SearchMustNotRun:
+        calls = 0
+
+        async def deep_search(self, **kwargs):
+            self.calls += 1
+            raise AssertionError("mismatched scoped request must not be searched")
+
+    search_service = SearchMustNotRun()
+    handler = build_scholar_search_worker_handler(search_service)
+    with pytest.raises(ValueError, match="scoped_search_question_mismatch"):
+        await handler(
+            WorkerTaskEnvelope(
+                task_id="mismatched-scoped-worker",
+                worker_name="scholar_search_worker",
+                objective="A changed question",
+                source_policy=WorkerSourcePolicy(
+                    scoped_query=fixture_request,
+                ),
+            )
+        )
+    assert search_service.calls == 0

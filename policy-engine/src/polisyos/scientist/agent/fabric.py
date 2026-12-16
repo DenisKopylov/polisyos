@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -198,6 +198,26 @@ class _FabricRunState:
     supervisor: ScientistSupervisorAgent | None = None
 
 
+@dataclass(frozen=True)
+class _ScopedDrafter:
+    """Bind each worker and direct draft to the open gap before formalization."""
+
+    delegate: Any
+    bundle: WebEvidenceBundle
+
+    async def draft_policy(self, problem_frame: ProblemFrame, **kwargs: Any) -> DraftResult:
+        """Keep proposed policy text while taking evidence links only from retrieval."""
+        draft = await self.delegate.draft_policy(problem_frame, **kwargs)
+        return replace(
+            draft,
+            citations=[],
+            claim_supports=[link.model_dump(mode="json") for link in self.bundle.claim_supports],
+            grounding_notes=[
+                "Candidate discovery does not establish claim support; the scoped gap remains open."
+            ],
+        )
+
+
 class ScientistAgentFabric:
     """Single entrypoint for web grounding, swarm, and Reflexion orchestration."""
 
@@ -232,6 +252,9 @@ class ScientistAgentFabric:
         elif self._config.swarm_enabled:
             state.supervisor = self._make_supervisor(supervisor_handlers)
 
+        if state.web_bundle is not None and state.web_bundle.is_scoped_discovery:
+            validated = WebEvidenceBundle.model_validate(state.web_bundle.model_dump(mode="python"))
+            request = replace(request, drafter=_ScopedDrafter(request.drafter, validated))
         hint_lines = self._collect_memory_hints(state)
         draft, trinity_bundle, critique, scorecard = await self._run_draft_cycle(
             request=request,
@@ -255,9 +278,19 @@ class ScientistAgentFabric:
             ),
             "tool_loop_used": state.tool_loop_result is not None,
             "swarm_used": state.supervisor is not None,
-            "grounding": _grounding_contract(draft),
+            "grounding": _grounding_contract(
+                draft,
+                scoped_discovery=(
+                    state.web_bundle is not None and state.web_bundle.is_scoped_discovery
+                ),
+            ),
         }
-        state.metrics["citation_coverage"] = _citation_coverage(draft)
+        state.metrics["citation_coverage"] = _citation_coverage(
+            draft,
+            scoped_discovery=(
+                state.web_bundle is not None and state.web_bundle.is_scoped_discovery
+            ),
+        )
         return ScientistAgentFabricResponse(
             draft=draft,
             trinity_bundle=trinity_bundle,
@@ -301,16 +334,29 @@ class ScientistAgentFabric:
         state: _FabricRunState,
         search_service: ScholarDeepSearchService,
     ) -> None:
+        constraints = request.search_constraints or SearchConstraints(locale="en-US")
+        scoped_query = constraints.scoped_query
         if not self._config.web_search_enabled:
+            if scoped_query is not None:
+                raise ValueError("scoped_search_disabled")
             return
-
-        state.web_bundle = await search_service.deep_search(
-            question=state.problem_frame.problem_statement,
-            claim_texts=[
+        if (
+            scoped_query is not None
+            and scoped_query.original_question != state.problem_frame.problem_statement
+        ):
+            raise ValueError("scoped_search_question_mismatch")
+        claim_texts = (
+            [scoped_query.original_question]
+            if scoped_query is not None
+            else [
                 state.problem_frame.problem_statement,
                 *list(state.problem_frame.goals),
-            ],
-            constraints=request.search_constraints or SearchConstraints(locale="en-US"),
+            ]
+        )
+        state.web_bundle = await search_service.deep_search(
+            question=state.problem_frame.problem_statement,
+            claim_texts=claim_texts,
+            constraints=constraints,
             budgets=request.search_budgets
             or SearchBudgetControls(
                 max_search_queries=8,
@@ -320,6 +366,14 @@ class ScientistAgentFabric:
                 max_depth=2,
             ),
         )
+        if scoped_query is not None and (
+            not state.web_bundle.is_scoped_discovery
+            or state.web_bundle.brief.scoped_query != scoped_query
+            or state.web_bundle.brief.question != scoped_query.original_question
+        ):
+            raise ValueError("scoped_search_response_mismatch")
+        if scoped_query is None and state.web_bundle.is_scoped_discovery:
+            raise ValueError("scoped_search_requires_explicit_fabric_request")
         web_context = KnowledgeToolkit().format_web_evidence_context(state.web_bundle)
         state.problem_frame = _with_problem_context(
             state.problem_frame,
@@ -328,14 +382,60 @@ class ScientistAgentFabric:
         )
         state.data_context["web_evidence_bundle_id"] = state.web_bundle.bundle_id
         state.data_context["web_evidence_partial"] = state.web_bundle.partial
+        scoped_discovery = None
+        if state.web_bundle.is_scoped_discovery:
+            scoped_query = state.web_bundle.brief.scoped_query
+            scoped_discovery = (
+                state.web_bundle.claim_supports[0].metadata.get("scoped_discovery")
+                if len(state.web_bundle.claim_supports) == 1
+                else None
+            )
+            if scoped_query is None or not isinstance(scoped_discovery, dict):
+                raise ValueError("scoped_search_discovery_incomplete")
+            state.data_context["scoped_discovery_context"] = {
+                "bundle_id": state.web_bundle.bundle_id,
+                "corpus_artifact_id": str(scoped_query.corpus_ref.artifact_id),
+                "claim_id": scoped_query.claim_id,
+                "rule_version": scoped_query.rule_version,
+                "authority_purpose": scoped_discovery["authority_purpose"],
+                "candidate_count": len(scoped_discovery["candidates"]),
+                "gap": scoped_query.gap,
+                "reason": (
+                    "Candidate discovery only; claim support remains unsupported "
+                    "and the gap remains open."
+                ),
+            }
         state.traces["web_evidence"] = {
             "bundle_id": state.web_bundle.bundle_id,
             "sources": len(state.web_bundle.sources),
             "snippets": len(state.web_bundle.snippets),
-            "claim_supports": len(state.web_bundle.claim_supports),
+            "claim_supports": 0
+            if state.web_bundle.is_scoped_discovery
+            else len(state.web_bundle.claim_supports),
             "partial": state.web_bundle.partial,
+            **(
+                {
+                    "scoped_search_request": state.web_bundle.brief.scoped_query.model_dump(
+                        mode="json"
+                    ),
+                    "scoped_discovery": scoped_discovery,
+                    "candidate_snippet_count": len(state.web_bundle.snippets),
+                    "claim_gap_remains_open": True,
+                }
+                if state.web_bundle.is_scoped_discovery
+                else {}
+            ),
         }
-        state.metrics["citation_count"] = len(state.web_bundle.snippets)
+        state.metrics["citation_count"] = (
+            0 if state.web_bundle.is_scoped_discovery else len(state.web_bundle.snippets)
+        )
+        if state.web_bundle.is_scoped_discovery:
+            state.metrics["candidate_snippet_count"] = len(state.web_bundle.snippets)
+            state.traces["tool_loop"] = {
+                "used": False,
+                "reason": "scoped_candidate_discovery_requires_explicit_corpus",
+            }
+            return
 
         if request.llm_client is None or not _tool_calling_allowed(request.model_name):
             return
@@ -373,7 +473,19 @@ class ScientistAgentFabric:
     ) -> None:
         if state.supervisor is None or state.web_bundle is None:
             return
-        sections = _build_research_sections(state.problem_frame, state.web_bundle)
+        scoped_query = (
+            state.web_bundle.brief.scoped_query if state.web_bundle.is_scoped_discovery else None
+        )
+        if state.web_bundle.is_scoped_discovery and (
+            scoped_query is None
+            or scoped_query.original_question != state.problem_frame.problem_statement
+        ):
+            raise ValueError("scoped_search_swarm_question_mismatch")
+        sections = (
+            {"scoped_candidate_discovery": scoped_query.original_question}
+            if scoped_query is not None
+            else _build_research_sections(state.problem_frame, state.web_bundle)
+        )
         envelopes = build_sectioned_worker_envelopes(
             worker_name="scholar_search_worker",
             objective=state.problem_frame.problem_statement,
@@ -386,6 +498,8 @@ class ScientistAgentFabric:
                 allowed_domains=[
                     source.domain for source in state.web_bundle.sources[:16] if source.domain
                 ],
+                locale=(state.web_bundle.brief.locale if scoped_query is not None else "en-US"),
+                scoped_query=scoped_query,
             ),
             budget_hints=WorkerBudgetHints(
                 max_cost_usd=Decimal("0.003"),
@@ -402,7 +516,14 @@ class ScientistAgentFabric:
         )
         state.supervisor_payload = supervisor_result.model_dump(mode="json")
         state.traces["supervisor"] = {"search": state.supervisor_payload}
-        state.data_context["swarm_research_summary"] = supervisor_result.synthesized_text
+        state.data_context["swarm_research_summary"] = (
+            (
+                "SCOPED CANDIDATE DISCOVERY ONLY; no claim support is established. "
+                f"The gap remains open: {scoped_query.gap}\n"
+            )
+            if scoped_query is not None
+            else ""
+        ) + supervisor_result.synthesized_text
         state.metrics["swarm_worker_count"] = len(supervisor_result.worker_results)
 
     def _collect_memory_hints(self, state: _FabricRunState) -> list[str]:
@@ -588,6 +709,9 @@ class ScientistAgentFabric:
                 )
             }
         )
+        require_citations = bool(problem_frame.context.get("web_evidence")) and not isinstance(
+            request.drafter, _ScopedDrafter
+        )
         envelope = build_sectioned_worker_envelopes(
             worker_name="drafter_worker",
             objective=problem_frame.problem_statement,
@@ -595,9 +719,9 @@ class ScientistAgentFabric:
             shared_constraints=hint_lines,
             expected_output_schema={"type": "object", "required": ["draft"]},
             source_policy=WorkerSourcePolicy(
-                require_citations=bool(problem_frame.context.get("web_evidence")),
+                require_citations=require_citations,
                 require_snippets=False,
-                min_citations=1 if problem_frame.context.get("web_evidence") else 0,
+                min_citations=int(require_citations),
             ),
             budget_hints=WorkerBudgetHints(
                 max_cost_usd=Decimal("0.003"),
@@ -792,7 +916,11 @@ def _build_research_sections(
     }
 
 
-def _grounding_contract(draft: DraftResult) -> dict[str, Any]:
+def _grounding_contract(
+    draft: DraftResult,
+    *,
+    scoped_discovery: bool = False,
+) -> dict[str, Any]:
     claim_links: list[dict[str, Any]] = []
     citations_by_source_id = {
         str(item.get("source_id") or ""): dict(item)
@@ -810,10 +938,11 @@ def _grounding_contract(draft: DraftResult) -> dict[str, Any]:
         support_score = float(support.get("support_score") or 0.0)
         conflict_score = float(support.get("conflict_score") or 0.0)
         support_state = "insufficient"
-        if conflict_score >= 0.35:
-            support_state = "conflict"
-        elif support_score > 0:
-            support_state = "supported"
+        if not scoped_discovery:
+            if conflict_score >= 0.35:
+                support_state = "conflict"
+            elif support_score > 0:
+                support_state = "supported"
         claim_links.append(
             {
                 "claim_id": str(support.get("claim_id") or ""),
@@ -837,7 +966,13 @@ def _grounding_contract(draft: DraftResult) -> dict[str, Any]:
     }
 
 
-def _citation_coverage(draft: DraftResult) -> float:
+def _citation_coverage(
+    draft: DraftResult,
+    *,
+    scoped_discovery: bool = False,
+) -> float:
+    if scoped_discovery:
+        return 0.0
     supports = [item for item in draft.claim_supports if isinstance(item, dict)]
     if not supports:
         return 0.0

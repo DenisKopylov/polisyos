@@ -30,7 +30,11 @@ from polisyos.scientist.methods.search.objective import (
     GDPGrowthObjective,
     ObjectiveValue,
 )
-from polisyos.scientist.methods.search.pareto_registry import ParetoRegistry, ParetoView
+from polisyos.scientist.methods.search.pareto_registry import (
+    ParetoRegistry,
+    ParetoRegistrySnapshot,
+    ParetoView,
+)
 from polisyos.scientist.methods.search.stopping import MaxIterations
 from polisyos.scientist.methods.search.strategies.adapter import StrategyAdapter
 from polisyos.scientist.methods.search.strategies.random import RandomSearchStrategy
@@ -42,10 +46,87 @@ from polisyos.scientist.policy_design.search import (
     PolicyParameterCodec,
 )
 
-from .test_contracts import _Generator, _Objective
+from .test_contracts import _Generator
 from .test_objective_availability import _runtime_vector
 from .test_pareto_registry_serialization import _authenticated_tenant
 from .test_pareto_transfer import _candidate, _evaluation_vector
+
+
+def test_registry_rejects_changed_policy_parameter_before_frontier_or_write(
+    tmp_path, monkeypatch
+) -> None:
+    candidate = _candidate()
+    subject = candidate.model_dump(mode="json")
+    candidate_hash = policy_candidate_hash(subject)
+    evaluation = _evaluation_vector(candidate)
+    assert evaluation.candidate_id == candidate.candidate_id
+    assert evaluation.metadata["candidate_hash"] == candidate_hash
+    assert evaluation.metadata["policy_family"] == candidate.metadata["policy_family"]
+    assert evaluation.primary["policy_value"].value == 1.2
+
+    changed_candidate = candidate.model_copy(deep=True)
+    changed_candidate.trinity_bundle.policy_spec.interventions[0].params["rate"] = Decimal("0.2")
+    changed_subject = changed_candidate.model_dump(mode="json")
+    restored_subject = deepcopy(changed_subject)
+    restored_subject["trinity_bundle"]["policy_spec"]["interventions"][0]["params"]["rate"] = (
+        subject["trinity_bundle"]["policy_spec"]["interventions"][0]["params"]["rate"]
+    )
+    assert restored_subject == subject
+    assert changed_candidate.candidate_id == candidate.candidate_id
+    assert changed_candidate.metadata == candidate.metadata
+    assert policy_candidate_hash(changed_subject) != candidate_hash
+
+    registry = ParetoRegistry(tmp_path / "registry")
+    scope = TransferContext(
+        task_family="policy", domain="fiscal", run_id="rate-rebind", tenant_hash="tenant-a"
+    )
+    registry.update(
+        "rate-rebind",
+        candidate_hash=candidate_hash,
+        evaluation=evaluation,
+        candidate_id=candidate.candidate_id,
+        policy_family="core_family",
+        seed_payload=subject,
+        transfer_context=scope,
+    )
+
+    registered = registry.get_snapshot("rate-rebind", transfer_context=scope).entries[
+        candidate_hash
+    ]
+    assert registered.seed_payload == subject
+    assert registered.candidate_id == candidate.candidate_id
+    assert registered.policy_family == "core_family"
+    assert registered.evaluation.primary == evaluation.primary
+    assert registered.evaluation.metadata == evaluation.metadata
+
+    snapshot_path = registry._snapshot_path("rate-rebind")
+    catalog_path = registry._catalog_path(scope)
+    snapshot_before = snapshot_path.read_bytes()
+    catalog_before = catalog_path.read_bytes()
+    frontier_recomputations = []
+
+    def _record_frontier_recomputation(snapshot):
+        frontier_recomputations.append(snapshot)
+        return snapshot
+
+    monkeypatch.setattr(registry, "_recompute", _record_frontier_recomputation)
+    with pytest.raises(
+        ValueError,
+        match=r"candidate_(?:identity_supplied_hash|evaluation_hash)_mismatch",
+    ):
+        registry.update(
+            "rate-rebind",
+            candidate_hash=candidate_hash,
+            evaluation=evaluation,
+            candidate_id=candidate.candidate_id,
+            policy_family="core_family",
+            seed_payload=changed_subject,
+            transfer_context=scope,
+        )
+
+    assert frontier_recomputations == []
+    assert snapshot_path.read_bytes() == snapshot_before
+    assert catalog_path.read_bytes() == catalog_before
 
 
 def _rich_candidate() -> PolicyCandidateSchema:
@@ -245,9 +326,11 @@ def test_policy_strategy_semantic_metadata_refuses_before_evaluation() -> None:
 
 def test_matching_caller_digest_does_not_establish_source_or_rank(tmp_path) -> None:
     candidate = _candidate()
+    subject = candidate.model_dump(mode="json", exclude_none=True)
+    digest = candidate.candidate_hash()
     context = CandidateStrategyContext(
         producer="policy_design",
-        subject=candidate.model_dump(mode="json", exclude_none=True),
+        subject=subject,
         policy_schema=True,
         policy_transport=True,
     )
@@ -256,7 +339,11 @@ def test_matching_caller_digest_does_not_establish_source_or_rank(tmp_path) -> N
         payload=strategy_candidate_payload(context),
         strategy_context=context,
     )
-    evaluation = _evaluation_vector(candidate)
+    assert policy_candidate_hash(proposal) == digest
+    vector = _evaluation_vector(candidate)
+    evaluation = vector.model_copy(
+        update={"metadata": {**vector.metadata, "candidate_hash": digest}}
+    )
     axes = sorted(evaluation.frontier_objectives("global_feasible"))
     assert axes
     scope = TransferContext(
@@ -265,13 +352,17 @@ def test_matching_caller_digest_does_not_establish_source_or_rank(tmp_path) -> N
     registry = ParetoRegistry(tmp_path / "registry")
     registry.update(
         "asserted",
-        candidate_hash=candidate.candidate_hash(),
+        candidate_hash=digest,
         candidate_proposal=proposal,
         seed_payload=proposal.payload,
         evaluation=evaluation,
         transfer_context=scope,
         objective_basis_by_view={
-            "global_feasible": ParetoBasisScope(scope="declared", coordinate_ids=axes)
+            "global_feasible": ParetoBasisScope(
+                scope="declared",
+                coordinate_ids=axes,
+                basis_ref="test:caller-declared.global-feasible.v1",
+            )
         },
     )
     snapshot = ParetoRegistry(tmp_path / "registry").get_snapshot(
@@ -280,21 +371,22 @@ def test_matching_caller_digest_does_not_establish_source_or_rank(tmp_path) -> N
     projection = snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
     assert projection.assessment.status == "no_usable_inputs"
     assert not projection.ranked_frontier_hashes
-    assert snapshot.entries[candidate.candidate_hash()].view_membership == []
+    assert snapshot.entries[digest].view_membership == []
     assert "global_feasible" not in snapshot.hypervolume_by_view
     assert registry.get_frontier("asserted", transfer_context=scope) == []
 
 
 def test_tell_mismatch_retains_pending_and_does_not_change_best_or_history() -> None:
+    unit = "fixture-gdp-unit"
+    objective = CompositeObjective([GDPGrowthObjective(expected_unit=unit)])
+    measured_source = {"gdp_change": -1.0, "metric_units": {"gdp_change": unit}}
+    assessment = objective.evaluate(measured_source).score_assessment
+    assert assessment is not None and assessment.value == 1.0
     controller = SearchController(
-        config=SearchConfig(
-            stopping=MaxIterations(1), objective=CompositeObjective([_Objective()])
-        ),
+        config=SearchConfig(stopping=MaxIterations(1), objective=objective),
         candidate_generator=_Generator(),
         stage_a_evaluator=lambda candidate, context: (0.0, True),
-        stage_b_evaluator=lambda candidate, context: {
-            "simulation_results": {"objective_value": 1.0}
-        },
+        stage_b_evaluator=lambda candidate, context: {"simulation_results": measured_source},
     )
     service = LegacySearchServiceAdapter(controller)
     proposal = service.ask(None, None, {})[0]
@@ -304,9 +396,10 @@ def test_tell_mismatch_retains_pending_and_does_not_change_best_or_history() -> 
             proposal.candidate_id,
             EvaluationBundle(
                 objective_value=1.0,
+                score_assessment=assessment,
                 is_promising=True,
                 stage_b_result={
-                    "simulation_results": {"objective_value": 1.0},
+                    "simulation_results": measured_source,
                     "candidate_hash": "sha256:forged",
                 },
             ),
@@ -316,8 +409,9 @@ def test_tell_mismatch_retains_pending_and_does_not_change_best_or_history() -> 
         proposal.candidate_id,
         EvaluationBundle(
             objective_value=1.0,
+            score_assessment=assessment,
             is_promising=True,
-            stage_b_result={"simulation_results": {"objective_value": 1.0}},
+            stage_b_result={"simulation_results": measured_source},
         ),
     )
     assert result.history_length == 1
@@ -409,17 +503,20 @@ def test_strategy_policy_identity_survives_registry_restart(tmp_path) -> None:
 
 
 def test_rejected_run_result_preserves_real_attempt_without_champion(tmp_path) -> None:
+    unit = "fixture-gdp-unit"
+    objective = CompositeObjective([GDPGrowthObjective(expected_unit=unit)])
+    measured_source = {"gdp_change": -1.0, "metric_units": {"gdp_change": unit}}
     registry = ParetoRegistry(tmp_path / "registry")
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(1),
-            objective=CompositeObjective([_Objective()]),
+            objective=objective,
             pareto_registry=registry,
         ),
         candidate_generator=_Generator(),
         stage_a_evaluator=lambda candidate, context: (0.0, True),
         stage_b_evaluator=lambda candidate, context: {
-            "simulation_results": {"objective_value": 1.0},
+            "simulation_results": measured_source,
             "candidate_hash": "sha256:forged",
         },
     )
@@ -435,6 +532,7 @@ def test_rejected_run_result_preserves_real_attempt_without_champion(tmp_path) -
 def test_legacy_unbound_evaluation_is_neither_rekeyed_nor_ranked(tmp_path) -> None:
     candidate = _candidate()
     subject = candidate.model_dump(mode="json", exclude_none=True)
+    digest = candidate.candidate_hash()
     context = CandidateStrategyContext(
         producer="policy_design",
         subject=subject,
@@ -446,14 +544,19 @@ def test_legacy_unbound_evaluation_is_neither_rekeyed_nor_ranked(tmp_path) -> No
         payload=strategy_candidate_payload(context),
         strategy_context=context,
     )
+    assert policy_candidate_hash(proposal) == digest
+    vector = _evaluation_vector(candidate)
+    evaluation = vector.model_copy(
+        update={"metadata": {**vector.metadata, "candidate_hash": digest}}
+    )
     scope = TransferContext(
         task_family="policy", domain="fiscal", run_id="old-run", tenant_hash="tenant-a"
     )
     registry = ParetoRegistry(tmp_path / "registry")
     registry.update(
         "old-run",
-        candidate_hash=candidate.candidate_hash(),
-        evaluation=_evaluation_vector(candidate),
+        candidate_hash=digest,
+        evaluation=evaluation,
         seed_payload=proposal.payload,
         candidate_proposal=proposal,
         transfer_context=scope,
@@ -462,6 +565,9 @@ def test_legacy_unbound_evaluation_is_neither_rekeyed_nor_ranked(tmp_path) -> No
     old = json.loads(path.read_text())
     old["schema_version"] = "3.0"
     old.pop("identity_rule", None)
+    # Candidate-only assessment fields are specific to the current run schema.
+    old.pop("candidate_assessments_by_view", None)
+    old.pop("candidate_hypervolume_by_view", None)
     for entry in old["entries"].values():
         entry.pop("candidate_proposal", None)
         entry.pop("identity_origin", None)
@@ -471,6 +577,7 @@ def test_legacy_unbound_evaluation_is_neither_rekeyed_nor_ranked(tmp_path) -> No
         entry["evaluation"]["metadata"].pop("candidate_hash", None)
     path.write_text(json.dumps(old))
     original = path.read_bytes()
+    assert ParetoRegistrySnapshot.model_validate_json(original).schema_version == "3.0"
     with pytest.raises(ValueError, match="legacy_evaluation_subject_unbound"):
         ParetoRegistry(tmp_path / "registry").get_snapshot("old-run", transfer_context=scope)
     assert path.read_bytes() == original

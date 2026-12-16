@@ -1041,6 +1041,7 @@ def test_terminal_finalization_ref_is_unique_selected_profile_and_manifest_linke
     profileless = ref(2, profile=None)
     alternate_profile = ref(2, profile="sha256:" + "c" * 64)
     wrong_kind = ref(2, kind="scientist.experiment_state")
+    manifest_kind_mismatch = ref(2, kind="scientist.workflow_report")
     wrong_media = ref(2, media_type="application/octet-stream")
     cases = [
         ([], [finalization]),
@@ -1049,6 +1050,7 @@ def test_terminal_finalization_ref_is_unique_selected_profile_and_manifest_linke
         ([finalization], [prior_state, final_state]),
         ([profileless], [finalization]),
         ([finalization], [alternate_profile]),
+        ([finalization], [manifest_kind_mismatch]),
         ([wrong_kind], [wrong_kind]),
         ([wrong_media], [wrong_media]),
     ]

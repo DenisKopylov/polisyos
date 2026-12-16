@@ -62,13 +62,6 @@
       "source_module": "polisyos.core.artifacts.ir_adapter",
       "source_root": "core",
       "source_file": "src/polisyos/core/artifacts/ir_adapter.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.core.artifacts.ir_adapter",
-      "source_root": "core",
-      "source_file": "src/polisyos/core/artifacts/ir_adapter.py",
       "target_module": "polisyos.ir.artifacts.contracts",
       "target_root": "ir"
     },
@@ -2255,13 +2248,6 @@
       "source_file": "src/polisyos/fabric/connectors/resilience/retry.py",
       "target_module": "polisyos.core.resilience.retry",
       "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.fabric.connectors.sources.http_common",
-      "source_root": "fabric",
-      "source_file": "src/polisyos/fabric/connectors/sources/http_common.py",
-      "target_module": "polisyos.common.logger",
-      "target_root": "common"
     },
     {
       "source_module": "polisyos.fabric.connectors.testing.harness",
@@ -5221,13 +5207,6 @@
       "source_module": "polisyos.foundry.methods.catalog.causal.composition_failure_cards",
       "source_root": "foundry",
       "source_file": "src/polisyos/foundry/methods/catalog/causal/composition_failure_cards.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.foundry.methods.catalog.causal.composition_failure_cards",
-      "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/methods/catalog/causal/composition_failure_cards.py",
       "target_module": "polisyos.ir.model_layer.canon",
       "target_root": "ir"
     },
@@ -6642,13 +6621,6 @@
       "source_module": "polisyos.foundry.methods.catalog.causal.strategic",
       "source_root": "foundry",
       "source_file": "src/polisyos/foundry/methods/catalog/causal/strategic.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.foundry.methods.catalog.causal.strategic",
-      "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/methods/catalog/causal/strategic.py",
       "target_module": "polisyos.ir.registry.refs",
       "target_root": "ir"
     },
@@ -6957,13 +6929,6 @@
       "source_module": "polisyos.foundry.methods.catalog.forecasting.hybrid",
       "source_root": "foundry",
       "source_file": "src/polisyos/foundry/methods/catalog/forecasting/hybrid.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.foundry.methods.catalog.forecasting.hybrid",
-      "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/methods/catalog/forecasting/hybrid.py",
       "target_module": "polisyos.ir.model_layer.canon",
       "target_root": "ir"
     },
@@ -6999,13 +6964,6 @@
       "source_module": "polisyos.foundry.methods.catalog.forecasting.regime_shift",
       "source_root": "foundry",
       "source_file": "src/polisyos/foundry/methods/catalog/forecasting/regime_shift.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.foundry.methods.catalog.forecasting.regime_shift",
-      "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/methods/catalog/forecasting/regime_shift.py",
       "target_module": "polisyos.ir.model_layer.canon",
       "target_root": "ir"
     },
@@ -7021,13 +6979,6 @@
       "source_root": "foundry",
       "source_file": "src/polisyos/foundry/methods/catalog/forecasting/uncertainty.py",
       "target_module": "polisyos.ir.analytics.forecasting_uncertainty",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.foundry.methods.catalog.forecasting.uncertainty",
-      "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/methods/catalog/forecasting/uncertainty.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {
@@ -7630,13 +7581,6 @@
       "source_root": "foundry",
       "source_file": "src/polisyos/foundry/uncertainty/aggregator.py",
       "target_module": "polisyos.ir.analytics.uncertainty",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.foundry.uncertainty.aggregator",
-      "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/uncertainty/aggregator.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {
@@ -8679,13 +8623,6 @@
       "source_module": "polisyos.runtime.http.routes.artifacts",
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/http/routes/artifacts.py",
-      "target_module": "polisyos.core.artifacts.ids",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.http.routes.artifacts",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/routes/artifacts.py",
       "target_module": "polisyos.core.contracts.runtime",
       "target_root": "core"
     },
@@ -8924,20 +8861,6 @@
       "source_module": "polisyos.runtime.http.services.adapters.core_run",
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/http/services/adapters/core_run.py",
-      "target_module": "polisyos.core.run.context",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.adapters.core_run",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/adapters/core_run.py",
-      "target_module": "polisyos.core.run.manifest",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.adapters.core_run",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/adapters/core_run.py",
       "target_module": "polisyos.scientist.orchestration.engine.finalization",
       "target_root": "scientist"
     },
@@ -9038,34 +8961,6 @@
       "source_file": "src/polisyos/runtime/http/services/attractors.py",
       "target_module": "polisyos.foundry.analysis.attractors",
       "target_root": "foundry"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.bureaucratic_rendering",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/bureaucratic_rendering.py",
-      "target_module": "polisyos.core.artifacts.ids",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.bureaucratic_rendering",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/bureaucratic_rendering.py",
-      "target_module": "polisyos.core.artifacts.manifest",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.bureaucratic_rendering",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/bureaucratic_rendering.py",
-      "target_module": "polisyos.core.artifacts.protocol",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.bureaucratic_rendering",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/bureaucratic_rendering.py",
-      "target_module": "polisyos.core.contracts.runtime",
-      "target_root": "core"
     },
     {
       "source_module": "polisyos.runtime.http.services.candidate_hte_packet_projection",
@@ -10195,13 +10090,6 @@
       "target_root": "scientist"
     },
     {
-      "source_module": "polisyos.runtime.http.services.feedback",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/feedback.py",
-      "target_module": "polisyos.scientist.nodes.builtins.state_keys",
-      "target_root": "scientist"
-    },
-    {
       "source_module": "polisyos.runtime.http.services.lineage",
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/http/services/lineage.py",
@@ -10303,13 +10191,6 @@
       "source_module": "polisyos.runtime.http.services.mobility",
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/http/services/mobility.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.mobility",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/mobility.py",
       "target_module": "polisyos.ir.registry.refs",
       "target_root": "ir"
     },
@@ -10389,20 +10270,6 @@
       "source_file": "src/polisyos/runtime/http/services/review_collaboration.py",
       "target_module": "polisyos.common.logger",
       "target_root": "common"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.run_index",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/run_index.py",
-      "target_module": "polisyos.core.artifacts.ids",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.run_index",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/run_index.py",
-      "target_module": "polisyos.core.artifacts.manifest",
-      "target_root": "core"
     },
     {
       "source_module": "polisyos.runtime.http.services.run_index",
@@ -12977,13 +12844,6 @@
       "source_module": "polisyos.scientist.cross_graph.compiler",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/cross_graph/compiler.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.cross_graph.compiler",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/cross_graph/compiler.py",
       "target_module": "polisyos.ir.governance.policy_spec",
       "target_root": "ir"
     },
@@ -15056,13 +14916,6 @@
       "source_module": "polisyos.scientist.methods.backtesting.composition_bridge",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/methods/backtesting/composition_bridge.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.methods.backtesting.composition_bridge",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/methods/backtesting/composition_bridge.py",
       "target_module": "polisyos.ir.registry.refs",
       "target_root": "ir"
     },
@@ -15078,13 +14931,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/methods/backtesting/masking.py",
       "target_module": "polisyos.core.errors",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.scientist.methods.backtesting.native_replay",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/methods/backtesting/native_replay.py",
-      "target_module": "polisyos.core.run",
       "target_root": "core"
     },
     {
@@ -15127,13 +14973,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/methods/backtesting/orchestrator.py",
       "target_module": "polisyos.ir.analytics.backtest",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.methods.backtesting.orchestrator",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/methods/backtesting/orchestrator.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {
@@ -15231,13 +15070,6 @@
       "source_module": "polisyos.scientist.methods.causal.execution",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/methods/causal/execution.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.methods.causal.execution",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/methods/causal/execution.py",
       "target_module": "polisyos.ir.observation.causal_execution",
       "target_root": "ir"
     },
@@ -15316,13 +15148,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/methods/causal/readiness.py",
       "target_module": "polisyos.ir.analytics.transportability",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.methods.causal.readiness",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/methods/causal/readiness.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {
@@ -15498,13 +15323,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/methods/discovery/output.py",
       "target_module": "polisyos.ir.analytics.causal_queries",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.methods.discovery.output",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/methods/discovery/output.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {
@@ -16554,13 +16372,6 @@
       "source_module": "polisyos.scientist.nodes.builtins.c6c_runtime_support",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/nodes/builtins/c6c_runtime_support.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.nodes.builtins.c6c_runtime_support",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/nodes/builtins/c6c_runtime_support.py",
       "target_module": "polisyos.ir.governance.policy_spec",
       "target_root": "ir"
     },
@@ -16827,13 +16638,6 @@
       "source_module": "polisyos.scientist.nodes.builtins.causal.resolve_transport",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/nodes/builtins/causal/resolve_transport.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.nodes.builtins.causal.resolve_transport",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/nodes/builtins/causal/resolve_transport.py",
       "target_module": "polisyos.ir.registry.refs",
       "target_root": "ir"
     },
@@ -16933,13 +16737,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/nodes/builtins/causal/run_causal_contract_execution.py",
       "target_module": "polisyos.ir.analytics.dynamic_regime",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.nodes.builtins.causal.run_causal_contract_execution",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/nodes/builtins/causal/run_causal_contract_execution.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {
@@ -17702,13 +17499,6 @@
       "source_module": "polisyos.scientist.nodes.builtins.decide.run_policy_blueprint_runtime",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/nodes/builtins/decide/run_policy_blueprint_runtime.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.nodes.builtins.decide.run_policy_blueprint_runtime",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/nodes/builtins/decide/run_policy_blueprint_runtime.py",
       "target_module": "polisyos.ir.registry.refs",
       "target_root": "ir"
     },
@@ -17990,13 +17780,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/nodes/builtins/governance/run_normative_arbitration.py",
       "target_module": "polisyos.ir.analytics.normative_arbitration",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.nodes.builtins.governance.run_normative_arbitration",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/nodes/builtins/governance/run_normative_arbitration.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {
@@ -19081,13 +18864,6 @@
       "source_module": "polisyos.scientist.orchestration.engine.retry",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/orchestration/engine/retry.py",
-      "target_module": "polisyos.core.run.manifest",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.scientist.orchestration.engine.retry",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/orchestration/engine/retry.py",
       "target_module": "polisyos.ir.artifacts.contracts",
       "target_root": "ir"
     },
@@ -19869,13 +19645,6 @@
       "target_root": "ir"
     },
     {
-      "source_module": "polisyos.scientist.validation.metrics",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/validation/metrics.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
       "source_module": "polisyos.scientist.validation.phase5_preflight",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/validation/phase5_preflight.py",
@@ -20082,13 +19851,6 @@
       "source_module": "polisyos.scientist.validation.verification.ic.conformance",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/validation/verification/ic/conformance.py",
-      "target_module": "polisyos.ir.artifacts",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.validation.verification.ic.conformance",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/validation/verification/ic/conformance.py",
       "target_module": "polisyos.ir.governance.mechanism_semantics",
       "target_root": "ir"
     },
@@ -20111,13 +19873,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/validation/verification/ic/service.py",
       "target_module": "polisyos.ir.analytics.mechanism_design",
-      "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.validation.verification.ic.service",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/validation/verification/ic/service.py",
-      "target_module": "polisyos.ir.artifacts",
       "target_root": "ir"
     },
     {

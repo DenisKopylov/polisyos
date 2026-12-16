@@ -78,58 +78,34 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
 
         agent_registry = _ensure_agent_numeric_columns(edr)
         lookup = _resolve_agent_lookup(agent_registry)
-        agent_name_lookup = (
-            agent_registry[["agent_id", "name"]]
-            .dropna(subset=["agent_id"])
-            .assign(agent_id=lambda frame: frame["agent_id"].astype("string"))
-            .drop_duplicates(subset=["agent_id"])
-            .set_index("agent_id")["name"]
-            .astype("string")
-            .to_dict()
-        )
-
         spending_for_linking = spending.copy()
-        spending_for_linking["_source_agent_raw_id"] = spending_for_linking[
-            "source_agent_id"
-        ].astype("string")
         spending_for_linking["_target_agent_raw_id"] = spending_for_linking[
             "target_agent_id"
         ].astype("string")
         spending_linked = _link_participants(
             spending_for_linking,
             lookup=lookup,
+            identity_namespace="registration_code",
             source_col="source_agent_id",
             target_col="target_agent_id",
             source_out="source_agent_id",
             target_out="target_agent_id",
         )
-        spending_linked["counterparty_name"] = (
-            spending_linked.get("source_agent_id", pd.Series(dtype="string"))
-            .astype("string")
-            .map(agent_name_lookup)
-        )
-
         procurement_for_linking = procurement.copy()
-        procurement_for_linking["_buyer_agent_raw_id"] = procurement_for_linking[
-            "buyer_agent_id"
-        ].astype("string")
         procurement_for_linking["_supplier_agent_raw_id"] = procurement_for_linking[
             "supplier_agent_id"
         ].astype("string")
         procurement_linked = _link_participants(
             procurement_for_linking,
             lookup=lookup,
+            identity_namespace="registration_code",
             source_col="buyer_agent_id",
             target_col="supplier_agent_id",
             source_out="buyer_agent_id",
             target_out="supplier_agent_id",
         )
-        procurement_linked["buyer_counterparty_name"] = (
-            procurement_linked.get("buyer_agent_id", pd.Series(dtype="string"))
-            .astype("string")
-            .map(agent_name_lookup)
-        )
-
+        # A buyer's name is not evidence about its supplier. Keep each target
+        # observation once, even when its counterparty has a known identity.
         unresolved_rows = pd.concat(
             [
                 _extract_unresolved_identity_rows(
@@ -139,7 +115,6 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
                     family=config.sources["spending_full"].observation_family,
                     source_id="spending_full",
                     weight_column="amount",
-                    name_column="counterparty_name",
                 ),
                 _extract_unresolved_identity_rows(
                     procurement_linked,
@@ -149,16 +124,6 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
                     source_id=procurement_source_id,
                     weight_column="amount",
                     name_column="supplier_name",
-                    region_column="region_code",
-                ),
-                _extract_unresolved_identity_rows(
-                    procurement_linked,
-                    raw_column="_supplier_agent_raw_id",
-                    resolved_column="supplier_agent_id",
-                    family=config.sources[procurement_source_id].observation_family,
-                    source_id=f"{procurement_source_id}_buyer_context",
-                    weight_column="amount",
-                    name_column="buyer_counterparty_name",
                     region_column="region_code",
                 ),
             ],
@@ -197,7 +162,9 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
                 counterparty_names=(
                     "counterparty_name",
                     lambda values: "|".join(
-                        sorted({str(item).strip() for item in values if str(item).strip()})[:5]
+                        sorted(
+                            {str(item).strip() for item in values.dropna() if str(item).strip()}
+                        )[:5]
                     ),
                 ),
                 first_period=("period_id", "min"),
@@ -218,8 +185,12 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
     ]:
         template[column] = None
 
-    candidates_path = _write_frame(out_dir / "edr_identity_seed_candidates_top.parquet", summary)
-    template_path = _write_frame(out_dir / "edr_identity_seed_template.parquet", template)
+    candidates_path = Path(
+        _write_frame(out_dir / "edr_identity_seed_candidates_top.parquet", summary).path
+    )
+    template_path = Path(
+        _write_frame(out_dir / "edr_identity_seed_template.parquet", template).path
+    )
     manifest_path = _write_json(
         out_dir / "edr_identity_seed_candidates_manifest.json",
         {

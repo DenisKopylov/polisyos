@@ -9,6 +9,21 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 
+from ..identity import (
+    _normalize_identity_key as _normalize_identity_key,
+)
+from ..identity import (
+    _numeric_identity_aliases as _numeric_identity_aliases,
+)
+from ..identity import (
+    _resolve_agent_id as _resolve_agent_id,
+)
+from ..identity import (
+    _resolve_agent_lookup as _resolve_agent_lookup,
+)
+from ..identity import (
+    _unique_lookup_target as _unique_lookup_target,
+)
 from .common import (
     _coerce_string_series,
     _ensure_agent_numeric_columns,
@@ -23,12 +38,8 @@ if TYPE_CHECKING:
     from polisyos.ir import ObservationFamily
 
 
-def _normalize_identity_key(value: object) -> str:
-    text = str(value).strip().lower()
-    return "".join(ch for ch in text if ch.isalnum())
-
-
 def _int_env(name: str, default: int) -> int:
+    """Read a positive integer tuning value from the environment."""
     raw = os.getenv(name)
     if raw is None:
         return default
@@ -37,44 +48,6 @@ def _int_env(name: str, default: int) -> int:
     except ValueError:
         return default
     return max(1, value)
-
-
-def _resolve_agent_lookup(agent_registry: pd.DataFrame) -> dict[str, str]:
-    lookup: dict[str, str] = {}
-    for key in ("agent_id", "registration_code", "tax_id", "edrpou"):
-        if key not in agent_registry.columns or "agent_id" not in agent_registry.columns:
-            continue
-        subset = agent_registry[[key, "agent_id"]].dropna()
-        for raw_key, agent_id in subset.itertuples(index=False):
-            normalized = _normalize_identity_key(raw_key)
-            if not normalized:
-                continue
-            value = str(agent_id)
-            lookup[normalized] = value
-            if normalized.isdigit():
-                if len(normalized) <= 8:
-                    lookup.setdefault(normalized.zfill(8), value)
-                if len(normalized) <= 10:
-                    lookup.setdefault(normalized.zfill(10), value)
-    return lookup
-
-
-def _resolve_agent_id(value: object, lookup: dict[str, str]) -> str | None:
-    text = str(value).strip()
-    if not text:
-        return None
-    direct = lookup.get(_normalize_identity_key(text))
-    if direct:
-        return direct
-    normalized = _normalize_identity_key(text)
-    if normalized.isdigit():
-        for width in (8, 10):
-            direct = lookup.get(normalized.zfill(width))
-            if direct:
-                return direct
-    if text.startswith("agent::"):
-        return text
-    return None
 
 
 def _normalize_name_key(value: object) -> str | None:
@@ -98,6 +71,19 @@ def _normalize_name_key(value: object) -> str | None:
     return text or None
 
 
+def _optional_context_text(value: object) -> str | None:
+    """Return a non-empty scalar context value, preserving missing as unknown."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip()
+    return text or None
+
+
 def _build_unique_name_lookup(
     agent_registry: pd.DataFrame,
     *,
@@ -105,7 +91,11 @@ def _build_unique_name_lookup(
 ) -> dict[str, dict[str, str]]:
     if "name" not in agent_registry.columns or "agent_id" not in agent_registry.columns:
         return {}
-    frame = agent_registry[["agent_id", "registration_code", "region_code", "name"]].copy()
+    frame = agent_registry.copy()
+    for column in ("registration_code", "region_code"):
+        if column not in frame.columns:
+            frame[column] = None
+    frame = frame[["agent_id", "registration_code", "region_code", "name"]]
     frame["name_key"] = frame["name"].map(_normalize_name_key)
     frame = frame.dropna(subset=["name_key", "agent_id"])
     if allowed_name_keys is not None:
@@ -120,12 +110,18 @@ def _build_unique_name_lookup(
         unique_agents = group["agent_id"].astype(str).dropna().unique().tolist()
         if len(unique_agents) != 1:
             continue
+        scope = group[["registration_code", "region_code"]].apply(
+            lambda column: column.map(_optional_context_text)
+        )
+        scope = scope.drop_duplicates()
+        if len(scope) != 1:
+            continue
         row = group.iloc[0]
         lookup[str(name_key)] = {
             "agent_id": str(unique_agents[0]),
-            "registration_code": str(row.get("registration_code") or "").strip(),
-            "region_code": str(row.get("region_code") or "").strip(),
-            "name": str(row.get("name") or "").strip(),
+            "registration_code": _optional_context_text(row["registration_code"]) or "",
+            "region_code": _optional_context_text(row["region_code"]) or "",
+            "name": _optional_context_text(row["name"]) or "",
         }
     return lookup
 
@@ -242,37 +238,38 @@ def _extract_unresolved_identity_rows(
 
 def _build_identity_bridge_seed_lookup(build_root: BuildRootConfig) -> pd.DataFrame:
     seed_path = build_root.manifests_dir / "edr_identity_bridge_seed.parquet"
+    columns = [
+        "raw_registration_code",
+        "normalized_raw_registration_code",
+        "agent_id",
+        "match_method",
+        "match_confidence",
+    ]
     if not seed_path.exists():
-        return pd.DataFrame(
-            columns=[
-                "normalized_raw_registration_code",
-                "agent_id",
-                "match_method",
-                "match_confidence",
-            ]
-        )
+        return pd.DataFrame(columns=columns)
     frame = _read_parquet_frame(seed_path)
     if frame.empty:
-        return frame
+        return pd.DataFrame(columns=columns)
     raw_column = (
         "raw_registration_code"
         if "raw_registration_code" in frame.columns
         else "normalized_raw_registration_code"
     )
-    frame["normalized_raw_registration_code"] = frame[raw_column].map(_normalize_identity_key)
-    frame = frame.dropna(subset=["normalized_raw_registration_code", "agent_id"]).copy()
+    frame["raw_registration_code"] = frame[raw_column].map(_optional_context_text)
+    frame["normalized_raw_registration_code"] = frame["raw_registration_code"].map(
+        lambda value: _normalize_identity_key(value) if value else ""
+    )
+    frame["agent_id"] = frame["agent_id"].map(_optional_context_text)
+    frame = frame.loc[
+        frame["normalized_raw_registration_code"].ne("") & frame["agent_id"].notna()
+    ].copy()
     if "match_method" not in frame.columns:
         frame["match_method"] = "manual_seed"
     if "match_confidence" not in frame.columns:
         frame["match_confidence"] = 1.0
-    return frame[
-        [
-            "normalized_raw_registration_code",
-            "agent_id",
-            "match_method",
-            "match_confidence",
-        ]
-    ].drop_duplicates()
+    frame["match_method"] = frame["match_method"].map(_optional_context_text)
+    frame["match_confidence"] = frame["match_confidence"].map(_optional_context_text)
+    return frame[columns].drop_duplicates()
 
 
 def _filter_identity_bridge_inputs(
@@ -308,6 +305,7 @@ def _build_edr_identity_bridge(
     agent_registry: pd.DataFrame,
     unresolved_rows: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, Any]]:
+    """Emit review candidates while keeping all identity promotion unimplemented."""
     seed_frame = _build_identity_bridge_seed_lookup(build_root)
     unresolved_frame = _filter_identity_bridge_inputs(unresolved_rows, seed_frame)
     requested_name_keys = {
@@ -325,138 +323,196 @@ def _build_edr_identity_bridge(
 
     candidate_rows: list[dict[str, Any]] = []
     for row in unresolved_frame.itertuples(index=False):
-        normalized_code = str(getattr(row, "normalized_raw_registration_code", "") or "").strip()
+        raw_code = _optional_context_text(getattr(row, "raw_registration_code", None))
+        normalized_code = _optional_context_text(
+            getattr(row, "normalized_raw_registration_code", None)
+        ) or (_normalize_identity_key(raw_code) if raw_code else "")
         if not normalized_code:
             continue
-        name_key = str(getattr(row, "counterparty_name_key", "") or "").strip()
-        region_code = str(getattr(row, "region_code", "") or "").strip()
+        counterparty_name = _optional_context_text(getattr(row, "counterparty_name", None))
+        name_key = _optional_context_text(getattr(row, "counterparty_name_key", None)) or (
+            _normalize_name_key(counterparty_name) if counterparty_name else None
+        )
+        region_code = _optional_context_text(getattr(row, "region_code", None))
+        period_id = _optional_context_text(getattr(row, "period_id", None))
+        source_family = _optional_context_text(getattr(row, "source_family", None))
+        source_id = _optional_context_text(getattr(row, "source_id", None))
         weight = float(getattr(row, "amount_weight", 0.0) or 0.0)
         observations = int(getattr(row, "observation_count", 0) or 0)
         if name_key and name_key in unique_name_lookup:
             candidate = unique_name_lookup[name_key]
-            candidate_region = str(candidate.get("region_code") or "").strip()
-            region_match = (
-                not region_code or not candidate_region or region_code == candidate_region
-            )
-            confidence = 0.93 if region_match else 0.72
+            candidate_region = _optional_context_text(candidate.get("region_code"))
+            if not region_code or not candidate_region:
+                territory_status = "unknown"
+                region_match: bool | None = None
+            else:
+                region_match = region_code == candidate_region
+                territory_status = "same" if region_match else "different"
             candidate_rows.append(
                 {
+                    "raw_registration_code": raw_code,
                     "normalized_raw_registration_code": normalized_code,
+                    "counterparty_name": counterparty_name,
+                    "counterparty_name_key": name_key,
+                    "source_family": source_family,
+                    "source_id": source_id,
+                    "region_code": region_code,
+                    "period_id": period_id,
                     "candidate_agent_id": candidate["agent_id"],
                     "candidate_registration_code": candidate.get("registration_code") or None,
                     "candidate_name": candidate.get("name") or None,
-                    "match_method": "edr_unique_name_exact",
-                    "match_confidence": confidence,
+                    "candidate_region_code": candidate_region,
+                    "candidate_period_id": None,
+                    "territory_status": territory_status,
+                    "region_match": region_match,
+                    "candidate_period_status": "not_established",
+                    "source_context_status": "observed",
+                    "candidate_status": "candidate_only",
+                    "evidence_status": "name_heuristic_only",
+                    "candidate_basis": "registry_name_key",
+                    "match_method": "registry_normalized_name_candidate",
+                    "match_confidence": 0.93 if region_match is not False else 0.72,
+                    "seed_claimed_match_method": None,
+                    "seed_claimed_match_confidence": None,
                     "amount_weight": weight,
                     "observation_count": observations,
-                    "source_family": row.source_family,
-                    "source_id": row.source_id,
-                    "region_match": region_match,
                 }
             )
 
     if not seed_frame.empty:
-        for row in seed_frame.itertuples(index=False):
-            candidate_rows.append(
-                {
-                    "normalized_raw_registration_code": str(row.normalized_raw_registration_code),
-                    "candidate_agent_id": str(row.agent_id),
-                    "candidate_registration_code": None,
-                    "candidate_name": None,
-                    "match_method": str(row.match_method),
-                    "match_confidence": float(row.match_confidence),
-                    "amount_weight": 0.0,
-                    "observation_count": 0,
-                    "source_family": "manual",
-                    "source_id": "edr_identity_bridge_seed",
-                    "region_match": True,
-                }
-            )
-
-    candidate_frame = pd.DataFrame.from_records(candidate_rows)
-    if candidate_frame.empty:
-        candidate_frame = pd.DataFrame(
-            columns=[
-                "normalized_raw_registration_code",
-                "candidate_agent_id",
-                "candidate_registration_code",
-                "candidate_name",
-                "match_method",
-                "match_confidence",
-                "amount_weight",
-                "observation_count",
-                "source_family",
-                "source_id",
-                "region_match",
+        for seed in seed_frame.itertuples(index=False):
+            normalized_seed = str(seed.normalized_raw_registration_code)
+            matching_sources = unresolved_frame.loc[
+                unresolved_frame.get(
+                    "normalized_raw_registration_code", pd.Series(dtype="string")
+                ).astype("string")
+                == normalized_seed
             ]
-        )
-    else:
-        candidate_frame = candidate_frame.groupby(
-            [
-                "normalized_raw_registration_code",
-                "candidate_agent_id",
-                "candidate_registration_code",
-                "candidate_name",
-                "match_method",
-                "match_confidence",
-                "region_match",
-            ],
-            dropna=False,
-            as_index=False,
-        ).agg(
-            amount_weight=("amount_weight", "sum"),
-            observation_count=("observation_count", "sum"),
-            source_family=(
-                "source_family",
-                lambda values: ",".join(sorted({str(item) for item in values if str(item)})),
-            ),
-            source_id=(
-                "source_id",
-                lambda values: ",".join(sorted({str(item) for item in values if str(item)})),
-            ),
-        )
-
-    resolved_rows: list[dict[str, Any]] = []
-    if not candidate_frame.empty:
-        for normalized_code, group in candidate_frame.groupby(
-            "normalized_raw_registration_code", sort=False
-        ):
-            unique_candidates = group["candidate_agent_id"].astype(str).dropna().unique().tolist()
-            best = group.sort_values(
-                ["match_confidence", "amount_weight", "observation_count"],
-                ascending=[False, False, False],
-            ).iloc[0]
-            if len(unique_candidates) == 1 and float(best["match_confidence"]) >= 0.90:
-                resolved_rows.append(
+            source_rows = list(matching_sources.itertuples(index=False))
+            if not source_rows:
+                source_rows = [None]
+            for source_row in source_rows:
+                raw_code = (
+                    _optional_context_text(getattr(source_row, "raw_registration_code", None))
+                    if source_row is not None
+                    else _optional_context_text(seed.raw_registration_code)
+                )
+                candidate_rows.append(
                     {
-                        "normalized_raw_registration_code": normalized_code,
-                        "agent_id": str(best["candidate_agent_id"]),
-                        "match_method": str(best["match_method"]),
-                        "match_confidence": float(best["match_confidence"]),
-                        "candidate_registration_code": best.get("candidate_registration_code"),
-                        "candidate_name": best.get("candidate_name"),
-                        "amount_weight": float(best["amount_weight"]),
-                        "observation_count": int(best["observation_count"]),
+                        "raw_registration_code": raw_code,
+                        "normalized_raw_registration_code": normalized_seed,
+                        "counterparty_name": (
+                            _optional_context_text(getattr(source_row, "counterparty_name", None))
+                            if source_row is not None
+                            else None
+                        ),
+                        "counterparty_name_key": (
+                            _optional_context_text(
+                                getattr(source_row, "counterparty_name_key", None)
+                            )
+                            if source_row is not None
+                            else None
+                        ),
+                        "source_family": (
+                            _optional_context_text(getattr(source_row, "source_family", None))
+                            if source_row is not None
+                            else None
+                        ),
+                        "source_id": (
+                            _optional_context_text(getattr(source_row, "source_id", None))
+                            if source_row is not None
+                            else "edr_identity_bridge_seed"
+                        ),
+                        "region_code": (
+                            _optional_context_text(getattr(source_row, "region_code", None))
+                            if source_row is not None
+                            else None
+                        ),
+                        "period_id": (
+                            _optional_context_text(getattr(source_row, "period_id", None))
+                            if source_row is not None
+                            else None
+                        ),
+                        "candidate_agent_id": str(seed.agent_id),
+                        "candidate_registration_code": None,
+                        "candidate_name": None,
+                        "candidate_region_code": None,
+                        "candidate_period_id": None,
+                        "territory_status": "unknown",
+                        "region_match": None,
+                        "candidate_period_status": "not_established",
+                        "source_context_status": (
+                            "observed" if source_row is not None else "not_observed"
+                        ),
+                        "candidate_status": "candidate_only",
+                        "evidence_status": "unverified_seed_claim",
+                        "candidate_basis": "unverified_seed",
+                        "match_method": "unverified_seed_claim",
+                        "match_confidence": None,
+                        "seed_claimed_match_method": seed.match_method,
+                        "seed_claimed_match_confidence": seed.match_confidence,
+                        "amount_weight": (
+                            float(getattr(source_row, "amount_weight", 0.0) or 0.0)
+                            if source_row is not None
+                            else 0.0
+                        ),
+                        "observation_count": (
+                            int(getattr(source_row, "observation_count", 0) or 0)
+                            if source_row is not None
+                            else 0
+                        ),
                     }
                 )
-    resolved_frame = pd.DataFrame.from_records(resolved_rows)
-    if resolved_frame.empty:
-        resolved_frame = pd.DataFrame(
-            columns=[
-                "normalized_raw_registration_code",
-                "agent_id",
-                "match_method",
-                "match_confidence",
-                "candidate_registration_code",
-                "candidate_name",
-                "amount_weight",
-                "observation_count",
-            ]
-        )
+
+    candidate_columns = [
+        "raw_registration_code",
+        "normalized_raw_registration_code",
+        "counterparty_name",
+        "counterparty_name_key",
+        "source_family",
+        "source_id",
+        "region_code",
+        "period_id",
+        "candidate_agent_id",
+        "candidate_registration_code",
+        "candidate_name",
+        "candidate_region_code",
+        "candidate_period_id",
+        "territory_status",
+        "region_match",
+        "candidate_period_status",
+        "source_context_status",
+        "candidate_status",
+        "evidence_status",
+        "candidate_basis",
+        "match_method",
+        "match_confidence",
+        "seed_claimed_match_method",
+        "seed_claimed_match_confidence",
+        "amount_weight",
+        "observation_count",
+    ]
+    candidate_frame = pd.DataFrame.from_records(candidate_rows, columns=candidate_columns)
+    resolved_frame = pd.DataFrame(
+        columns=[
+            "normalized_raw_registration_code",
+            "agent_id",
+            "match_method",
+            "match_confidence",
+            "candidate_registration_code",
+            "candidate_name",
+            "amount_weight",
+            "observation_count",
+        ]
+    )
 
     manifest = {
-        "schema_version": "1.0",
-        "manual_seed_applied": not seed_frame.empty,
+        "schema_version": "1.1",
+        "manual_seed_present": not seed_frame.empty,
+        "manual_seed_applied": False,
+        "manual_seed_candidate_rows": int(
+            candidate_frame.get("candidate_basis", pd.Series(dtype=str)).eq("unverified_seed").sum()
+        ),
         "unresolved_identity_rows": len(unresolved_frame),
         "unresolved_unique_numeric_ids": int(
             unresolved_frame["normalized_raw_registration_code"].astype(str).nunique()
@@ -464,7 +520,7 @@ def _build_edr_identity_bridge(
             else 0
         ),
         "candidate_matches": len(candidate_frame),
-        "resolved_matches": len(resolved_frame),
+        "resolved_matches": 0,
         "resolution_methods": (
             candidate_frame.get("match_method", pd.Series(dtype=str))
             .astype(str)
@@ -481,20 +537,8 @@ def _augment_lookup_with_identity_bridge(
     lookup: dict[str, str],
     bridge_resolved: pd.DataFrame,
 ) -> dict[str, str]:
-    augmented = dict(lookup)
-    if bridge_resolved.empty:
-        return augmented
-    for row in bridge_resolved.itertuples(index=False):
-        normalized = _normalize_identity_key(getattr(row, "normalized_raw_registration_code", None))
-        agent_id = str(getattr(row, "agent_id", "") or "").strip()
-        if normalized and agent_id:
-            augmented[normalized] = agent_id
-            if normalized.isdigit():
-                if len(normalized) <= 8:
-                    augmented.setdefault(normalized.zfill(8), agent_id)
-                if len(normalized) <= 10:
-                    augmented.setdefault(normalized.zfill(10), agent_id)
-    return augmented
+    """Keep heuristic bridge output from authorizing participant relinking."""
+    return dict(lookup)
 
 
 def _participant_resolution_coverage(
@@ -528,16 +572,32 @@ def _link_participants(
     frame: pd.DataFrame,
     *,
     lookup: dict[str, str],
+    identity_namespace: str,
     source_col: str,
     target_col: str,
     source_out: str,
     target_out: str,
 ) -> pd.DataFrame:
+    """Resolve source columns under their declared identity namespace."""
+    if identity_namespace not in {"agent", "registration_code", "tax_id", "edrpou"}:
+        raise ValueError(f"unsupported participant identity namespace: {identity_namespace}")
     linked = frame.copy()
     if source_col in linked.columns:
-        linked[source_out] = linked[source_col].map(lambda value: _resolve_agent_id(value, lookup))
+        linked[source_out] = linked[source_col].map(
+            lambda value: _resolve_agent_id(
+                value,
+                lookup,
+                identity_namespace=identity_namespace,
+            )
+        )
     if target_col in linked.columns:
-        linked[target_out] = linked[target_col].map(lambda value: _resolve_agent_id(value, lookup))
+        linked[target_out] = linked[target_col].map(
+            lambda value: _resolve_agent_id(
+                value,
+                lookup,
+                identity_namespace=identity_namespace,
+            )
+        )
     return linked
 
 

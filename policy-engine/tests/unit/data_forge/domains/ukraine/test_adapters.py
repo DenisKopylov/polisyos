@@ -4,9 +4,12 @@ import json
 from typing import TYPE_CHECKING
 from zipfile import ZipFile
 
+import numpy as np
 import pandas as pd
+import pytest
 
 from polisyos.data_forge.domains.ukraine.adapters import (
+    AgentIdentityResolver,
     SourceExecutionContext,
     TabularSourceAdapter,
 )
@@ -15,10 +18,220 @@ from polisyos.data_forge.domains.ukraine.manifests import (
     SourceSnapshotManifest,
     ValidationFinding,
 )
-from polisyos.data_forge.domains.ukraine.models import BuildRootConfig, SourceConfig, StageId
+from polisyos.data_forge.domains.ukraine.models import (
+    BuildRootConfig,
+    SourceConfig,
+    StageId,
+    build_default_pipeline_config,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_identity_resolver_requires_namespace_for_untyped_values() -> None:
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two"],
+            "registration_code": ["123", "456"],
+            "edrpou": ["456", "123"],
+        }
+    )
+    resolver = AgentIdentityResolver(registry)
+    frame = pd.DataFrame(
+        {
+            "source_agent_id": ["123", "agent::one", "123", "agent::one"],
+            "registration_code": [None, None, "456", "456"],
+        }
+    )
+
+    linked = resolver.attach(
+        frame,
+        candidate_columns=["source_agent_id", "registration_code"],
+    )
+
+    assert pd.isna(linked.loc[0, "agent_id"])
+    assert linked.loc[1, "agent_id"] == "agent::one"
+    assert linked.loc[2, "agent_id"] == "agent::two"
+    assert pd.isna(linked.loc[3, "agent_id"])
+
+
+def test_identity_resolver_accepts_typed_agent_and_explicit_registration_code() -> None:
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two"],
+            "registration_code": ["123", "456"],
+        }
+    )
+    resolver = AgentIdentityResolver(registry)
+    frame = pd.DataFrame(
+        {
+            "source_agent_id": ["agent::one", None],
+            "registration_code": [None, "456"],
+        }
+    )
+
+    linked = resolver.attach(
+        frame,
+        candidate_columns=["source_agent_id", "registration_code"],
+    )
+
+    assert linked["agent_id"].tolist() == ["agent::one", "agent::two"]
+
+
+def test_d1_source_normalization_and_participant_binding_report_untyped_endpoints(
+    tmp_path: Path,
+) -> None:
+    from polisyos.data_forge.domains.ukraine.orchestrator import (
+        StageBlockedError,
+        UkraineDataOrchestrator,
+    )
+
+    config = build_default_pipeline_config(root=tmp_path / "build")
+    ctx = SourceExecutionContext(config.build_root)
+    adapter = TabularSourceAdapter()
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two"],
+            "registration_code": ["11111111", "22222222"],
+            "region_code": ["01", "02"],
+        }
+    )
+    identity_resolver = AgentIdentityResolver(registry)
+    source_rows = {
+        "customs_trade": [
+            {
+                "source_agent_id": "agent::one",
+                "target_agent_id": "agent::two",
+                "trade_value": 5.0,
+                "period_id": "2024-01",
+                "registration_code": None,
+            },
+            {
+                "source_agent_id": "11111111",
+                "target_agent_id": "agent::two",
+                "trade_value": 7.0,
+                "period_id": "2024-02",
+                "registration_code": "11111111",
+            },
+        ],
+        "nszu_payments": [
+            {
+                "source_agent_id": "agent::one",
+                "target_agent_id": "agent::two",
+                "payment_amount": 3.0,
+                "period_id": "2024-01",
+                "registration_code": None,
+            },
+            {
+                "source_agent_id": "11111111",
+                "target_agent_id": "agent::two",
+                "payment_amount": 11.0,
+                "period_id": "2024-02",
+                "registration_code": "11111111",
+            },
+        ],
+    }
+
+    for source_id, rows in source_rows.items():
+        rows.append({**rows[0], "source_agent_id": None, "target_agent_id": None})
+        input_path = tmp_path / f"{source_id}.csv"
+        pd.DataFrame(rows).to_csv(input_path, index=False)
+        source = config.sources[source_id].model_copy(
+            update={"local_path": input_path, "raw_format": "csv"}
+        )
+        config.sources[source_id] = source
+        snapshot = adapter.fetch(source, ctx)
+        assert isinstance(snapshot, SourceSnapshotManifest)
+        adapter.normalize(source, snapshot, ctx, identity_resolver=identity_resolver)
+        normalized = pd.read_parquet(
+            config.build_root.normalized_dir / source_id / source.normalized_artifact
+        )
+        assert normalized.loc[1, "source_agent_id"] == "11111111"
+        assert int(normalized.loc[1, "registration_code"]) == 11111111
+
+    runtime_dir = config.build_root.runtime_dir / StageId.D0_P0.value
+    runtime_dir.mkdir(parents=True)
+    registry.assign(
+        revenue=[100.0, 200.0],
+        assets=[100.0, 200.0],
+        liabilities=[10.0, 20.0],
+        employees=[1.0, 2.0],
+        region_numeric=[1.0, 2.0],
+    ).to_parquet(runtime_dir / "agent_registry_runtime.parquet", index=False)
+    dps_source = config.sources["dps_tax_risk"]
+    dps_path = (
+        config.build_root.normalized_dir / dps_source.source_id / dps_source.normalized_artifact
+    )
+    dps_path.parent.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "agent_id": ["agent::one"],
+            "period_id": ["2024-01"],
+            "tax_debt": [1.0],
+            "risk_score": [0.1],
+        }
+    ).to_parquet(dps_path, index=False)
+
+    orchestrator = UkraineDataOrchestrator(config)
+    orchestrator.ensure_layout()
+    run = orchestrator._run_stage_with_tracking(StageId.D1, inputs=[])
+    result = orchestrator._load_stage_manifest(StageId.D1)
+    assert result is not None
+    assert run.status == result.status == "failed"
+    assert not result.errors
+    assert [finding.code for finding in result.findings if finding.severity == "error"] == [
+        "customs_trade_participant_coverage_below_threshold",
+        "nszu_payments_participant_coverage_below_threshold",
+    ]
+    with pytest.raises(StageBlockedError, match="requires completed stage"):
+        orchestrator._ensure_previous_stage_manifests(StageId.D2)
+
+    linkage = result.metrics["participant_linkage"]
+    for source_id in ("customs_trade", "nszu_payments"):
+        source_metrics = linkage[source_id]
+        assert source_metrics["identity_namespace"] == "agent"
+        assert source_metrics["input_rows"] == 3
+        assert source_metrics["missing_endpoint_rows"] == 1
+        assert source_metrics["partial_endpoint_rows"] == 0
+        assert source_metrics["raw_endpoint_count"] == 4
+        assert source_metrics["resolved_endpoint_count"] == 3
+        assert source_metrics["unresolved_endpoint_count"] == 1
+        assert source_metrics["complete_endpoint_rows"] == 2
+        assert source_metrics["linked_rows"] == 1
+        assert source_metrics["unlinked_rows"] == 1
+        assert any(
+            warning.startswith(f"d1_participant_linkage_incomplete:{source_id}:")
+            and warning.endswith("missing_rows=1")
+            for warning in result.warnings
+        )
+
+    for source_id, expected_weight in (("customs_trade", 5.0), ("nszu_payments", 3.0)):
+        artifact_name = (
+            "trade_graph_sparse.npz"
+            if source_id == "customs_trade"
+            else "public_service_graph_sparse.npz"
+        )
+        graph_path = next(
+            record.path for record in result.outputs if record.path.endswith(artifact_name)
+        )
+        with np.load(graph_path, allow_pickle=True) as graph:
+            assert graph["src_ids"].tolist() == ["agent::one"]
+            assert graph["dst_ids"].tolist() == ["agent::two"]
+            assert graph["weight"].tolist() == [expected_weight]
+
+    # Keep the same graph values and bind every endpoint to a registered agent.
+    for source_id in source_rows:
+        path = (
+            config.build_root.normalized_dir
+            / source_id
+            / config.sources[source_id].normalized_artifact
+        )
+        pd.read_parquet(path).iloc[:1].to_parquet(path, index=False)
+    complete = orchestrator._run_stage_with_tracking(StageId.D1, inputs=[])
+    assert complete.status == "completed"
+    assert not complete.manifest.findings
+    orchestrator._ensure_previous_stage_manifests(StageId.D2)
 
 
 def test_tabular_adapter_normalize_generates_agent_id_and_lineage(tmp_path: Path) -> None:
@@ -378,7 +591,9 @@ def test_tabular_adapter_normalizes_macro_sdmx_payload(tmp_path: Path) -> None:
     manifest = adapter.normalize(source, snapshot, ctx)
     frame = pd.read_parquet(manifest.normalized_artifact.path)
 
-    assert list(frame["period_id"]) == ["2022-12", "2023-12"]
+    # An annual TIME_PERIOD does not establish a particular month.
+    periods = payload["data"]["structures"][0]["dimensions"]["observation"][0]["values"]
+    assert list(frame["period_id"]) == [item["value"] for item in periods]
     assert all(value == "UA00000000000000000" for value in frame["region_code"])
 
 

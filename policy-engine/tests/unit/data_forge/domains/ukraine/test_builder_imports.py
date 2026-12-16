@@ -169,3 +169,58 @@ def test_orchestrator_accepts_actual_content_bound_builder_input(
     assert summary.status == "completed"
     assert summary.manifest.inputs == [record]
     assert summary.manifest.outputs == [result.outputs["derived"]]
+
+
+def test_seed_report_fallback_preserves_the_registration_namespace(tmp_path: Path) -> None:
+    import pandas as pd
+
+    from polisyos.data_forge.domains.ukraine.models import build_default_pipeline_config
+    from tools.ops_runners.ukraine_data.build_edr_identity_seed_candidates import (
+        build_seed_candidate_report,
+    )
+
+    config = build_default_pipeline_config(root=tmp_path)
+
+    def source(source_id: str, rows: dict[str, list[str]]) -> None:
+        directory = config.build_root.normalized_dir / source_id
+        directory.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_parquet(
+            directory / config.sources[source_id].normalized_artifact, index=False
+        )
+
+    source(
+        "edr_current",
+        {
+            "agent_id": ["agent::buyer"],
+            "registration_code": ["11111111"],
+            "tax_id": ["22222222"],
+            "edrpou": ["33333333"],
+            "region_code": ["north"],
+            "name": ["Buyer only"],
+        },
+    )
+    facts = {"amount": ["25", "10"], "period_id": ["2026", "2026"]}
+    buyer = ["11111111", "11111111"]
+    target = ["22222222", "11111111"]
+    source("spending_full", {**facts, "source_agent_id": buyer, "target_agent_id": target})
+    source(
+        "spending_contracts_procurement_proxy",
+        {
+            **facts,
+            "buyer_agent_id": buyer,
+            "supplier_agent_id": target,
+            "supplier_name": ["Aid", "Aid"],
+        },
+    )
+    paths = build_seed_candidate_report(tmp_path, top_n=10)
+    manifest = json.loads(paths["manifest"].read_text(encoding="utf-8"))
+    assert manifest["used_runtime_unresolved_artifact"] is False
+    assert manifest["unresolved_rows_considered"] == 2
+    assert Path(manifest["candidate_artifact"]) == paths["candidates"]
+    assert Path(manifest["template_artifact"]) == paths["template"]
+    template = pd.read_parquet(paths["template"])
+    assert template["normalized_raw_registration_code"].tolist() == ["22222222"]
+    assert template["observation_count"].tolist() == [2]
+    assert template["amount_weight"].tolist() == [50.0]
+    assert template["counterparty_names"].tolist() == ["Aid"]
+    assert template["seed_agent_id"].isna().all()

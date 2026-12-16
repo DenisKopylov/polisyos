@@ -21,6 +21,12 @@ from zipfile import ZipFile
 
 import pandas as pd
 
+from polisyos.data_forge.domains.ukraine.identity import (
+    _IDENTITY_NAMESPACES,
+    _normalize_identity_key,
+    _resolve_agent_id,
+    _resolve_agent_lookup,
+)
 from polisyos.data_forge.domains.ukraine.manifests import (
     ArtifactRecord,
     DirectoryTreeEntry,
@@ -119,45 +125,49 @@ class SourceAdapter(Protocol):
 
 
 class AgentIdentityResolver:
-    """Resolve missing ``agent_id`` values using registry identity columns."""
+    """Resolve only direct agent IDs and explicitly named registry identities."""
 
     def __init__(self, registry_frame: pd.DataFrame) -> None:
-        self._registry_frame = registry_frame.copy()
-        self._lookup: dict[str, dict[str, str]] = {}
-        for key in ("agent_id", "registration_code", "tax_id", "edrpou"):
-            if key in self._registry_frame.columns:
-                pairs = self._registry_frame[[key, "agent_id"]].dropna()
-                self._lookup[key] = {
-                    self._normalize_identity(source): str(agent_id)
-                    for source, agent_id in pairs.itertuples(index=False)
-                }
+        self._lookup = _resolve_agent_lookup(registry_frame)
 
     @staticmethod
     def _normalize_identity(value: object) -> str:
-        text = str(value).strip().lower()
-        return "".join(ch for ch in text if ch.isalnum())
+        """Retain the historic adapter helper as a shared normalizer alias."""
+        return _normalize_identity_key(value)
 
     def attach(self, frame: pd.DataFrame, *, candidate_columns: list[str]) -> pd.DataFrame:
-        """Fill ``agent_id`` where possible using configured identity columns."""
-
+        """Fill IDs from declared namespaces or values that carry their own namespace."""
         result = frame.copy()
         if "agent_id" not in result.columns:
             result["agent_id"] = None
-        unresolved = result["agent_id"].isna()
-        for column in candidate_columns:
-            if column not in result.columns:
-                continue
-            lookup = self._lookup.get(column) or self._lookup.get("registration_code")
-            if not lookup:
-                continue
-            lookup_map = lookup
-            mapped = result.loc[unresolved, column].map(
-                lambda value, lookup_map=lookup_map: lookup_map.get(self._normalize_identity(value))
+        agent_values = result["agent_id"].tolist()
+        identity_columns = [
+            (
+                column,
+                "agent"
+                if column == "agent_id"
+                else column
+                if column in _IDENTITY_NAMESPACES
+                else None,
             )
-            result.loc[unresolved, "agent_id"] = mapped
-            unresolved = result["agent_id"].isna()
-            if not unresolved.any():
-                break
+            for column in dict.fromkeys(candidate_columns)
+            if column in result.columns
+        ]
+        for position, current_agent_id in enumerate(agent_values):
+            if not pd.isna(current_agent_id):
+                continue
+            candidates: set[str] = set()
+            for column, namespace in identity_columns:
+                resolved = _resolve_agent_id(
+                    result[column].iloc[position],
+                    self._lookup,
+                    identity_namespace=namespace,
+                )
+                if resolved:
+                    candidates.add(resolved)
+            if len(candidates) == 1:
+                agent_values[position] = next(iter(candidates))
+        result["agent_id"] = agent_values
         return result
 
 

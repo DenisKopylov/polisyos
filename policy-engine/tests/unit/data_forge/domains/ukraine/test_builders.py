@@ -27,6 +27,7 @@ from polisyos.data_forge.domains.ukraine.builders import (
     _graph_arrays_from_edges,
     _identity_resolution_cohort_rows,
     _kernel_safe_id,
+    _link_participants,
     _participant_resolution_coverage,
     _period_to_dates,
     _reindex_edge_arrays_to_node_subset,
@@ -129,9 +130,173 @@ def test_agent_lookup_normalizes_numeric_identity_keys() -> None:
 
     lookup = _resolve_agent_lookup(registry)
 
-    assert _resolve_agent_id("08252623", lookup) == "agent::one"
-    assert _resolve_agent_id("8252623", lookup) == "agent::one"
-    assert _resolve_agent_id("34971128", lookup) == "agent::two"
+    assert (
+        _resolve_agent_id("08252623", lookup, identity_namespace="registration_code")
+        == "agent::one"
+    )
+    assert (
+        _resolve_agent_id("8252623", lookup, identity_namespace="registration_code") == "agent::one"
+    )
+    assert (
+        _resolve_agent_id("34971128", lookup, identity_namespace="registration_code")
+        == "agent::two"
+    )
+
+
+def test_agent_lookup_accepts_unambiguous_numeric_aliases_across_widths() -> None:
+    registry = pd.DataFrame({"agent_id": ["agent::three"], "registration_code": ["0000000003"]})
+    lookup = _resolve_agent_lookup(registry)
+
+    for width in range(1, 11):
+        assert (
+            _resolve_agent_id(
+                str(3).zfill(width),
+                lookup,
+                identity_namespace="registration_code",
+            )
+            == "agent::three"
+        )
+    assert _resolve_agent_id(3, lookup, identity_namespace="registration_code") == "agent::three"
+    assert _resolve_agent_id(3.0, lookup, identity_namespace="registration_code") == "agent::three"
+    assert _resolve_agent_id("registration_code::3", lookup) == "agent::three"
+    assert _resolve_agent_id("agent::three", lookup) == "agent::three"
+
+
+def test_agent_lookup_canonicalizes_integral_registry_scalars() -> None:
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::three"],
+            "registration_code": pd.Series([3.0], dtype="float64"),
+        }
+    )
+    lookup = _resolve_agent_lookup(registry)
+
+    assert _resolve_agent_id(3, lookup, identity_namespace="registration_code") == "agent::three"
+    assert _resolve_agent_id(3.0, lookup, identity_namespace="registration_code") == "agent::three"
+    for invalid in ([3], (3,), {"code": 3}, b"3"):
+        assert _resolve_agent_id(invalid, lookup, identity_namespace="registration_code") is None
+    malformed = registry.assign(registration_code=[[3]])
+    assert _resolve_agent_id("registration_code::3", _resolve_agent_lookup(malformed)) is None
+    assert _resolve_agent_id("registration_code::3.0", lookup) is None
+    assert _resolve_agent_id("registration_code::-3", lookup) is None
+    assert _resolve_agent_id(-3, lookup, identity_namespace="registration_code") is None
+
+
+def test_agent_lookup_rejects_collisions_and_unregistered_agent_ids() -> None:
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two", "agent::three", "agent::four"],
+            "registration_code": ["11111111", "22222222", "123", "shared"],
+            "tax_id": [None, None, "shared", None],
+            "edrpou": [None, None, None, "00000123"],
+        }
+    )
+
+    lookup = _resolve_agent_lookup(registry)
+
+    assert _resolve_agent_id("123", lookup) is None
+    assert _resolve_agent_id("00000123", lookup) is None
+    assert (
+        _resolve_agent_id("123", lookup, identity_namespace="registration_code") == "agent::three"
+    )
+    assert _resolve_agent_id("123", lookup, identity_namespace="edrpou") == "agent::four"
+    assert _resolve_agent_id("registration_code::123", lookup) == "agent::three"
+    assert _resolve_agent_id("edrpou::00000123", lookup) == "agent::four"
+    assert _resolve_agent_id("tax_id::shared", lookup) == "agent::three"
+    assert _resolve_agent_id("shared", lookup) is None
+    assert _resolve_agent_id("shared", lookup, identity_namespace="tax_id") == "agent::three"
+    assert (
+        _resolve_agent_id("shared", lookup, identity_namespace="registration_code") == "agent::four"
+    )
+    assert (
+        _resolve_agent_id("tax_id::shared", lookup, identity_namespace="registration_code") is None
+    )
+    assert _resolve_agent_id("agent::three", lookup) == "agent::three"
+    assert _resolve_agent_id("agent::foreign", lookup) is None
+    assert _resolve_agent_id("agent:three", lookup) is None
+    assert _resolve_agent_id("agent-three", lookup) is None
+    assert _resolve_agent_id("registration_code:123", lookup) is None
+    assert _resolve_agent_id("agent_id::three", lookup) is None
+    assert _resolve_agent_id(None, lookup) is None
+    assert (
+        _resolve_agent_id(
+            "11111111",
+            lookup,
+            identity_namespace="registration_code",
+        )
+        == "agent::one"
+    )
+
+
+def test_agent_lookup_rejects_registration_alias_collisions_across_widths() -> None:
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::short", "agent::padded"],
+            "registration_code": ["3", "00000003"],
+        }
+    )
+    lookup = _resolve_agent_lookup(registry)
+
+    for width in range(1, 11):
+        value = str(3).zfill(width)
+        assert _resolve_agent_id(value, lookup, identity_namespace="registration_code") is None
+    assert _resolve_agent_id(3, lookup, identity_namespace="registration_code") is None
+    assert _resolve_agent_id(3.0, lookup, identity_namespace="registration_code") is None
+
+
+def test_agent_id_namespace_is_separate_from_registration_code() -> None:
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two"],
+            "registration_code": ["other", "one"],
+        }
+    )
+    lookup = _resolve_agent_lookup(registry)
+
+    assert _resolve_agent_id("agent::one", lookup) == "agent::one"
+    assert _resolve_agent_id("registration_code::one", lookup) == "agent::two"
+    assert _resolve_agent_id("agent::one", lookup, identity_namespace="registration_code") is None
+    assert _resolve_agent_id("one", lookup) is None
+    assert (
+        _resolve_agent_id(
+            "one",
+            lookup,
+            identity_namespace="registration_code",
+        )
+        == "agent::two"
+    )
+    assert _resolve_agent_id("agent:one", lookup) is None
+
+
+def test_participant_linking_rejects_unique_nonmatching_namespace() -> None:
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two"],
+            "registration_code": ["11111111", "22222222"],
+            "tax_id": [None, "99999999"],
+        }
+    )
+    linked = _link_participants(
+        pd.DataFrame(
+            {
+                "source_agent_id": ["99999999", "11111111", "agent::one"],
+                "target_agent_id": ["11111111", "99999999", "agent::two"],
+            }
+        ),
+        lookup=_resolve_agent_lookup(registry),
+        identity_namespace="registration_code",
+        source_col="source_agent_id",
+        target_col="target_agent_id",
+        source_out="source_agent_id",
+        target_out="target_agent_id",
+    )
+
+    assert pd.isna(linked.loc[0, "source_agent_id"])
+    assert linked.loc[0, "target_agent_id"] == "agent::one"
+    assert linked.loc[1, "source_agent_id"] == "agent::one"
+    assert pd.isna(linked.loc[1, "target_agent_id"])
+    assert pd.isna(linked.loc[2, "source_agent_id"])
+    assert pd.isna(linked.loc[2, "target_agent_id"])
 
 
 def test_participant_resolution_coverage_counts_raw_vs_resolved_identities() -> None:
@@ -500,7 +665,7 @@ def test_strategic_required_channel_count_excludes_waived_families() -> None:
     )
 
 
-def test_edr_identity_bridge_resolves_unique_supplier_name_match(tmp_path) -> None:
+def test_edr_identity_bridge_emits_name_match_as_unaccepted_candidate(tmp_path) -> None:
     agent_registry = pd.DataFrame(
         {
             "agent_id": ["agent::one", "agent::two"],
@@ -532,12 +697,80 @@ def test_edr_identity_bridge_resolves_unique_supplier_name_match(tmp_path) -> No
 
     assert len(unresolved) == 1
     assert len(candidates) == 1
-    assert len(resolved) == 1
-    assert resolved.iloc[0]["agent_id"] == "agent::one"
-    assert manifest["resolved_matches"] == 1
+    assert resolved.empty
+    candidate = candidates.iloc[0]
+    assert candidate["candidate_agent_id"] == "agent::one"
+    assert candidate["candidate_status"] == "candidate_only"
+    assert candidate["evidence_status"] == "name_heuristic_only"
+    assert candidate["match_confidence"] == pytest.approx(0.93)
+    assert candidate["raw_registration_code"] == "99999999"
+    assert candidate["source_family"] == "procurement_flows"
+    assert candidate["source_id"] == "spending_contracts_procurement_proxy"
+    assert pd.isna(candidate["region_code"])
+    assert candidate["territory_status"] == "unknown"
+    assert pd.isna(candidate["region_match"])
+    assert candidate["period_id"] == "2025-01"
+    assert pd.isna(candidate["candidate_period_id"])
+    assert candidate["candidate_period_status"] == "not_established"
+    assert manifest["resolved_matches"] == 0
 
-    augmented = _augment_lookup_with_identity_bridge({}, resolved)
-    assert _resolve_agent_id("99999999", augmented) == "agent::one"
+    registry_lookup = _resolve_agent_lookup(agent_registry)
+    claimed_resolution = pd.DataFrame(
+        {"normalized_raw_registration_code": ["99999999"], "agent_id": ["agent::one"]}
+    )
+    augmented = _augment_lookup_with_identity_bridge(registry_lookup, claimed_resolution)
+    assert _resolve_agent_id("99999999", augmented) is None
+    assert (
+        _resolve_agent_id(
+            "11111111",
+            augmented,
+            identity_namespace="registration_code",
+        )
+        == "agent::one"
+    )
+
+
+def test_edr_identity_bridge_preserves_each_source_region_and_period(tmp_path) -> None:
+    agent_registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::two"],
+            "registration_code": ["11111111", "22222222"],
+            "tax_id": [None, "99999999"],
+            "region_code": ["01", "02"],
+            "name": ["ACME TRADE LLC", "BETA SERVICES"],
+        }
+    )
+    unresolved_rows = pd.DataFrame(
+        {
+            "raw_registration_code": ["99999999", "99999999", "99999999"],
+            "normalized_raw_registration_code": ["99999999", "99999999", "99999999"],
+            "source_family": ["budget_flows", "procurement_flows", "procurement_flows"],
+            "source_id": ["spending_full", "prozorro_a", "prozorro_b"],
+            "counterparty_name": ["ACME TRADE LLC"] * 3,
+            "counterparty_name_key": ["ACME TRADE LLC"] * 3,
+            "region_code": ["01", "02", None],
+            "period_id": ["2024-01", "2025-01", "2026-02"],
+            "amount_weight": [10.0, 20.0, 30.0],
+            "observation_count": [1, 1, 1],
+        }
+    )
+
+    _, candidates, resolved, _ = _build_edr_identity_bridge(
+        build_root=build_default_pipeline_config(root=tmp_path / "ukraine").build_root,
+        agent_registry=agent_registry,
+        unresolved_rows=unresolved_rows,
+    )
+
+    assert resolved.empty
+    assert candidates["source_id"].tolist() == ["spending_full", "prozorro_a", "prozorro_b"]
+    assert candidates["region_code"].tolist()[:2] == ["01", "02"]
+    assert pd.isna(candidates.iloc[2]["region_code"])
+    assert candidates["period_id"].tolist() == ["2024-01", "2025-01", "2026-02"]
+    assert candidates["territory_status"].tolist() == ["same", "different", "unknown"]
+    assert candidates["region_match"].tolist()[:2] == [True, False]
+    assert pd.isna(candidates.iloc[2]["region_match"])
+    assert candidates["candidate_period_id"].isna().all()
+    assert candidates["candidate_period_status"].tolist() == ["not_established"] * 3
 
 
 def test_filter_identity_bridge_inputs_requires_name_without_seed() -> None:
@@ -579,6 +812,93 @@ def test_filter_identity_bridge_inputs_keeps_seeded_codes_without_name() -> None
     assert filtered["normalized_raw_registration_code"].tolist() == ["22222222"]
 
 
+def test_edr_identity_bridge_keeps_seed_unverified_and_linkage_direct_only(tmp_path) -> None:
+    build_root = build_default_pipeline_config(root=tmp_path / "ukraine").build_root
+    seed_path = build_root.manifests_dir / "edr_identity_bridge_seed.parquet"
+    seed_path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "raw_registration_code": ["99999999"],
+            "agent_id": ["agent::one"],
+            "match_method": ["operator_asserted"],
+            "match_confidence": [1.0],
+        }
+    ).to_parquet(seed_path, index=False)
+    agent_registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one"],
+            "registration_code": ["11111111"],
+            "region_code": ["01"],
+            "name": ["ACME TRADE LLC"],
+        }
+    )
+    unresolved_rows = pd.DataFrame(
+        {
+            "raw_registration_code": ["99999999"],
+            "normalized_raw_registration_code": ["99999999"],
+            "source_family": ["procurement_flows"],
+            "source_id": ["prozorro_full"],
+            "counterparty_name": [None],
+            "counterparty_name_key": [None],
+            "region_code": ["02"],
+            "period_id": ["2025-04"],
+            "amount_weight": [75.0],
+            "observation_count": [1],
+        }
+    )
+
+    unresolved, candidates, resolved, manifest = _build_edr_identity_bridge(
+        build_root=build_root,
+        agent_registry=agent_registry,
+        unresolved_rows=unresolved_rows,
+    )
+
+    assert len(unresolved) == 1
+    assert len(candidates) == 1
+    assert resolved.empty
+    candidate = candidates.iloc[0]
+    assert candidate["candidate_agent_id"] == "agent::one"
+    assert candidate["candidate_status"] == "candidate_only"
+    assert candidate["evidence_status"] == "unverified_seed_claim"
+    assert candidate["candidate_basis"] == "unverified_seed"
+    assert candidate["seed_claimed_match_method"] == "operator_asserted"
+    assert candidate["seed_claimed_match_confidence"] == "1.0"
+    assert pd.isna(candidate["match_confidence"])
+    assert candidate["source_id"] == "prozorro_full"
+    assert candidate["region_code"] == "02"
+    assert candidate["territory_status"] == "unknown"
+    assert candidate["period_id"] == "2025-04"
+    assert candidate["candidate_period_status"] == "not_established"
+    assert manifest["manual_seed_present"] is True
+    assert manifest["manual_seed_applied"] is False
+    assert manifest["manual_seed_candidate_rows"] == 1
+    assert manifest["resolved_matches"] == 0
+
+    lookup = _resolve_agent_lookup(agent_registry)
+    spending_linked = _link_participants(
+        pd.DataFrame({"source_agent_id": ["99999999"], "target_agent_id": ["11111111"]}),
+        lookup=lookup,
+        identity_namespace="registration_code",
+        source_col="source_agent_id",
+        target_col="target_agent_id",
+        source_out="source_agent_id",
+        target_out="target_agent_id",
+    )
+    procurement_linked = _link_participants(
+        pd.DataFrame({"buyer_agent_id": ["11111111"], "supplier_agent_id": ["99999999"]}),
+        lookup=lookup,
+        identity_namespace="registration_code",
+        source_col="buyer_agent_id",
+        target_col="supplier_agent_id",
+        source_out="buyer_agent_id",
+        target_out="supplier_agent_id",
+    )
+    assert pd.isna(spending_linked.loc[0, "source_agent_id"])
+    assert spending_linked.loc[0, "target_agent_id"] == "agent::one"
+    assert procurement_linked.loc[0, "buyer_agent_id"] == "agent::one"
+    assert pd.isna(procurement_linked.loc[0, "supplier_agent_id"])
+
+
 def test_build_unique_name_lookup_filters_to_requested_name_keys() -> None:
     agent_registry = pd.DataFrame(
         {
@@ -596,6 +916,19 @@ def test_build_unique_name_lookup_filters_to_requested_name_keys() -> None:
 
     assert set(lookup) == {"ACME TRADE LLC"}
     assert lookup["ACME TRADE LLC"]["agent_id"] == "agent::one"
+
+
+def test_build_unique_name_lookup_rejects_conflicting_registry_scope() -> None:
+    agent_registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::one"],
+            "registration_code": ["11111111", "99999999"],
+            "region_code": ["01", "02"],
+            "name": ["ACME TRADE LLC", "ACME TRADE LLC"],
+        }
+    )
+
+    assert _build_unique_name_lookup(agent_registry) == {}
 
 
 def test_aggregate_employment_admin_panel_normalizes_region_names() -> None:

@@ -69,7 +69,6 @@ from polisyos.ir.observation.measurement import (
 )
 
 from .bindings_validation import (
-    _augment_lookup_with_identity_bridge,
     _build_edr_identity_bridge,
     _build_synthetic_multiscale_payload,
     _extract_unresolved_identity_rows,
@@ -254,6 +253,7 @@ def build_d0_p0_stage(config: PipelineConfig) -> StageBuildResult:
     spending_linked_initial = _link_participants(
         spending_for_linking,
         lookup=lookup,
+        identity_namespace="registration_code",
         source_col="source_agent_id",
         target_col="target_agent_id",
         source_out="source_agent_id",
@@ -269,6 +269,7 @@ def build_d0_p0_stage(config: PipelineConfig) -> StageBuildResult:
     prozorro_linked_initial = _link_participants(
         prozorro_for_linking,
         lookup=lookup,
+        identity_namespace="registration_code",
         source_col="buyer_agent_id",
         target_col="supplier_agent_id",
         source_out="buyer_agent_id",
@@ -345,23 +346,10 @@ def build_d0_p0_stage(config: PipelineConfig) -> StageBuildResult:
         agent_registry=agent_registry_full,
         unresolved_rows=unresolved_identity_rows,
     )
-    bridge_lookup = _augment_lookup_with_identity_bridge(lookup, edr_bridge_resolved)
-    spending_linked = _link_participants(
-        spending_for_linking,
-        lookup=bridge_lookup,
-        source_col="source_agent_id",
-        target_col="target_agent_id",
-        source_out="source_agent_id",
-        target_out="target_agent_id",
-    )
-    prozorro_linked = _link_participants(
-        prozorro_for_linking,
-        lookup=bridge_lookup,
-        source_col="buyer_agent_id",
-        target_col="supplier_agent_id",
-        source_out="buyer_agent_id",
-        target_out="supplier_agent_id",
-    )
+    # Spending and procurement codes resolve only through EDR's declared
+    # registration-code namespace; bridge candidates never promote to links.
+    spending_linked = spending_linked_initial
+    prozorro_linked = prozorro_linked_initial
 
     participant_ids = pd.Index(
         pd.concat(
@@ -851,6 +839,69 @@ def _network_contracts_for_graph(
     return outputs
 
 
+def _link_d1_participant_endpoints(
+    frame: pd.DataFrame,
+    *,
+    lookup: dict[str, str],
+) -> tuple[pd.DataFrame, dict[str, str | int]]:
+    """Resolve D1 graph endpoints and account for inputs the graph cannot bind."""
+    raw_source = _coerce_string_series(frame, "source_agent_id").str.strip().ne("")
+    raw_target = _coerce_string_series(frame, "target_agent_id").str.strip().ne("")
+    linked = _link_participants(
+        frame,
+        lookup=lookup,
+        identity_namespace="agent",
+        source_col="source_agent_id",
+        target_col="target_agent_id",
+        source_out="source_agent_id",
+        target_out="target_agent_id",
+    )
+    resolved_source = _coerce_string_series(linked, "source_agent_id").str.strip().ne("")
+    resolved_target = _coerce_string_series(linked, "target_agent_id").str.strip().ne("")
+    bound_source = raw_source & resolved_source
+    bound_target = raw_target & resolved_target
+    complete_rows = raw_source & raw_target
+    linked_rows = complete_rows & bound_source & bound_target
+    raw_endpoints = int(raw_source.sum() + raw_target.sum())
+    resolved_endpoints = int(bound_source.sum() + bound_target.sum())
+    metrics: dict[str, str | int] = {
+        "identity_namespace": "agent",
+        "input_rows": len(frame),
+        "raw_endpoint_count": raw_endpoints,
+        "resolved_endpoint_count": resolved_endpoints,
+        "unresolved_endpoint_count": raw_endpoints - resolved_endpoints,
+        "complete_endpoint_rows": int(complete_rows.sum()),
+        "linked_rows": int(linked_rows.sum()),
+        "unlinked_rows": int((complete_rows & ~linked_rows).sum()),
+        "partial_endpoint_rows": int((raw_source ^ raw_target).sum()),
+        "missing_endpoint_rows": int((~raw_source & ~raw_target).sum()),
+    }
+    return linked, metrics
+
+
+def _d1_participant_linkage_warning(source_id: str, metrics: dict[str, str | int]) -> str | None:
+    """Describe endpoint coverage loss without promoting an unknown identifier."""
+    input_rows = int(metrics["input_rows"])
+    raw_endpoints = int(metrics["raw_endpoint_count"])
+    unresolved = int(metrics["unresolved_endpoint_count"])
+    unlinked_rows = int(metrics["unlinked_rows"])
+    complete_rows = int(metrics["complete_endpoint_rows"])
+    partial_rows = int(metrics["partial_endpoint_rows"])
+    if input_rows == 0:
+        return f"d1_participant_source_empty:{source_id}"
+    if raw_endpoints == 0:
+        return f"d1_participant_endpoints_absent:{source_id}:rows={input_rows}"
+    missing_rows = int(metrics["missing_endpoint_rows"])
+    if unresolved or unlinked_rows or partial_rows or missing_rows:
+        return (
+            f"d1_participant_linkage_incomplete:{source_id}:"
+            f"unresolved_endpoints={unresolved}/{raw_endpoints}:"
+            f"unlinked_rows={unlinked_rows}/{complete_rows}:partial_rows={partial_rows}:"
+            f"missing_rows={missing_rows}"
+        )
+    return None
+
+
 def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
     """Build D1 enrichment graphs, proxy checks, and multiplex manifests."""
 
@@ -867,14 +918,7 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
     node_ids = list(runtime_agents["agent_id"].astype(str).drop_duplicates())
     lookup = _resolve_agent_lookup(runtime_agents)
 
-    trade_linked = _link_participants(
-        trade,
-        lookup=lookup,
-        source_col="source_agent_id",
-        target_col="target_agent_id",
-        source_out="source_agent_id",
-        target_out="target_agent_id",
-    )
+    trade_linked, trade_linkage = _link_d1_participant_endpoints(trade, lookup=lookup)
     node_ids = _collect_graph_node_ids(
         base_node_ids=list(runtime_agents["agent_id"].astype(str).drop_duplicates()),
         edge_frames=[
@@ -923,13 +967,9 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
         nszu["target_agent_id"] = nszu.get("agent_id", pd.Series(["agent::unknown"] * len(nszu)))
     if "payment_amount" not in nszu.columns:
         nszu["payment_amount"] = 1.0
-    public_service_linked = _link_participants(
+    public_service_linked, nszu_linkage = _link_d1_participant_endpoints(
         nszu,
         lookup=lookup,
-        source_col="source_agent_id",
-        target_col="target_agent_id",
-        source_out="source_agent_id",
-        target_out="target_agent_id",
     )
     node_ids = _collect_graph_node_ids(
         base_node_ids=node_ids,
@@ -1116,7 +1156,23 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
     _write_json(multiplex_manifest_path, multiplex_manifest)
     outputs["multiplex_graph_manifest.json"] = ArtifactRecord.from_path(multiplex_manifest_path)
 
+    linkage_by_source = {"customs_trade": trade_linkage, "nszu_payments": nszu_linkage}
+    threshold = config.stages[StageId.D1.value].coverage_threshold
     findings: list[ValidationFinding] = []
+    for source_id, linkage in linkage_by_source.items():
+        total, linked = int(linkage["input_rows"]), int(linkage["linked_rows"])
+        if total == 0 or linked == 0 or linked / total < threshold:
+            code = "not_evaluable" if total == 0 else "below_threshold"
+            findings.append(
+                _make_validation_finding(
+                    severity="error",
+                    code=f"{source_id}_participant_coverage_{code}",
+                    message=(
+                        f"{source_id} links both endpoints for {linked} of {total} source rows. "
+                        f"At least one linked row and coverage of {threshold} are required."
+                    ),
+                )
+            )
     return StageBuildResult(
         outputs=outputs,
         findings=findings,
@@ -1125,7 +1181,12 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
                 f"d1_dense_contract_compacted:{len(contract_node_ids)}/{full_node_count}"
                 if len(contract_node_ids) < full_node_count
                 else "d1_dense_contract_full_graph"
-            )
+            ),
+            *[
+                warning
+                for source_id, linkage in linkage_by_source.items()
+                if (warning := _d1_participant_linkage_warning(source_id, linkage)) is not None
+            ],
         ],
         metrics={
             "trade_graph_nnz": outputs["trade_graph_sparse.npz"].nnz,
@@ -1134,6 +1195,8 @@ def build_d1_stage(config: PipelineConfig) -> StageBuildResult:
             "proxy_declared_channels": len(proxy_bundle.proxy_channels),
             "full_node_count": full_node_count,
             "contract_node_count": len(contract_node_ids),
+            "participant_linkage": linkage_by_source,
+            "participant_row_coverage_threshold": threshold,
         },
         manifest_paths=[proxy_bundle_path, multiplex_manifest_path],
     )

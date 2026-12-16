@@ -25,6 +25,11 @@ remains `polisyos.data_forge.read_api.ukraine`.
 
 ## Internal Layout
 
+Ukraine adapters and builders share `ukraine/identity.py`. A registered agent
+reference or a unique key in a declared registry namespace can bind a record.
+A bare endpoint without a declared namespace stays unresolved. Name matches
+and manual seeds remain candidates, with no right to select a beneficiary.
+
 The legal domain's `legal/source_relation.py` owner verifies a signed reviewer
 attestation against a selected Fabric document representation, its exact source
 version, publisher endpoint, source-use grant, and quoted text. Its receipt supports

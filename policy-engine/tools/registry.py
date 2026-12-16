@@ -195,8 +195,12 @@ _OVERRIDES: dict[tuple[str, str], dict[str, Any]] = {
         "required_imports": ("mypy.stubgen", "ruff"),
     },
     ("migrations", "migrate"): {
-        "required_extras": ("pyyaml",),
-        "reason": "YAML input/output requires PyYAML; JSON artifacts work without it",
+        "required_extras": ("migrations",),
+        "reason": "The offline profile includes PyYAML. Plain JSON conversion can use the base interpreter.",
+    },
+    ("migrations", "migrate-duckdb-to-pg"): {
+        "required_extras": ("migrations",),
+        "reason": "The offline profile supplies Psycopg 3 for rehearsal and copying.",
     },
     ("runtime", "generate-runtime-client"): {
         "dependencies": ("runtime.export-runtime-openapi",),

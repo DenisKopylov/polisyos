@@ -4281,6 +4281,10 @@ methods-milestone4 = [
     { name = "scipy" },
     { name = "statsmodels" },
 ]
+migrations = [
+    { name = "psycopg", extra = ["binary"] },
+    { name = "pyyaml" },
+]
 ml = [
     { name = "lifelines" },
     { name = "mapie" },
@@ -4558,6 +4562,7 @@ requires-dist = [
     { name = "prometheus-client", marker = "extra == 'observability'", specifier = ">=0.17.0" },
     { name = "protobuf", marker = "extra == 'method-catalog'", specifier = ">=6.33.6" },
     { name = "psutil", marker = "extra == 'test'", specifier = ">=7.2.1,<8.0" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'migrations'", specifier = ">=3.1.0" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'multi-tenant'", specifier = ">=3.1.0" },
     { name = "pulp", marker = "extra == 'solvers'", specifier = ">=2.8" },
     { name = "pyarrow", specifier = ">=14.0.0" },
@@ -4576,6 +4581,7 @@ requires-dist = [
     { name = "pytest-benchmark", marker = "extra == 'test'", specifier = ">=4.0.0" },
     { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3.6.1" },
     { name = "python-dotenv", specifier = ">=1.0.0" },
+    { name = "pyyaml", marker = "extra == 'migrations'", specifier = ">=6.0.2" },
     { name = "rdflib", marker = "extra == 'test'", specifier = ">=7.0.0" },
     { name = "restrictedpython", marker = "extra == 'agent-quality'", specifier = ">=7.0,<8.0" },
     { name = "restrictedpython", marker = "extra == 'sandbox'", specifier = ">=7.0,<8.0" },
@@ -4618,7 +4624,7 @@ requires-dist = [
     { name = "zepid", marker = "extra == 'causal-nuisance'", specifier = ">=0.9" },
     { name = "zstandard", specifier = ">=0.23.0" },
 ]
-provides-extras = ["core", "legacy-langgraph", "vector-search", "lint", "docs", "notebooks", "mutation", "agent-sim", "apple-metal", "kuzu", "analytics", "ml", "deep-learning", "optimization-advanced", "method-catalog", "bayesian", "sensitivity", "causal", "causal-core", "causal-dowhy", "causal-bcf", "causal-nuisance", "causal-discovery", "causal-discovery-scale", "causal-symbolic", "causal-symbolic-y0", "causal-symbolic-r", "causal-full", "table-extraction", "solvers", "methods-full", "methods-milestone2", "methods-milestone3", "methods-milestone4", "observability", "runtime-http", "runtime", "multi-tenant", "security", "rag", "rag-local", "academic-skg", "sandbox", "shapesafe", "hotreload", "research", "agent-quality", "test", "dev", "all", "structured-logging", "search-bo", "search-mo"]
+provides-extras = ["core", "legacy-langgraph", "vector-search", "lint", "docs", "notebooks", "mutation", "agent-sim", "apple-metal", "kuzu", "analytics", "ml", "deep-learning", "optimization-advanced", "method-catalog", "bayesian", "sensitivity", "causal", "causal-core", "causal-dowhy", "causal-bcf", "causal-nuisance", "causal-discovery", "causal-discovery-scale", "causal-symbolic", "causal-symbolic-y0", "causal-symbolic-r", "causal-full", "table-extraction", "solvers", "methods-full", "methods-milestone2", "methods-milestone3", "methods-milestone4", "observability", "runtime-http", "runtime", "migrations", "multi-tenant", "security", "rag", "rag-local", "academic-skg", "sandbox", "shapesafe", "hotreload", "research", "agent-quality", "test", "dev", "all", "structured-logging", "search-bo", "search-mo"]
 
 [package.metadata.requires-dev]
 ci = [

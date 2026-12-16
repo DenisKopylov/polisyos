@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Migrate schema artifacts to their declared target versions."""
+"""Migrate schema artifacts or check the offline environment and release prerequisites."""
 
 from __future__ import annotations
 
@@ -168,13 +168,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("input", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--to", dest="target_version")
-    parser.add_argument(
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument(
+        "--check-environment",
+        action="store_true",
+        help="check the locked offline migration environment without opening input or output",
+    )
+    checks.add_argument(
         "--require-promotion-ready",
         action="store_true",
         help="check required release evidence without reading or writing artifact data",
     )
     args = parser.parse_args(argv)
 
+    if args.check_environment:
+        if args.input is not None or args.output is not None or args.target_version is not None:
+            parser.error("--check-environment accepts no input, output, or --to")
+        from tools.ops_runners.migrations.environment import inspect_migration_environment
+
+        validate_helper_binding(args.artifact, REPO_ROOT)
+        print(inspect_migration_environment(REPO_ROOT).model_dump_json())
+        return 0
     if args.require_promotion_ready:
         if args.input is not None or args.output is not None or args.target_version is not None:
             parser.error("--require-promotion-ready accepts no input, output, or --to")

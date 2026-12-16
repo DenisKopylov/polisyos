@@ -301,6 +301,7 @@ Generated from `tools.registry` command metadata.
 | `testing` | `local-prod-debug-probe` | `active` | `polisyos-tools testing local-prod-debug-probe` | Run lightweight local production-debug validation probes. | - | - | - |
 | `testing` | `mutation` | `active` | `polisyos-tools testing mutation` | Run canonical mutmut suites with complete, scoped mutation evidence. | - | - | - |
 | `testing` | `process-budget` | `active` | `polisyos-tools testing process-budget` | Run one local command under measured process-tree and disk limits. | - | - | - |
+| `testing` | `pytest-diagnostic-run` | `active` | `polisyos-tools testing pytest-diagnostic-run` | Run and reopen a local pytest diagnostic without issuing a gate receipt. | - | - | - |
 | `testing` | `repeat-pytest` | `active` | `polisyos-tools testing repeat-pytest` | Repeat one pytest invocation multiple times and fail on the first red run. | - | - | - |
 | `testing` | `report-test-economics` | `active` | `polisyos-tools testing report-test-economics` | Summarize slow suites and unstable tests from JUnit XML plus quarantine metadata. | - | - | - |
 | `testing` | `report-test-ratchets` | `active` | `polisyos-tools testing report-test-ratchets` | Report package-level mirror and property-test ratchets. | - | - | - |
@@ -367,7 +368,7 @@ Generated from `tools.registry` command metadata.
 | `ops-experiments` | `run-msme-final-v3-cloud-rerun` | `active` | `polisyos-tools ops-experiments run-msme-final-v3-cloud-rerun` | Launch the MSME final v3 full rerun on the current GCP VM and download artifacts. | - | - | - |
 | `ops-experiments` | `run-msme-grand-tournament-v2` | `active` | `polisyos-tools ops-experiments run-msme-grand-tournament-v2` | Grand PolicyOS MSME experiment for the 2026-05-01 thesis deadline. | - | - | - |
 | `ops-experiments` | `run-policyos-real-e2e-cloud` | `active` | `polisyos-tools ops-experiments run-policyos-real-e2e-cloud` | Launch a PolicyOS natural-language E2E run on a GCP VM. | - | - | - |
-| `migrations` | `migrate` | `active` | `polisyos-tools migrations migrate` | Migrate schema artifacts to their declared target versions. | - | - | - |
+| `migrations` | `migrate` | `active` | `polisyos-tools migrations migrate` | Migrate schema artifacts or check the offline environment and release prerequisites. | - | - | - |
 | `migrations` | `migrate-duckdb-to-pg` | `active` | `polisyos-tools migrations migrate-duckdb-to-pg` | Migrate tenant-scoped data from DuckDB to PostgreSQL. | - | - | - |
 | `release` | `build-release-notes` | `active` | `polisyos-tools release build-release-notes` | Render Keep-a-Changelog style release notes from structured TOML fragments. | - | - | - |
 | `release` | `check-compatibility-release-gates` | `active` | `polisyos-tools release check-compatibility-release-gates` | Report Phase 5.10 compatibility release-gate readiness. | - | - | - |

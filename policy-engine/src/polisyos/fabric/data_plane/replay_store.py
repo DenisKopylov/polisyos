@@ -70,12 +70,11 @@ class ReplayStore:
     def __init__(self, store: ArtifactStore) -> None:
         self._store = store
 
-    def save_record_session(
-        self, session: RecordSession, *, evidence_ref: ArtifactRef | None = None
-    ) -> ArtifactRef:
-        """Persist a RecordSession to CAS as a JSON artifact."""
-        from polisyos.core.artifacts import input_ref_from_artifact_ref, load_core_json_artifact
-        from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+    def validate_record_session_evidence(
+        self, session_id: str, evidence_ref: ArtifactRef | None
+    ) -> None:
+        """Resolve any selected evidence and require it to bind the recorded capture."""
+        from polisyos.core.artifacts import load_core_json_artifact
         from polisyos.core.contracts import EvidenceBundle
 
         if evidence_ref is not None:
@@ -90,10 +89,18 @@ class ReplayStore:
             if (
                 evidence.execution_context is None
                 or evidence.execution_context.mode != "record"
-                or evidence.execution_context.capture_session_id != session.session_id
+                or evidence.execution_context.capture_session_id != session_id
             ):
                 raise ValueError("record_session_capture_evidence_mismatch")
 
+    def save_record_session(
+        self, session: RecordSession, *, evidence_ref: ArtifactRef | None = None
+    ) -> ArtifactRef:
+        """Persist a RecordSession to CAS as a JSON artifact."""
+        from polisyos.core.artifacts import input_ref_from_artifact_ref
+        from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+
+        self.validate_record_session_evidence(session.session_id, evidence_ref)
         return self._store.put_json(
             session.to_dict(),
             ArtifactWriteOptions(

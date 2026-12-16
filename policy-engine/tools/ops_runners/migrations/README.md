@@ -92,6 +92,26 @@ Pass the family alone, without input, output or a target version. A missing
 generation verifier or incomplete evidence must return a failure. This command
 does not migrate records, authorize a release or activate a generation.
 
+## Offline migration environment
+
+From the product root, set `UV_PROJECT_ENVIRONMENT` to a dedicated, empty
+virtual environment path outside the checkout. Install once with
+`uv sync --locked --no-default-groups --no-install-project --extra migrations`.
+The source checkout supplies the command and the converters. Preserve its
+revision alongside the lock, interpreter and emitted component versions.
+After installation, deny IP networking for the worker and its children.
+For an isolated local database rehearsal use a private Unix socket.
+
+```bash
+"$UV_PROJECT_ENVIRONMENT/bin/python" -EsB -m tools.cli migrations migrate dataset_manifest --check-environment
+```
+
+Run this preflight before transferring data. It checks the selected workspace
+binding, the decoder, database driver and callable CAS APIs, then asks uv to
+check the frozen environment offline without installing anything. It reports
+the actual distributions and input digests. A matching package list cannot
+attest to a migration, a successful restore or production readiness.
+
 ## Known Limitations
 
 - YAML payloads still require `PyYAML`; the JSON migration path works without it.

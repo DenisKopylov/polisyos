@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts.control import policy_authority_profile_mapping
 from polisyos.runtime.quality.policy_design_case import (
     POLICY_DESIGN_CASE_MINIMUM_RECORD_FAMILIES,
@@ -800,7 +801,8 @@ def _verify_concept_resolution(
         if any(intent.get(key) != spine[key] for key in ("run_id", "job_id", "tenant_id")) or (
             isinstance(capture, Mapping)
             and "concept_search_terms" in capture
-            and capture.get("capture_ref") != spine["policy_intent_ref"]
+            and fingerprint(dict(intent), prefix=True, canon_spec=CanonSpec(forbid_floats=False))
+            != spine["policy_intent_ref"]
         ):
             raise PolicyDesignCaseAuthorityError(
                 "policy_design_concept_capture_mismatch",
@@ -1585,9 +1587,15 @@ def validate_policy_design_case_profile(case: Mapping[str, Any]) -> dict[str, An
         intent_envelope=intent_envelope,
     )
     concepts = [node for node in nodes if node.get("node_type") == "concept_spine"]
+    if not concepts and "concept_spine" in case:
+        concepts.append(
+            validate_policy_design_case_concept_spine(
+                case["concept_spine"], intent_envelope=intent_envelope
+            )
+        )
     if concepts and (
         any(row != concepts[0] for row in concepts[1:])
-        or case.get("concept_spine", concepts[0]) != concepts[0]
+        or (nodes and case.get("concept_spine", concepts[0]) != concepts[0])
         or any(
             case.get(key) != intent_envelope.get(key) for key in ("run_id", "job_id", "tenant_id")
         )

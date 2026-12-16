@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from polisyos.core.canon import fingerprint
 from polisyos.runtime.quality import assurance_case
 from polisyos.runtime.quality.assurance_case import (
     PolicyDesignCaseAuthorityError,
@@ -321,11 +322,12 @@ def _ir_world() -> dict[str, object]:
 
 
 def test_concept_spine_projects_runtime_concepts_over_fabric_scientist_ir_and_world() -> None:
+    intent = _intent_envelope("MSME survival", "firm survival")
     spine = build_policy_design_case_concept_spine(
         run_id="run-8-1",
         job_id="job-8-1",
         tenant_id="tenant-1",
-        policy_intent_ref=_sha("4"),
+        policy_intent_ref=fingerprint(intent, prefix=True),
         raw_user_terms=["MSME survival", "firm survival"],
         fabric_entity_resolution=_fabric_entity_resolution(),
         scientist_cross_graph=_scientist_cross_graph(),
@@ -455,7 +457,7 @@ def test_concept_spine_projects_runtime_concepts_over_fabric_scientist_ir_and_wo
         tenant_id="tenant-1",
         effective_execution_profile="production",
         runtime_authority=_runtime_authority(),
-        intent_envelope=_intent_envelope("MSME survival", "firm survival"),
+        intent_envelope=intent,
         capability_ledger=_capability_ledger(),
         nodes=[validated_spine],
         generated_at=datetime(2026, 5, 17, 9, 30, tzinfo=UTC),
@@ -465,16 +467,14 @@ def test_concept_spine_projects_runtime_concepts_over_fabric_scientist_ir_and_wo
     assert validated_case["nodes"] == [validated_spine]
 
 
-def _local_concept_case(
-    term: str = unicodedata.normalize("NFD", "ВИЖИВАННЯ ММСП за пільгою «Стійкість»"),
-) -> dict[str, Any]:
+def _local_concept_spine(term: str, intent_ref: str) -> dict[str, Any]:
     fabric = _fabric_entity_resolution()
     fabric["records"][0]["aliases"].append("Виживання ММСП за пільгою «Стійкість»")
-    spine = build_policy_design_case_concept_spine(
+    return build_policy_design_case_concept_spine(
         run_id="run-8-1",
         job_id="job-8-1",
         tenant_id="tenant-1",
-        policy_intent_ref=_sha("4"),
+        policy_intent_ref=intent_ref,
         raw_user_terms=[term, "firm survival"],
         fabric_entity_resolution=fabric,
         scientist_cross_graph=_scientist_cross_graph(),
@@ -483,6 +483,13 @@ def _local_concept_case(
         ir_world=_ir_world(),
         generated_at=datetime(2026, 5, 17, 9, 30, tzinfo=UTC),
     )
+
+
+def _local_concept_case(
+    term: str = unicodedata.normalize("NFD", "ВИЖИВАННЯ ММСП за пільгою «Стійкість»"),
+) -> dict[str, Any]:
+    intent = _intent_envelope(term, "firm survival")
+    spine = _local_concept_spine(term, fingerprint(intent, prefix=True))
     return build_policy_design_case_profile(
         case_id="pdc-run-8-1",
         run_id="run-8-1",
@@ -490,7 +497,7 @@ def _local_concept_case(
         tenant_id="tenant-1",
         effective_execution_profile="production",
         runtime_authority=_runtime_authority(),
-        intent_envelope=_intent_envelope(term, "firm survival"),
+        intent_envelope=intent,
         capability_ledger=_capability_ledger(),
         nodes=[spine],
         generated_at=datetime(2026, 5, 17, 9, 30, tzinfo=UTC),
@@ -568,8 +575,8 @@ def test_rebound_search_term_fails_at_the_first_reader(key: str, value: object) 
 
 def test_readdressed_same_id_alias_cannot_replace_captured_terms() -> None:
     case = _local_concept_case()
-    replacement = _local_concept_case("MSME survival")["nodes"][0]
     original = case["nodes"][0]
+    replacement = _local_concept_spine("MSME survival", original["policy_intent_ref"])
     assert original["canonical_concepts"] == replacement["canonical_concepts"]
     assert original["cas_ref"] != replacement["cas_ref"]
     assert original["same_input_closure_ref"] != replacement["same_input_closure_ref"]
@@ -596,6 +603,30 @@ def test_readdressed_blocker_cannot_replace_its_cause() -> None:
     boundary = build_policy_design_concept_spine_boundary_record(blocked)
     assert boundary["status"] == "failed"
     assert boundary["issues"][0]["code"] == "policy_design_concept_spine_blocker_mismatch"
+
+
+def test_direct_only_concept_spine_is_bound_to_intent_bytes() -> None:
+    case = _local_concept_case()
+    case["concept_spine"] = case["nodes"].pop()
+    original = case["concept_spine"]
+    assert (
+        original["policy_intent_ref"]
+        != case["intent_envelope"]["authoring_provenance"]["capture_ref"]
+    )
+    assert validate_policy_design_case_profile(case)["concept_spine"] == original
+    assert (
+        compile_policy_design_case_runtime_record_families(case)[
+            "policy_design_concept_spine_boundary"
+        ]["status"]
+        == "pass"
+    )
+    case["intent_envelope"]["target_population"] = "different group"
+    with pytest.raises(PolicyDesignCaseAuthorityError, match="concept_capture_mismatch"):
+        validate_policy_design_case_profile(case)
+    boundary = compile_policy_design_case_runtime_record_families(case)[
+        "policy_design_concept_spine_boundary"
+    ]
+    assert boundary["status"] == "failed"
 
 
 def test_legacy_lookup_requires_its_original_rule_and_closure() -> None:

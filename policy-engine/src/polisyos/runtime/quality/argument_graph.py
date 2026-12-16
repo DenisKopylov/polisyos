@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -760,7 +760,7 @@ def _runtime_pdc_graph_argument_surface(case: Mapping[str, Any]) -> Mapping[str,
     if not isinstance(claim_graph, Mapping):
         return case
     closeout_refs = _mapping_list(case.get("closeout_refs"))
-    closeout_status = _runtime_pdc_closeout_status(closeout_refs)
+    closeout_status = _runtime_pdc_closeout_status(case)
     claim_rows: list[dict[str, Any]] = []
     argument_rows: list[dict[str, Any]] = []
     warrant_rows: list[dict[str, Any]] = []
@@ -891,10 +891,16 @@ def _runtime_pdc_graph_argument_surface(case: Mapping[str, Any]) -> Mapping[str,
     }
 
 
-def _runtime_pdc_closeout_status(closeout_refs: Sequence[Mapping[str, Any]]) -> str:
-    if not closeout_refs:
-        return "pass"
-    return "pass" if all(bool(row.get("can_closeout")) for row in closeout_refs) else "blocked"
+def _runtime_pdc_closeout_status(case: Mapping[str, Any]) -> str:
+    from polisyos.pdc import RuntimePolicyDesignCase
+    from polisyos.runtime.quality.closeout_reader import reconcile_graph_closeout
+
+    graph = RuntimePolicyDesignCase.model_validate(case)
+    verdict = reconcile_graph_closeout(graph.bound_closeout_verdict())
+    if verdict.get("can_closeout") is not True:
+        return "blocked"
+    status = str(verdict["status"])
+    return "pass" if status == "closed" else status
 
 
 def _argument_node(row: Mapping[str, Any], *, claim_id: str) -> dict[str, Any]:

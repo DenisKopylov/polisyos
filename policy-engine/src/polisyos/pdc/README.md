@@ -11,3 +11,19 @@
 - `gy_content_hash_operation_rule_identity()` supplies an opaque process-local discriminator for
   bounded memoization; it is not an authority claim or a persisted identity and returns `None`
   when supported native rule state is unavailable.
+
+## What a graph edge can establish
+
+`compile_runtime_policy_design_case` assembles a graph from the selected registry
+and producer references. The producer pipeline can persist that graph.
+`build_argument_graph` follows the edges to explain a claim and its warrants.
+`build_policy_design_case_projection_from_runtime_graph` reads the same structure
+to attribute the public view. Neither reader can issue a claim, qualify a legal
+source, admit an effect or grant publication. Those decisions require the
+respective claim, legal, method and release owners.
+
+A closeout edge identifies the exact reader verdict supplied to the compiler.
+Both readers reconcile that edge with the verdict. A missing or detached edge
+cannot make an argument ready. Conditional closeout stays conditional.
+This consistency check establishes no independent authority for the issuer.
+The neutral design record has a different lifecycle and carries no such grant.

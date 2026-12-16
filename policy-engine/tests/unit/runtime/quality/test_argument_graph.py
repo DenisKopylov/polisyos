@@ -1,8 +1,16 @@
 from __future__ import annotations
 
 # ruff: noqa: S101
+from datetime import UTC, datetime
+
 import polisyos.runtime.quality as runtime_quality
-from polisyos.pdc import compile_runtime_policy_design_case
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.contracts.policy_design_case_projection import PolicyDesignCaseAudience
+from polisyos.pdc import (
+    RuntimePolicyDesignCase,
+    compile_runtime_policy_design_case,
+    persist_runtime_policy_design_case_graph,
+)
 from polisyos.runtime.quality.argument_graph import (
     ARGUMENT_GRAPH_EXPORT_SCHEMA_VERSION,
     ARGUMENT_GRAPH_INSPECTION_SCHEMA_VERSION,
@@ -12,7 +20,17 @@ from polisyos.runtime.quality.argument_graph import (
     export_argument_graph,
     inspect_argument_graph,
 )
+from polisyos.runtime.quality.projection_semantics import (
+    build_policy_design_case_projection_from_runtime_graph,
+)
+from polisyos.scientist.methods.search.readiness import DecisionReadiness
+from polisyos.scientist.validation.claim_support import (
+    ClaimPublishability,
+    SupportStrength,
+    evaluate_claim_support,
+)
 from tests._helpers.hds_quality import sha
+from tests._helpers.policy_design_case_projection import policy_design_case
 
 
 def test_argument_graph_builder_emits_claim_to_readiness_path_and_exports_profiles() -> None:
@@ -180,6 +198,182 @@ def test_argument_graph_builds_from_runtime_pdc_graph_source() -> None:
     assert graph["summary"]["warrant_count"] == 1
     assert inspection["status"] == "pass"
     assert exported["claims"][0]["cae"]["warrant"] == ["warrant:claim-w8b"]
+
+
+def test_runtime_pdc_consumers_do_not_recover_removed_claim_evidence(tmp_path) -> None:
+    claim_id = "claim-causal-evidence"
+    data_ref = "data:msme-survival-panel"
+    method_ref = "method:did-estimate"
+    support_claim = {
+        "claim_id": claim_id,
+        "claim_family": "causal",
+        "claim_type": "causal",
+        "claim_use": "decision_support",
+        "text": "Credit guarantees improve MSME survival.",
+        "data_refs": [data_ref],
+        "method_refs": [method_ref],
+        "identification_strategy": "difference_in_differences",
+    }
+    supported_assessment = evaluate_claim_support(
+        support_claim,
+        base_readiness=DecisionReadiness.EXTERNAL_BRIEFING,
+    )
+    assert supported_assessment.support_strength is SupportStrength.SUPPORTED
+    assert supported_assessment.publishability is ClaimPublishability.PUBLISHABLE
+    assert supported_assessment.missing_predicates == []
+
+    graph_claim = {
+        key: support_claim[key]
+        for key in ("claim_id", "claim_type", "claim_family", "claim_use", "text")
+    }
+    graph_claim.update(
+        {
+            "argument_refs": [f"argument:{claim_id}"],
+            "warrant_refs": [f"warrant:{claim_id}"],
+            "limitation_refs": [f"limitation:{claim_id}"],
+        }
+    )
+    policy_case = policy_design_case()
+    generated_at = datetime(2026, 5, 24, 12, 0, tzinfo=UTC)
+    supported_graph = compile_runtime_policy_design_case(
+        run_id="run-24",
+        job_id="job-24",
+        tenant_id="tenant-sensitive",
+        policy_design_case=policy_case,
+        claims=[graph_claim],
+        claim_registry={
+            "runtime_claim_registry_ref": "cas://claim-registry/run-24",
+            "claims": [
+                {
+                    "claim_id": claim_id,
+                    "data_refs": [data_ref],
+                    "method_output_refs": [method_ref],
+                }
+            ],
+        },
+        generated_at=generated_at,
+    )
+    assert supported_graph.authority_envelope.authoritative_for == ("pdc_graph_structure",)
+    assert {"claim_authority", "projection_authority"} <= set(
+        supported_graph.authority_envelope.may_not_use_for
+    )
+    assert supported_graph.closeout_refs == ()
+    assert supported_graph.closeout_verdict is None
+
+    cas_root = tmp_path / "policy-cas"
+
+    def persist_and_reopen(graph: RuntimePolicyDesignCase) -> RuntimePolicyDesignCase:
+        artifact_ref = persist_runtime_policy_design_case_graph(
+            graph,
+            store=FileSystemCAS(cas_root),
+        )
+        return RuntimePolicyDesignCase.model_validate_json(
+            FileSystemCAS(cas_root).get_bytes(artifact_ref)
+        )
+
+    reopened_supported_graph = persist_and_reopen(supported_graph)
+    assert isinstance(reopened_supported_graph, RuntimePolicyDesignCase)
+    supported_argument_graph = build_argument_graph(
+        reopened_supported_graph.model_dump(mode="json")
+    )
+    supported_projection = build_policy_design_case_projection_from_runtime_graph(
+        runtime_pdc_graph=reopened_supported_graph,
+        surface="reviewer_detail",
+        audience=PolicyDesignCaseAudience.REVIEWER,
+        generated_at=generated_at,
+    )
+
+    assert supported_argument_graph["readiness"][0]["status"] != "pass"
+    assert {
+        "claim_authority",
+        "readiness_authority",
+        "runtime_closeout_authority",
+    } <= set(supported_argument_graph["authority_boundary"]["may_not_use_for"])
+    assert supported_projection["authority_role"] == "projection_only"
+    assert supported_projection["authoritative_for"] == []
+    assert supported_projection["closeout_truth"]["can_closeout"] is False
+    assert "publishable" not in supported_projection["states"]
+
+    relabelled = {**support_claim, "text": "MSME survival improves with credit guarantees."}
+    assert (
+        evaluate_claim_support(
+            relabelled,
+            base_readiness=DecisionReadiness.EXTERNAL_BRIEFING,
+        ).publishability
+        is supported_assessment.publishability
+    )
+
+    removed_support_claim = {
+        **support_claim,
+        "data_refs": [],
+        "method_refs": [],
+        "identification_strategy": "",
+    }
+    removed_assessment = evaluate_claim_support(
+        removed_support_claim,
+        base_readiness=DecisionReadiness.EXTERNAL_BRIEFING,
+    )
+    assert removed_assessment.support_strength is SupportStrength.UNSUPPORTED
+    assert removed_assessment.publishability is ClaimPublishability.REVIEW_REQUIRED
+    assert removed_assessment.issues[0]["severity"] == "fail"
+    assert removed_assessment.issues[0]["code"] == "claim_support_missing_required_predicates"
+
+    scoped_issue = {
+        **removed_assessment.issues[0],
+        "module_id": "claim_support",
+        "owner": "team-scientist-evidence",
+    }
+    removed_graph = compile_runtime_policy_design_case(
+        run_id="run-24",
+        job_id="job-24",
+        tenant_id="tenant-sensitive",
+        policy_design_case=policy_case,
+        claims=[graph_claim],
+        claim_registry={
+            "runtime_claim_registry_ref": "cas://claim-registry/run-24",
+            "claims": [{"claim_id": claim_id, "data_refs": [], "method_output_refs": []}],
+        },
+        closeout_verdict={
+            "status": "blocked",
+            "verdict": "cannot_closeout",
+            "can_closeout": False,
+            "issues": [scoped_issue],
+        },
+        generated_at=generated_at,
+    )
+    assert removed_graph.claim_graph.claims[0].producer_binding_refs == ()
+    assert removed_graph.closeout_verdict is not None
+    assert removed_graph.closeout_verdict["issues"][0]["claim_id"] == claim_id
+
+    reopened_removed_graph = persist_and_reopen(removed_graph)
+    removed_argument_graph = build_argument_graph(reopened_removed_graph.model_dump(mode="json"))
+    removed_projection = build_policy_design_case_projection_from_runtime_graph(
+        runtime_pdc_graph=reopened_removed_graph,
+        surface="reviewer_detail",
+        audience=PolicyDesignCaseAudience.REVIEWER,
+        generated_at=generated_at,
+    )
+
+    assert removed_argument_graph["status"] == "blocked"
+    # No evidence edge reaches authority, so there is no reachable readiness node.
+    assert removed_argument_graph["readiness"] == []
+    assert "argument_graph_evidence_missing" in {
+        issue["code"] for issue in removed_argument_graph["issues"]
+    }
+    assert removed_projection["authority_role"] == "projection_only"
+    assert removed_projection["authoritative_for"] == []
+    assert removed_projection["closeout_truth"]["can_closeout"] is False
+    blocker = next(
+        row
+        for row in removed_projection["closeout_truth"]["blockers"]
+        if row["code"] == scoped_issue["code"]
+    )
+    assert blocker["module_id"] == "claim_support"
+    assert blocker["owner"] == "team-scientist-evidence"
+    assert any(
+        gap["gap_code"] == scoped_issue["code"] and gap["gap_family"] == "closeout"
+        for gap in removed_projection["projection_gaps"]
+    )
 
 
 def _argument_graph_case() -> dict[str, object]:

@@ -492,6 +492,7 @@ def build_policy_design_case_projection_from_runtime_graph(
         RuntimePolicyDesignCase,
         runtime_policy_design_case_projection_source,
     )
+    from polisyos.runtime.quality.closeout_reader import reconcile_graph_closeout
 
     graph = RuntimePolicyDesignCase.model_validate(runtime_pdc_graph)
     if graph.policy_design_case_profile is None:
@@ -500,6 +501,8 @@ def build_policy_design_case_projection_from_runtime_graph(
             "Projection-from-graph requires the graph's validated Policy Design Case profile.",
         )
     source_payload = runtime_policy_design_case_projection_source(graph)
+    closeout = reconcile_graph_closeout(source_payload["closeout_verdict"])
+    source_payload["closeout_verdict"] = closeout
     projection = build_policy_design_case_projection_semantics(
         policy_design_case=graph.policy_design_case_profile,
         surface=surface,
@@ -507,7 +510,7 @@ def build_policy_design_case_projection_from_runtime_graph(
         source_ref=graph.graph_ref,
         generated_at=generated_at,
         audience=audience,
-        closeout_verdict=graph.closeout_verdict or {},
+        closeout_verdict=closeout,
         claim_current_head=claim_current_head,
     )
     projection["source_state"] = {
@@ -2551,7 +2554,7 @@ def _s9_closeout_truth(closeout_truth: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "status": _text(closeout_truth.get("status")) or "not_provided",
         "verdict": _text(closeout_truth.get("verdict")) or "cannot_closeout",
-        "can_closeout": bool(closeout_truth.get("can_closeout")),
+        "can_closeout": closeout_truth.get("can_closeout") is True,
         "blocker_codes": blocker_codes,
         "limitation_codes": _text_list(closeout_truth.get("limitation_codes")),
         "omission_codes": _text_list(closeout_truth.get("omission_codes")),
@@ -2866,7 +2869,7 @@ def _closeout_truth(
         severities={"incomplete", "missing", "omission", "omitted"},
     )
     status = _text(closeout.get("status")) or ("blocked" if blockers else "not_provided")
-    can_closeout = bool(closeout.get("can_closeout")) if closeout else False
+    can_closeout = closeout.get("can_closeout") is True
     if blockers:
         status = "blocked"
         can_closeout = False

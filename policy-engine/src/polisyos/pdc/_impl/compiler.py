@@ -223,7 +223,7 @@ class RuntimePdcCloseoutRef(BaseModel):
     closeout_ref: str = Field(min_length=1)
     status: str = Field(min_length=1)
     verdict: str = Field(min_length=1)
-    can_closeout: bool
+    can_closeout: bool = Field(strict=True)
 
 
 class RuntimePolicyDesignCase(BaseModel):
@@ -272,6 +272,26 @@ class RuntimePolicyDesignCase(BaseModel):
         RUNTIME_POLICY_DESIGN_CASE_PROJECTION_POLICY
     )
     capability_reality_label: Literal["implemented"] = "implemented"
+
+    def bound_closeout_verdict(self) -> dict[str, Any]:
+        """Reconcile the structural pointer without granting closeout authority."""
+        verdict = self.closeout_verdict or {}
+        expected = tuple(_closeout_refs(verdict, run_id=self.run_id))
+        if self.closeout_refs == expected and (
+            not verdict
+            or (
+                type(verdict.get("can_closeout")) is bool
+                and (verdict.get("run_id") is None or verdict["run_id"] == self.run_id)
+            )
+        ):
+            return dict(verdict)
+        return {
+            **verdict,
+            "can_closeout": False,
+            "status": "blocked",
+            "verdict": "cannot_closeout",
+            "binding_error": "runtime_pdc_closeout_binding_invalid",
+        }
 
     @field_validator(
         "obligation_refs",
@@ -453,7 +473,7 @@ def runtime_policy_design_case_projection_source(
             "runtime_pdc_graph_ref": graph.graph_ref,
             "runtime_event_ref": graph.runtime_event_ref,
         },
-        "closeout_verdict": graph.closeout_verdict or {},
+        "closeout_verdict": graph.bound_closeout_verdict(),
         "contested_records": [dict(row) for row in graph.contested_records],
         "deficit_register": [dict(row) for row in graph.deficit_register],
         "invariant_summary": {
@@ -691,7 +711,7 @@ def _closeout_refs(closeout: Mapping[str, Any], *, run_id: str) -> list[RuntimeP
         return []
     status = _optional_text(closeout.get("status")) or "not_provided"
     verdict = _optional_text(closeout.get("verdict")) or "cannot_closeout"
-    can_closeout = bool(closeout.get("can_closeout"))
+    can_closeout = closeout.get("can_closeout") is True
     return [
         RuntimePdcCloseoutRef(
             closeout_ref=_stable_ref("runtime-pdc-closeout", closeout or {"run_id": run_id}),

@@ -540,18 +540,7 @@ def build_can_i_closeout_verdict(
         for issue in substitution_rejections
     )
 
-    has_fail = any(issue.get("severity") == "fail" for issue in issues)
-    has_incomplete = any(issue.get("severity") == "incomplete" for issue in issues)
-    if has_fail:
-        status = "blocked"
-    elif has_incomplete:
-        status = "incomplete"
-    elif limitations:
-        status = "closed_with_limitations"
-    elif accepted_deficits:
-        status = "closed_with_accepted_deficits"
-    else:
-        status = "closed"
+    status = _integration_status(issues, limitations, accepted_deficits)
     can_closeout = status in {
         "closed",
         "closed_with_accepted_deficits",
@@ -1375,6 +1364,61 @@ def _surface_issues(blockers: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
             )
         )
     return issues
+
+
+def _integration_status(
+    issues: Sequence[Mapping[str, Any]],
+    limitations: Sequence[Mapping[str, Any]],
+    accepted_deficits: Sequence[Mapping[str, Any]],
+) -> str:
+    if any(issue.get("severity") == "fail" for issue in issues):
+        return "blocked"
+    if any(issue.get("severity") == "incomplete" for issue in issues):
+        return "incomplete"
+    if limitations:
+        return "closed_with_limitations"
+    return "closed_with_accepted_deficits" if accepted_deficits else "closed"
+
+
+def reconcile_graph_closeout(verdict: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep a graph-bound result conditional on the closeout reader's own vocabulary."""
+    if not verdict:
+        return {}
+    status = _text(verdict.get("status")) or ""
+    expected = _integration_verdict(status)
+    allowed = expected != "cannot_closeout"
+    coherent = verdict.get("can_closeout") is allowed and verdict.get("verdict") == expected
+    if allowed:
+        # A positive summary must account for the same findings that drive
+        # the producer. No unclassified issue may disappear on readback.
+        issues = _mapping_rows(verdict.get("issues"))
+        limits = _mapping_rows(verdict.get("limitations"))
+        deficits = _mapping_rows(verdict.get("accepted_deficits"))
+        coherent = (
+            coherent
+            and status == verdict.get("status")
+            and not any(
+                verdict.get(key)
+                for key in (
+                    "blockers",
+                    "blocking_findings",
+                    "substitution_rejections",
+                    "issues",
+                )
+            )
+            and list(limits) == verdict.get("limitations", [])
+            and list(deficits) == verdict.get("accepted_deficits", [])
+            and _integration_status(issues, limits, deficits) == status
+        )
+    if coherent:
+        return dict(verdict)
+    return {
+        **verdict,
+        "status": "blocked",
+        "verdict": "cannot_closeout",
+        "can_closeout": False,
+        "binding_error": "runtime_pdc_closeout_inconsistent",
+    }
 
 
 def _integration_verdict(status: str) -> str:

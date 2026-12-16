@@ -574,6 +574,108 @@ def test_projection_semantics_labels_publishable_without_minting_authority() -> 
     assert_policy_design_projection_not_authority(projection)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "drop",
+        "replace",
+        "detach",
+        "text_flag",
+        "conflict",
+        "limited",
+        "hard_issue",
+        "incomplete",
+        "blocking_finding",
+        "hidden_limit",
+        "wrong_run",
+    ],
+)
+def test_graph_closeout_requires_a_bound_consistent_verdict(change: str) -> None:
+    from polisyos.runtime.quality.argument_graph import build_argument_graph
+
+    closeout: dict[str, object] = {
+        "status": "closed",
+        "verdict": "can_closeout",
+        "can_closeout": True,
+    }
+    if change in {"hard_issue", "incomplete"}:
+        closeout["issues"] = [
+            {
+                "severity": "fail" if change == "hard_issue" else "incomplete",
+                "code": "evidence_gap",
+            }
+        ]
+    elif change == "blocking_finding":
+        closeout["blocking_findings"] = [{"code": "bad_issuer"}]
+    elif change == "wrong_run":
+        closeout["run_id"] = "another-run"
+    elif change == "hidden_limit":
+        closeout["limitations"] = [{"code": "test_limit", "severity": "limitation"}]
+    elif change == "text_flag":
+        closeout["can_closeout"] = "false"
+    elif change == "conflict":
+        closeout["verdict"] = "cannot_closeout"
+    elif change == "limited":
+        closeout.update(
+            status="closed_with_limitations",
+            verdict="can_closeout_with_limitations",
+            limitations=[{"code": "test_limit", "severity": "limitation"}],
+        )
+    graph = compile_runtime_policy_design_case(
+        run_id="closeout-binding",
+        job_id="job",
+        policy_design_case=policy_design_case(),
+        claims=[
+            {
+                "claim_id": "claim",
+                "claim_type": "factual",
+                "claim_use": "decision_support",
+                "text": "Check readiness.",
+                "argument_refs": ["a"],
+                "warrant_refs": ["w"],
+            }
+        ],
+        claim_registry={
+            "claims": [
+                {
+                    "claim_id": "claim",
+                    "data_refs": ["data:test"],
+                    "selected_norm_refs": ["norm:test"],
+                    "method_output_refs": ["method:test"],
+                }
+            ]
+        },
+        closeout_verdict=closeout,
+    ).model_dump(mode="json")
+    if change == "drop":
+        graph["closeout_refs"] = []
+    elif change == "replace":
+        graph["closeout_refs"][0]["closeout_ref"] = sha("9")
+    elif change == "detach":
+        graph["closeout_verdict"]["run_id"] = "another-run"
+
+    argument = build_argument_graph(graph)
+    projection = build_policy_design_case_projection_from_runtime_graph(
+        runtime_pdc_graph=graph,
+        surface="machine_projection",
+        audience=PolicyDesignCaseAudience.MACHINE,
+    )
+    truth = projection["closeout_truth"]
+    assert truth["can_closeout"] is (change in {"none", "limited"})
+    if change == "limited":
+        assert truth["status"] == "closed_with_limitations"
+        assert "test_limit" in truth["limitation_codes"]
+    assert argument["readiness"]
+    assert {row["status"] for row in argument["readiness"]} == {
+        "pass"
+        if change == "none"
+        else "closed_with_limitations"
+        if change == "limited"
+        else "blocked"
+    }
+
+
 def test_projection_backend_consumes_runtime_pdc_graph_as_source_of_truth() -> None:
     graph = compile_runtime_policy_design_case(
         run_id="run-24",

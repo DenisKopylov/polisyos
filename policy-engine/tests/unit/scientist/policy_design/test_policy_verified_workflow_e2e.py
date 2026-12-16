@@ -141,9 +141,7 @@ def _put_supplied_trinity(
     )
 
 
-def test_policy_verified_workflow_runs_end_to_end_with_verified_artifacts(
-    monkeypatch, tmp_path
-) -> None:
+def test_policy_verified_workflow_keeps_unproven_facts_unresolved(monkeypatch, tmp_path) -> None:
     store = FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store, return_selected_profile=True)
     base_state = GlobalState.empty(n_agents=5, n_firms=2)
@@ -229,6 +227,10 @@ def test_policy_verified_workflow_runs_end_to_end_with_verified_artifacts(
         "polisyos.scientist.validation.policy_verified.service._build_legal_toolkit",
         lambda ctx, state: _FakeLegalToolkit(),
     )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service.create_traced_gateway_client",
+        lambda **kwargs: None,
+    )
 
     state = ExperimentState(
         run_id="R_policy_verified_e2e",
@@ -275,14 +277,27 @@ def test_policy_verified_workflow_runs_end_to_end_with_verified_artifacts(
     verification_report = load_source_verification_report(
         store, result.state.source_verification_report_ref
     )
-    assert len(verification_report.verified_claims) == 1
-    assert verification_report.verified_claims[0].claim_type == "obligation"
+    assert verification_report.verification_cycles_completed == 2
+    assert verification_report.schema_version == "1.1"
+    assert verification_report.verifier_disagreement_rate is None
+    assert "verifier_disagreement_not_established" in verification_report.notes
+    assert result.state.params["verification_cycles_completed"] == 2
+    assert "gap_recovery_cycle_completed" in verification_report.notes
+    assert verification_report.verified_claims == []
+    assert verification_report.needs_expert_review is True
+    assert any(
+        gap.category == "semantic_relation_verification_missing"
+        for gap in verification_report.unresolved_critical_gaps
+    )
 
     verified_policy_report = load_verified_policy_report(
         store, result.state.verified_policy_report_ref
     )
-    assert verified_policy_report.verified_findings
+    assert verified_policy_report.verified_legal_basis == []
+    assert verified_policy_report.verified_findings == []
+    assert verified_policy_report.needs_expert_review is True
     assert verified_policy_report.policy_options
+    assert all(option.hypothesis_basis for option in verified_policy_report.policy_options)
     assert (
         result.state.reports_index[REPORT_GOVERNANCE_REPORT_REF].kind
         == "scientist.governance_report"

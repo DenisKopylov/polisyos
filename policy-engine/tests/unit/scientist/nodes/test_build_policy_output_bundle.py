@@ -13,10 +13,9 @@ import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
+from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import from_canonical_bytes
-from polisyos.core.contracts.scientist import GovernanceAccountabilityArtifactRef
 from polisyos.ir.analytics.decision_layer import (
     SocialWeightManifestArtifact,
     build_optimization_ambiguity_certificate,
@@ -784,7 +783,61 @@ def _phase3_ready_refs(cas_store) -> tuple[ArtifactRef, ArtifactRef]:
             note="deterministic path",
         ),
     )
-    return welfare_ref, ambiguity_ref
+    # These owner helpers return IR refs. Normalize them at the ExperimentState boundary,
+    # whose artifact indexes carry core ArtifactRef values.
+    return (
+        ArtifactRef.model_validate(welfare_ref.model_dump(mode="json"), strict=True),
+        ArtifactRef.model_validate(ambiguity_ref.model_dump(mode="json"), strict=True),
+    )
+
+
+def _persist_bound_policy_backtest_matrix(
+    cas_store: FileSystemCAS,
+    tmp_path: Path,
+    candidate_ref: ArtifactRef,
+) -> tuple[BacktestMatrixResult, InputRef]:
+    """Persist a real source-bound matrix for calibration readout coverage."""
+    from polisyos.ir.observation.bundles import BacktestPlanBundle, ContractCompatibilityTarget
+    from polisyos.scientist.governance.backtest_matrix import BacktestMatrixRunner
+    from polisyos.scientist.methods.backtesting.plan import (
+        HistoricalValidationPlan,
+        PredictionSource,
+    )
+
+    candidate_profile = candidate_ref.manifest_profile_sha256
+    assert candidate_profile is not None
+    candidate_input = InputRef(
+        artifact_id=candidate_ref.artifact_id,
+        role="candidate",
+        manifest_profile_sha256=candidate_profile,
+    )
+    historical_path = tmp_path / "policy-calibration-history.json"
+    historical_path.write_text('{"metric":[1.0,1.0]}', encoding="utf-8")
+    plan = HistoricalValidationPlan(
+        plan_id="policy-calibration-history",
+        historical_data_path=str(historical_path),
+        intervention_step=1,
+        ground_truth_outcomes={"metric": [1.0]},
+        target_metrics=["metric"],
+        prediction_source=PredictionSource.PROVIDED,
+        predicted_outcomes={"metric": [1.0]},
+    )
+    plan_bundle = BacktestPlanBundle(
+        contract_target=ContractCompatibilityTarget(
+            contract_id="policy_calibration_fixture",
+            contract_fqn="polisyos.tests.BacktestPlanBundle",
+        ),
+        required_fields=["metric"],
+        plans=[plan.model_dump(mode="json")],
+    )
+    matrix = BacktestMatrixRunner(cas_store).run(
+        dict.fromkeys(BacktestKind, plan_bundle),
+        report_id="BTM_policy",
+        inputs=[candidate_input],
+    )
+    assert matrix.backtest_report_ref is not None
+    assert matrix.backtest_report_ref.manifest_profile_sha256 is not None
+    return matrix, candidate_input
 
 
 def test_build_policy_output_bundle_skips_outside_policy_mode(
@@ -913,8 +966,12 @@ def test_build_policy_output_bundle_writes_refs(
     assert governance.translator_compliance_passed is None
     assert state.params["policy_promotion_result"] == stale_result.model_dump(mode="json")
     assert bundle.claims_ref == outcome.state.artifacts_index[ARTIFACT_CLAIMS_REF]
-    assert bundle.welfare_bundle_ref == welfare_ref
-    assert bundle.ambiguity_certificate_ref == ambiguity_ref
+    assert bundle.welfare_bundle_ref is not None
+    assert bundle.welfare_bundle_ref.model_dump(mode="json") == welfare_ref.model_dump(mode="json")
+    assert bundle.ambiguity_certificate_ref is not None
+    assert bundle.ambiguity_certificate_ref.model_dump(mode="json") == ambiguity_ref.model_dump(
+        mode="json"
+    )
     frontier_report = load_policy_frontier_report(cas_store, bundle.policy_frontier_report_ref)
     assert frontier_report.schema_version == "3.1"
     assert frontier_report.source_feasible_candidate_hashes == ()
@@ -1375,65 +1432,89 @@ def test_build_policy_output_bundle_refuses_when_phase3_gate_missing(
 
 
 def test_build_policy_output_bundle_embeds_calibration_validation_summary(
+    tmp_path: Path,
     execution_context,
     minimal_state,
     cas_store,
 ) -> None:
+    from polisyos.scientist.governance.accountability import (
+        build_governance_accountability_artifact,
+        persist_governance_accountability_artifact,
+    )
+    from polisyos.scientist.governance.calibration_validation import (
+        load_calibration_validation_bundle,
+    )
+    from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+
     candidate = _candidate()
     welfare_ref, ambiguity_ref = _phase3_ready_refs(cas_store)
     state = minimal_state.model_copy(deep=True)
-    candidate_ref = ArtifactRef(
-        artifact_id="sha256:" + "1" * 64,
-        kind="scientist.test",
-        media_type="application/json",
+    candidate_ref = persist_policy_candidate_schema(
+        cas_store,
+        candidate,
+        return_selected_profile=True,
+    )
+    backtest_matrix, candidate_input = _persist_bound_policy_backtest_matrix(
+        cas_store, tmp_path, candidate_ref
+    )
+    assert backtest_matrix.backtest_report_ref is not None
+    report_manifest = cas_store.get_manifest(
+        ArtifactRef.model_validate(backtest_matrix.backtest_report_ref.model_dump(mode="json"))
+    )
+    assert [edge for edge in report_manifest.inputs if edge.role == "candidate"] == [
+        candidate_input
+    ]
+    accountability_artifact = build_governance_accountability_artifact(
+        run_id="R_policy_c5b",
+        candidate_ref=candidate_ref,
+        governance_verdict="approve",
+        eligible_for_promotion=False,
+        stress_summary={"worst_scenario": StressScenarioKind.TRADE_DISRUPTION.value},
+    )
+    accountability_ref = persist_governance_accountability_artifact(
+        cas_store, accountability_artifact, inputs=[candidate_input]
+    )
+    calibration_bundle = CalibrationValidationBundle(
+        run_id="R_policy_c5b",
+        candidate_ref=candidate_ref,
+        governance_verdict="approve",
+        status="completed",
+        backtest_matrix=backtest_matrix,
+        stress_scenarios=StressScenarioResult(
+            report_id="stress_policy",
+            robustness_score=0.73,
+            worst_scenario=StressScenarioKind.TRADE_DISRUPTION,
+        ),
+        leaderboard_entry=CalibrationLeaderboardEntry(
+            entry_id="leaderboard_policy",
+            run_id="R_policy_c5b",
+            candidate_ref=candidate_ref,
+            metrics=CalibrationLeaderboardMetrics(
+                calibration_fit_score=0.88,
+                backtest_matrix_score=backtest_matrix.composite_score,
+                stress_robustness_score=0.73,
+                specification_curve_robustness=0.7,
+                transportability_score=0.81,
+                interference_fit=0.76,
+                strategic_response_plausibility=0.82,
+                governance_verdict="approve",
+                adversarial_passed=True,
+                eligible_for_promotion=True,
+                composite_score=0.8,
+            ),
+            worst_backtest_kind=backtest_matrix.worst_kind,
+            worst_stress_scenario=StressScenarioKind.TRADE_DISRUPTION,
+        ),
+        governance_accountability_ref=accountability_ref,
+        governance_accountability_summary=accountability_artifact.compact_summary(),
     )
     calibration_validation_ref = persist_calibration_validation_bundle(
         cas_store,
-        CalibrationValidationBundle(
-            run_id="R_policy_c5b",
-            candidate_ref=candidate_ref,
-            governance_verdict="approve",
-            status="completed",
-            backtest_matrix=BacktestMatrixResult(
-                report_id="BTM_policy",
-                composite_score=0.79,
-                worst_kind=BacktestKind.DISTRESS,
-            ),
-            stress_scenarios=StressScenarioResult(
-                report_id="stress_policy",
-                robustness_score=0.73,
-                worst_scenario=StressScenarioKind.TRADE_DISRUPTION,
-            ),
-            leaderboard_entry=CalibrationLeaderboardEntry(
-                entry_id="leaderboard_policy",
-                run_id="R_policy_c5b",
-                candidate_ref=candidate_ref,
-                metrics=CalibrationLeaderboardMetrics(
-                    calibration_fit_score=0.88,
-                    backtest_matrix_score=0.79,
-                    stress_robustness_score=0.73,
-                    specification_curve_robustness=0.7,
-                    transportability_score=0.81,
-                    interference_fit=0.76,
-                    strategic_response_plausibility=0.82,
-                    governance_verdict="approve",
-                    adversarial_passed=True,
-                    eligible_for_promotion=True,
-                    composite_score=0.8,
-                ),
-                worst_backtest_kind=BacktestKind.DISTRESS,
-                worst_stress_scenario=StressScenarioKind.TRADE_DISRUPTION,
-            ),
-            governance_accountability_ref=GovernanceAccountabilityArtifactRef(
-                artifact_id="sha256:" + "9" * 64
-            ),
-            governance_accountability_summary={
-                "risk_weighted_verdict": "needs_revision",
-                "requires_human_review": False,
-                "selected_threshold": 0.55,
-            },
-        ),
+        calibration_bundle,
+        inputs=[candidate_input],
+        return_selected_profile=True,
     )
+    assert calibration_validation_ref.manifest_profile_sha256 is not None
     state.params.update(
         {
             "workflow_id": "scientist_policy_design",
@@ -1460,10 +1541,47 @@ def test_build_policy_output_bundle_embeds_calibration_validation_summary(
         outcome.state.artifacts_index[ARTIFACT_POLICY_OUTPUT_BUNDLE_REF],
     )
     dossier = load_champion_policy_dossier(cas_store, bundle.champion_policy_dossier_ref)
-    assert dossier.calibration_validation_summary["composite_score"] == 0.8
-    assert dossier.calibration_validation_summary["worst_backtest_kind"] == "distress"
+    fresh_calibration = load_calibration_validation_bundle(cas_store, calibration_validation_ref)
+    assert fresh_calibration.leaderboard_entry is not None
+    assert fresh_calibration.backtest_matrix is not None
+    assert dossier.calibration_validation_summary == fresh_calibration.readout_summary()
+    assert dossier.calibration_validation_summary["backtest_report_status"] == "available"
+    assert dossier.calibration_validation_summary["composite_score_purpose"] == (
+        "candidate_diagnostic"
+    )
+    assert fresh_calibration.backtest_matrix.worst_kind is not None
+    assert dossier.calibration_validation_summary["composite_score"] == (
+        fresh_calibration.leaderboard_entry.metrics.composite_score
+    )
+    assert dossier.calibration_validation_summary["composite_score"] is not None
+    assert dossier.calibration_validation_summary["worst_backtest_kind"] == (
+        fresh_calibration.leaderboard_entry.worst_backtest_kind.value
+    )
+    assert dossier.calibration_validation_summary["eligible_for_promotion"] is False
     assert dossier.accountability_summary["risk_weighted_verdict"] == "needs_revision"
     assert bundle.governance_accountability_artifact_ref is not None
+
+    # A self-reported Matrix score without its report edge is withheld by the same consumer.
+    unlinked_bundle = calibration_bundle.model_copy(
+        update={
+            "backtest_matrix": backtest_matrix.model_copy(update={"backtest_report_ref": None})
+        },
+        deep=True,
+    )
+    unlinked_ref = persist_calibration_validation_bundle(
+        cas_store,
+        unlinked_bundle,
+        inputs=[candidate_input],
+        return_selected_profile=True,
+    )
+    assert unlinked_ref != calibration_validation_ref
+    unlinked_calibration = load_calibration_validation_bundle(cas_store, unlinked_ref)
+    unlinked_summary = unlinked_calibration.readout_summary()
+    assert unlinked_summary["backtest_report_status"] == "not_linked"
+    assert unlinked_summary["composite_score"] is None
+    assert unlinked_summary["worst_backtest_kind"] is None
+    assert unlinked_summary["eligible_for_promotion"] is False
+    assert "backtest_matrix_report_not_established" in unlinked_summary["gap_flags"]
 
 
 def test_build_policy_output_bundle_degrades_invalid_distributional_report(

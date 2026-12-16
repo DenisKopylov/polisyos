@@ -75,7 +75,7 @@ _CASES: list[
         load_source_verification_report,
         SourceVerificationReportRef,
         "polisyos.scientist.SourceVerificationReport",
-        "1.0",
+        "1.1",
     ),
     (
         "verified_policy_report",
@@ -238,3 +238,36 @@ def test_legal_candidate_reader_preserves_historical_profileless_v1_0_pack(tmp_p
     assert loaded.schema_version == "1.0"
     assert loaded.request_id == "legacy-pack"
     assert loaded.legal_retrieval_status == []
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("verifier_disagreement_rate", 0.0), ("verified_claim_citation_coverage_pct", 100.0)],
+)
+def test_unmeasured_legal_verification_metrics_cannot_be_admitted(
+    tmp_path,
+    field: str,
+    value: float,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    real = SourceVerificationReport(request_id="unmeasured")
+    with pytest.raises(ValueError, match="not_established"):
+        SourceVerificationReport.model_validate({**real.model_dump(), field: value})
+    # Force the old numeric interpretation under exactly the same manifest markers.
+    invalid = real.model_copy(update={field: value})
+    with pytest.raises(ValueError, match="not_established"):
+        persist_source_verification_report(store, invalid)
+    selected = store.put_json(
+        invalid,
+        PutOptions(
+            kind="scientist.source_verification_report",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.SourceVerificationReport", version="1.1"),
+            canon=CanonInfo.from_spec(_CANON_SPEC),
+        ),
+        canon_spec=_CANON_SPEC,
+        return_selected_profile=True,
+    )
+    ref = SourceVerificationReportRef.model_validate(selected.model_dump())
+    with pytest.raises((CanonicalProfileRefusalError, ValueError)):
+        load_source_verification_report(store, ref)

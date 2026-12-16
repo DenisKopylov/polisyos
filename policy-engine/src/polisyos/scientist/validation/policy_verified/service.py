@@ -73,6 +73,8 @@ _POLICY_VERIFIED_TOOLKIT_ERRORS = (
 _POLICY_VERIFIED_JSON_ERRORS = (TypeError, ValueError, json.JSONDecodeError)
 _POLICY_VERIFIED_ASYNC_RUN_ERRORS = (RuntimeError, TypeError, ValueError)
 POLICY_VERIFIED_HARDCODED_FORMALIZER_STRANGLED = "policy_verified_hardcoded_formalizer_strangled"
+_VERIFIED_FINDINGS_LIMIT = 30
+_CONSTRAINTS_AND_TIMING_LIMIT = 20
 
 
 def build_policy_request_frame(ctx: ExecutionContext, state: ExperimentState) -> PolicyRequestFrame:
@@ -235,47 +237,46 @@ def verify_source_pack(
     candidate_pack: LegalCandidatePack,
     source_pack: LegalSourcePack,
 ) -> SourceVerificationReport:
-    """Validate legal source coverage and merge optional LLM verification findings."""
+    """Record source bindings and unresolved legal claim-verification limits."""
     baseline_claims = _baseline_verified_claims(candidate_pack, source_pack)
-    gaps = _initial_gaps(source_pack, baseline_claims)
+    gaps = _initial_gaps(candidate_pack, source_pack, baseline_claims)
     report = SourceVerificationReport(
         request_id=frame.request_id,
         verified_claims=baseline_claims,
         unresolved_critical_gaps=gaps,
         verified_claim_citation_coverage_pct=_claim_citation_coverage_pct(baseline_claims),
-        verification_cycles_completed=max(
-            1, _int_param(state, "verification_cycles_completed", 0) + 1
-        ),
+        # A fresh verification starts its own cycle. Recovery owns the accumulated count.
+        verification_cycles_completed=1,
         needs_expert_review=any(gap.severity == "critical" for gap in gaps),
         source_statuses={
             **dict(candidate_pack.source_statuses),
             **dict(source_pack.source_statuses),
         },
-        notes=["baseline_source_verification"],
+        notes=[
+            "baseline_source_verification",
+            "legal_claim_relation_verification_not_established",
+            "verifier_disagreement_not_established",
+        ],
     )
-    llm_claims, llm_gaps, verifier_calls, adjudicator_calls, disagreement_rate = (
-        _maybe_verify_with_llm(
-            state=state,
-            frame=frame,
-            source_pack=source_pack,
-            baseline_claims=baseline_claims,
-        )
+    llm_candidate_gaps, llm_gaps, verifier_calls = _maybe_verify_with_llm(
+        state=state,
+        frame=frame,
+        source_pack=source_pack,
     )
-    if llm_claims:
-        merged = _merge_verified_claims(report.verified_claims, llm_claims)
+    all_gaps = _merge_gaps(report.unresolved_critical_gaps, llm_candidate_gaps)
+    all_gaps = _merge_gaps(all_gaps, llm_gaps)
+    if verifier_calls or llm_candidate_gaps or llm_gaps:
         report = report.model_copy(
             update={
-                "verified_claims": merged,
-                "unresolved_critical_gaps": _merge_gaps(report.unresolved_critical_gaps, llm_gaps),
+                "unresolved_critical_gaps": all_gaps,
                 "verifier_calls_total": verifier_calls,
-                "adjudicator_calls_total": adjudicator_calls,
-                "verifier_disagreement_rate": disagreement_rate,
-                "verified_claim_citation_coverage_pct": _claim_citation_coverage_pct(merged),
                 "needs_expert_review": report.needs_expert_review
-                or any(gap.severity == "critical" for gap in llm_gaps),
-                "notes": [*report.notes, "llm_source_verification"],
+                or any(gap.severity == "critical" for gap in all_gaps),
+                "notes": [*report.notes, "llm_source_verification_candidate_only"],
             }
         )
+    elif all_gaps != report.unresolved_critical_gaps:
+        report = report.model_copy(update={"unresolved_critical_gaps": all_gaps})
     return report
 
 
@@ -286,9 +287,8 @@ def review_source_gaps(
     report: SourceVerificationReport,
 ) -> SourceVerificationReport:
     """Augment source verification with bundle-level coverage gap review."""
+    report = report.for_current_use()
     gaps = list(report.unresolved_critical_gaps)
-    if not gaps and report.verified_claims:
-        return report
     extra_gaps = []
     for bundle in source_pack.source_bundles:
         if any(claim.bundle_id == bundle.bundle_id for claim in report.verified_claims):
@@ -423,46 +423,41 @@ def recover_source_gaps(
         max_reference_hops=_int_param(state, "max_reference_hops", 2),
     )
     merged_source_pack = _merge_source_packs(source_pack, expanded_retry_pack)
-    retry_state = state.model_copy(
-        deep=True,
-        update={
-            "params": {
-                **state.params,
-                "verification_cycles_completed": reviewed_report.verification_cycles_completed,
-            }
-        },
-    )
-    retry_report = verify_source_pack(
-        ctx,
-        retry_state,
-        frame,
-        merged_candidate_pack,
-        merged_source_pack,
-    )
+    # Verification reads the node's admitted state. The owning node journals the
+    # new cycle count only once, after it has persisted the recovered report.
+    retry_report = verify_source_pack(ctx, state, frame, merged_candidate_pack, merged_source_pack)
     merged_claims = _merge_verified_claims(
         reviewed_report.verified_claims, retry_report.verified_claims
     )
-    recomputed_gaps = _initial_gaps(merged_source_pack, merged_claims)
-    merged_gaps = _merge_gaps(recomputed_gaps, retry_report.unresolved_critical_gaps)
+    recomputed_gaps = _initial_gaps(merged_candidate_pack, merged_source_pack, merged_claims)
+    # A new search may fill a missing bundle. Its silence cannot resolve a
+    # prior reviewer finding or confer semantic proof on an earlier proposal.
+    unresolved = [
+        gap
+        for gap in reviewed_report.unresolved_critical_gaps
+        if gap.category != "no_source_bundles" or not merged_source_pack.source_bundles
+    ]
+    merged_gaps = _merge_gaps(
+        _merge_gaps(unresolved, recomputed_gaps), retry_report.unresolved_critical_gaps
+    )
     final_report = reviewed_report.model_copy(
         update={
             "verified_claims": merged_claims,
             "unresolved_critical_gaps": merged_gaps,
-            "verification_cycles_completed": max(
-                reviewed_report.verification_cycles_completed,
-                retry_report.verification_cycles_completed,
-            ),
+            "verification_cycles_completed": completed_cycles + 1,
             "verifier_calls_total": reviewed_report.verifier_calls_total
             + retry_report.verifier_calls_total,
             "adjudicator_calls_total": reviewed_report.adjudicator_calls_total
             + retry_report.adjudicator_calls_total,
-            "verifier_disagreement_rate": max(
-                reviewed_report.verifier_disagreement_rate,
-                retry_report.verifier_disagreement_rate,
-            ),
             "verified_claim_citation_coverage_pct": _claim_citation_coverage_pct(merged_claims),
             "needs_expert_review": any(gap.severity == "critical" for gap in merged_gaps),
-            "notes": [*reviewed_report.notes, "gap_recovery_cycle_completed"],
+            "source_statuses": {
+                **reviewed_report.source_statuses,
+                **retry_report.source_statuses,
+            },
+            "notes": _dedupe_texts(
+                [*reviewed_report.notes, *retry_report.notes, "gap_recovery_cycle_completed"]
+            ),
         }
     )
     return merged_candidate_pack, merged_source_pack, final_report
@@ -473,7 +468,8 @@ def draft_policy_option_set(
     frame: PolicyRequestFrame,
     report: SourceVerificationReport,
 ) -> PolicyOptionSet:
-    """Create verified and hypothesis policy options from source verification results."""
+    """Create verified options only from admitted claims and retain hypotheses for gaps."""
+    report = report.for_current_use()
     verified_claims = report.verified_claims
     citations = sorted({claim.citation_label for claim in verified_claims if claim.citation_label})
     constraints = [
@@ -489,24 +485,28 @@ def draft_policy_option_set(
         for claim in verified_claims
         if claim.claim_type in {"temporal", "enters_into_force"}
     ][:6]
-    verified_option = PolicyOption(
-        option_id="verified_option_1",
-        title="Verified policy option",
-        summary=frame.policy_question,
-        intervention_outline={
-            "policy_question": frame.policy_question,
-            "domain": frame.policy_domain or "custom",
-        },
-        legal_basis_refs=citations,
-        evidence_links=[
-            PolicyEvidenceLink(option_id="verified_option_1", claim_id=claim.claim_id)
-            for claim in verified_claims[:20]
-        ],
-        constraints=constraints,
-        thresholds=thresholds,
-        timing=timing,
-        notes=["verified_only_option"],
-    )
+    verified_options: list[PolicyOption] = []
+    if verified_claims:
+        verified_options.append(
+            PolicyOption(
+                option_id="verified_option_1",
+                title="Verified policy option",
+                summary=frame.policy_question,
+                intervention_outline={
+                    "policy_question": frame.policy_question,
+                    "domain": frame.policy_domain or "custom",
+                },
+                legal_basis_refs=citations,
+                evidence_links=[
+                    PolicyEvidenceLink(option_id="verified_option_1", claim_id=claim.claim_id)
+                    for claim in verified_claims[:20]
+                ],
+                constraints=constraints,
+                thresholds=thresholds,
+                timing=timing,
+                notes=["verified_only_option"],
+            )
+        )
     hypothesis_options: list[PolicyOption] = []
     if bool(state.params.get("allow_hypotheses", True)) and report.unresolved_critical_gaps:
         hypothesis_options.append(
@@ -524,7 +524,7 @@ def draft_policy_option_set(
         )
     return PolicyOptionSet(
         request_id=frame.request_id,
-        verified_options=[verified_option],
+        verified_options=verified_options,
         hypothesis_options=hypothesis_options,
     )
 
@@ -556,7 +556,10 @@ def build_verified_policy_report(
         constraints_and_timing.extend(option.constraints)
         constraints_and_timing.extend(option.thresholds)
         constraints_and_timing.extend(option.timing)
-    verified_findings = [_format_verified_finding(claim) for claim in report.verified_claims[:30]]
+    verified_findings = [
+        _format_verified_finding(claim)
+        for claim in report.verified_claims[:_VERIFIED_FINDINGS_LIMIT]
+    ]
     intervention_legal_basis_map = {
         option.option_id: list(option.legal_basis_refs)
         for option in [*option_set.verified_options, *option_set.hypothesis_options]
@@ -592,7 +595,7 @@ def build_verified_policy_report(
         executive_summary=executive_summary,
         verified_legal_basis=report.verified_claims,
         policy_options=[*option_set.verified_options, *option_set.hypothesis_options],
-        constraints_and_timing=constraints_and_timing[:20],
+        constraints_and_timing=constraints_and_timing[:_CONSTRAINTS_AND_TIMING_LIMIT],
         simulation_and_causal_implications=simulation_notes,
         verified_findings=verified_findings,
         hypotheses=[option.summary for option in option_set.hypothesis_options],
@@ -761,74 +764,122 @@ def _baseline_verified_claims(
     candidate_pack: LegalCandidatePack,
     source_pack: LegalSourcePack,
 ) -> list[VerifiedLegalClaim]:
-    fact_map = {fact.fact_id: fact for fact in candidate_pack.fact_hits}
-    claims: list[VerifiedLegalClaim] = []
-    for bundle in source_pack.source_bundles:
-        valid_anchors = {anchor.anchor for anchor in bundle.primary_anchors}
-        for fact_id in bundle.candidate_fact_ids:
-            fact = fact_map.get(fact_id)
-            if fact is None or not fact.source_quote_uk.strip():
-                continue
-            if (
-                fact.provision_anchor
-                and valid_anchors
-                and fact.provision_anchor not in valid_anchors
-            ):
-                continue
-            claim_type = _claim_type_from_fact(fact)
-            claim_id = _stable_id(
-                "claim", bundle.bundle_id, fact.fact_id, claim_type, fact.fact_text
-            )
-            claims.append(
-                VerifiedLegalClaim(
-                    claim_id=claim_id,
-                    bundle_id=bundle.bundle_id,
-                    doc_id=fact.doc_id,
-                    version_id=fact.version_id,
-                    anchor=fact.provision_anchor or next(iter(valid_anchors), ""),
-                    citation_label=fact.provision_citation,
-                    claim_type=claim_type,
-                    claim_text=fact.fact_text,
-                    quote=fact.source_quote_uk,
-                    quote_offsets=None,
-                    confidence=max(0.5, min(float(fact.confidence), 0.99)),
-                    needs_additional_sources=False,
-                )
-            )
-    return _merge_verified_claims([], claims)
+    """Keep Lex candidates unverified until a typed semantic proof is available.
+
+    The current legal source-relation owner explicitly remains candidate-only.
+    Exact document, version, anchor, and quote binding establishes where text came
+    from; it does not establish that an extracted or translated claim is entailed
+    by that text. LegalSourcePack carries no independent semantic proof receipt.
+    """
+    del candidate_pack, source_pack
+    return []
 
 
 def _initial_gaps(
-    source_pack: LegalSourcePack, claims: list[VerifiedLegalClaim]
+    candidate_pack: LegalCandidatePack,
+    source_pack: LegalSourcePack,
+    claims: list[VerifiedLegalClaim],
 ) -> list[SourceCoverageGap]:
+    """Report exact source-binding failures and the missing semantic admission proof."""
     claimed_bundle_ids = {claim.bundle_id for claim in claims}
+    facts_by_id = {fact.fact_id: fact for fact in candidate_pack.fact_hits}
     gaps: list[SourceCoverageGap] = []
+    if not source_pack.source_bundles:
+        gaps.append(
+            SourceCoverageGap(
+                gap_id=_stable_id(
+                    "gap", candidate_pack.request_id, "no_selected_legal_source_bundle"
+                ),
+                category="no_source_bundles",
+                description=(
+                    "No selected legal source bundle is available; legal claims remain unverified."
+                ),
+                severity="critical",
+                suggested_queries=candidate_pack.queries[:3],
+            )
+        )
+        return gaps
+
     for bundle in source_pack.source_bundles:
         if bundle.bundle_id in claimed_bundle_ids:
             continue
+        candidate_ids = list(dict.fromkeys(bundle.candidate_fact_ids))
+        bindings: list[tuple[str, str]] = []
+        for fact_id in candidate_ids:
+            fact = facts_by_id.get(fact_id)
+            reason = (
+                "candidate_fact_not_in_selected_pack"
+                if fact is None
+                else _candidate_fact_source_binding_reason(fact, bundle)
+            )
+            bindings.append((fact_id, reason))
+
+        if any(
+            reason == "semantic_relation_verification_not_established" for _, reason in bindings
+        ):
+            category = "semantic_relation_verification_missing"
+        elif bindings:
+            category = "candidate_source_binding_unverified"
+        else:
+            category = "no_quote_backed_claims"
+
+        binding_summary = (
+            "; ".join(f"{fact_id}:{reason}" for fact_id, reason in bindings)
+            if bindings
+            else "no_candidate_fact_associated_with_bundle"
+        )
         gaps.append(
             SourceCoverageGap(
-                gap_id=_stable_id("gap", bundle.bundle_id, "no_quote_backed_claims"),
-                category="no_quote_backed_claims",
-                description=f"No quote-backed verified claim extracted for {bundle.doc_name or bundle.doc_id}.",
-                severity="critical"
-                if bundle.source_family in {"approval_bundle", "amendment_bundle"}
-                else "warning",
+                gap_id=_stable_id("gap", bundle.bundle_id, "legal_claim_admission_unresolved"),
+                category=category,
+                description=(
+                    f"Legal claims for {bundle.doc_name or bundle.doc_id} remain unresolved. "
+                    f"Candidate bindings: {binding_summary}. Independent legal "
+                    "claim-to-source semantic verification is not established; no candidate "
+                    "was admitted."
+                ),
+                severity="critical",
                 related_bundle_ids=[bundle.bundle_id],
-                suggested_queries=[bundle.doc_name or bundle.doc_reestr_code or bundle.doc_id],
+                suggested_queries=_dedupe_texts(
+                    [*candidate_pack.queries[:3], bundle.doc_name, bundle.doc_reestr_code]
+                ),
             )
         )
     return gaps
 
 
-def _claim_type_from_fact(fact: LegalFactResult) -> str:
-    if fact.threshold_bearing or (fact.thresholds_json and fact.thresholds_json != "[]"):
-        return "threshold"
-    if fact.norm_type_canon:
-        return fact.norm_type_canon
-    if fact.norm_type:
-        return fact.norm_type
-    return fact.predicate or "applicability"
+def _candidate_fact_source_binding_reason(
+    fact: LegalFactResult,
+    bundle: LegalSourceBundle,
+) -> str:
+    """Check exact source identity without treating it as semantic proof."""
+    if not fact.doc_id or fact.doc_id != bundle.doc_id:
+        return "document_identity_mismatch"
+    if not fact.version_id or not bundle.version_id or fact.version_id != bundle.version_id:
+        return "version_identity_mismatch"
+    if not fact.provision_anchor:
+        return "provision_anchor_missing"
+    anchors = [
+        anchor for anchor in bundle.primary_anchors if anchor.anchor == fact.provision_anchor
+    ]
+    if not anchors:
+        return "provision_anchor_not_selected"
+    if len(anchors) != 1:
+        return "provision_anchor_not_unique"
+    anchor = anchors[0]
+    if (
+        anchor.doc_id != fact.doc_id
+        or not anchor.version_id
+        or anchor.version_id != fact.version_id
+    ):
+        return "source_anchor_identity_mismatch"
+    if not fact.source_quote_uk:
+        return "source_quote_missing"
+    if fact.source_quote_uk not in anchor.provision_text:
+        return "source_quote_not_exact_in_anchor"
+    if fact.fact_text != fact.source_quote_uk:
+        return "claim_text_not_identical_to_source_quote"
+    return "semantic_relation_verification_not_established"
 
 
 def _claim_citation_coverage_pct(claims: list[VerifiedLegalClaim]) -> float:
@@ -860,8 +911,14 @@ def _merge_gaps(
     additions: list[SourceCoverageGap],
 ) -> list[SourceCoverageGap]:
     merged: dict[str, SourceCoverageGap] = {}
+    severity = {"info": 0, "warning": 1, "critical": 2}
     for gap in [*baseline, *additions]:
-        merged[gap.gap_id] = gap
+        old = merged.get(gap.gap_id)
+        if old is None or (not gap.resolved, severity[gap.severity]) > (
+            not old.resolved,
+            severity[old.severity],
+        ):
+            merged[gap.gap_id] = gap
     return list(merged.values())
 
 
@@ -947,26 +1004,31 @@ def _maybe_verify_with_llm(
     state: ExperimentState,
     frame: PolicyRequestFrame,
     source_pack: LegalSourcePack,
-    baseline_claims: list[VerifiedLegalClaim],
-) -> tuple[list[VerifiedLegalClaim], list[SourceCoverageGap], int, int, float]:
+) -> tuple[list[SourceCoverageGap], list[SourceCoverageGap], int]:
+    """Keep LLM claim proposals explicitly unresolved while retaining calls and gaps."""
     client = create_traced_gateway_client(
         model_name=str(state.params.get("source_verifier_model") or "gpt-5.4"),
         run_id=state.run_id,
         provider_hint=str(state.params.get("llm_provider") or "") or None,
     )
     if client is None or not source_pack.source_bundles:
-        return [], [], 0, 0, 0.0
+        return [], [], 0
 
-    async def _run() -> tuple[list[VerifiedLegalClaim], list[SourceCoverageGap], int]:
+    async def _run() -> tuple[
+        list[SourceCoverageGap],
+        list[SourceCoverageGap],
+        int,
+    ]:
         sem = asyncio.Semaphore(8)
         max_calls = _int_param(state, "max_verifier_calls", 500)
         bundles = source_pack.source_bundles[:max_calls]
-        claims: list[VerifiedLegalClaim] = []
-        gaps: list[SourceCoverageGap] = []
 
         async def _verify_bundle(
             bundle: LegalSourceBundle,
-        ) -> tuple[list[VerifiedLegalClaim], list[SourceCoverageGap]]:
+        ) -> tuple[
+            list[SourceCoverageGap],
+            list[SourceCoverageGap],
+        ]:
             async with sem:
                 user_payload = {
                     "policy_question": frame.policy_question,
@@ -984,82 +1046,78 @@ def _maybe_verify_with_llm(
                 payload = _parse_json_object(response.content)
                 if not isinstance(payload, dict):
                     return [], []
-                parsed_claims: list[VerifiedLegalClaim] = []
-                for item in (
-                    payload.get("claims", []) if isinstance(payload.get("claims"), list) else []
-                ):
+                bundle_candidate_gaps: list[SourceCoverageGap] = []
+                bundle_gaps: list[SourceCoverageGap] = []
+                raw_claims = payload.get("claims", [])
+                for item in raw_claims if isinstance(raw_claims, list) else []:
                     if not isinstance(item, dict):
                         continue
-                    anchor = str(item.get("anchor") or "").strip()
-                    quote = str(item.get("quote") or "").strip()
                     claim_text = str(item.get("claim_text") or "").strip()
-                    claim_type = str(item.get("claim_type") or "").strip()
-                    if not (anchor and quote and claim_text and claim_type):
+                    if not claim_text:
                         continue
-                    parsed_claims.append(
-                        VerifiedLegalClaim(
-                            claim_id=_stable_id(
-                                "claim", bundle.bundle_id, anchor, claim_type, claim_text
+                    anchor = str(item.get("anchor") or "").strip()
+                    claim_type = str(item.get("claim_type") or "").strip()
+                    quote = str(item.get("quote") or "").strip()
+                    bundle_candidate_gaps.append(
+                        SourceCoverageGap(
+                            gap_id=_stable_id(
+                                "gap",
+                                bundle.bundle_id,
+                                "llm_claim_candidate_unverified",
+                                anchor,
+                                claim_type,
+                                claim_text,
                             ),
-                            bundle_id=bundle.bundle_id,
-                            doc_id=bundle.doc_id,
-                            version_id=bundle.version_id,
-                            anchor=anchor,
-                            citation_label=str(item.get("citation_label") or "").strip(),
-                            claim_type=claim_type,
-                            claim_text=claim_text,
-                            quote=quote,
-                            confidence=float(item.get("confidence") or 0.7),
-                            needs_additional_sources=bool(
-                                item.get("needs_additional_sources", False)
+                            category="llm_claim_candidate_unverified",
+                            description=(
+                                "LLM-proposed claim remains candidate-only because independent "
+                                "legal claim-to-source semantic verification is unavailable: "
+                                f"{claim_text}"
                             ),
+                            severity="warning",
+                            related_bundle_ids=[bundle.bundle_id],
+                            suggested_queries=_dedupe_texts([frame.policy_question, quote]),
                         )
                     )
-                parsed_gaps = [
-                    SourceCoverageGap(
-                        gap_id=_stable_id(
-                            "gap",
-                            bundle.bundle_id,
-                            str(item.get("category") or ""),
-                            str(item.get("description") or ""),
-                        ),
-                        category=str(item.get("category") or "unresolved"),
-                        description=str(item.get("description") or "Unresolved source ambiguity."),
-                        severity="warning",
-                        related_bundle_ids=[bundle.bundle_id],
+                raw_unresolved = payload.get("unresolved", [])
+                for item in raw_unresolved if isinstance(raw_unresolved, list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    description = str(
+                        item.get("description") or "Unresolved source ambiguity."
+                    ).strip()
+                    category = str(item.get("category") or "unresolved").strip()
+                    bundle_gaps.append(
+                        SourceCoverageGap(
+                            gap_id=_stable_id("gap", bundle.bundle_id, category, description),
+                            category=category,
+                            description=description,
+                            severity="warning",
+                            related_bundle_ids=[bundle.bundle_id],
+                        )
                     )
-                    for item in payload.get("unresolved", [])
-                    if isinstance(item, dict)
-                ]
-                return parsed_claims, parsed_gaps
+                return bundle_candidate_gaps, bundle_gaps
 
         results = await asyncio.gather(
             *[_verify_bundle(bundle) for bundle in bundles],
             return_exceptions=True,
         )
+        candidate_gaps: list[SourceCoverageGap] = []
+        gaps: list[SourceCoverageGap] = []
         for outcome in results:
             if isinstance(outcome, BaseException):
                 if isinstance(outcome, (AssertionError, KeyboardInterrupt, SystemExit)):
                     raise outcome
                 continue
-            bundle_claims, bundle_gaps = outcome
-            claims.extend(bundle_claims)
+            bundle_candidate_gaps, bundle_gaps = outcome
+            candidate_gaps.extend(bundle_candidate_gaps)
             gaps.extend(bundle_gaps)
-        return claims, gaps, len(bundles)
+        return candidate_gaps, gaps, len(bundles)
 
     try:
-        claims, gaps, verifier_calls = asyncio.run(_run())
+        return asyncio.run(_run())
     except _POLICY_VERIFIED_ASYNC_RUN_ERRORS:
-        return [], [], 0, 0, 0.0
-    disagreement_rate = 0.0
-    if baseline_claims and claims:
-        baseline_keys = {(c.anchor, c.claim_type, c.claim_text) for c in baseline_claims}
-        llm_keys = {(c.anchor, c.claim_type, c.claim_text) for c in claims}
-        disagreement_rate = round(
-            1.0 - (len(baseline_keys & llm_keys) / max(len(llm_keys), 1)),
-            4,
-        )
-    return claims, gaps, verifier_calls, 0, disagreement_rate
+        return [], [], 0
 
 
 def _parse_json_object(text: str) -> dict[str, Any] | None:

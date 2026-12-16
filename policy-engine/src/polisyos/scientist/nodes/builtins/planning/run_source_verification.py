@@ -46,6 +46,8 @@ _SPEC = NodeSpec(
         "legal_candidate_pack_ref",
         "legal_source_pack_ref",
         "params.max_verifier_calls",
+        "params.source_verifier_model",
+        "params.llm_provider",
         "artifacts_index",
     ],
     state_writes=[
@@ -71,12 +73,6 @@ class RunSourceVerificationNode:
         return _SPEC
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
-        if (
-            state.source_verification_report_ref is not None
-            and ARTIFACT_SOURCE_VERIFICATION_REPORT_REF in state.artifacts_index
-        ):
-            return NodeOutcome(status="ok", state=state)
-
         request_ref = state.policy_request_ref or state.artifacts_index.get(
             ARTIFACT_POLICY_REQUEST_FRAME_REF
         )
@@ -97,6 +93,8 @@ class RunSourceVerificationNode:
                     )
                 ],
             )
+        # A selected v1 report has no receipt for semantic claim verification.
+        # Always recompute from this invocation's source pack.
         frame = load_policy_request_frame(
             ctx.store, PolicyRequestFrameRef.model_validate(request_ref.model_dump())
         )

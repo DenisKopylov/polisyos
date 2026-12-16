@@ -3,17 +3,26 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
 from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
-from polisyos.core.canon import from_canonical_bytes
-from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef, DataViewRequestRef
+from polisyos.core.contracts.fabric import (
+    DataSnapshotOwnerBound,
+    DataSnapshotRef,
+    DataViewRequestRef,
+)
 from polisyos.core.contracts.scientist import GovernanceReportRef
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
+from polisyos.ir.analytics.cross_graph import (
+    EvidenceSourceKind,
+    EvidenceSourceState,
+    EvidenceSourceStatus,
+)
 from polisyos.ir.connectors import DataVersion, FetchResult, QualityTier, VersionStrategy
 from polisyos.ir.model_layer.queries import DataViewRequest
 from polisyos.lex.knowledge.types import (
@@ -30,6 +39,10 @@ from polisyos.scientist.governance.report import (
     load_governance_report_artifact,
 )
 from polisyos.scientist.nodes.builtins.decide.build_decision_packet import BuildDecisionPacketNode
+from polisyos.scientist.nodes.builtins.decide.decision_packet.builder import (
+    __build_packet_payload__,
+    _build_decision_packet_request,
+)
 from polisyos.scientist.nodes.builtins.planning.run_source_gap_review import RunSourceGapReviewNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF,
@@ -49,6 +62,8 @@ from polisyos.scientist.validation.policy_verified import (
     LegalCandidatePack,
     LegalRetrievalStatus,
     LegalSourcePack,
+    PolicyOption,
+    PolicyOptionSet,
     PolicyRequestFrame,
     SourceCoverageGap,
     SourceVerificationReport,
@@ -69,6 +84,9 @@ from polisyos.scientist.validation.policy_verified.service import (
     _maybe_verify_with_llm,
     _parse_json_object,
     assemble_legal_candidate_pack,
+    build_verified_policy_report,
+    draft_policy_option_set,
+    verify_source_pack,
 )
 
 
@@ -129,8 +147,8 @@ def _persist_test_data_snapshot(store: FileSystemCAS, request_id: str) -> DataSn
     )
     manifest = store.get_manifest(snapshot_ref)
     assert manifest.artifact_schema == SchemaInfo(
-        name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
-        version="0.2.0",
+        name=DataSnapshotOwnerBound.ARTIFACT_SCHEMA_NAME,
+        version=DataSnapshotOwnerBound.ARTIFACT_SCHEMA_VERSION,
     )
     assert snapshot_ref.manifest_profile_sha256 is not None
     assert any(
@@ -165,7 +183,9 @@ def _persist_test_governance_report(
     return report_ref
 
 
-def test_run_source_gap_review_node_performs_second_recovery_cycle(monkeypatch, tmp_path) -> None:
+def test_run_source_gap_review_keeps_recovered_fact_unresolved_without_semantic_proof(
+    monkeypatch, tmp_path
+) -> None:
     store, ctx, registry_bundle = _make_ctx(tmp_path, "R_policy_verified_gap_review")
     frame = PolicyRequestFrame(
         request_id="req-1",
@@ -283,6 +303,10 @@ def test_run_source_gap_review_node_performs_second_recovery_cycle(monkeypatch, 
         "polisyos.scientist.validation.policy_verified.service._build_legal_toolkit",
         lambda ctx_arg, state_arg: _RecoveryToolkit(),
     )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service.create_traced_gateway_client",
+        lambda **kwargs: None,
+    )
 
     state = ExperimentState(
         run_id="R_policy_verified_gap_review",
@@ -303,7 +327,7 @@ def test_run_source_gap_review_node_performs_second_recovery_cycle(monkeypatch, 
     outcome = RunSourceGapReviewNode().execute(ctx, state)
     assert outcome.status == "ok"
     assert outcome.state.params["verification_cycles_completed"] == 2
-    assert outcome.state.params["needs_expert_review"] is False
+    assert outcome.state.params["needs_expert_review"] is True
 
     updated_candidate_pack = load_legal_candidate_pack(
         store, outcome.state.legal_candidate_pack_ref
@@ -312,12 +336,17 @@ def test_run_source_gap_review_node_performs_second_recovery_cycle(monkeypatch, 
     updated_report = load_source_verification_report(
         store, outcome.state.source_verification_report_ref
     )
-    assert len(updated_report.verified_claims) == 1
-    assert updated_report.verified_claims[0].claim_type == "procedure"
-    assert updated_report.unresolved_critical_gaps == []
+    assert updated_report.verified_claims == []
+    assert updated_report.needs_expert_review is True
+    assert any(gap.gap_id == "gap-1" for gap in updated_report.unresolved_critical_gaps)
+    assert any(
+        gap.category == "semantic_relation_verification_missing"
+        and "semantic_relation_verification_not_established" in gap.description
+        for gap in updated_report.unresolved_critical_gaps
+    )
 
 
-def test_build_decision_packet_includes_verified_policy_sections(tmp_path) -> None:
+def test_build_decision_packet_does_not_reissue_legacy_verified_claims(tmp_path) -> None:
     store, ctx, registry_bundle = _make_ctx(tmp_path, "R_policy_verified_packet")
     trinity_ref = store.put_json(
         {"trinity": {"interventions": []}},
@@ -328,28 +357,43 @@ def test_build_decision_packet_includes_verified_policy_sections(tmp_path) -> No
         ),
     )
     data_snapshot_ref = _persist_test_data_snapshot(store, "req_policy_verified_packet")
-    verification_ref = persist_source_verification_report(
-        store,
-        SourceVerificationReport(
-            request_id="req-2",
-            verified_claims=[
-                VerifiedLegalClaim(
-                    claim_id="claim-1",
-                    bundle_id="bundle-1",
-                    doc_id="doc-1",
-                    version_id="v-1",
-                    anchor="art:1",
-                    citation_label="стаття 1",
-                    claim_type="obligation",
-                    claim_text="Ліцензія є обов'язковою.",
-                    quote="Ліцензія є обов'язковою.",
-                    confidence=0.94,
-                )
-            ],
-            verified_claim_citation_coverage_pct=100.0,
-            verification_cycles_completed=2,
-        ),
+    from polisyos.core.canon import CanonSpec
+    from polisyos.core.contracts.scientist import SourceVerificationReportRef
+
+    legacy = SourceVerificationReport(
+        schema_version="1.0",
+        verifier_disagreement_rate=0.0,
+        request_id="req-2",
+        verified_claims=[
+            VerifiedLegalClaim(
+                claim_id="claim-1",
+                bundle_id="bundle-1",
+                doc_id="doc-1",
+                version_id="v-1",
+                anchor="art:1",
+                citation_label="стаття 1",
+                claim_type="obligation",
+                claim_text="Ліцензія є обов'язковою.",
+                quote="Ліцензія є обов'язковою.",
+                confidence=0.94,
+            )
+        ],
+        verified_claim_citation_coverage_pct=100.0,
+        verification_cycles_completed=2,
     )
+    with pytest.raises(ValueError, match="historical_source_verification_report_read_only"):
+        persist_source_verification_report(store, legacy)
+    selected = store.put_json(
+        legacy,
+        PutOptions(
+            kind="scientist.source_verification_report",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.SourceVerificationReport", version="1.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    verification_ref = SourceVerificationReportRef.model_validate(selected.model_dump())
     verified_policy_ref = persist_verified_policy_report(
         store,
         VerifiedPolicyReport(
@@ -402,19 +446,41 @@ def test_build_decision_packet_includes_verified_policy_sections(tmp_path) -> No
     )
 
     outcome = BuildDecisionPacketNode().execute(ctx, state)
-    payload = from_canonical_bytes(store.get_bytes(outcome.artifacts[0].artifact_id))
+    assert outcome.status == "fail"
+    assert outcome.error.code == "governance_report_not_established"
+    assert not outcome.artifacts
+    # Inspect the actual pre-publication projection with the unbound governance
+    # input removed. This cannot authorize packet publication.
+    preview = state.model_copy(update={"reports_index": {}})
+    payload, governance = __build_packet_payload__(
+        ctx, preview, _build_decision_packet_request(ctx, preview)
+    )
+    assert governance is None
 
-    assert payload["legal_verification"]["verified_claim_count"] == 1
+    historical = load_source_verification_report(store, verification_ref)
+    assert historical.schema_version == "1.0"
+    assert historical.verifier_disagreement_rate == 0.0
+    assert historical.verified_claims[0].claim_id == "claim-1"
+    assert historical.verified_claim_citation_coverage_pct == 100.0
+    assert payload["legal_verification"]["verified_claim_count"] == 0
     assert payload["legal_verification"]["verification_cycles_completed"] == 2
-    assert payload["source_coverage"]["unresolved_critical_gaps"] == []
-    assert payload["policy_answer"]["executive_summary"] == "Verified policy summary"
-    assert payload["policy_answer"]["missing_evidence"] == ["Потрібно окремо перевірити додаток 2."]
-    assert payload["verified_findings"] == ["Ліцензія є обов'язковою. [стаття 1]"]
-    assert payload["hypotheses"] == ["Можливе пом'якшення вимог для пілотного режиму."]
-    assert payload["intervention_legal_basis_map"]["verified_option_1"] == ["стаття 1"]
+    assert payload["legal_verification"]["citation_coverage_pct"] == 0.0
+    assert payload["legal_verification"]["needs_expert_review"] is True
+    (gap,) = payload["source_coverage"]["unresolved_critical_gaps"]
+    assert gap["category"] == "semantic_relation_verification_missing"
+    assert gap["related_bundle_ids"] == ["bundle-1"]
+    assert payload["source_coverage"]["verifier_disagreement_rate"] is None
+    assert payload["source_coverage"]["verifier_disagreement_status"] == "not_established"
+    assert payload["policy_answer"] is None
+    assert payload["verified_findings"] == []
+    assert payload["hypotheses"] == []
+    assert payload["intervention_legal_basis_map"] == {}
+    assert "verified_policy_report_currentness_not_established" in {
+        entry["reason"] for entry in payload["degraded_paths"]
+    }
     outline = {entry["section_id"]: entry for entry in payload["document_outline"]}
-    assert outline["policy_answer"]["section_type"] == "policy"
-    assert outline["policy_answer"]["title"] == "Recommendation"
+    assert "policy_answer" not in outline
+    assert payload["governance"] is None
     assert outline["policy_summary"]["section_type"] == "intervention"
     assert outline["governance"]["section_type"] == "governance"
 
@@ -463,7 +529,16 @@ def test_build_decision_packet_records_degraded_paths_for_invalid_policy_verific
     )
 
     outcome = BuildDecisionPacketNode().execute(ctx, state)
-    payload = from_canonical_bytes(store.get_bytes(outcome.artifacts[0].artifact_id))
+    assert outcome.status == "fail"
+    assert outcome.error.code == "governance_report_not_established"
+    assert not outcome.artifacts
+    # Inspect the actual pre-publication projection with the unbound governance
+    # input removed. This cannot authorize packet publication.
+    preview = state.model_copy(update={"reports_index": {}})
+    payload, governance = __build_packet_payload__(
+        ctx, preview, _build_decision_packet_request(ctx, preview)
+    )
+    assert governance is None
     degraded_reasons = {item["reason"] for item in payload["degraded_paths"]}
 
     assert payload["legal_verification"] is None
@@ -474,7 +549,7 @@ def test_build_decision_packet_records_degraded_paths_for_invalid_policy_verific
     assert payload["intervention_legal_basis_map"] == {}
     assert {
         "source_verification_report_load_failed",
-        "verified_policy_report_load_failed",
+        "verified_policy_report_currentness_not_established",
     }.issubset(degraded_reasons)
     assert payload["diagnostics_summary"]["degraded_path_count"] >= 2
 
@@ -628,7 +703,6 @@ def test_maybe_verify_with_llm_assertion_is_not_swallowed(monkeypatch: pytest.Mo
                 jurisdiction="UA",
             ),
             source_pack=source_pack,
-            baseline_claims=[],
         )
 
 
@@ -718,3 +792,339 @@ def test_assemble_legal_candidate_pack_preserves_mixed_query_statuses(
     )
     assert legacy_pack.schema_version == "1.0"
     assert legacy_pack.legal_retrieval_status == []
+
+
+def _policy_verified_candidate_fixture(
+    *,
+    fact_updates: dict[str, object] | None = None,
+) -> tuple[LegalCandidatePack, LegalSourcePack, str]:
+    quote = "Ліцензія є обов'язковою для діяльності перевізника."
+    fact = LegalFactResult(
+        fact_id="fact-bound-1",
+        subject_name="Держава",
+        predicate="requires",
+        object_name="ліцензія",
+        fact_text=quote,
+        confidence=0.99,
+        norm_type="obligation",
+        norm_type_canon="obligation",
+        source_quote_uk=quote,
+        trust_tier="normative_fact",
+        grounding_status="exact_quote",
+        doc_id="doc-1",
+        version_id="v-1",
+        doc_name="Mock transport law",
+        doc_reestr_code="123",
+        provision_anchor="art:1",
+        provision_citation="стаття 1",
+        similarity=1.0,
+    )
+    if fact_updates:
+        fact = fact.model_copy(update=fact_updates)
+    candidate_pack = LegalCandidatePack(request_id="req-bound", fact_hits=[fact])
+    source_pack = LegalSourcePack(
+        request_id="req-bound",
+        source_bundles=[
+            LegalSourceBundle(
+                bundle_id="bundle-1",
+                doc_id="doc-1",
+                version_id="v-1",
+                doc_name="Mock transport law",
+                doc_reestr_code="123",
+                source_family="law",
+                primary_anchors=[
+                    LegalSourceAnchor(
+                        doc_id="doc-1",
+                        version_id="v-1",
+                        anchor="art:1",
+                        citation_label="стаття 1",
+                        provision_text=quote,
+                    )
+                ],
+                candidate_fact_ids=[fact.fact_id],
+            )
+        ],
+    )
+    return candidate_pack, source_pack, quote
+
+
+def test_exact_quote_binding_remains_unresolved_without_semantic_proof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service.create_traced_gateway_client",
+        lambda **_kwargs: None,
+    )
+    candidate_pack, source_pack, _quote = _policy_verified_candidate_fixture()
+    report = verify_source_pack(
+        None,
+        ExperimentState(
+            run_id="R_policy_verified_exact_quote", params={"verification_cycles_completed": 91}
+        ),
+        PolicyRequestFrame(
+            request_id="req-bound",
+            policy_question="Чи потрібна ліцензія?",
+            jurisdiction="UA",
+        ),
+        candidate_pack,
+        source_pack,
+    )
+
+    assert report.verification_cycles_completed == 1
+    assert report.verified_claims == []
+    assert report.verified_claim_citation_coverage_pct == 0.0
+    assert report.needs_expert_review is True
+    assert len(report.unresolved_critical_gaps) == 1
+    assert report.unresolved_critical_gaps[0].category == ("semantic_relation_verification_missing")
+    assert "semantic_relation_verification_not_established" in (
+        report.unresolved_critical_gaps[0].description
+    )
+
+
+@pytest.mark.parametrize(
+    ("fact_updates", "reason"),
+    [
+        ({"doc_id": "foreign-doc"}, "document_identity_mismatch"),
+        ({"version_id": "v-old"}, "version_identity_mismatch"),
+        ({"provision_anchor": ""}, "provision_anchor_missing"),
+        ({"source_quote_uk": "Цього немає у вибраній нормі."}, "source_quote_not_exact_in_anchor"),
+        ({"fact_text": "An English paraphrase."}, "claim_text_not_identical_to_source_quote"),
+    ],
+    ids=[
+        "foreign-document",
+        "foreign-version",
+        "missing-provision",
+        "foreign-quote",
+        "paraphrase",
+    ],
+)
+def test_baseline_source_binding_mismatches_stay_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+    fact_updates: dict[str, object],
+    reason: str,
+) -> None:
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service.create_traced_gateway_client",
+        lambda **_kwargs: None,
+    )
+    candidate_pack, source_pack, _quote = _policy_verified_candidate_fixture(
+        fact_updates=fact_updates
+    )
+    report = verify_source_pack(
+        None,
+        ExperimentState(run_id="R_policy_verified_binding_mismatch"),
+        PolicyRequestFrame(
+            request_id="req-bound",
+            policy_question="Чи потрібна ліцензія?",
+            jurisdiction="UA",
+        ),
+        candidate_pack,
+        source_pack,
+    )
+
+    assert report.verified_claims == []
+    assert report.needs_expert_review is True
+    assert any(
+        gap.category == "candidate_source_binding_unverified" and reason in gap.description
+        for gap in report.unresolved_critical_gaps
+    )
+
+
+def test_llm_claims_remain_candidate_gaps_and_preserve_unresolved_gaps_and_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate_pack, source_pack, quote = _policy_verified_candidate_fixture()
+
+    class _Client:
+        async def generate(self, **_kwargs):
+            return SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "claims": [
+                            {
+                                "anchor": "art:1",
+                                "quote": quote,
+                                "claim_text": "Модель пропонує непідтверджене твердження.",
+                                "claim_type": "obligation",
+                                "confidence": 0.99,
+                            }
+                        ],
+                        "unresolved": [
+                            {
+                                "category": "llm_source_scope_unresolved",
+                                "description": "The model reports an unresolved scope question.",
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service.create_traced_gateway_client",
+        lambda **_kwargs: _Client(),
+    )
+    report = verify_source_pack(
+        None,
+        ExperimentState(run_id="R_policy_verified_llm_candidate"),
+        PolicyRequestFrame(
+            request_id="req-bound",
+            policy_question="Чи потрібна ліцензія?",
+            jurisdiction="UA",
+        ),
+        candidate_pack,
+        source_pack,
+    )
+
+    assert report.verified_claims == []
+    assert report.verifier_calls_total == 1
+    assert report.adjudicator_calls_total == 0
+    assert report.verifier_disagreement_rate is None
+    assert "verifier_disagreement_not_established" in report.notes
+    assert report.needs_expert_review is True
+    assert "llm_source_verification_candidate_only" in report.notes
+    assert any(
+        gap.category == "llm_claim_candidate_unverified"
+        and gap.severity == "warning"
+        and "Модель пропонує непідтверджене твердження." in gap.description
+        for gap in report.unresolved_critical_gaps
+    )
+    assert any(
+        gap.category == "semantic_relation_verification_missing"
+        for gap in report.unresolved_critical_gaps
+    )
+    assert any(
+        gap.category == "llm_source_scope_unresolved"
+        and gap.description == "The model reports an unresolved scope question."
+        for gap in report.unresolved_critical_gaps
+    )
+
+
+def test_unverified_report_drafts_only_hypothesis_option() -> None:
+    frame = PolicyRequestFrame(
+        request_id="req-hypothesis",
+        policy_question="Should licensing rules change?",
+        jurisdiction="UA",
+    )
+    gap = SourceCoverageGap(
+        gap_id="gap-semantic-proof",
+        category="semantic_relation_verification_missing",
+        description="Independent legal claim-to-source semantic verification is unavailable.",
+        severity="critical",
+    )
+    report = SourceVerificationReport(
+        request_id=frame.request_id,
+        unresolved_critical_gaps=[gap],
+        needs_expert_review=True,
+    )
+
+    option_set = draft_policy_option_set(
+        ExperimentState(run_id="R_policy_verified_hypothesis"),
+        frame,
+        report,
+    )
+
+    assert option_set.verified_options == []
+    assert len(option_set.hypothesis_options) == 1
+    assert option_set.hypothesis_options[0].hypothesis_basis is True
+
+
+def test_verified_policy_report_projects_named_limits_and_full_basis() -> None:
+    claims = [
+        VerifiedLegalClaim(
+            claim_id=f"claim-{index}",
+            bundle_id="bundle-1",
+            doc_id="doc-1",
+            version_id="v-1",
+            anchor=f"art:{index}",
+            citation_label=f"стаття {index}",
+            claim_type="obligation",
+            claim_text=f"Requirement {index}",
+            quote=f"Source quote {index}",
+        )
+        for index in range(31)
+    ]
+    gap = SourceCoverageGap(
+        gap_id="gap-critical",
+        category="semantic_relation_verification_missing",
+        description="The source claim semantics remain unverified.",
+        severity="critical",
+        related_bundle_ids=["bundle-1"],
+    )
+    source_status = EvidenceSourceStatus(
+        source=EvidenceSourceKind.LEGAL,
+        configured=True,
+        status=EvidenceSourceState.MISSING_PATH,
+        path="/missing/legal.db",
+        detail="legal-source-unavailable",
+    )
+    report = SourceVerificationReport(
+        schema_version="1.0",
+        verifier_disagreement_rate=0.0,
+        request_id="req-projection",
+        verified_claims=claims,
+        unresolved_critical_gaps=[gap],
+        needs_expert_review=True,
+        source_statuses={EvidenceSourceKind.LEGAL.value: source_status},
+    )
+    option_set = PolicyOptionSet(
+        request_id="req-projection",
+        verified_options=[
+            PolicyOption(
+                option_id="option-1",
+                title="Option",
+                summary="Option summary",
+                constraints=[f"constraint-{index}" for index in range(12)],
+                thresholds=[f"threshold-{index}" for index in range(8)],
+                timing=[f"timing-{index}" for index in range(8)],
+                legal_basis_refs=["стаття 1"],
+            )
+        ],
+    )
+
+    projected = build_verified_policy_report(
+        ExperimentState(run_id="R_policy_verified_projection"),
+        PolicyRequestFrame(
+            request_id="req-projection",
+            policy_question="How should licensing change?",
+            jurisdiction="UA",
+        ),
+        report,
+        option_set,
+    )
+
+    assert projected.verified_legal_basis == claims
+    assert projected.verified_findings == [
+        f"Requirement {index} [стаття {index}]" for index in range(30)
+    ]
+    assert projected.constraints_and_timing == [
+        *[f"constraint-{index}" for index in range(12)],
+        *[f"threshold-{index}" for index in range(8)],
+    ]
+    assert projected.citation_appendix == sorted(
+        f"стаття {index} [doc-1:art:{index}]" for index in range(31)
+    )
+    assert projected.unresolved_critical_gaps == [gap]
+    assert projected.missing_evidence == [
+        gap.description,
+        "Evidence source 'legal' is unavailable (missing_path).",
+    ]
+    assert projected.source_statuses == report.source_statuses
+    assert projected.needs_expert_review is True
+
+
+def test_retry_cannot_downgrade_an_unresolved_critical_gap() -> None:
+    from polisyos.scientist.validation.policy_verified.service import _merge_gaps
+
+    critical = SourceCoverageGap(
+        gap_id="same",
+        category="semantic_relation_verification_missing",
+        description="Unverified legal claim",
+        severity="critical",
+    )
+    for weaker in (
+        critical.model_copy(update={"severity": "warning"}),
+        critical.model_copy(update={"resolved": True}),
+    ):
+        assert _merge_gaps([critical], [weaker]) == [critical]
+        assert _merge_gaps([weaker], [critical]) == [critical]

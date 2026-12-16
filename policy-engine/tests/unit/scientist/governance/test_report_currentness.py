@@ -866,3 +866,327 @@ async def test_engine_node_context_cannot_emit_core_owner_events_or_mutate_live_
     assert run.read_runtime_workflow_finalization_ref() == next(
         ref for ref in owner_outputs if ref.kind == "scientist.workflow_state_finalization"
     )
+
+
+@pytest.mark.parametrize(
+    "positive_projection",
+    [
+        "verified_option_without_hypothesis_basis",
+        "hypothesis_option_with_legal_basis",
+        "hypothesis_option_with_evidence_link",
+        "citation_appendix",
+        "intervention_legal_basis_map",
+        "clean_hypothesis",
+    ],
+)
+def test_verified_report_currentness_rejects_positive_projection_without_findings(
+    positive_projection: str, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from types import SimpleNamespace
+
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_VERIFIED_POLICY_REPORT_REF,
+    )
+    from polisyos.scientist.orchestration.engine import producer_currentness
+    from polisyos.scientist.validation.policy_verified import persist_verified_policy_report
+    from polisyos.scientist.validation.policy_verified.currentness import (
+        resolve_current_verified_policy_report,
+    )
+    from polisyos.scientist.validation.policy_verified.models import (
+        PolicyEvidenceLink,
+        PolicyOption,
+        VerifiedPolicyReport,
+    )
+
+    base_option = PolicyOption(
+        option_id="hypothesis-option",
+        title="Candidate option",
+        summary="Candidate only.",
+        hypothesis_basis=True,
+    )
+    report_values: dict[str, object] = {
+        "request_id": "verified-report-positive-projection",
+        "executive_summary": "Candidate-only summary.",
+        "policy_options": [base_option],
+        "hypotheses": ["Candidate-only hypothesis."],
+        "intervention_legal_basis_map": {base_option.option_id: []},
+    }
+    if positive_projection == "verified_option_without_hypothesis_basis":
+        report_values["policy_options"] = [
+            base_option.model_copy(update={"hypothesis_basis": False})
+        ]
+    elif positive_projection == "hypothesis_option_with_legal_basis":
+        report_values["policy_options"] = [
+            base_option.model_copy(update={"legal_basis_refs": ["article-1"]})
+        ]
+    elif positive_projection == "hypothesis_option_with_evidence_link":
+        report_values["policy_options"] = [
+            base_option.model_copy(
+                update={
+                    "evidence_links": [
+                        PolicyEvidenceLink(option_id=base_option.option_id, claim_id="claim-1")
+                    ]
+                }
+            )
+        ]
+    elif positive_projection == "citation_appendix":
+        report_values["citation_appendix"] = ["article-1"]
+    elif positive_projection == "intervention_legal_basis_map":
+        report_values["intervention_legal_basis_map"] = {base_option.option_id: ["article-1"]}
+
+    selected_report = VerifiedPolicyReport(**report_values)
+    store = FileSystemCAS(tmp_path / "cas")
+    ref = persist_verified_policy_report(store, selected_report)
+    state = ExperimentState(
+        run_id="verified-report-positive-projection",
+        verified_policy_report_ref=ref,
+        artifacts_index={ARTIFACT_VERIFIED_POLICY_REPORT_REF: ref},
+    )
+    monkeypatch.setattr(
+        producer_currentness,
+        "resolve_engine_produced_artifact",
+        lambda *_args, **_kwargs: producer_currentness.ProducerArtifactAdmission(
+            "current", "producer_artifact_source_current"
+        ),
+    )
+
+    admission = resolve_current_verified_policy_report(SimpleNamespace(store=store), state, ref)
+
+    if positive_projection == "clean_hypothesis":
+        assert admission.status == "current"
+        assert admission.report == selected_report
+    else:
+        assert admission.status == "not_established"
+        assert admission.reason_code == "verified_policy_report_semantic_proof_not_established"
+        assert admission.report is None
+
+
+def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_current(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import logging
+    from unittest.mock import MagicMock
+
+    import polisyos.scientist.nodes.builtins.decide.build_verified_policy_report as report_module
+    from polisyos.core.artifacts import PutOptions, SchemaInfo
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.components import ComponentId
+    from polisyos.core.contracts.scientist import VerifiedPolicyReportRef
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.run.context import RunContext
+    from polisyos.scientist.nodes.builtins.decide.build_verified_policy_report import (
+        BuildVerifiedPolicyReportNode,
+    )
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_POLICY_OPTION_SET_REF,
+        ARTIFACT_POLICY_REQUEST_FRAME_REF,
+        ARTIFACT_SOURCE_VERIFICATION_REPORT_REF,
+    )
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.producer_currentness import (
+        resolve_engine_produced_artifact,
+    )
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+    from polisyos.scientist.validation.phase5_preflight import Phase5PublicationResult
+    from polisyos.scientist.validation.policy_verified.currentness import (
+        VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS,
+        resolve_current_verified_policy_report,
+    )
+    from polisyos.scientist.validation.policy_verified.models import (
+        PolicyEvidenceLink,
+        PolicyOption,
+        PolicyOptionSet,
+        PolicyRequestFrame,
+        SourceVerificationReport,
+        VerifiedLegalClaim,
+        VerifiedPolicyReport,
+        load_verified_policy_report,
+        persist_policy_option_set,
+        persist_policy_request_frame,
+        persist_source_verification_report,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    registry_ref = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+    validation_ref = store.put_json(
+        {"verdict": "pass"},
+        PutOptions(
+            kind="scientist.validation_report",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.ValidationReport", version="1.0"),
+        ),
+    )
+    monkeypatch.setattr(
+        report_module,
+        "run_phase5_artifact_preflight",
+        lambda *_args, **_kwargs: Phase5PublicationResult(
+            validation_report=MagicMock(),
+            validation_ref=validation_ref,
+            publishable=True,
+            readiness="ready",
+        ),
+    )
+
+    node = BuildVerifiedPolicyReportNode()
+    registry = NodeRegistry()
+    registry.register(node)
+    component_id = str(node.spec.metadata.component_id)
+    workflow = WorkflowSpec(
+        workflow_id="verified_report_semantic_proof_gate",
+        nodes=[
+            NodeInvocation(
+                alias="verified_report",
+                node_id=ComponentId.parse(component_id),
+            )
+        ],
+    )
+    source_claim = VerifiedLegalClaim(
+        claim_id="legacy-claim-1",
+        bundle_id="bundle-1",
+        doc_id="doc-1",
+        version_id="v-1",
+        anchor="art:1",
+        citation_label="Article 1",
+        claim_type="obligation",
+        claim_text="A legacy extracted claim.",
+        quote="A matching quote without independently verified semantics.",
+    )
+
+    def emit_report(
+        run_id: str,
+        option_set: PolicyOptionSet,
+        report_to_emit: VerifiedPolicyReport,
+    ):
+        frame = PolicyRequestFrame(
+            request_id=run_id,
+            policy_question="How should this policy change?",
+        )
+        frame_ref = persist_policy_request_frame(store, frame)
+        option_ref = persist_policy_option_set(store, option_set)
+        # Even a real producer receipt on the active input cannot legitimize a
+        # substituted legacy positive in the derived report.
+        source_report = SourceVerificationReport(request_id=run_id, needs_expert_review=True)
+        source_ref = persist_source_verification_report(store, source_report)
+        run = RunContext.start(store=store, registry_bundle=registry_ref, run_id=run_id)
+        ctx = ExecutionContext(
+            store=store,
+            run=run,
+            logger=logging.getLogger("test.verified_report.semantic_proof"),
+        )
+        state = ExperimentState(
+            run_id=run_id,
+            inputs={"registry_bundle_ref": registry_ref},
+            policy_request_ref=frame_ref,
+            policy_option_set_ref=option_ref,
+            source_verification_report_ref=source_ref,
+            artifacts_index={
+                ARTIFACT_POLICY_REQUEST_FRAME_REF: frame_ref,
+                ARTIFACT_POLICY_OPTION_SET_REF: option_ref,
+                ARTIFACT_SOURCE_VERIFICATION_REPORT_REF: source_ref,
+            },
+        )
+        monkeypatch.setattr(
+            report_module,
+            "build_verified_policy_report",
+            lambda *_args, **_kwargs: report_to_emit,
+        )
+        result = WorkflowExecutor(ctx, registry).execute(workflow, state)
+        assert result.report.nodes[0].status == "ok"
+        assert result.state.verified_policy_report_ref is not None
+        return run, ctx, result
+
+    legacy_option = PolicyOption(
+        option_id="legacy-option",
+        title="Legacy verified option",
+        summary="Built from v1 source verification.",
+        legal_basis_refs=["Article 1"],
+        evidence_links=[
+            PolicyEvidenceLink(option_id="legacy-option", claim_id=source_claim.claim_id)
+        ],
+    )
+    legacy_report = VerifiedPolicyReport(
+        request_id="R_legacy_positive_verified_report",
+        executive_summary="Legacy report with positive claims.",
+        verified_legal_basis=[source_claim],
+        policy_options=[legacy_option],
+        verified_findings=[source_claim.claim_text],
+        hypotheses=["Candidate material remains historical."],
+        citation_appendix=["Article 1 [doc-1:art:1]"],
+        intervention_legal_basis_map={legacy_option.option_id: ["Article 1"]},
+    )
+    legacy_run, legacy_ctx, legacy_result = emit_report(
+        "R_legacy_positive_verified_report",
+        PolicyOptionSet(
+            request_id="R_legacy_positive_verified_report",
+            verified_options=[legacy_option],
+        ),
+        legacy_report,
+    )
+    legacy_ref = legacy_result.state.verified_policy_report_ref
+    assert legacy_ref is not None
+    assert any(
+        attempt.outcome is not None
+        and attempt.outcome.status == "ok"
+        and any(
+            artifact_ref_identity_key(output_ref) == artifact_ref_identity_key(legacy_ref)
+            for output_ref in attempt.outcome.output_refs
+        )
+        for attempt in legacy_run.read_runtime_invocation_attempts()
+    )
+    producer = resolve_engine_produced_artifact(
+        legacy_ctx,
+        legacy_result.state,
+        legacy_ref,
+        expected_component_id=component_id,
+        expected_node_spec=node.spec,
+        source_read_paths=VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS,
+    )
+    assert producer.status == "current", producer.reason_code
+    admission = resolve_current_verified_policy_report(legacy_ctx, legacy_result.state, legacy_ref)
+    assert admission.status == "not_established"
+    assert admission.reason_code == "verified_policy_report_semantic_proof_not_established"
+    assert admission.report is None
+    historical_read = load_verified_policy_report(
+        store,
+        VerifiedPolicyReportRef.model_validate(legacy_ref.model_dump(mode="json")),
+    )
+    assert historical_read.verified_legal_basis == [source_claim]
+    assert historical_read.verified_findings == [source_claim.claim_text]
+
+    hypothesis_option = PolicyOption(
+        option_id="hypothesis-option",
+        title="Candidate hypothesis",
+        summary="No semantic proof asserted.",
+        hypothesis_basis=True,
+    )
+    hypothesis_report = VerifiedPolicyReport(
+        request_id="R_hypothesis_verified_report",
+        executive_summary="Candidate-only report.",
+        policy_options=[hypothesis_option],
+        hypotheses=["Candidate-only hypothesis."],
+        intervention_legal_basis_map={hypothesis_option.option_id: []},
+        needs_expert_review=True,
+    )
+    hypothesis_run, hypothesis_ctx, hypothesis_result = emit_report(
+        "R_hypothesis_verified_report",
+        PolicyOptionSet(
+            request_id="R_hypothesis_verified_report",
+            hypothesis_options=[hypothesis_option],
+        ),
+        hypothesis_report,
+    )
+    hypothesis_ref = hypothesis_result.state.verified_policy_report_ref
+    assert hypothesis_ref is not None
+    assert hypothesis_run.read_runtime_invocation_attempts()
+    hypothesis_admission = resolve_current_verified_policy_report(
+        hypothesis_ctx, hypothesis_result.state, hypothesis_ref
+    )
+    assert hypothesis_admission.status == "current", hypothesis_admission.reason_code
+    assert hypothesis_admission.report is not None
+    assert hypothesis_admission.report.verified_legal_basis == []
+    assert hypothesis_admission.report.verified_findings == []
+    assert hypothesis_admission.report.hypotheses == ["Candidate-only hypothesis."]

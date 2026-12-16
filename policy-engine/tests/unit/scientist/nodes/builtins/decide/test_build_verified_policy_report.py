@@ -14,6 +14,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 from polisyos.scientist.orchestration.engine.state_branching import (
     branch_state as real_branch_state,
 )
+from polisyos.scientist.validation.policy_verified import PolicyOptionSet
 
 
 def _passing_judge_verdict() -> dict[str, object]:
@@ -43,7 +44,7 @@ def test_report_success(execution_context, minimal_state, artifact_ref_factory):
     payload_ref = artifact_ref_factory(kind="scientist.verified_policy_report")
 
     mock_frame = MagicMock()
-    mock_option_set = MagicMock()
+    mock_option_set = PolicyOptionSet(request_id="empty")
     mock_verification = MagicMock()
     mock_payload = MagicMock()
     mock_payload.verified_findings = [MagicMock()]
@@ -215,6 +216,24 @@ def test_engine_owned_verified_report_cache_replays_sources(tmp_path, monkeypatc
     )
     assert original_report.hypotheses == ["Original candidate only."]
 
+    from polisyos.scientist.nodes.builtins.decide.decision_packet.serialization import (
+        _build_document_outline,
+    )
+    from polisyos.scientist.nodes.builtins.decide.decision_packet_support import (
+        _populate_optional_report_projections,
+    )
+
+    packet: dict[str, object] = {}
+    _populate_optional_report_projections(ctx, result.state, packet)
+    assert packet["hypotheses"] == ["Original candidate only."]
+    assert packet["verified_findings"] == []
+    assert packet["policy_answer"]["executive_summary"] == original_report.executive_summary
+    assert packet["policy_answer"]["needs_expert_review"] is True
+    assert packet["intervention_legal_basis_map"] == {"hypothesis-a": []}
+    outline = {item["section_id"]: item for item in _build_document_outline(packet)}
+    assert outline["policy_answer"]["section_type"] == "policy"
+    assert outline["policy_answer"]["title"] == "Recommendation"
+
     with (
         patch.object(report_module, "load_policy_request_frame", side_effect=AssertionError),
         patch.object(report_module, "load_policy_option_set", side_effect=AssertionError),
@@ -260,6 +279,31 @@ def test_engine_owned_verified_report_cache_replays_sources(tmp_path, monkeypatc
         ),
     )
     assert rebuilt_report.hypotheses == ["Revised candidate only."]
+
+    legacy = PolicyOption(
+        option_id="legacy",
+        title="Obsolete finding",
+        summary="Unverified",
+        legal_basis_refs=["legacy-quote"],
+    )
+    for key in ("verified_options", "hypothesis_options"):
+        prior = PolicyOptionSet.model_validate(
+            {
+                "request_id": frame.request_id,
+                key: [legacy.model_copy(update={"hypothesis_basis": key == "hypothesis_options"})],
+            }
+        )
+        prior_ref = persist_policy_option_set(store, prior)
+        stale = result.state.model_copy(deep=True)
+        stale.policy_option_set_ref = prior_ref
+        stale.artifacts_index[state_keys.ARTIFACT_POLICY_OPTION_SET_REF] = prior_ref
+        recomputed = node.execute(ctx, stale)
+        assert recomputed.status == "ok"
+        reread = load_verified_policy_report(store, recomputed.state.verified_policy_report_ref)
+        assert reread.policy_options == []
+        assert reread.verified_findings == []
+        assert reread.intervention_legal_basis_map == {}
+        assert reread.needs_expert_review is True
 
     # A present option-set ref with correctly declared artifact identity but malformed
     # model bytes must be loaded and refused; it cannot be treated as absent or served
@@ -322,7 +366,7 @@ def test_verified_policy_report_uses_branch_state_for_declared_outputs(
         ),
         patch(
             "polisyos.scientist.nodes.builtins.decide.build_verified_policy_report.load_policy_option_set",
-            return_value=MagicMock(),
+            return_value=PolicyOptionSet(request_id="empty"),
         ),
         patch(
             "polisyos.scientist.nodes.builtins.decide.build_verified_policy_report.load_source_verification_report",

@@ -151,18 +151,66 @@ class SourceVerificationReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    schema_version: Literal["1.0", "1.1"] = "1.1"
     request_id: str
     verified_claims: list[VerifiedLegalClaim] = Field(default_factory=list)
     unresolved_critical_gaps: list[SourceCoverageGap] = Field(default_factory=list)
     verifier_calls_total: int = 0
     adjudicator_calls_total: int = 0
-    verifier_disagreement_rate: float = 0.0
+    verifier_disagreement_rate: float | None = None
     verified_claim_citation_coverage_pct: float = 0.0
     verification_cycles_completed: int = 0
     needs_expert_review: bool = False
     source_statuses: dict[str, EvidenceSourceStatus] = Field(default_factory=dict)
     notes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _reject_unsubstantiated_metrics(self) -> SourceVerificationReport:
+        if self.schema_version == "1.1":
+            if self.verifier_disagreement_rate is not None:
+                raise ValueError("verifier_disagreement_not_established")
+            if self.verified_claims or self.verified_claim_citation_coverage_pct != 0:
+                raise ValueError("legal_claim_relation_verification_not_established")
+        return self
+
+    def for_current_use(self) -> SourceVerificationReport:
+        """Project a persisted v1 report without treating historical assertions as proof.
+
+        The v1 record has quotes and confidence but no independently verified
+        claim-to-source relation or paired comparison denominator. Preserve
+        the original artifact for audit, including its unmodified metrics.
+        """
+        gaps = list(self.unresolved_critical_gaps)
+        for index, claim in enumerate(self.verified_claims):
+            gaps.append(
+                SourceCoverageGap(
+                    gap_id=f"unverified-relation:{index}:{claim.claim_id}",
+                    category="semantic_relation_verification_missing",
+                    description=f"Claim {claim.claim_id} lacks verified support from {claim.doc_id} at {claim.anchor}.",
+                    severity="critical",
+                    related_bundle_ids=[claim.bundle_id],
+                )
+            )
+        return self.model_copy(
+            update={
+                "verified_claims": [],
+                "unresolved_critical_gaps": gaps,
+                "verified_claim_citation_coverage_pct": 0.0,
+                "schema_version": "1.1",
+                "verifier_disagreement_rate": None,
+                "needs_expert_review": self.needs_expert_review
+                or any(gap.severity == "critical" and not gap.resolved for gap in gaps),
+                "notes": list(
+                    dict.fromkeys(
+                        [
+                            *self.notes,
+                            "legal_claim_relation_verification_not_established",
+                            "verifier_disagreement_not_established",
+                        ]
+                    )
+                ),
+            }
+        )
 
 
 class PolicyEvidenceLink(BaseModel):
@@ -246,9 +294,11 @@ _SOURCE_VERIFICATION_REPORT_OWNER = CoreArtifactOwnerProfile(
     media_type="application/json",
     schema_variants=(
         SchemaInfo(name="polisyos.scientist.SourceVerificationReport", version="1.0"),
+        SchemaInfo(name="polisyos.scientist.SourceVerificationReport", version="1.1"),
     ),
     payload_schema_version_by_manifest=(
         (("polisyos.scientist.SourceVerificationReport", "1.0"), "1.0"),
+        (("polisyos.scientist.SourceVerificationReport", "1.1"), "1.1"),
     ),
 )
 _VERIFIED_POLICY_REPORT_OWNER = CoreArtifactOwnerProfile(
@@ -415,6 +465,9 @@ def persist_source_verification_report(
     inputs: list[InputRef] | None = None,
 ) -> SourceVerificationReportRef:
     """Persist the source-verification audit report and return its typed artifact reference."""
+    report = SourceVerificationReport.model_validate(report.model_dump())
+    if report.schema_version != "1.1":
+        raise ValueError("historical_source_verification_report_read_only")
     return SourceVerificationReportRef.model_validate(
         _persist_model(
             store,

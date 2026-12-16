@@ -65,11 +65,6 @@ class DraftPolicyOptionsNode:
         return _SPEC
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
-        if (
-            state.policy_option_set_ref is not None
-            and ARTIFACT_POLICY_OPTION_SET_REF in state.artifacts_index
-        ):
-            return NodeOutcome(status="ok", state=state)
         request_ref = state.policy_request_ref or state.artifacts_index.get(
             ARTIFACT_POLICY_REQUEST_FRAME_REF
         )
@@ -77,6 +72,11 @@ class DraftPolicyOptionsNode:
             ARTIFACT_SOURCE_VERIFICATION_REPORT_REF
         )
         if request_ref is None or report_ref is None:
+            if (
+                state.policy_option_set_ref is not None
+                and ARTIFACT_POLICY_OPTION_SET_REF in state.artifacts_index
+            ):
+                return NodeOutcome(status="ok", state=state)
             return NodeOutcome(status="skip", state=state)
         frame = load_policy_request_frame(
             ctx.store, PolicyRequestFrameRef.model_validate(request_ref.model_dump())

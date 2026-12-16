@@ -243,7 +243,7 @@ def _populate_optional_report_projections(
             report = load_source_verification_report(
                 ctx.store,
                 SourceVerificationReportRef.model_validate(source_verification_ref.model_dump()),
-            )
+            ).for_current_use()
             packet_payload["legal_verification"] = {
                 "verified_claim_count": len(report.verified_claims),
                 "citation_coverage_pct": report.verified_claim_citation_coverage_pct,
@@ -257,6 +257,7 @@ def _populate_optional_report_projections(
                 "verifier_calls_total": report.verifier_calls_total,
                 "adjudicator_calls_total": report.adjudicator_calls_total,
                 "verifier_disagreement_rate": report.verifier_disagreement_rate,
+                "verifier_disagreement_status": "not_established",
             }
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             _record_decision_packet_degraded(

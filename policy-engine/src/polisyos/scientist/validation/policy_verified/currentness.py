@@ -47,6 +47,25 @@ class VerifiedPolicyReportAdmission:
         return self.status == "current" and self.report is not None
 
 
+def _has_unproven_positive_projection(report: VerifiedPolicyReport) -> bool:
+    """Return whether a v1 report projects legal authority without semantic proof.
+
+    SourceVerificationReport v1 has no independently verified claim-to-source
+    relation. A producer receipt therefore cannot make these derived positive
+    fields admissible; candidate and hypothesis-only reports remain replayable.
+    """
+    return bool(
+        report.verified_legal_basis
+        or report.verified_findings
+        or report.citation_appendix
+        or any(
+            not option.hypothesis_basis or option.legal_basis_refs or option.evidence_links
+            for option in report.policy_options
+        )
+        or any(report.intervention_legal_basis_map.values())
+    )
+
+
 def resolve_current_verified_policy_report(
     ctx: ExecutionContext,
     state: ExperimentState,
@@ -106,6 +125,13 @@ def resolve_current_verified_policy_report(
     except Exception:
         return VerifiedPolicyReportAdmission(
             "not_established", report, artifact_ref, "verified_policy_report_currentness_failed"
+        )
+    if producer.status == "current" and _has_unproven_positive_projection(report):
+        return VerifiedPolicyReportAdmission(
+            "not_established",
+            None,
+            artifact_ref,
+            "verified_policy_report_semantic_proof_not_established",
         )
     return VerifiedPolicyReportAdmission(
         producer.status,

@@ -7,7 +7,7 @@ import time
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, fields
-from datetime import UTC, datetime
+from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -479,6 +479,27 @@ def build_reflexion_evaluator_worker_handler(
     return _handler
 
 
+def _worker_citations(
+    citations: Sequence[object],
+    *,
+    max_citations: int,
+) -> list[WorkerCitation]:
+    """Normalize the shared citation shape at the worker boundary."""
+    return [
+        WorkerCitation(
+            url=str(citation.get("url") or ""),
+            title=str(citation.get("title") or ""),
+            snippet=str(citation.get("snippet") or ""),
+            source_id=str(citation.get("source_id") or ""),
+            start_char=_coerce_optional_int(citation.get("start_char")),
+            end_char=_coerce_optional_int(citation.get("end_char")),
+            score=_coerce_float(citation.get("score")),
+        )
+        for citation in citations[:max_citations]
+        if isinstance(citation, Mapping) and str(citation.get("url") or "").strip()
+    ]
+
+
 def build_drafter_worker_handler(
     drafter: object,
     *,
@@ -502,19 +523,10 @@ def build_drafter_worker_handler(
             hints=hints or None,
             prior_drafts=shared_prior_drafts or None,
         )
-        citations = [
-            WorkerCitation(
-                url=str(citation.get("url") or ""),
-                title=str(citation.get("title") or ""),
-                snippet=str(citation.get("snippet") or ""),
-                source_id=str(citation.get("source_id") or ""),
-                start_char=_coerce_optional_int(citation.get("start_char")),
-                end_char=_coerce_optional_int(citation.get("end_char")),
-                score=_coerce_float(citation.get("score")),
-            )
-            for citation in draft.citations[: task.source_policy.max_citations]
-            if isinstance(citation, Mapping) and str(citation.get("url") or "").strip()
-        ]
+        citations = _worker_citations(
+            draft.citations,
+            max_citations=task.source_policy.max_citations,
+        )
         return WorkerTaskResult(
             task_id=task.task_id,
             worker_name=task.worker_name,
@@ -549,19 +561,10 @@ def build_critic_worker_handler(
             problem_frame,
             depth=str(task.input_payload.get("depth") or "standard"),
         )
-        citations = [
-            WorkerCitation(
-                url=str(citation.get("url") or ""),
-                title=str(citation.get("title") or ""),
-                snippet=str(citation.get("snippet") or ""),
-                source_id=str(citation.get("source_id") or ""),
-                start_char=_coerce_optional_int(citation.get("start_char")),
-                end_char=_coerce_optional_int(citation.get("end_char")),
-                score=_coerce_float(citation.get("score")),
-            )
-            for citation in critique.citations[: task.source_policy.max_citations]
-            if isinstance(citation, Mapping) and str(citation.get("url") or "").strip()
-        ]
+        citations = _worker_citations(
+            critique.citations,
+            max_citations=task.source_policy.max_citations,
+        )
         summary = [
             f"Verdict: {critique.verdict}",
             f"Issues: {len(critique.issues)}",
@@ -817,7 +820,8 @@ def draft_from_payload(payload: Mapping[str, Any]) -> DraftResult:
     unexpected = set(normalized).difference(field.name for field in fields(DraftResult))
     if unexpected:
         raise TypeError(f"unexpected draft fields: {sorted(unexpected)}")
-    normalized["created_at"] = _coerce_datetime(normalized.get("created_at"))
+    if "created_at" in normalized:
+        normalized["created_at"] = _coerce_datetime(normalized["created_at"])
     return TypeAdapter(DraftResult).validate_python(normalized)
 
 
@@ -833,7 +837,8 @@ def critique_from_payload(payload: Mapping[str, Any]) -> CritiqueReport:
         ]
     normalized = dict(payload)
     normalized["issues"] = issues
-    normalized["created_at"] = _coerce_datetime(normalized.get("created_at"))
+    if "created_at" in normalized:
+        normalized["created_at"] = _coerce_datetime(normalized["created_at"])
     return CritiqueReport(**normalized)
 
 
@@ -858,9 +863,9 @@ def _coerce_float(value: object) -> float:
 def _coerce_datetime(value: object) -> datetime:
     if isinstance(value, datetime):
         return value
-    if isinstance(value, str):
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:
-            pass
-    return datetime.now(UTC)
+    if not isinstance(value, str):
+        raise TypeError("created_at must be a datetime or ISO-8601 string")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("created_at must be a valid ISO-8601 datetime") from exc

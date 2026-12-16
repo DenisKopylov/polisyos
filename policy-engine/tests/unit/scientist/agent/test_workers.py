@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -13,6 +14,7 @@ from polisyos.scholar.search.models import (
     SourceSnippet,
     WebEvidenceBundle,
 )
+from polisyos.scientist.agent.protocols import CritiqueReport, DraftResult, ProblemFrame
 from polisyos.scientist.agent.workers import (
     WorkerBudgetHints,
     WorkerCitation,
@@ -20,12 +22,191 @@ from polisyos.scientist.agent.workers import (
     WorkerSourcePolicy,
     WorkerTaskEnvelope,
     WorkerTaskResult,
+    build_critic_worker_handler,
+    build_drafter_worker_handler,
     build_reflexion_evaluator_worker_handler,
     build_scholar_search_worker_handler,
     build_sectioned_worker_envelopes,
     build_self_moa_worker_envelopes,
     build_worker_tool_registry,
+    critique_from_payload,
+    draft_from_payload,
 )
+
+_WORKER_PAYLOAD_READERS = (
+    pytest.param(
+        draft_from_payload,
+        {
+            "draft_id": "draft-legacy",
+            "problem_frame_ref": "frame-1",
+            "narrative": "legacy draft",
+        },
+        id="draft",
+    ),
+    pytest.param(
+        critique_from_payload,
+        {
+            "report_id": "critique-legacy",
+            "ir_ref": "ir-1",
+            "problem_frame_ref": "frame-1",
+            "verdict": "NEEDS_REVISION",
+        },
+        id="critique",
+    ),
+)
+
+
+@pytest.mark.asyncio
+async def test_drafter_and_critic_handlers_share_citation_projection_only() -> None:
+    problem_frame = ProblemFrame(
+        frame_id="frame-1",
+        domain="public_policy",
+        problem_statement="Assess this policy proposal.",
+    )
+    created_at = datetime(2025, 12, 15, 10, 20, 30, tzinfo=UTC)
+    raw_citations = [
+        {
+            "url": "https://alpha.example/source",
+            "title": None,
+            "snippet": "Alpha evidence",
+            "source_id": 7,
+            "start_char": "4",
+            "end_char": -2,
+            "score": "-0.2",
+        },
+        {"url": "   ", "title": "blank URL must be dropped"},
+        {
+            "url": "https://beta.example/source",
+            "title": "Beta",
+            "snippet": "Beta evidence",
+            "source_id": "source-beta",
+            "start_char": "not-an-integer",
+            "end_char": "9",
+            "score": "0.75",
+        },
+        {"url": "https://gamma.example/source", "title": "Beyond the cap"},
+    ]
+    draft = DraftResult(
+        draft_id="draft-1",
+        problem_frame_ref=problem_frame.frame_id,
+        narrative="A distinct draft narrative.",
+        citations=raw_citations,
+        claim_supports=[{"claim_id": "claim-1"}],
+        grounding_notes=["Candidate evidence remains distinct."],
+        confidence=0.64,
+        created_at=created_at,
+    )
+    critique = CritiqueReport(
+        report_id="critique-1",
+        ir_ref="ir-1",
+        problem_frame_ref=problem_frame.frame_id,
+        verdict="NEEDS_REVISION",
+        reflexion_hint="Recheck cited support.",
+        citations=raw_citations,
+        overall_quality=0.82,
+        created_at=created_at,
+    )
+
+    class FakeDrafter:
+        async def draft_policy(self, *_args, **_kwargs):
+            return draft
+
+    class FakeCritic:
+        async def critique(self, *_args, **_kwargs):
+            return critique
+
+    draft_handler = build_drafter_worker_handler(FakeDrafter(), problem_frame=problem_frame)
+    critique_handler = build_critic_worker_handler(
+        FakeCritic(),
+        problem_frame=problem_frame,
+        trinity_bundle=object(),
+    )
+    draft_result = await draft_handler(
+        WorkerTaskEnvelope(
+            task_id="draft-task",
+            worker_name="drafter_worker",
+            objective="Draft from current evidence.",
+            source_policy=WorkerSourcePolicy(max_citations=3),
+        )
+    )
+    critique_result = await critique_handler(
+        WorkerTaskEnvelope(
+            task_id="critic-task",
+            worker_name="critic_worker",
+            objective="Critique the proposal.",
+            input_payload={"depth": "deep"},
+            source_policy=WorkerSourcePolicy(max_citations=3),
+        )
+    )
+
+    expected_citations = [
+        WorkerCitation(
+            url="https://alpha.example/source",
+            title="",
+            snippet="Alpha evidence",
+            source_id="7",
+            start_char=4,
+            end_char=0,
+            score=0.0,
+        ),
+        WorkerCitation(
+            url="https://beta.example/source",
+            title="Beta",
+            snippet="Beta evidence",
+            source_id="source-beta",
+            start_char=None,
+            end_char=9,
+            score=0.75,
+        ),
+    ]
+    assert draft_result.citations == expected_citations
+    assert critique_result.citations == expected_citations
+    assert draft_result.output_text == "A distinct draft narrative."
+    assert set(draft_result.output_data) == {"draft", "claim_supports", "grounding_notes"}
+    assert draft_result.output_data["claim_supports"] == [{"claim_id": "claim-1"}]
+    assert draft_result.output_data["grounding_notes"] == ["Candidate evidence remains distinct."]
+    assert draft_result.confidence == 0.64
+    assert critique_result.output_text == (
+        "Verdict: NEEDS_REVISION\nIssues: 0\nRecheck cited support."
+    )
+    assert set(critique_result.output_data) == {"critique", "verdict", "issue_count"}
+    assert critique_result.output_data["verdict"] == "NEEDS_REVISION"
+    assert critique_result.output_data["issue_count"] == 0
+    assert critique_result.confidence == 0.82
+    assert draft_from_payload(draft_result.output_data["draft"]).created_at == created_at
+    assert critique_from_payload(critique_result.output_data["critique"]).created_at == created_at
+
+
+@pytest.mark.parametrize(("reader", "payload"), _WORKER_PAYLOAD_READERS)
+def test_worker_payload_accepts_an_omitted_legacy_created_at(reader, payload) -> None:
+    before = datetime.now(UTC)
+    restored = reader(payload)
+    after = datetime.now(UTC)
+
+    assert before <= restored.created_at <= after
+
+
+@pytest.mark.parametrize(("reader", "payload"), _WORKER_PAYLOAD_READERS)
+def test_worker_payload_parses_a_supplied_created_at(reader, payload) -> None:
+    expected = datetime(2025, 2, 3, 4, 5, 6, tzinfo=UTC)
+
+    restored = reader({**payload, "created_at": expected.isoformat()})
+
+    assert restored.created_at == expected
+
+
+@pytest.mark.parametrize(("reader", "payload"), _WORKER_PAYLOAD_READERS)
+@pytest.mark.parametrize(
+    "created_at",
+    [
+        pytest.param(None, id="explicit-null"),
+        pytest.param(123, id="non-string"),
+        pytest.param("not-a-timestamp", id="invalid-string"),
+    ],
+)
+def test_worker_payload_rejects_corrupt_supplied_created_at(reader, payload, created_at) -> None:
+    with pytest.raises((TypeError, ValueError), match="created_at"):
+        reader({**payload, "created_at": created_at})
 
 
 @pytest.mark.asyncio

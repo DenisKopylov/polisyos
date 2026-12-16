@@ -157,14 +157,17 @@ def _conformance_issue_codes(report: Any) -> set[str]:
     return {str(code) for code in payload.get("issue_codes", [])}
 
 
-def _mutable_g2_runtime_payload() -> dict[str, Any]:
-    return json.loads(json.dumps(_dump(_g2().build_layer3_g2_bundle(REPO_ROOT))))
-
-
-def _conformance_payload_with(mutator: Any) -> dict[str, Any]:
-    payload = _mutable_g2_runtime_payload()
-    mutator(payload)
-    return payload
+@pytest.fixture(scope="module")
+def queried_bundle(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Path]:
+    """Give mutations isolated copies of a bundle with a genuinely executed query."""
+    g2 = _g2()
+    db_path, _ = _create_minimal_skg_fixture(tmp_path_factory.mktemp("g2-queried"))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(g2, "ACADEMIC_SKG_DB_PATH", db_path)
+        bundle = g2.build_layer3_g2_bundle(REPO_ROOT)
+    assert bundle.search_engineering_quality.status == "pass"
+    assert bundle.l2_skg_query_traces[0].used_skg_query
+    return bundle.model_dump_json(), db_path
 
 
 def _create_minimal_skg_fixture(
@@ -963,7 +966,7 @@ def test_g2_bundle_builder_returns_all_persisted_contract_sections() -> None:
     )
 
 
-def test_g2_conformance_passes_for_runtime_bundle_and_summarizes_final_gates() -> None:
+def test_g2_conformance_reports_blocked_runtime_search_and_summarizes_final_gates() -> None:
     g2 = _g2()
     bundle = g2.build_layer3_g2_bundle(REPO_ROOT)
 
@@ -974,12 +977,16 @@ def test_g2_conformance_passes_for_runtime_bundle_and_summarizes_final_gates() -
     assert "layer3_g2_synthetic_calibration_overclaim" in report["issue_codes"]
     assert report["capability_reality_label"] == "semantic_test_missing"
     assert report["check_statuses"]["g2_conformance_status"] == "fail"
-    assert report["check_statuses"]["g2_l2_skg_coverage_status"] == "pass"
+    assert report["check_statuses"]["g2_l2_skg_coverage_status"] == "fail"
+    assert "layer3_g2_l2_skg_not_queried" in report["issue_codes"]
+    assert bundle.l2_skg_index_coverage.status == "pass"
+    assert bundle.readiness_manifest.g2_l2_skg_coverage_status == "fail"
+    assert "layer3_g2_l2_skg_not_queried" in bundle.readiness_manifest.issue_codes
     assert report["check_statuses"]["g2_foundry_method_registry_search_status"] == "pass"
     assert report["check_statuses"]["g2_method_requirement_status"] == "fail"
     assert report["check_statuses"]["g2_semantic_binding_spine_status"] == "pass"
     assert report["check_statuses"]["g2_w12d_consumer_gate_status"] == "fail"
-    assert report["check_statuses"]["g2_engineering_quality_status"] == "pass"
+    assert report["check_statuses"]["g2_engineering_quality_status"] == "fail"
 
 
 @pytest.mark.parametrize(
@@ -1393,11 +1400,15 @@ def test_g2_conformance_fails_closed_for_small_fixture_mutations(
     case_id: str,
     mutator: Any,
     expected_codes: set[str],
+    queried_bundle: tuple[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    report = _g2().validate_g2_adapter_conformance(
-        REPO_ROOT,
-        _conformance_payload_with(mutator),
-    )
+    baseline, db_path = queried_bundle
+    g2 = _g2()
+    monkeypatch.setattr(g2, "ACADEMIC_SKG_DB_PATH", db_path)
+    payload = json.loads(baseline)
+    mutator(payload)
+    report = g2.validate_g2_adapter_conformance(REPO_ROOT, payload)
 
     assert case_id
     assert _dump(report)["status"] == "fail"
@@ -1586,19 +1597,96 @@ def test_g2_l2_skg_coverage_fails_when_index_dir_points_at_graph_dir(
     assert "layer3_g2_skg_index_dir_misconfigured" in coverage["issue_codes"]
 
 
-def test_g2_l2_skg_search_emits_replayable_trace_and_control_plane_ledger() -> None:
+def test_g2_historical_confidence_blocks_search_without_claiming_no_match() -> None:
+    """Keep the real snapshot's refusal through replay, conformance and S10."""
     g2 = _g2()
-    request = g2.Layer3G2CausalForecastRequest(
-        request_id="g2-request:credit-access-firm-survival",
-        case_id="ua-msme-affordable-loans-2022",
-        source_contract_refs=("source-contract://ua-msme/server-support",),
-        cause="agriculture.fertilizer_use",
-        effect="agriculture.food_nutritional_quality",
-        target_context_id="UA",
-        limit=4,
-    )
-
+    request = _g2_forecast_request()
     result = g2.search_l2_skg_for_forecast_candidates(request, REPO_ROOT)
+    ledger = result.ledger
+    (trace,) = result.query_traces
+    frontier = ledger.owner_frontier
+    vintage = trace.predicates["confidence_layer_vintage"]
+    assert vintage["snapshot_sha256"] == (
+        "583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967"
+    )
+    assert vintage["binding_status"] == "recomputed"
+    assert vintage["consumer_action"] == "withhold_confidence_forwarding"
+    assert (
+        trace.skg_snapshot_ref
+        == frontier.corpus_snapshot_hash
+        == "sha256:" + vintage["snapshot_sha256"]
+    )
+    assert not trace.used_skg_query and not trace.row_refs and not trace.table_refs
+    assert ledger.event_type == "blocked" and ledger.query_trace_refs == (trace.trace_id,)
+    assert not ledger.selected_candidate_refs and not ledger.forecast_support_refs
+    assert frontier.completeness_status == "producer_unavailable"
+    assert frontier.evaluated_count == frontier.returned_count == 0
+    assert not frontier.no_hit_frontier
+    assert frontier.incompleteness_reasons == ("historical_l2_confidence_withheld",)
+    assert frontier.replay_key == ledger.replay_key
+    assert g2.build_g2_search_engineering_quality_report(REPO_ROOT, result).status == "fail"
+
+    for remove in ("ledger", "trace", "both", "both_and_ids"):
+        replay = json.loads(result.model_dump_json())
+        if remove != "trace":
+            replay["ledger"].update(
+                event_type="selected_candidate",
+                owner_frontier=None,
+                selected_candidate_refs=["skg-edge://edge-1"],
+            )
+        if remove != "ledger":
+            replay["query_traces"][0].update(
+                used_skg_query=True, quality_flags=[], predicates={"cause": request.cause}
+            )
+        if remove == "both_and_ids":
+            replay["ledger"].update(
+                ledger_id="g2-ledger:fake",
+                replay_key="forged",
+                query_trace_refs=["trace:fake"],
+            )
+            replay["query_traces"][0].update(
+                trace_id="trace:fake",
+                row_refs=["skg-edge://edge-1"],
+                table_refs=["ac_skg_edges"],
+                result_count=1,
+            )
+        payload = {
+            "l2_skg_search_ledgers": [replay["ledger"]],
+            "l2_skg_query_traces": replay["query_traces"],
+            "search_engineering_quality": {"status": "pass"},
+        }
+        report = g2.validate_layer3_g2_bundle(REPO_ROOT, payload)
+        assert "layer3_g2_l2_skg_not_queried" in _issue_codes(report), remove
+        if remove == "both_and_ids":
+            gate = g2.validate_g2_adapter_conformance(REPO_ROOT, payload)
+            assert "layer3_g2_l2_skg_not_queried" in gate.issue_codes
+            assert gate.check_statuses["g2_l2_skg_coverage_status"] == "fail"
+            assert gate.check_statuses["g2_engineering_quality_status"] == "fail"
+        binding = _g2_forecast_binding(
+            search_result=replay, calibration_payload=_g2_calibration_payload()
+        )
+        assert binding.status == "fail" and binding.adapter_maturity == "fail_closed"
+        assert "layer3_g2_l2_skg_not_queried" in binding.issue_codes
+        assert not binding.skg_edge_refs and not binding.s10_forecast_support
+        assert not binding.calibration_record and not binding.authority_envelope
+
+
+def test_g2_l2_skg_search_emits_replayable_trace_and_control_plane_ledger(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g2 = _g2()
+    db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
+    _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
+    request = _g2_forecast_request(limit=4)
+    result = g2.search_l2_skg_for_forecast_candidates(request, tmp_path)
+    assert result.ledger.event_type == "selected_candidate"
+    missing = g2.search_l2_skg_for_forecast_candidates(
+        _g2_forecast_request(effect="missing.effect", limit=4), tmp_path
+    )
+    assert missing.ledger.event_type == "no_hit"
+    assert missing.ledger.owner_frontier.no_hit_frontier == ("causal_edge",)
+    assert g2.build_g2_search_engineering_quality_report(tmp_path, missing).status == "pass"
     ledger = _dump(result.ledger)
     traces = [_dump(trace) for trace in result.query_traces]
 
@@ -1967,32 +2055,41 @@ def test_g2_complete_selected_generation_separates_search_and_evidence(
 
     from polisyos.data_forge.kernel import embeddings as embedding_kernel
 
-    def _fake_build_embedding_index(
-        *,
-        rows: Any,
-        embeddings_path: Path,
-        index_path: Path,
-        **_: Any,
-    ) -> tuple[int, int]:
-        identifiers = [str(identifier) for identifier, _ in rows]
-        np.savez(
-            str(embeddings_path),
-            ids=np.asarray(identifiers, dtype=object),
-            vectors=np.ones((len(identifiers), 2), dtype=np.float32),
-        )
-        index_path.write_bytes(b"fixture-hnsw")
-        return len(identifiers), 2
+    class _FixtureEncoder:
+        def __init__(self) -> None:
+            self.tokenizer = self
+            self.weight = np.asarray([1.0, 0.0], dtype=np.float32)
+
+        def get_vocab(self) -> dict[str, int]:
+            return {"fixture": 0}
+
+        def state_dict(self) -> dict[str, np.ndarray]:
+            return {"encoder.weight": self.weight.copy()}
+
+        def encode(self, texts: list[str], **_kwargs: object) -> np.ndarray:
+            return np.vstack([self.weight for _ in texts])
 
     db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
-    monkeypatch.setattr(embedding_kernel, "build_embedding_index", _fake_build_embedding_index)
+    encoder = _FixtureEncoder()
     embedding_kernel.build_embedding_generation(
         rows=(("work-1", "fixture text"),),
         index_dir=academic_root,
         embedding_model="fixture-model",
         embedding_device="cpu",
         embedding_dimension=2,
+        encoder=encoder,
         legacy_embeddings_path=academic_root / "ac_work_embeddings.npz",
         legacy_index_path=academic_root / "ac_work_index.hnsw",
+    )
+    selected = embedding_kernel.resolve_embedding_generation(academic_root)
+    assert embedding_kernel.embedding_generation_matches_encoder(
+        selected,
+        encoder=encoder,
+        basis_kind="embedding",
+        projection_rule_version="policyos.embedding_projection.v1",
+        embedding_model="fixture-model",
+        embedding_device="cpu",
+        embedding_dimension=2,
     )
     g2 = _g2()
     _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
@@ -2411,19 +2508,15 @@ def test_task6_g2_temp_skg_edge_plus_governed_calibration_changes_reducer_admiss
     assert decision.blocker_refs == ()
 
 
-def test_g2_search_engineering_quality_requires_bounded_indexed_replayable_search() -> None:
+def test_g2_search_engineering_quality_requires_bounded_indexed_replayable_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     g2 = _g2()
-    request = g2.Layer3G2CausalForecastRequest(
-        request_id="g2-request:engineering-quality",
-        case_id="ua-msme-affordable-loans-2022",
-        cause="agriculture.fertilizer_use",
-        effect="agriculture.food_nutritional_quality",
-        target_context_id="UA",
-        limit=4,
-    )
-    result = g2.search_l2_skg_for_forecast_candidates(request, REPO_ROOT)
-
-    report = _dump(g2.build_g2_search_engineering_quality_report(REPO_ROOT, result))
+    db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
+    _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
+    result = g2.search_l2_skg_for_forecast_candidates(_g2_forecast_request(limit=4), tmp_path)
+    report = _dump(g2.build_g2_search_engineering_quality_report(tmp_path, result))
 
     assert report["status"] == "pass"
     assert report["duckdb_predicate_search_status"] == "pass"

@@ -31,6 +31,7 @@ from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
 )
 
 if TYPE_CHECKING:
+    from polisyos.data_forge.read_api.academic import ConfidenceLayerVintage
     from polisyos.pdc import Layer2S10ForecastPostureInput
 
 LAYER3_G2_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g2_causal_forecast.v1"
@@ -1161,6 +1162,112 @@ def build_g2_l2_skg_index_coverage(repo_root: Path) -> Layer3G2L2SkgIndexCoverag
     )
 
 
+_WITHHELD_CONFIDENCE = "historical_l2_confidence_withheld"
+
+
+def _withheld_skg_result(
+    request: Layer3G2CausalForecastRequest, vintage: ConfidenceLayerVintage
+) -> Layer3G2SkgSearchResult:
+    """Report the owner's byte-bound refusal without claiming a query or an empty match."""
+    snapshot = f"sha256:{vintage.snapshot_sha256}"
+    declaration = vintage.to_payload()
+    query_plan = request.model_dump(mode="json")
+    digest = hashlib.sha256(
+        json.dumps(
+            [LAYER3_G2_RULE_VERSION, query_plan, declaration, _WITHHELD_CONFIDENCE],
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    trace = Layer3G2SkgQueryTrace(
+        trace_id=f"g2-skg-vintage:{digest}",
+        skg_snapshot_ref=snapshot,
+        used_skg_query=False,
+        predicates={
+            "cause": request.cause,
+            "effect": request.effect,
+            "confidence_layer_vintage": declaration,
+        },
+        quality_flags=(_WITHHELD_CONFIDENCE,),
+        limit=request.limit,
+        semantic_retrieval_required=request.semantic_retrieval_required,
+        query_vector_producer_ref=request.query_vector_producer_ref,
+    )
+    frontier = SearchFrontier(
+        request_ref=request.request_id,
+        query_plan=query_plan,
+        corpus_ref=snapshot,
+        corpus_path=CANONICAL_L2_ROUTE,
+        corpus_snapshot_hash=snapshot,
+        corpus_kind="canonical",
+        indexes_used=("confidence_layer_vintage",),
+        replay_key=f"g2-owner-frontier:{digest}",
+        replay_command="layer3-g2-owner-search",
+        replay_expected_output_hash=f"sha256:{digest}",
+        requested_count=request.limit,
+        evaluated_count=0,
+        returned_count=0,
+        completeness_status="producer_unavailable",
+        incompleteness_reasons=(_WITHHELD_CONFIDENCE,),
+    )
+    return Layer3G2SkgSearchResult(
+        ledger=Layer3G2SearchLedger(
+            ledger_id=f"g2-skg-search-ledger:{digest}",
+            event_type="blocked",
+            request_ref=request.request_id,
+            query_trace_refs=(trace.trace_id,),
+            cutoff_limit=request.limit,
+            replay_key=frontier.replay_key,
+            semantic_retrieval_required=request.semantic_retrieval_required,
+            query_vector_producer_ref=request.query_vector_producer_ref,
+            owner_frontier=frontier,
+        ),
+        query_traces=(trace,),
+    )
+
+
+def _withheld_snapshot_ref(ref: object) -> bool:
+    """Use the owner's digest registry for denial only, never for positive evidence."""
+    if not isinstance(ref, str) or not ref.lower().startswith("sha256:"):
+        return False
+    from polisyos.data_forge.read_api.academic import confidence_layer_vintage_for_snapshot_digest
+
+    try:
+        digest = bytes.fromhex(ref[7:]).hex()
+        return confidence_layer_vintage_for_snapshot_digest(digest) is not None
+    except ValueError:
+        return True
+
+
+def _g2_search_blocked(ledgers: Sequence[object], traces: Sequence[object]) -> bool:
+    """Keep the refusal binding when replaying a partial or relabelled audit record."""
+    for entry in ledgers:
+        ledger = _mapping(entry)
+        frontier = _mapping(ledger.get("owner_frontier"))
+        if (
+            ledger.get("event_type") == "blocked"
+            or frontier.get("completeness_status") == "producer_unavailable"
+            or _withheld_snapshot_ref(frontier.get("corpus_snapshot_hash"))
+            or _withheld_snapshot_ref(frontier.get("corpus_ref"))
+            or any(
+                ref.startswith("g2-skg-vintage:")
+                for ref in _string_tuple(ledger.get("query_trace_refs", ()))
+            )
+        ):
+            return True
+    for entry in traces:
+        trace = _mapping(entry)
+        if (
+            _WITHHELD_CONFIDENCE in _string_tuple(trace.get("quality_flags", ()))
+            or "confidence_layer_vintage" in _mapping(trace.get("predicates"))
+            or str(trace.get("trace_id", "")).startswith("g2-skg-vintage:")
+            or _withheld_snapshot_ref(trace.get("skg_snapshot_ref"))
+            or (trace.get("used_skg_query") is False and not trace.get("sql_description"))
+        ):
+            return True
+    return False
+
+
 def search_l2_skg_for_forecast_candidates(
     request: Layer3G2CausalForecastRequest,
     repo_root: Path,
@@ -1171,6 +1278,10 @@ def search_l2_skg_for_forecast_candidates(
     db_path = _resolve_path(root, ACADEMIC_SKG_DB_PATH)
     index_dir = _resolve_path(root, ACADEMIC_INDEX_DIR)
     from polisyos.data_forge.read_api.academic import SKGQuery
+
+    vintage = SKGQuery.confidence_layer_vintage(db_path)
+    if vintage is not None:
+        return _withheld_skg_result(request, vintage)
 
     query = SKGQuery(db_path=db_path, index_dir=index_dir)
     version_id = query.latest_skg_version_id()
@@ -1623,9 +1734,9 @@ def _resolve_g2_free_growth_method_abi(method_ref: str) -> str | None:
     from polisyos.foundry.methods import (
         FoundryMethodError,
         UnboundFoundryDiscoveryInputError,
+        check_protocol_compliance,
         resolve_selected_method,
     )
-    from polisyos.foundry.methods.base import check_protocol_compliance
 
     fqn = method_ref.removeprefix(_FOUNDRY_METHOD_REF_PREFIX)
     try:
@@ -1662,7 +1773,11 @@ def build_g2_search_engineering_quality_report(
     traces = search_result.query_traces if search_result is not None else ()
     ledger = search_result.ledger if search_result is not None else None
     trace_limits = [trace.limit for trace in traces]
-    has_predicates = bool(traces) and all(trace.predicates for trace in traces)
+    has_predicates = (
+        bool(traces)
+        and not _g2_search_blocked((ledger,), traces)
+        and all(trace.predicates for trace in traces)
+    )
     has_replay = bool(ledger and ledger.replay_key and ledger.query_trace_refs) and all(
         trace.trace_id in ledger.query_trace_refs for trace in traces
     )
@@ -1843,6 +1958,7 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
         dict.fromkeys(
             (
                 *free_growth.issue_codes,
+                *search_quality.issue_codes,
                 *(code for binding in forecast_support_bindings for code in binding.issue_codes),
                 *calibration.issue_codes,
             )
@@ -1862,7 +1978,9 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
         adapter_maturity=calibration.adapter_maturity,
         issue_codes=readiness_issue_codes,
         g1_dependency_status="pass",
-        g2_l2_skg_coverage_status=coverage.status,
+        g2_l2_skg_coverage_status=(
+            "fail" if "layer3_g2_l2_skg_not_queried" in readiness_issue_codes else coverage.status
+        ),
         g2_search_ledger_count=1 if search_result.ledger else 0,
         g2_skg_query_trace_count=len(search_result.query_traces),
         g2_search_engineering_quality_status=search_quality.status,
@@ -2709,7 +2827,8 @@ def _g2_conformance_check_statuses(
         "g2_index_freshness_status": status({"layer3_g2_stale_index_blocks_domain_ceiling"}),
         "g2_engineering_quality_status": "pass"
         if quality.get("status") == "pass"
-        and not {"layer3_g2_search_engineering_quality_failed"} & codes
+        and not {"layer3_g2_search_engineering_quality_failed", "layer3_g2_l2_skg_not_queried"}
+        & codes
         else "fail",
         "g2_foundry_method_registry_coverage_status": status(
             {
@@ -3536,6 +3655,18 @@ def build_g2_forecast_support_bindings(
         str(prereq.get("binding_id", "missing-prereq")),
         str(search_refs["search_ledger_refs"]),
     )
+    if search_refs["blocked"]:
+        return (
+            Layer3G2ForecastSupportBinding(
+                binding_id=f"g2-forecast-support-binding:{binding_key}",
+                status="fail",
+                request_ref=resolved_request.request_id,
+                search_ledger_refs=search_refs["search_ledger_refs"],
+                requested_forecast_tier=requested_forecast_tier,
+                requested_adapter_maturity=requested_adapter_maturity,
+                issue_codes=tuple(dict.fromkeys([*issue_codes, "layer3_g2_l2_skg_not_queried"])),
+            ),
+        )
     support_ref = (
         f"pdc://layer3/g2/{_slug_token(resolved_request.case_id)}/forecast-support/{binding_key}"
     )
@@ -4376,6 +4507,13 @@ def _validate_l2_route_and_traces(
 ) -> None:
     ledgers = _sequence(payload.get("l2_skg_search_ledgers", ()))
     traces = _sequence(payload.get("l2_skg_query_traces", ()))
+    _g2_fail_unless(
+        issues,
+        not _g2_search_blocked(ledgers, traces),
+        "layer3_g2_l2_skg_not_queried",
+        "$.l2_skg_search_ledgers",
+        "A blocked SKG search cannot establish coverage or forecast support.",
+    )
     trace_ids = {str(_mapping(trace).get("trace_id", "")) for trace in traces}
     for idx, ledger_obj in enumerate(ledgers):
         ledger = _mapping(ledger_obj)
@@ -5469,9 +5607,10 @@ def _g2_search_refs(
     payload = _mapping(search_result)
     ledger = _mapping(payload.get("ledger"))
     traces = _sequence(payload.get("query_traces", ()))
-    if isinstance(search_result, Layer3G2SkgSearchResult):
-        ledger = search_result.ledger.model_dump(mode="json")
-        traces = tuple(trace.model_dump(mode="json") for trace in search_result.query_traces)
+    blocked = _g2_search_blocked((ledger,), traces)
+    ledger_id = ledger.get("ledger_id")
+    if blocked:
+        ledger, traces = {}, ()
 
     all_refs: list[str] = []
     contested_refs: list[str] = []
@@ -5499,9 +5638,8 @@ def _g2_search_refs(
             transport_confidence_by_ref[ref] = confidence
     all_refs_tuple = tuple(dict.fromkeys(all_refs))
     return {
-        "search_ledger_refs": _string_tuple([ledger.get("ledger_id")])
-        if ledger.get("ledger_id")
-        else (),
+        "blocked": blocked,
+        "search_ledger_refs": _string_tuple([ledger_id]) if ledger_id else (),
         "skg_edge_refs": _refs_with_prefix(all_refs_tuple, "skg-edge://"),
         "skg_claim_refs": _refs_with_prefix(all_refs_tuple, "skg-claim://"),
         "skg_parameter_refs": _refs_with_prefix(all_refs_tuple, "skg-parameter://"),

@@ -15,6 +15,7 @@ from polisyos.core.contracts.foundry import FoundryInputBindingRule
 from polisyos.foundry.data_plane import (
     UkraineFoundryIntakeResult,
     build_input_bindings,
+    load_input_bindings,
     load_ukraine_foundry_intake,
 )
 from polisyos.foundry.methods import MethodRegistry, ensure_all_methods_registered
@@ -64,6 +65,7 @@ _SPEC = NodeSpec(
     metadata=_METADATA,
     state_reads=[
         f"inputs.{INPUT_DATA_SNAPSHOT_REF}",
+        f"inputs.{INPUT_INPUT_BINDINGS_REF}",
         f"inputs.{INPUT_REGISTERED_SQL_ADMISSION_REF}",
         f"inputs.{INPUT_REGISTRY_BUNDLE_REF}",
         f"inputs.{INPUT_TRINITY_BUNDLE_REF}",
@@ -141,7 +143,86 @@ class BindFoundryInputsNode:
                     message="Registered SQL source cannot be combined with another intake",
                 ),
             )
+        try:
+            trinity_bundle = _load_verified_trinity_bundle(ctx, state)
+        except _BINDING_LOAD_ERRORS as exc:
+            error = NodeError(
+                code=node_errors.ERROR_INVALID_STATE,
+                message=f"Unable to verify the selected Trinity bundle: {exc}",
+                details={"input": INPUT_TRINITY_BUNDLE_REF},
+            )
+            event = NodeEvent(level="error", message="Trinity bundle admission failed")
+            return NodeOutcome(status="fail", state=state, error=error, events=[event])
+
         if INPUT_INPUT_BINDINGS_REF in state.inputs and intake_config is None:
+            if self.strict_model_spec_match and trinity_bundle is not None:
+                try:
+                    from polisyos.core.contracts.fabric import DataSnapshotRef
+
+                    prebuilt_bindings = load_input_bindings(
+                        ctx.store,
+                        state.inputs[INPUT_INPUT_BINDINGS_REF],
+                    )
+                    binding_snapshot_ref = DataSnapshotRef.model_validate(
+                        prebuilt_bindings.data_snapshot_ref.model_dump(mode="python")
+                    )
+                    supplied_snapshot_ref = state.inputs.get(INPUT_DATA_SNAPSHOT_REF)
+                    if supplied_snapshot_ref is not None:
+                        supplied_model_dump = getattr(supplied_snapshot_ref, "model_dump", None)
+                        supplied_snapshot_ref = DataSnapshotRef.model_validate(
+                            supplied_model_dump(mode="python")
+                            if callable(supplied_model_dump)
+                            else supplied_snapshot_ref
+                        )
+                    if supplied_snapshot_ref is not None and (
+                        supplied_snapshot_ref.artifact_id != binding_snapshot_ref.artifact_id
+                        or supplied_snapshot_ref.manifest_profile_sha256
+                        != binding_snapshot_ref.manifest_profile_sha256
+                    ):
+                        error = NodeError(
+                            code=node_errors.ERROR_INVALID_STATE,
+                            message=(
+                                "Prebuilt input bindings do not match the supplied data snapshot"
+                            ),
+                            details={
+                                "input_bindings_data_snapshot_ref": str(
+                                    binding_snapshot_ref.artifact_id
+                                ),
+                                "supplied_data_snapshot_ref": str(
+                                    supplied_snapshot_ref.artifact_id
+                                ),
+                            },
+                        )
+                        return NodeOutcome(status="fail", state=state, error=error)
+                    mismatch = _check_model_spec_consistency(
+                        ctx,
+                        state,
+                        binding_snapshot_ref.artifact_id.hex,
+                        verified_trinity_bundle=trinity_bundle,
+                    )
+                except _BINDING_LOAD_ERRORS as exc:
+                    error = NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message=(f"Unable to verify the selected Trinity ModelSpec input: {exc}"),
+                        details={"input": INPUT_TRINITY_BUNDLE_REF},
+                    )
+                    event = NodeEvent(
+                        level="error",
+                        message="ModelSpec ownership verification failed",
+                    )
+                    return NodeOutcome(
+                        status="fail",
+                        state=state,
+                        error=error,
+                        events=[event],
+                    )
+                if mismatch is not None:
+                    error = NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message="ModelSpec data_snapshot_ref mismatch for binding stage",
+                        details=mismatch,
+                    )
+                    return NodeOutcome(status="fail", state=state, error=error)
             return NodeOutcome(status="ok", state=state)
 
         data_snapshot_ref = state.inputs.get(INPUT_DATA_SNAPSHOT_REF)
@@ -205,6 +286,7 @@ class BindFoundryInputsNode:
                     ctx,
                     state,
                     data_snapshot_ref.artifact_id.hex,
+                    verified_trinity_bundle=trinity_bundle,
                 )
             except _BINDING_LOAD_ERRORS as exc:
                 error = NodeError(
@@ -387,21 +469,50 @@ def _parse_binding_rules(value: Any) -> list[FoundryInputBindingRule] | None:
     return None
 
 
+def _load_verified_trinity_bundle(ctx: ExecutionContext, state: ExperimentState) -> Any | None:
+    """Resolve, verify, and owner-load the selected Trinity input once per binding stage."""
+    raw_ref = state.inputs.get(INPUT_TRINITY_BUNDLE_REF)
+    if raw_ref is None:
+        return None
+
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.ir.registry.refs import ArtifactRefModel
+    from polisyos.ir.trinity import load_trinity_bundle_artifact
+
+    model_dump = getattr(raw_ref, "model_dump", None)
+    ref_payload = model_dump(mode="python") if callable(model_dump) else raw_ref
+    ref = ArtifactRef.model_validate(ref_payload)
+    if (
+        ref.kind != TrinityBundle.ARTIFACT_KIND
+        or ref.media_type != TrinityBundle.ARTIFACT_MEDIA_TYPE
+    ):
+        raise ValueError("trinity_bundle_ref_kind_invalid")
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("trinity_bundle_selected_profile_missing")
+    if not ctx.store.verify(ref).ok:
+        raise ValueError("trinity_bundle_cas_integrity_failed")
+    return load_trinity_bundle_artifact(
+        ensure_ir_artifact_store(ctx.store),
+        ArtifactRefModel.model_validate(ref.model_dump(mode="python")),
+    )
+
+
 def _check_model_spec_consistency(
     ctx: ExecutionContext,
     state: ExperimentState,
     effective_data_snapshot_hex: str,
+    *,
+    verified_trinity_bundle: Any | None = None,
 ) -> dict[str, str] | None:
-    from polisyos.core.artifacts import ensure_ir_artifact_store
-    from polisyos.ir.trinity import load_trinity_bundle_artifact
-
     trinity_ref = state.inputs.get(INPUT_TRINITY_BUNDLE_REF)
     if trinity_ref is None:
         return None
-    trinity = load_trinity_bundle_artifact(
-        ensure_ir_artifact_store(ctx.store),
-        trinity_ref,
-    )
+    trinity = verified_trinity_bundle
+    if trinity is None:
+        trinity = _load_verified_trinity_bundle(ctx, state)
+    if trinity is None:
+        return None
 
     expected = str(trinity.model_spec.data_snapshot_ref).strip()
     if not expected or expected == _ZERO_HASH:

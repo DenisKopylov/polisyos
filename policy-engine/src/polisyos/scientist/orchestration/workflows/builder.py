@@ -20,7 +20,7 @@ from polisyos.core.artifacts.backends.config import (
     with_ambient_ownership_enforcement_if_supported,
 )
 from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.registry import build_default_registry_bundle
+from polisyos.core.registry import build_default_registry_bundle, load_registry_bundle
 from polisyos.core.run.context import RunContext, new_run_id
 from polisyos.core.security import (
     get_current_access_scope_or_none,
@@ -38,6 +38,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     INPUT_GRAPH_PRIOR_BUNDLE_REF,
     INPUT_INPUT_BINDINGS_REF,
     INPUT_REGISTRY_BUNDLE_REF,
+    INPUT_TRINITY_BUNDLE_REF,
 )
 from polisyos.scientist.orchestration.engine.builtins import builtin_nodes as engine_builtin_nodes
 from polisyos.scientist.orchestration.engine.checkpoint import (
@@ -247,6 +248,12 @@ def _artifact_ref_or_none(value: object) -> ArtifactRef | None:
             return ArtifactRef.model_validate(value)
         except _WORKFLOW_BUILDER_ARTIFACT_REF_ERRORS:
             return None
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        try:
+            return ArtifactRef.model_validate(model_dump(mode="python"))
+        except _WORKFLOW_BUILDER_ARTIFACT_REF_ERRORS:
+            return None
     return None
 
 
@@ -282,6 +289,37 @@ def _pin_cross_layer_input_ref(
     state.inputs[input_key] = resolved
     state.params[input_key] = resolved.model_dump(mode="json")
     return resolved
+
+
+def _pin_policy_verified_trinity_binding(
+    state: ExperimentState,
+) -> ArtifactRef:
+    """Check the selected Trinity input and any independently supplied mirror.
+
+    The input must carry the producer's selected manifest profile. The runtime
+    input-binding node verifies the selected bytes and Trinity owner admission
+    after the execution context establishes the caller's store scope.
+    """
+    input_ref = _artifact_ref_or_none(state.inputs.get(INPUT_TRINITY_BUNDLE_REF))
+    if input_ref is None:
+        raise ValueError("policy_verified_trinity_input_ref_missing_or_invalid")
+
+    if INPUT_TRINITY_BUNDLE_REF in state.params:
+        launch_ref = _artifact_ref_or_none(state.params[INPUT_TRINITY_BUNDLE_REF])
+        if launch_ref is None:
+            raise ValueError("policy_verified_trinity_launch_ref_invalid")
+        if launch_ref != input_ref:
+            raise ValueError("policy_verified_trinity_launch_ref_mismatch")
+
+    if input_ref.kind != "ir.trinity_bundle" or input_ref.media_type != "application/json":
+        raise ValueError("policy_verified_trinity_ref_kind_invalid")
+    if input_ref.manifest_profile_sha256 is None:
+        raise ValueError("policy_verified_trinity_selected_profile_missing")
+
+    state.inputs[INPUT_TRINITY_BUNDLE_REF] = input_ref
+    # This workflow has no separate Trinity keyword argument. Do not manufacture
+    # evidence of a second selection by copying the input into absent parameters.
+    return input_ref
 
 
 def build_default_registry(store: ArtifactStore) -> ArtifactRef:
@@ -1176,15 +1214,33 @@ def run_policy_verified_workflow(
     state.params.setdefault("max_gap_review_calls", 80)
     state.params.setdefault("verification_cycles_completed", 0)
 
-    if registry_bundle_ref is None:
-        registry_bundle_ref = state.inputs.get(INPUT_REGISTRY_BUNDLE_REF)
-    if registry_bundle_ref is None:
-        registry_bundle_ref = build_default_registry(store)
+    # The start state must identify the selected registry before the generic
+    # cross-layer binder can project it into parameters. An argument alone
+    # cannot repair a lost input or a missing producer profile.
+    selected_registry = _artifact_ref_or_none(state.inputs.get(INPUT_REGISTRY_BUNDLE_REF))
+    if selected_registry is None:
+        raise ValueError("policy_verified_registry_bundle_ref_input_missing_or_invalid")
+    if (
+        INPUT_REGISTRY_BUNDLE_REF in state.params
+        and _artifact_ref_or_none(state.params[INPUT_REGISTRY_BUNDLE_REF]) is None
+    ):
+        raise ValueError("policy_verified_registry_bundle_ref_parameter_invalid")
     _pin_cross_layer_input_ref(
         state,
         input_key=INPUT_REGISTRY_BUNDLE_REF,
         provided_ref=registry_bundle_ref,
     )
+    registry_bundle_ref = selected_registry
+    if (
+        registry_bundle_ref.kind != "core.registry_bundle"
+        or registry_bundle_ref.media_type != "application/json"
+        or registry_bundle_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("policy_verified_registry_bundle_ref_selected_profile_missing_or_invalid")
+    if not store.verify(registry_bundle_ref).ok:
+        raise ValueError("policy_verified_registry_bundle_ref_cas_invalid")
+    load_registry_bundle(store, registry_bundle_ref)
+    _pin_policy_verified_trinity_binding(state)
 
     _ensure_snapshot_bind(state)
     _attach_foundry_method_obligation_report_if_required(state, store=store)

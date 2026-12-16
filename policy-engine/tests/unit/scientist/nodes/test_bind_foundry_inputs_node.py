@@ -91,11 +91,16 @@ def _put_trinity_bundle(
     return ArtifactRef.model_validate(selected.model_dump(mode="python"))
 
 
-def _setup_ctx(store: FileSystemCAS, *, return_selected_profile: bool = True):
+def _setup_ctx(
+    store: FileSystemCAS,
+    *,
+    return_selected_profile: bool = True,
+    run_id: str = "R_bind",
+):
     registry_bundle = build_default_registry_bundle(
         store, return_selected_profile=return_selected_profile
     ).bundle_ref
-    run = RunContext.start(store=store, registry_bundle=registry_bundle, run_id="R_bind")
+    run = RunContext.start(store=store, registry_bundle=registry_bundle, run_id=run_id)
     ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger("test.bind"))
     return ctx, registry_bundle
 
@@ -502,6 +507,47 @@ def _produce_selected_regular_bindings(tmp_path):
     )
     assert outcome.status == "ok", outcome.error
     return store, outcome.state, snapshot_ref, registry_ref
+
+
+@pytest.mark.parametrize("include_snapshot_input", [True, False])
+def test_prebuilt_bindings_reject_trinity_model_spec_mismatch(
+    tmp_path, include_snapshot_input: bool
+) -> None:
+    """Prebuilt binding fast-path still checks the selected Trinity against its data."""
+    store, state, original_snapshot, registry_ref = _produce_selected_regular_bindings(tmp_path)
+    ctx, _ = _setup_ctx(
+        store,
+        return_selected_profile=True,
+        run_id="R_prebuilt_binding_trinity_mismatch",
+    )
+    changed_snapshot = _put_data_snapshot(
+        store,
+        state=GlobalState.empty(n_agents=5, n_firms=2).replace(government_balance=24),
+        return_selected_profile=True,
+    )
+    changed_trinity = _put_trinity_bundle(
+        store,
+        registry_bundle_ref=registry_ref,
+        data_snapshot_ref=str(changed_snapshot.artifact_id),
+    )
+    assert store.verify(changed_trinity).ok
+    candidate_state = state.model_copy(deep=True)
+    candidate_state.inputs[INPUT_TRINITY_BUNDLE_REF] = changed_trinity
+    if not include_snapshot_input:
+        candidate_state.inputs.pop(INPUT_DATA_SNAPSHOT_REF)
+    assert INPUT_INPUT_BINDINGS_REF in candidate_state.inputs
+    outcome = BindFoundryInputsNode().execute(ctx, candidate_state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "node.invalid_state"
+    assert outcome.error.details == {
+        "model_spec_data_snapshot_ref": str(changed_snapshot.artifact_id),
+        "effective_data_snapshot_ref": str(original_snapshot.artifact_id),
+    }
+    assert (
+        outcome.state.inputs[INPUT_INPUT_BINDINGS_REF] == (state.inputs[INPUT_INPUT_BINDINGS_REF])
+    )
 
 
 def test_regular_binding_node_emits_selected_profiles_for_fresh_consumers(tmp_path) -> None:

@@ -24,6 +24,7 @@ from polisyos.core.security.tenant_context import (
 from polisyos.scientist.nodes.builtins.state_keys import (
     INPUT_GRAPH_PRIOR_BUNDLE_REF,
     INPUT_REGISTRY_BUNDLE_REF,
+    INPUT_TRINITY_BUNDLE_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -562,9 +563,23 @@ def test_workflow_runners_use_branch_local_snapshot_state(
     runner,
     runner_context: ExecutionContext,
 ) -> None:
+    store = FileSystemCAS(tmp_path)
+    original_inputs = {INPUT_REGISTRY_BUNDLE_REF: _ref("1", "core.registry_bundle")}
+    if runner is run_policy_verified_workflow:
+        from tests.unit.scientist.policy_design.test_policy_verified_workflow_e2e import (
+            _selected_fixture_trinity,
+        )
+
+        _snapshot, selected = _selected_fixture_trinity(store)
+        original_inputs = {
+            INPUT_REGISTRY_BUNDLE_REF: build_default_registry_bundle(
+                store, return_selected_profile=True
+            ).bundle_ref,
+            INPUT_TRINITY_BUNDLE_REF: ArtifactRef.model_validate(selected.model_dump()),
+        }
     state = ExperimentState(
         run_id="R_builder_snapshot",
-        inputs={INPUT_REGISTRY_BUNDLE_REF: _ref("1", "core.registry_bundle")},
+        inputs=dict(original_inputs),
         params={"nested": {"value": "original"}},
     )
     execution_result = MagicMock(report=MagicMock(status="ok"))
@@ -614,7 +629,7 @@ def test_workflow_runners_use_branch_local_snapshot_state(
 
     result = runner(
         state,
-        store=FileSystemCAS(tmp_path),
+        store=store,
         foundry=object(),
         eval_safety_execution_context=eval_safety_execution_context,
         eval_safety_verifier=eval_safety_verifier,
@@ -623,7 +638,7 @@ def test_workflow_runners_use_branch_local_snapshot_state(
     assert result is execution_result
     assert captured_state["value"] is not state
     assert state.params == {"nested": {"value": "original"}}
-    assert state.inputs == {INPUT_REGISTRY_BUNDLE_REF: _ref("1", "core.registry_bundle")}
+    assert state.inputs == original_inputs
     assert captured_state["value"].params["nested"]["value"] == "updated"
     assert "branch_only" in captured_state["value"].inputs
     assert captured_safety["execution_context"] is eval_safety_execution_context

@@ -4970,7 +4970,13 @@ class NaturalLanguageRunMixin:
                         kind=kind,
                     )
                 if selected_materialization_refs.get(artifact_id):
-                    selected_ref = _selected_materialization_ref(artifact_id, kind=kind)
+                    selected_value = ref_value
+                    if isinstance(ref_value, Mapping) and not any(
+                        field in ref_value
+                        for field in ("kind", "media_type", "manifest_profile_sha256")
+                    ):
+                        selected_value = artifact_id
+                    selected_ref = _selected_materialization_ref(selected_value, kind=kind)
                     return input_ref_from_artifact_ref(selected_ref, role=role)
                 try:
                     return InputRef(
@@ -5406,22 +5412,15 @@ class NaturalLanguageRunMixin:
                 **kwargs: object,
             ) -> _StepResult:
                 """Persist one fresh run product under the admitted execution owner."""
-                from polisyos.core.security.tenant_context import tenant_scope
-
                 if "tenant_context" in kwargs:
                     raise ValueError("nl_execution_artifact_owner_is_pipeline_bound")
-                with tenant_scope(
-                    None,
-                    tenant_id=trinity_bundle_tenant_context.tenant_id,
-                    cell_id=trinity_bundle_tenant_context.cell_id,
-                ):
-                    ref = await run_blocking_async(
-                        writer,
-                        store,
-                        *args,
-                        tenant_context=trinity_bundle_tenant_context,
-                        **kwargs,
-                    )
+                ref = await run_blocking_async(
+                    writer,
+                    store,
+                    *args,
+                    tenant_context=trinity_bundle_tenant_context,
+                    **kwargs,
+                )
                 if isinstance(ref, ArtifactRef):
                     _remember_selected_materialization_ref(ref)
                 return ref
@@ -5446,15 +5445,8 @@ class NaturalLanguageRunMixin:
                 value: object,
                 kind: str,
             ) -> ArtifactRef:
-                """Resolve a planning ref only within the admitted execution owner scope."""
-                from polisyos.core.security.tenant_context import tenant_scope
-
-                with tenant_scope(
-                    None,
-                    tenant_id=trinity_bundle_tenant_context.tenant_id,
-                    cell_id=trinity_bundle_tenant_context.cell_id,
-                ):
-                    return _selected_materialization_ref(value, kind=kind)
+                """Resolve a planning ref under the enclosing admitted execution owner scope."""
+                return _selected_materialization_ref(value, kind=kind)
 
             def _materialization_input_refs(
                 refs: Mapping[str, Any],
@@ -8856,22 +8848,50 @@ class NaturalLanguageRunMixin:
                 data_context_payload["production_data_evidence_context"] = evidence_context
                 return refs, data_context_payload, evidence_context
 
-            async def _store_bundle(bundle: object) -> ArtifactRef:
-                ref = await _put_nl_tenant_owned_json(
-                    async_store,
-                    bundle,
-                    ArtifactWriteOptions(
-                        kind="ir.trinity_bundle",
-                        media_type="application/json",
-                        schema=SchemaInfo(
-                            name="polisyos.ir.TrinityBundle",
-                            version=str(getattr(bundle, "schema_version", "1.0")),
-                        ),
-                    ),
-                    tenant_context=trinity_bundle_tenant_context,
-                    canon_spec=CanonSpec(forbid_floats=False),
-                    return_selected_profile=True,
+            async def _store_bundle(
+                bundle: object,
+                *,
+                variant_id: str,
+                preflight_report_ref: ArtifactRef,
+            ) -> ArtifactRef:
+                from polisyos.core.artifacts import (
+                    ensure_ir_artifact_store,
+                    input_ref_from_artifact_ref,
                 )
+                from polisyos.core.artifacts.manifest import (
+                    ArtifactTenantContextInfo as TenantContext,
+                )
+                from polisyos.ir.trinity import (
+                    TrinityBundle,
+                    persist_trinity_bundle_artifact,
+                )
+
+                tenant_context = trinity_bundle_tenant_context
+                if type(tenant_context) is not TenantContext:
+                    raise RuntimeError("nl_child_artifact_tenant_context_not_established")
+                if not isinstance(bundle, TrinityBundle):
+                    raise TypeError("nl_trinity_bundle_payload_invalid")
+                if (
+                    type(variant_id) is not str
+                    or not variant_id.strip()
+                    or preflight_report_ref.kind != "scientist.preflight_report"
+                    or preflight_report_ref.manifest_profile_sha256 is None
+                ):
+                    raise RuntimeError("nl_trinity_variant_preflight_binding_invalid")
+                # The selected profile records which variant consumed this shared preflight.
+                variant_preflight_input = input_ref_from_artifact_ref(
+                    preflight_report_ref,
+                    role=f"model_variant:{variant_id}:preflight_report",
+                )
+
+                selected_ref = await run_blocking_async(
+                    persist_trinity_bundle_artifact,
+                    ensure_ir_artifact_store(store),
+                    bundle,
+                    inputs=[variant_preflight_input],
+                    tenant_context=tenant_context,
+                )
+                ref = ArtifactRef.model_validate(selected_ref.model_dump(mode="python"))
                 _remember_selected_materialization_ref(ref)
                 return ref
 
@@ -8880,36 +8900,29 @@ class NaturalLanguageRunMixin:
                 *,
                 trinity_bundle_ref: ArtifactRef | None,
             ) -> ArtifactRef:
-                from polisyos.core.security.tenant_context import tenant_scope
-
-                with tenant_scope(
-                    None,
-                    tenant_id=trinity_bundle_tenant_context.tenant_id,
-                    cell_id=trinity_bundle_tenant_context.cell_id,
-                ):
-                    inputs = []
-                    if trinity_bundle_ref is not None:
-                        selected_trinity_ref = _selected_materialization_ref(
-                            trinity_bundle_ref, "ir.trinity_bundle"
-                        )
-                        inputs.append(
-                            input_ref_from_artifact_ref(selected_trinity_ref, role="trinity_bundle")
-                        )
-                    ref = await _put_nl_tenant_owned_json(
-                        async_store,
-                        report,
-                        ArtifactWriteOptions(
-                            kind="scientist.final_policy_claims",
-                            media_type="application/json",
-                            schema=SchemaInfo(
-                                name="polisyos.scientist.FinalPolicyClaims", version="1.0"
-                            ),
-                            inputs=inputs,
-                        ),
-                        tenant_context=trinity_bundle_tenant_context,
-                        canon_spec=CanonSpec(forbid_floats=False),
-                        return_selected_profile=True,
+                inputs = []
+                if trinity_bundle_ref is not None:
+                    selected_trinity_ref = _selected_materialization_ref(
+                        trinity_bundle_ref, "ir.trinity_bundle"
                     )
+                    inputs.append(
+                        input_ref_from_artifact_ref(selected_trinity_ref, role="trinity_bundle")
+                    )
+                ref = await _put_nl_tenant_owned_json(
+                    async_store,
+                    report,
+                    ArtifactWriteOptions(
+                        kind="scientist.final_policy_claims",
+                        media_type="application/json",
+                        schema=SchemaInfo(
+                            name="polisyos.scientist.FinalPolicyClaims", version="1.0"
+                        ),
+                        inputs=inputs,
+                    ),
+                    tenant_context=trinity_bundle_tenant_context,
+                    canon_spec=CanonSpec(forbid_floats=False),
+                    return_selected_profile=True,
+                )
                 _remember_selected_materialization_ref(ref)
                 return ref
 
@@ -10228,7 +10241,15 @@ class NaturalLanguageRunMixin:
                 if llm_client is None and model_name:
                     status = "fallback_mock"
 
-                trinity_selected_ref = await _store_bundle(trinity_bundle)
+                preflight_selected_ref = _selected_nl_execution_artifact_ref(
+                    preflight_report_ref_str,
+                    kind="scientist.preflight_report",
+                )
+                trinity_selected_ref = await _store_bundle(
+                    trinity_bundle,
+                    variant_id=variant_id,
+                    preflight_report_ref=preflight_selected_ref,
+                )
                 trinity_ref_str = str(trinity_selected_ref.artifact_id)
                 selected_trinity_refs_by_variant[variant_id] = trinity_selected_ref
                 final_policy_claims_report = build_final_policy_claims_report(
@@ -10679,7 +10700,15 @@ class NaturalLanguageRunMixin:
                 selected_bundle = selected_variant.get("_bundle")
                 if selected_bundle is None:
                     raise RuntimeError("No valid model variant produced a Trinity bundle")
-                selected_ref = await _store_bundle(selected_bundle)
+                selected_preflight_ref = _selected_nl_execution_artifact_ref(
+                    selected_variant.get("preflight_report_ref"),
+                    kind="scientist.preflight_report",
+                )
+                selected_ref = await _store_bundle(
+                    selected_bundle,
+                    variant_id=selected_variant_id,
+                    preflight_report_ref=selected_preflight_ref,
+                )
                 selected_variant["trinity_bundle_ref"] = str(selected_ref.artifact_id)
                 selected_variant["trinity_bundle_selected_ref"] = selected_ref.model_dump(
                     mode="json"
@@ -11122,11 +11151,11 @@ class NaturalLanguageRunMixin:
                                 artifact_kind="runtime.production_data_quality_report",
                                 schema_name=("polisyos.runtime.ProductionDataQualityReport"),
                                 phase="production_data_quality",
-                                materialization_basis_key="production_data_quality_report",
+                                materialization_basis_key=("production_data_quality_report"),
                                 input_refs=_materialization_input_refs(
                                     auto_refs,
                                     basis_key="production_data_quality_report",
-                                    output_ref_key="production_data_quality_report_ref",
+                                    output_ref_key=("production_data_quality_report_ref"),
                                     output_report_key="production_data_quality",
                                     output_payload=production_quality_payload,
                                 ),
@@ -11301,11 +11330,31 @@ class NaturalLanguageRunMixin:
             # Add data source if provided
             if data_source:
                 ds_key, ds_value = _resolve_data_source(data_source)
-                inputs[ds_key] = (
-                    ds_value
-                    if isinstance(ds_value, ArtifactRef)
-                    else _make_artifact_ref(ds_value, kind=_DATA_SOURCE_KEYS[ds_key])
+                selected_data_source_ref = _selected_materialization_ref(
+                    ds_value,
+                    _DATA_SOURCE_KEYS[ds_key],
                 )
+                inputs[ds_key] = selected_data_source_ref
+                if ds_key == "input_bindings_ref":
+                    from polisyos.foundry.data_plane import load_input_bindings
+
+                    selected_bindings = await run_blocking_async(
+                        load_input_bindings,
+                        store,
+                        selected_data_source_ref,
+                    )
+                    bindings_manifest = await run_blocking_async(
+                        store.get_manifest,
+                        selected_data_source_ref,
+                    )
+                    inputs["registry_bundle_ref"] = _selected_materialization_ref(
+                        selected_bindings.registry_bundle_ref,
+                        "core.registry_bundle",
+                        parent_manifest=bindings_manifest,
+                        parent_roles=frozenset({"input.registry_bundle_ref"}),
+                    )
+                else:
+                    inputs["registry_bundle_ref"] = await _ensure_registry_bundle_ref()
             else:
                 auto_refs = selected_variant.get("auto_data_source_refs")
                 if isinstance(auto_refs, dict):
@@ -11381,6 +11430,7 @@ class NaturalLanguageRunMixin:
                     "execution_profile": execution_profile,
                     "params": {
                         **scientist_context_params,
+                        "trinity_bundle_ref": selected_ref.model_dump(mode="json"),
                         "nl_request": nl_request,
                         "agent_circuit": True,
                         "llm_model": selected_variant.get("model"),
@@ -12897,10 +12947,17 @@ class NaturalLanguageRunMixin:
                 "runtime_quality_artifact_refs": _progress_json(runtime_quality_artifact_refs),
             }
 
-        result: dict[str, Any] = run_coro_sync(
-            _agent_pipeline(),
-            timeout_seconds=_nl_pipeline_timeout_seconds(),
-        )
+        from polisyos.core.security.tenant_context import tenant_scope
+
+        with tenant_scope(
+            None,
+            tenant_id=trinity_bundle_tenant_context.tenant_id,
+            cell_id=trinity_bundle_tenant_context.cell_id,
+        ):
+            result: dict[str, Any] = run_coro_sync(
+                _agent_pipeline(),
+                timeout_seconds=_nl_pipeline_timeout_seconds(),
+            )
         return result
 
 

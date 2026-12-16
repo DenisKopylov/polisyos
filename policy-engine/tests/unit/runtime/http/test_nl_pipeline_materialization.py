@@ -3295,6 +3295,8 @@ def test_nl_pipeline_snapshots_operation_registry_through_real_input_bindings(
     registry_mode: str,
 ) -> None:
     """Qualify registry lineage through bindings; full workflow param projection remains untested."""
+    from polisyos.core.security.tenant_context import tenant_scope
+
     assert registry_mode in {"host", "default-drift"}
     captured: dict[str, Any] = {}
     host_registry = MetricRegistry(
@@ -3450,6 +3452,11 @@ def test_nl_pipeline_snapshots_operation_registry_through_real_input_bindings(
         registry_providers=_registry_providers(metric_registry=configured_registry),
     )
 
+    test_context = _intent_context(
+        desired_outcome=expected_metric_id,
+        query_outcome="msme_credit_volume",
+        metric_id=expected_metric_id,
+    )
     try:
         with pytest.raises(_RegistryBridgeReached):
             _run_nl_pipeline_with_live_admission(
@@ -3457,11 +3464,7 @@ def test_nl_pipeline_snapshots_operation_registry_through_real_input_bindings(
                 service._execute_nl_pipeline,
                 run_id="R_nl_metric_taxonomy",
                 nl_request="Evaluate a serious MSME policy with an aliased outcome.",
-                context=_intent_context(
-                    desired_outcome=expected_metric_id,
-                    query_outcome="msme_credit_volume",
-                    metric_id=expected_metric_id,
-                ),
+                context=test_context,
                 domain_hint="Ukraine wartime MSME support policy",
                 data_source=None,
                 max_iterations=1,
@@ -3485,28 +3488,35 @@ def test_nl_pipeline_snapshots_operation_registry_through_real_input_bindings(
             )
         bundle = operation_registries["bundle_result"]
         bindings_result = operation_registries["input_bindings_result"]
-        loaded_bindings = load_input_bindings(
-            service._artifact_store,
-            bindings_result.input_bindings_ref,
-        )
-        loaded_bundle = load_registry_bundle_content(
-            service._artifact_store,
-            bundle.bundle_ref,
-        )
-        bundle_payload = load_registry_bundle_payload(
-            service._artifact_store,
-            bundle.bundle_ref,
-        )
-        bundle_manifest = service._artifact_store.get_manifest(bundle.bundle_ref.artifact_id)
-        metric_input = next(
-            item for item in bundle_manifest.inputs if item.role == "metric_registry"
-        )
-        bindings_manifest = service._artifact_store.get_manifest(
-            bindings_result.input_bindings_ref.artifact_id
-        )
-        consumed_bundle_edge = next(
-            item for item in bindings_manifest.inputs if item.role == "input.registry_bundle_ref"
-        )
+        with tenant_scope(
+            None,
+            tenant_id=test_context["tenant_id"],
+            cell_id=test_context["cell_id"],
+        ):
+            loaded_bindings = load_input_bindings(
+                service._artifact_store,
+                bindings_result.input_bindings_ref,
+            )
+            loaded_bundle = load_registry_bundle_content(
+                service._artifact_store,
+                bundle.bundle_ref,
+            )
+            bundle_payload = load_registry_bundle_payload(
+                service._artifact_store,
+                bundle.bundle_ref,
+            )
+            bundle_manifest = service._artifact_store.get_manifest(bundle.bundle_ref.artifact_id)
+            metric_input = next(
+                item for item in bundle_manifest.inputs if item.role == "metric_registry"
+            )
+            bindings_manifest = service._artifact_store.get_manifest(
+                bindings_result.input_bindings_ref.artifact_id
+            )
+            consumed_bundle_edge = next(
+                item
+                for item in bindings_manifest.inputs
+                if item.role == "input.registry_bundle_ref"
+            )
     finally:
         service.close()
 
@@ -3859,19 +3869,9 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
     def _build_test_catalog_snapshot(*, run_id: str | None = None) -> MethodCatalogSnapshot:
         return MethodCatalogSnapshot(snapshot_id=f"test-catalog-{run_id or 'run'}", run_id=run_id)
 
-    def _persist_test_catalog_snapshot(
-        _store: object,
-        _snapshot: MethodCatalogSnapshot,
-    ) -> MethodCatalogSnapshotRef:
-        return MethodCatalogSnapshotRef(artifact_id="sha256:" + "1" * 64)
-
     monkeypatch.setattr(
         "polisyos.foundry.methods.build_method_catalog_snapshot",
         _build_test_catalog_snapshot,
-    )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        _persist_test_catalog_snapshot,
     )
     from polisyos.common import async_tools
 
@@ -3901,7 +3901,9 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
         registry_providers=_registry_providers(),
     )
 
+    from polisyos.core.contracts.control import DataSourceBinding
     from polisyos.core.contracts.fabric import DataSnapshot
+    from polisyos.core.contracts.foundry import FoundryInputBindingsRef
     from polisyos.runtime.http.services.control import nl_pipeline as nl_pipeline_module
 
     production_quality_writes: list[str] = []
@@ -3924,7 +3926,11 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
         _track_authority_write,
     )
 
-    def _run_contract_pipeline(run_id: str) -> dict[str, Any]:
+    def _run_contract_pipeline(
+        run_id: str,
+        *,
+        data_source: DataSourceBinding | None = None,
+    ) -> dict[str, Any]:
         return _run_nl_pipeline_with_live_admission(
             service,
             service._execute_nl_pipeline_for_contract_testing,
@@ -3932,7 +3938,7 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
             nl_request="test request",
             context=_intent_context(requested_authority_level="dev"),
             domain_hint="fiscal",
-            data_source=None,
+            data_source=data_source,
             max_iterations=1,
             llm_models=[],
             max_parallel_models=1,
@@ -3952,6 +3958,27 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
         result = _run_contract_pipeline("R_nl_materialize")
         assert production_quality_writes
         positive_payload = captured["payload"]
+        materialized_inputs = positive_payload["inputs"]
+        selected_bindings_ref = ArtifactRef.model_validate(
+            materialized_inputs["input_bindings_ref"]
+        )
+        selected_registry_ref = ArtifactRef.model_validate(
+            materialized_inputs["registry_bundle_ref"]
+        )
+        explicit_bindings_ref = FoundryInputBindingsRef.model_validate(
+            selected_bindings_ref.model_dump(mode="python")
+        )
+        _run_contract_pipeline(
+            "R_nl_materialize_explicit_bindings",
+            data_source=DataSourceBinding(input_bindings_ref=explicit_bindings_ref),
+        )
+        explicit_inputs = captured["payload"]["inputs"]
+        assert ArtifactRef.model_validate(explicit_inputs["input_bindings_ref"]) == (
+            selected_bindings_ref
+        )
+        assert ArtifactRef.model_validate(explicit_inputs["registry_bundle_ref"]) == (
+            selected_registry_ref
+        )
 
         original_put_json = store.put_json
         tamper_snapshot = True
@@ -4015,32 +4042,38 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
     assert "data_snapshot_ref" in inputs
     assert "input_bindings_ref" in inputs
     assert "registry_bundle_ref" in inputs
-    from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.contracts.fabric import RetrievalSummary
+    from polisyos.core.security.tenant_context import tenant_scope
 
-    snapshot_ref = ArtifactRef.model_validate(inputs["data_snapshot_ref"])
-    assert snapshot_ref.manifest_profile_sha256 is not None
-    snapshot = DataSnapshot.model_validate(
-        from_canonical_bytes(store.get_bytes(snapshot_ref.artifact_id))
-    )
-    assert snapshot.quality_report_ref is not None
-    assert snapshot.quality_report_ref.kind == RetrievalSummary.ARTIFACT_KIND
-    assert snapshot.quality_report_ref.manifest_profile_sha256 is not None
-    summary_payload = from_canonical_bytes(store.get_bytes(snapshot.quality_report_ref.artifact_id))
-    summary = RetrievalSummary.model_validate(summary_payload)
-    assert summary.assessment_status == "not_assessed"
-    assert summary.source == "retrieval_service"
-    assert summary.source_refs
-    assert summary.source_refs[0].kind == "fabric.retrieval_payload"
-    assert summary.source_refs[0].manifest_profile_sha256 is not None
-    assert store.get_manifest(snapshot.quality_report_ref).kind == RetrievalSummary.ARTIFACT_KIND
-    snapshot_manifest = store.get_manifest(snapshot_ref)
-    assert any(
-        item.role in {"quality_report", "quality_report_ref"}
-        and item.artifact_id == snapshot.quality_report_ref.artifact_id
-        and item.manifest_profile_sha256 == snapshot.quality_report_ref.manifest_profile_sha256
-        for item in snapshot_manifest.inputs
-    )
+    owner = _intent_context(requested_authority_level="dev")
+    with tenant_scope(None, tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]):
+        snapshot_ref = ArtifactRef.model_validate(inputs["data_snapshot_ref"])
+        assert snapshot_ref.manifest_profile_sha256 is not None
+        snapshot = DataSnapshot.model_validate(
+            from_canonical_bytes(store.get_bytes(snapshot_ref.artifact_id))
+        )
+        assert snapshot.quality_report_ref is not None
+        assert snapshot.quality_report_ref.kind == RetrievalSummary.ARTIFACT_KIND
+        assert snapshot.quality_report_ref.manifest_profile_sha256 is not None
+        summary_payload = from_canonical_bytes(
+            store.get_bytes(snapshot.quality_report_ref.artifact_id)
+        )
+        summary = RetrievalSummary.model_validate(summary_payload)
+        assert summary.assessment_status == "not_assessed"
+        assert summary.source == "retrieval_service"
+        assert summary.source_refs
+        assert summary.source_refs[0].kind == "fabric.retrieval_payload"
+        assert summary.source_refs[0].manifest_profile_sha256 is not None
+        assert (
+            store.get_manifest(snapshot.quality_report_ref).kind == RetrievalSummary.ARTIFACT_KIND
+        )
+        snapshot_manifest = store.get_manifest(snapshot_ref)
+        assert any(
+            item.role in {"quality_report", "quality_report_ref"}
+            and item.artifact_id == snapshot.quality_report_ref.artifact_id
+            and item.manifest_profile_sha256 == snapshot.quality_report_ref.manifest_profile_sha256
+            for item in snapshot_manifest.inputs
+        )
 
 
 def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
@@ -8561,11 +8594,7 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
         with_ambient_ownership_enforcement_if_supported,
     )
     from polisyos.core.artifacts.ids import ArtifactID
-    from polisyos.core.artifacts.manifest import (
-        ArtifactRef,
-        ArtifactTenantContextInfo,
-        ProducerInfo,
-    )
+    from polisyos.core.artifacts.manifest import ArtifactRef, ArtifactTenantContextInfo
     from polisyos.core.security.tenant_context import tenant_scope
     from polisyos.ir.trinity import TrinityBundle
     from polisyos.ir.trinity.loaders import load_trinity_bundle_artifact
@@ -8619,7 +8648,7 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
 
     original_put_bytes = FileSystemCAS.put_bytes
 
-    def _write_distinct_trinity_views(
+    def _count_trinity_owner_writes(
         self: FileSystemCAS,
         data: bytes,
         opts: ArtifactWriteOptions,
@@ -8629,13 +8658,6 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
         nonlocal trinity_write_count
         if opts.kind == "ir.trinity_bundle":
             trinity_write_count += 1
-            opts = replace(
-                opts,
-                producer=ProducerInfo(
-                    component="polisyos.tests.nl_variant_lineage",
-                    version=f"profile-{trinity_write_count}",
-                ),
-            )
         return original_put_bytes(
             self,
             data,
@@ -8652,7 +8674,7 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
         "polisyos.scientist.agent.formalizer.build_final_policy_claims_report",
         _stable_final_claims_report,
     )
-    monkeypatch.setattr(FileSystemCAS, "put_bytes", _write_distinct_trinity_views)
+    monkeypatch.setattr(FileSystemCAS, "put_bytes", _count_trinity_owner_writes)
     import asyncio
 
     original_gather = asyncio.gather
@@ -8773,6 +8795,15 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
         selected_variant = next(
             variant for variant in variants if variant["model_variant_id"] == selected_variant_id
         )
+        selected_trinity_ref = ArtifactRef.model_validate(
+            selected_variant["trinity_bundle_selected_ref"]
+        )
+        assert ArtifactRef.model_validate(payload["inputs"]["trinity_bundle_ref"]) == (
+            selected_trinity_ref
+        )
+        assert ArtifactRef.model_validate(payload["params"]["trinity_bundle_ref"]) == (
+            selected_trinity_ref
+        )
         quality_evidence = payload["params"]["runtime_quality_evidence"]["production_data_quality"]
         quality_ref_key = "production_data_quality_report_ref"
         quality_ref = ArtifactRef.model_validate(
@@ -8818,6 +8849,13 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
             variant_trinity_ref = ArtifactRef.model_validate(variant["trinity_bundle_selected_ref"])
             variant_manifest = _owner_manifest(variant_trinity_ref)
             assert variant_manifest.tenant_context == expected_owner
+            assert len(variant_manifest.inputs) == 1
+            variant_preflight_edge = variant_manifest.inputs[0]
+            assert variant_preflight_edge.role == (
+                f"model_variant:{variant['model_variant_id']}:preflight_report"
+            )
+            assert str(variant_preflight_edge.artifact_id) == variant["preflight_report_ref"]
+            assert variant_preflight_edge.manifest_profile_sha256 is not None
             claims_manifest = _owner_manifest(variant_claims_ref)
             claims_edges = {item.role: item for item in claims_manifest.inputs}
             assert claims_manifest.tenant_context == expected_owner
@@ -8884,7 +8922,15 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
             adjudication_ref = ArtifactID(variant["llm_model_adjudication_ref"])
             assert _owner_manifest(adjudication_ref).tenant_context == expected_owner
 
-        citation_ref = ArtifactID(selected_variant["citation_faithfulness_report_ref"])
+        # The variant summary predates the selected citation report. Read the
+        # final publication of the quality refs and compare with the workflow.
+        quality_refs = payload["params"]["runtime_quality_refs"]
+        assert (
+            quality_refs["citation_faithfulness_report_ref"]
+            == result["citation_faithfulness_report_ref"]
+        )
+        assert quality_refs["source_quality_report_ref"] == result["source_quality_report_ref"]
+        citation_ref = ArtifactID(quality_refs["citation_faithfulness_report_ref"])
         citation_manifest = _owner_manifest(citation_ref)
         citation_inputs = {item.role: item for item in citation_manifest.inputs}
         assert citation_manifest.tenant_context == expected_owner
@@ -8893,7 +8939,7 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
             citation_inputs["final_policy_claims"].manifest_profile_sha256
             == selected_ref.manifest_profile_sha256
         )
-        source_quality_ref = ArtifactID(selected_variant["source_quality_report_ref"])
+        source_quality_ref = ArtifactID(quality_refs["source_quality_report_ref"])
         assert _owner_manifest(source_quality_ref).tenant_context == expected_owner
 
         from polisyos.core.artifacts import ArtifactOwnershipError

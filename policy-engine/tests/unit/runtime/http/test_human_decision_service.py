@@ -47,6 +47,7 @@ class _SignedGateFixture:
     resign_request_bundle: Callable[..., dict[str, str]]
     persist_contract: Callable[[Any, bool], str]
     service_with_audit: Callable[[Path], Any]
+    service_with_authority_sink: Callable[[Any, Path], Any]
     empty_audit_path: Path
     custody_identity: str
     custody_key_id: str
@@ -922,19 +923,23 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
             reference="tests/unit/runtime/http/test_human_decision_service.py",
         ),
     )
-    service_kwargs = {
-        "authority_sink": HumanDecisionAuthoritySink(
-            artifact_store=harness.store,
-            event_log=harness.event_log,
-            reservation_store=reservation_store,
-        ),
-        "custody": custody,
-        "resolver_policy": resolver_policy,
-        "clock": lambda: NOW,
-    }
+    default_sink = HumanDecisionAuthoritySink(
+        artifact_store=harness.store,
+        event_log=harness.event_log,
+        reservation_store=reservation_store,
+    )
+
+    def _service_with_authority_sink(authority_sink: Any, path: Path) -> Any:
+        return services.HumanDecisionService(
+            authority_sink=authority_sink,
+            custody=custody,
+            resolver_policy=resolver_policy,
+            access_audit_path=path,
+            clock=lambda: NOW,
+        )
 
     def _service_with_audit(path: Path) -> Any:
-        return services.HumanDecisionService(access_audit_path=path, **service_kwargs)
+        return _service_with_authority_sink(default_sink, path)
 
     requirement = RouteAuthorizationRequirement(
         permission=RuntimePermission.RUNS_HUMAN_DECISIONS_CREATE,
@@ -1035,6 +1040,7 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
         resign_request_bundle=_resign_request_bundle,
         persist_contract=_persist_contract,
         service_with_audit=_service_with_audit,
+        service_with_authority_sink=_service_with_authority_sink,
         empty_audit_path=empty_audit_path,
         custody_identity=producer_identities["custody"],
         custody_key_id=signers["custody"].key_id,

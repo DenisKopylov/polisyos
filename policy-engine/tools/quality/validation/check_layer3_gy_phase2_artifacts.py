@@ -18,11 +18,15 @@ import re
 import sys
 import tempfile
 import tomllib
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.design_problem import DesignProblem
 
 FAMILY_ID = "policy-design-case-layer3-gy-phase2-artifacts"
 HISTORY_FAMILY_ID = "policy-design-case-layer3-gy-phase2-history-artifacts"
@@ -951,17 +955,11 @@ def build_foundry_consumption_proof(
     }
 
 
-def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | None]:
-    """Attempt the full fixed family, retaining typed failures without false zeros."""
-    from polisyos.core.artifacts.store import FileSystemCAS
+def _pinned_design_problem_factory(repo_root: Path) -> Callable[..., DesignProblem]:
+    """Bind the validated GX cause, effect and territory to each phase-2 scenario."""
     from polisyos.runtime.quality.design_problem import DesignProblem
     from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
         load_layer3_gx_data_home,
-    )
-    from polisyos.runtime.quality.workspace.loop import WorkspaceLoop
-    from polisyos.runtime.quality.workspace.workflow_playbook_projection import (
-        build_workflow_playbook_registry,
-        select_playbook_for_intent,
     )
 
     gx_data_home = load_layer3_gx_data_home(repo_root)
@@ -1062,13 +1060,27 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | Non
             }
         )
 
+    return _design_problem
+
+
+def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | None]:
+    """Attempt the full fixed family, retaining typed failures without false zeros."""
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.runtime.quality.workspace.loop import WorkspaceLoop
+    from polisyos.runtime.quality.workspace.workflow_playbook_projection import (
+        build_workflow_playbook_registry,
+        select_playbook_for_intent,
+    )
+
+    design_problem = _pinned_design_problem_factory(repo_root)
+
     root = repo_root / "_build" / "layer3_gy_phase2"
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="proof-", dir=root) as temporary:
         store = FileSystemCAS(Path(temporary) / "cas")
         loop = WorkspaceLoop(artifact_store=store)
         attempts = {
-            name: _attempt_phase2_scenario(loop, name, _design_problem(**kwargs))
+            name: _attempt_phase2_scenario(loop, name, design_problem(**kwargs))
             for name, kwargs in PHASE2_SCENARIOS
         }
         component_errors: list[dict[str, Any]] = []

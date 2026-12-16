@@ -510,31 +510,23 @@ def test_method_result_evidence_join_rejects_same_bytes_other_selected_profile(
 
 
 def _constraint_canonical_problem():
-    """Evaluate the existing canonical request constructor, not a copied fixture."""
-    import ast
+    """Build the scenario from the validator's selected and checked GX input."""
     from pathlib import Path
 
-    from polisyos.runtime.quality.design_problem import DesignProblem
+    from tools.quality.validation.check_layer3_gy_phase2_artifacts import (
+        _pinned_design_problem_factory,
+    )
 
-    source = Path("tools/quality/validation/check_layer3_gy_phase2_artifacts.py")
-    tree = ast.parse(source.read_text(), filename=str(source))
-    builders = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "build_live_proof_payloads"
-    ]
-    assert len(builders) == 1
-    constructors = [
-        node
-        for node in builders[0].body
-        if isinstance(node, ast.FunctionDef) and node.name == "_design_problem"
-    ]
-    assert len(constructors) == 1
-    module = ast.fix_missing_locations(ast.Module(body=constructors, type_ignores=[]))
-    context = {"DesignProblem": DesignProblem}
-    # Evaluate only the tracked owner's constructor in its actual DTO context.
-    exec(compile(module, str(source), "exec"), context)  # noqa: S102
-    return context["_design_problem"]()
+    return _pinned_design_problem_factory(Path(__file__).resolve().parents[4])()
+
+
+def test_phase2_problem_factory_requires_a_ready_gx_data_home(tmp_path):
+    from tools.quality.validation.check_layer3_gy_phase2_artifacts import (
+        _pinned_design_problem_factory,
+    )
+
+    with pytest.raises(ValueError, match="phase2_pinned_gx_data_home_not_ready"):
+        _pinned_design_problem_factory(tmp_path)
 
 
 @pytest.mark.parametrize("source_kind", sorted(constraint_owner._ALLOWED_CONSTRAINT_SOURCES))

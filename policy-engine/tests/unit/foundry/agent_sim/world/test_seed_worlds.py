@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import sys
+from io import BytesIO
 from pathlib import Path
+
+import pandas as pd
+import pytest
 
 from polisyos.foundry.agent_sim.world import (
     SyntheticWorld,
     SyntheticWorldDGP,
+    SyntheticWorldSample,
     WorldFamily,
     phase0_seed_world_specs,
 )
@@ -103,9 +109,43 @@ def test_cross_sectional_world_supports_yaml_loading_and_replay() -> None:
     assert sample_a.model_dump(mode="json") == sample_b.model_dump(mode="json")
     assert truth_a.model_dump(mode="json") == truth_b.model_dump(mode="json")
     assert "bayesian.exact_posterior" in truth_a.targets
-    assert world_a.sample(split="train", format="records")
-    parquet_sample = world_a.sample(split="train", format="parquet")
+
+    expected = world_a.sample(split="train", n=16)
+    records = world_a.sample(split="train", n=16, format="records")
+    pandas_frame = world_a.sample(split="train", n=16, format="pandas")
+    parquet_sample = world_a.sample(split="train", n=16, format="parquet")
+    assert isinstance(expected, SyntheticWorldSample)
+    assert isinstance(records, list)
+    assert isinstance(pandas_frame, pd.DataFrame)
+    assert isinstance(parquet_sample, SyntheticWorldSample)
+    assert expected.row_count == len(records) == len(pandas_frame) == parquet_sample.row_count
+    assert expected.metadata["requested_format"] == "python"
     assert parquet_sample.format == "parquet"
+    assert parquet_sample.metadata["requested_format"] == "parquet"
+
+    expected_frame = pd.DataFrame(dict(expected.columns))
+    pd.testing.assert_frame_equal(pandas_frame, expected_frame)
+    records_frame = pd.DataFrame.from_records(records, columns=list(expected.columns))
+    pd.testing.assert_frame_equal(records_frame, expected_frame, check_dtype=False)
+
+    pyarrow_parquet = pytest.importorskip("pyarrow.parquet")
+    parquet_bytes = parquet_sample.columns["parquet_bytes"]
+    assert isinstance(parquet_bytes, bytes)
+    round_tripped = pyarrow_parquet.read_table(BytesIO(parquet_bytes)).to_pandas()
+    pd.testing.assert_frame_equal(round_tripped, expected_frame, check_dtype=False)
+
+
+def test_parquet_sample_refuses_when_pyarrow_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = SyntheticWorld.from_spec(phase0_seed_world_specs()[0])
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", None)
+
+    with pytest.raises(ModuleNotFoundError, match="pyarrow"):
+        world.sample(split="train", format="parquet")
+
+    assert world.sample(split="train", format="records")
 
 
 def test_evaluate_supports_scalar_and_vector_truth_targets() -> None:

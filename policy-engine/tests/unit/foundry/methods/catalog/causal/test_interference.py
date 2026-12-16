@@ -14,6 +14,7 @@ import math
 import numpy as np
 import pytest
 
+import polisyos.foundry.methods.catalog.causal.interference.estimation as interference_estimation
 from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
 from polisyos.foundry.methods.catalog.causal.protocols import NetworkCausalData
 from polisyos.foundry.methods.causal import ensure_causal_methods_registered
@@ -450,6 +451,82 @@ def test_spatial_interference_maup_certificate_with_candidate_partitions():
     assert len(certificate.partition_checks) == 2
     assert certificate.partition_checks[0].partition_id == "admin_v1"
     assert certificate.status in {"pass", "warn", "block"}
+
+
+def test_maup_holm_adjust_preserves_missing_nonfinite_and_input_order():
+    p_values = [0.03, None, math.nan, 0.01, math.inf, -math.inf, 0.03]
+
+    adjusted = interference_estimation._holm_adjust(p_values)
+
+    assert adjusted[0] == pytest.approx(0.06)
+    assert adjusted[1] is None
+    assert adjusted[2] is None
+    assert adjusted[3] == pytest.approx(0.03)
+    assert adjusted[4] is None
+    assert adjusted[5] is None
+    assert adjusted[6] == pytest.approx(0.06)
+
+
+def test_spatial_interference_maup_certificate_applies_holm_in_partition_order(monkeypatch):
+    data = _spatial_data(n=160, seed=23)
+    coords = np.asarray(data.coordinates, dtype=float)
+    coarse_partition = (coords[:, 0] >= 0.5).astype(int) + 2 * (coords[:, 1] >= 0.5).astype(int)
+    fine_partition = np.floor(coords[:, 0] * 3).astype(int) + 3 * np.floor(coords[:, 1] * 3).astype(
+        int
+    )
+    strip_partition = np.floor(coords[:, 0] * 5).astype(int)
+    comparisons = iter(
+        [
+            (4.5, math.erfc(1.5)),
+            (8.0, math.erfc(2.0)),
+            (0.5, math.erfc(0.5)),
+        ]
+    )
+
+    def controlled_comparison(
+        _theta_micro: float | None,
+        _se_micro: float | None,
+        _theta_partition: float | None,
+        _se_partition: float | None,
+    ) -> tuple[float, float]:
+        return next(comparisons)
+
+    monkeypatch.setattr(
+        interference_estimation,
+        "hausman_compare_partition_effects",
+        controlled_comparison,
+    )
+    report = _dispatch(
+        "causal.interference.spatial@1.0.0",
+        data,
+        params={
+            "compute_maup_certificate": True,
+            "maup_alpha": 0.05,
+            "candidate_partitions": [
+                {"partition_id": "admin_v1", "block_of_unit": coarse_partition.tolist()},
+                {"partition_id": "hex_3x3", "block_of_unit": fine_partition.tolist()},
+                {"partition_id": "x_strips", "block_of_unit": strip_partition.tolist()},
+            ],
+        },
+    )
+
+    certificate = report.maup_invariance_certificate
+    assert certificate is not None
+    checks = certificate.partition_checks
+    assert [check.partition_id for check in checks] == ["admin_v1", "hex_3x3", "x_strips"]
+    assert [check.p_value for check in checks] == pytest.approx(
+        [math.erfc(1.5), math.erfc(2.0), math.erfc(0.5)]
+    )
+    assert [check.adjusted_p_value for check in checks] == pytest.approx(
+        [2 * math.erfc(1.5), 3 * math.erfc(2.0), math.erfc(0.5)]
+    )
+    assert ["MAUP_E_STATISTICAL_NONINVARIANCE" in check.blocker_codes for check in checks] == [
+        False,
+        True,
+        False,
+    ]
+    assert certificate.status == "block"
+    assert "MAUP_E_STATISTICAL_NONINVARIANCE" in certificate.blocker_codes
 
 
 def test_spatial_interference_hodge_diagnostics_attach_multiscale_profile():

@@ -7,11 +7,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.artifacts.store import FileSystemCAS
 
@@ -143,6 +145,56 @@ class SyntheticWorld:
             splits=payload.splits,
         )
 
+    @overload
+    def sample(
+        self,
+        *,
+        split: str = "train",
+        n: int | None = None,
+        observed: bool = True,
+        format: Literal["python"] = "python",
+    ) -> SyntheticWorldSample: ...
+
+    @overload
+    def sample(
+        self,
+        *,
+        split: str = "train",
+        n: int | None = None,
+        observed: bool = True,
+        format: Literal["records"],
+    ) -> list[dict[str, Any]]: ...
+
+    @overload
+    def sample(
+        self,
+        *,
+        split: str = "train",
+        n: int | None = None,
+        observed: bool = True,
+        format: Literal["pandas"],
+    ) -> pd.DataFrame: ...
+
+    @overload
+    def sample(
+        self,
+        *,
+        split: str = "train",
+        n: int | None = None,
+        observed: bool = True,
+        format: Literal["parquet"],
+    ) -> SyntheticWorldSample: ...
+
+    @overload
+    def sample(
+        self,
+        *,
+        split: str = "train",
+        n: int | None = None,
+        observed: bool = True,
+        format: str,
+    ) -> SyntheticWorldSample | list[dict[str, Any]] | pd.DataFrame: ...
+
     def sample(
         self,
         *,
@@ -150,12 +202,31 @@ class SyntheticWorld:
         n: int | None = None,
         observed: bool = True,
         format: str = "python",
-    ) -> SyntheticWorldSample | list[dict[str, Any]] | Any:
+    ) -> SyntheticWorldSample | list[dict[str, Any]] | pd.DataFrame:
+        """Select one split and return its requested typed representation."""
         if format not in {"python", "records", "pandas", "parquet"}:
             raise ValueError(
                 "SyntheticWorld.sample supports format='python', 'records', 'pandas', or 'parquet'"
             )
 
+        sample = self._select_sample(split=split, n=n, observed=observed, format=format)
+        if format == "records":
+            return self._export_records(sample)
+        if format == "pandas":
+            return self._export_pandas(sample)
+        if format == "parquet":
+            return self._export_parquet(sample)
+        return sample
+
+    def _select_sample(
+        self,
+        *,
+        split: str,
+        n: int | None,
+        observed: bool,
+        format: str,
+    ) -> SyntheticWorldSample:
+        """Select a split once before handing it to a representation exporter."""
         table = self._materialized.observed_table if observed else self._materialized.latent_table
         rows = self._materialized.splits.get(split)
         if rows is None:
@@ -164,55 +235,6 @@ class SyntheticWorld:
             )
         if n is not None:
             rows = rows[: max(0, min(int(n), rows.shape[0]))]
-        sliced = _table_slice(table, rows)
-        metadata = {
-            **self._materialized.metadata,
-            "observed": bool(observed),
-            "requested_format": format,
-        }
-
-        if format == "records":
-            keys = list(sliced)
-            records: list[dict[str, Any]] = []
-            for row_idx in range(rows.shape[0]):
-                records.append({key: json_safe(np.asarray(sliced[key])[row_idx]) for key in keys})
-            return records
-        if format == "pandas":
-            import pandas as pd
-
-            return pd.DataFrame({key: np.asarray(values) for key, values in sliced.items()})
-        if format == "parquet":
-            buffer = BytesIO()
-            try:
-                import pyarrow as pa
-                import pyarrow.parquet as pq
-
-                table_payload = pa.table(
-                    {key: np.asarray(values) for key, values in sliced.items()}
-                )
-                pq.write_table(table_payload, buffer)
-            except ModuleNotFoundError:
-                fallback_payload = {
-                    "columns": {key: np.asarray(values).tolist() for key, values in sliced.items()},
-                    "row_count": int(rows.shape[0]),
-                }
-                buffer.write(
-                    to_canonical_bytes(
-                        _sanitize_non_finite(fallback_payload), spec=CanonSpec(forbid_floats=False)
-                    )
-                )
-                metadata["serialization_fallback"] = "canonical_json_bytes"
-            return SyntheticWorldSample(
-                world_id=self.spec.world_id,
-                family=self.spec.family,
-                split=split,
-                seed=self.spec.seed,
-                config_hash=self.spec.config_hash(),
-                row_count=int(rows.shape[0]),
-                format=format,
-                columns={"parquet_bytes": buffer.getvalue()},
-                metadata=metadata,
-            )
         return SyntheticWorldSample(
             world_id=self.spec.world_id,
             family=self.spec.family,
@@ -221,8 +243,58 @@ class SyntheticWorld:
             config_hash=self.spec.config_hash(),
             row_count=int(rows.shape[0]),
             format=format,
-            columns=sliced,
-            metadata=metadata,
+            columns=_table_slice(table, rows),
+            metadata={
+                **self._materialized.metadata,
+                "observed": bool(observed),
+                "requested_format": format,
+            },
+        )
+
+    @staticmethod
+    def _export_records(sample: SyntheticWorldSample) -> list[dict[str, Any]]:
+        """Serialize selected rows as JSON-safe Python records."""
+        keys = list(sample.columns)
+        return [
+            {key: json_safe(np.asarray(sample.columns[key])[row_idx]) for key in keys}
+            for row_idx in range(sample.row_count)
+        ]
+
+    @staticmethod
+    def _export_pandas(sample: SyntheticWorldSample) -> pd.DataFrame:
+        """Serialize selected columns as a pandas DataFrame."""
+        import pandas as pd
+
+        return pd.DataFrame({key: np.asarray(values) for key, values in sample.columns.items()})
+
+    @staticmethod
+    def _export_parquet(sample: SyntheticWorldSample) -> SyntheticWorldSample:
+        """Serialize selected columns as genuine Parquet bytes or refuse the export."""
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ModuleNotFoundError as exc:
+            if exc.name is None or not exc.name.startswith("pyarrow"):
+                raise
+            raise ModuleNotFoundError(
+                "Parquet export requires the optional dependency 'pyarrow'."
+            ) from exc
+
+        buffer = BytesIO()
+        table_payload = pa.table(
+            {key: np.asarray(values) for key, values in sample.columns.items()}
+        )
+        pq.write_table(table_payload, buffer)
+        return SyntheticWorldSample(
+            world_id=sample.world_id,
+            family=sample.family,
+            split=sample.split,
+            seed=sample.seed,
+            config_hash=sample.config_hash,
+            row_count=sample.row_count,
+            format=sample.format,
+            columns={"parquet_bytes": buffer.getvalue()},
+            metadata=sample.metadata,
         )
 
     def truth(

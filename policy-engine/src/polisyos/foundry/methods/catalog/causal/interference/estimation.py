@@ -473,20 +473,6 @@ def _contrast_hausman_compare_partition_effects(
     return stat, p_value, None
 
 
-def _holm_adjust(p_values: list[float]) -> list[float]:
-    if not p_values:
-        return []
-    indexed = sorted(enumerate(p_values), key=lambda item: item[1])
-    adjusted = [0.0] * len(p_values)
-    running = 0.0
-    total = len(p_values)
-    for rank, (index, p_value) in enumerate(indexed, start=1):
-        candidate = min((total - rank + 1) * p_value, 1.0)
-        running = max(running, candidate)
-        adjusted[index] = running
-    return adjusted
-
-
 def _recommended_maup_mode(
     status: str,
 ) -> Literal[

@@ -327,28 +327,53 @@ def test_missing_or_wrong_native_config_is_detected_by_real_build(contexts, muta
         print(f"{mutation}: backend artifact differs from the legacy contract")
 
 
-@pytest.mark.parametrize("stage", [0, 1])
-def test_docker_manifest_copy_keeps_native_build_behavior(contexts, stage):
-    native, legacy, scratch = contexts
-    assert (native / "hatch.toml").is_file(), "native Hatch configuration is required"
-    copies = [
-        shlex.split(line)[1:-1]
-        for line in (ROOT / "Dockerfile.reproducible").read_text().splitlines()
-        if line.casefold().startswith("copy ") and "pyproject.toml" in line.casefold()
+def _check_cpu_release_inputs(recipe: str, selection: str) -> None:
+    """Keep the OCI inputs independent of tag movement and checkout contents."""
+    lines = [
+        shlex.split(line)
+        for line in recipe.splitlines()
+        if line.startswith(("FROM ", "COPY ", "USER "))
     ]
-    assert len(copies) == 2
-    context = _clone(native, scratch / f"docker-{stage}")
-    # Replay the explicit manifest COPY selection; existing later source COPYs
-    # are supplied by the real source basis. This does not claim image health.
-    if "hatch.toml" not in copies[stage]:
-        (context / "hatch.toml").unlink()
-    for name in copies[stage]:
-        assert (ROOT / name).is_file()
-    expected_root = native if "hatch.toml" in copies[stage] else legacy
-    _, expected = _wheel(expected_root)
-    wheel, observed = _wheel(context)
-    assert observed == expected
-    assert wheel.parent.relative_to(context) == Path("_build/dist")
+    assert [line[1:] for line in lines if line[0] == "FROM"] == [
+        [
+            "ghcr.io/astral-sh/uv:0.9.21@sha256:8457aeb39eafd82427caaa7bd394238ca902dda89d6cc4fa057c98669dae32b1",
+            "AS",
+            "uv",
+        ],
+        [
+            "python:3.14.3-slim-trixie@sha256:f9d27fe06a2a3eff6d0dd4ee01c96efc6fb7c752670ba8582f2ee2f4383bc6c3",
+            "AS",
+            "cpu-reproducible",
+        ],
+    ]
+    inputs = {
+        "pyproject.toml",
+        "uv.lock",
+        "vendor/wheels/odfpy-1.4.1-py2.py3-none-any.whl",
+        "_build/dist/policy_engine-0.1.0-py3-none-any.whl",
+    }
+    assert {
+        name
+        for line in lines
+        if line[0] == "COPY" and not line[1].startswith("--from=")
+        for name in line[1:-1]
+    } == inputs
+    assert selection.splitlines()[0] == "**"
+    assert set(selection.splitlines()[1:]) == {"!" + name for name in inputs}
+    assert [line[1:] for line in lines if line[0] == "USER"] == [["10001:10001"]]
+
+
+def test_cpu_release_rejects_unchanged_tag_with_substituted_digest():
+    recipe = (ROOT / "Dockerfile.reproducible").read_text()
+    selection = (ROOT / "Dockerfile.reproducible.dockerignore").read_text()
+    _check_cpu_release_inputs(recipe, selection)
+    for line in recipe.splitlines():
+        if line.startswith("FROM "):
+            digest = line.split("@sha256:")[1].split()[0]
+            with pytest.raises(AssertionError):
+                _check_cpu_release_inputs(recipe.replace(digest, "0" * 64), selection)
+    with pytest.raises(AssertionError):
+        _check_cpu_release_inputs(recipe, selection + "!src/\n")
 
 
 def test_gcp_archive_carries_buildable_native_config(contexts):

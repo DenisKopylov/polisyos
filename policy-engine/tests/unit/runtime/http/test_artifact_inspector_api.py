@@ -208,7 +208,9 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
         _build_publication_case,
     )
 
-    case = _build_publication_case(tmp_path, monkeypatch, selected_packet=True)
+    case = _build_publication_case(
+        tmp_path, monkeypatch, selected_packet=True, selected_profile_evidence=True
+    )
     packet = case.packet_ref
     assert packet.manifest_profile_sha256 is not None
     store = case.context.store
@@ -330,6 +332,47 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
             assert repeat.status_code == 200
             assert repeat.headers["etag"] == response.headers["etag"]
             assert repeat.json()["artifact"]["preview"]["current_card"] == card
+            if stage == "valid":
+                sibling_ref, source_ref = current.ledger.current_claims[0].evidence_refs
+                assert sibling_ref.artifact_id == source_ref.artifact_id
+                assert source_ref.manifest_profile_sha256 != sibling_ref.manifest_profile_sha256
+                damage_cards = {}
+                with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+                    blob, _ = store._paths(source_ref.artifact_id)
+                    profile = store._manifest_path_for_ref(
+                        source_ref.artifact_id, source_ref.manifest_profile_sha256
+                    )
+                for damage, member in (("selected_profile", profile), ("blob", blob)):
+                    assert member.resolve().is_relative_to(tmp_path.resolve())
+                    assert member.stat().st_nlink == 1
+                    saved_source = member.rename(tmp_path / "held-evidence")
+                    try:
+                        # Keep packet, verifier receipt, saved export, and request ETag unchanged.
+                        if damage == "selected_profile":
+                            with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+                                assert store.verify(sibling_ref).ok
+                        lost = client.get(
+                            url,
+                            headers=headers,
+                            params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+                        )
+                        assert lost.status_code == 200, lost.text
+                        assert lost.headers["cache-control"] == "no-store"
+                        missing_card = lost.json()["artifact"]["preview"]["current_card"]
+                        damage_cards[damage] = missing_card
+                        assert missing_card["verdict"] == "REVIEW"
+                        assert missing_card["decision_status"] != "valid"
+                        assert missing_card["source_hash"] != card["source_hash"]
+                        assert missing_card["decision_can_authorize_action"] is False
+                        assert lost.headers["etag"] != response.headers["etag"]
+                    finally:
+                        saved_source.replace(member)
+                    recovered = client.get(
+                        url,
+                        headers=headers,
+                        params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+                    )
+                    assert recovered.json()["artifact"]["preview"]["current_card"] == card
             for path in ("content", "download"):
                 archive = client.get(
                     f"/api/v1/artifacts/{ref.artifact_id}/{path}",

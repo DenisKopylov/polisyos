@@ -17,7 +17,13 @@ from polisyos.scientist.evidence.claims.lifecycle import (
     ClaimLifecycleAction,
     lifecycle_status_for_ledger,
 )
-from polisyos.scientist.evidence.claims.models import ClaimLedger, ClaimPublishability, ClaimRecord
+from polisyos.scientist.evidence.claims.models import (
+    ClaimLedger,
+    ClaimPublishability,
+    ClaimRecord,
+    ClaimSupportStatus,
+)
+from polisyos.scientist.evidence.decision_readiness import DecisionReadiness
 
 if TYPE_CHECKING:
     from polisyos.scientist.evidence.claims.head_index import ClaimBridgePendingProjection
@@ -222,6 +228,7 @@ def _format_resolved_claim_ledger(
     *,
     audience: ClaimExportAudience | str,
     pending_projection: ClaimBridgePendingProjection,
+    unresolved_sources: frozenset[str] = frozenset(),
 ) -> ClaimLedgerExport:
     """Format owner-resolved bytes while composing any durable pending freeze."""
 
@@ -245,7 +252,21 @@ def _format_resolved_claim_ledger(
     exported_claims: list[ClaimLedgerExportClaim] = []
     omitted: list[str] = []
     for claim in _claims(ledger):
+        unavailable = claim.claim_id in unresolved_sources
+        if unavailable:
+            # This projection can only narrow the original release. Lifecycle
+            # and pending freezes below retain their own, stronger explanations.
+            claim = claim.model_copy(
+                update={
+                    "support_status": ClaimSupportStatus.NOT_EVALUABLE,
+                    "publishability": ClaimPublishability.REVIEW_REQUIRED,
+                    "readiness_level": DecisionReadiness.RESEARCH_ARTIFACT,
+                    "blocked_reasons": [*claim.blocked_reasons, "claim_evidence_not_resolved"],
+                }
+            )
         visible, reason = _claim_visibility(claim, audience=resolved_audience)
+        if unavailable and not visible:
+            reason = "claim_evidence_not_resolved"
         if resolved_audience is ClaimExportAudience.PUBLIC and claim.claim_id in lifecycle_limited:
             visible = False
             reason = f"claim_lifecycle_{lifecycle_limited[claim.claim_id].value}"

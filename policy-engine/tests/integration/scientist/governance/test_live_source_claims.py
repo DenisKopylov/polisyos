@@ -21,6 +21,7 @@ from polisyos.core.security import (
     TenantSpec,
 )
 from polisyos.fabric.docs.library import (
+    DocumentRepresentation,
     DocumentSpan,
     DocumentTransport,
     document_representation_sha256,
@@ -552,6 +553,76 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         assert before.status_code == 200, before.text
         assert before.json()["scoped_result"]["value"] == "6"
         assert before.headers["cache-control"] == "no-store"
+
+        source_candidate_ref, source_review_ref = causal
+        source_candidate = SourceClaimCandidate.model_validate(
+            load_core_json_artifact(reopened, source_candidate_ref)
+        )
+        source_representation = DocumentRepresentation.model_validate_json(
+            reopened.get_bytes(source_candidate.representation_ref)
+        )
+        raw_source_ref = source_representation.raw_ref
+        raw_source_path, _ = reopened._paths(raw_source_ref.artifact_id)
+        assert raw_source_path.resolve().is_relative_to(cas_root.resolve())
+        original_raw_source_bytes = raw_source_path.read_bytes()
+        assert original_raw_source_bytes == reopened.get_bytes(raw_source_ref)
+        issued_candidate_bytes = reopened.get_bytes(source_candidate_ref)
+        issued_review_bytes = reopened.get_bytes(source_review_ref)
+        assert source_candidate.source_request.purpose == "bounded-research"
+
+        observed_damage = {}
+        for source_damage_mode in ("corrupt_raw_source", "remove_raw_source"):
+            assert not raw_source_path.is_symlink() and raw_source_path.stat().st_nlink == 1
+            if source_damage_mode == "corrupt_raw_source":
+                raw_source_path.write_bytes(original_raw_source_bytes + b"\ncorrupted")
+            else:
+                raw_source_path.unlink()
+
+            unavailable_claim = read((source_candidate_ref, source_review_ref))
+            assert unavailable_claim.support_status is ClaimSupportStatus.NOT_EVALUABLE
+            assert "source_claim_current_source_unavailable" in unavailable_claim.blocked_reasons
+            assert _EFFECT_TEXT not in unavailable_claim.text
+            unavailable_scoped_result = result((source_candidate_ref, source_review_ref), trial)
+            assert unavailable_scoped_result is None
+            unavailable_response = client.get(f"{prefix}/trial", headers=headers)
+            assert unavailable_response.status_code == 200, unavailable_response.text
+            unavailable_body = unavailable_response.json()
+            assert unavailable_body["claim"]["support_status"] == "not_evaluable"
+            assert unavailable_body["scoped_result"] is None
+            assert (
+                unavailable_body["historical_ledger_ref"] == before.json()["historical_ledger_ref"]
+            )
+            assert _EFFECT_TEXT not in unavailable_response.text
+            assert reopened.get_bytes(source_candidate_ref) == issued_candidate_bytes
+            assert reopened.get_bytes(source_review_ref) == issued_review_bytes
+            assert source_candidate.source_request.purpose == "bounded-research"
+
+            unaffected_sibling_claim = read(factual)
+            assert unaffected_sibling_claim == factual_record
+            unaffected_sibling_response = client.get(f"{prefix}/census", headers=headers)
+            assert unaffected_sibling_response.status_code == 200, unaffected_sibling_response.text
+            assert unaffected_sibling_response.json()["scoped_result"]["denominator"] == 200
+
+            observed_damage[source_damage_mode] = {
+                "claim": unavailable_body["claim"]["support_status"],
+                "result": unavailable_body["scoped_result"],
+                "reason": unavailable_claim.blocked_reasons,
+                "independent": unaffected_sibling_response.json()["scoped_result"]["denominator"],
+            }
+            raw_source_path.write_bytes(original_raw_source_bytes)
+            restored_claim = read((source_candidate_ref, source_review_ref))
+            assert restored_claim.support_status is ClaimSupportStatus.SUPPORTED
+            assert restored_claim.text == _EFFECT_TEXT
+            restored_scoped_result = result((source_candidate_ref, source_review_ref), trial)
+            assert restored_scoped_result == _EFFECT
+            restored_response = client.get(f"{prefix}/trial", headers=headers)
+            assert restored_response.status_code == 200, restored_response.text
+            restored_body = restored_response.json()
+            assert restored_body["claim"]["support_status"] == "supported"
+            assert restored_body["scoped_result"]["value"] == "6"
+            assert restored_body["historical_ledger_ref"] == before.json()["historical_ledger_ref"]
+            assert reopened.get_bytes(raw_source_ref) == original_raw_source_bytes
+
         legal_http = client.get(f"{prefix}/ordinance", headers=headers)
         assert legal_http.status_code == 200, legal_http.text
         assert legal_http.json()["scoped_result"]["excluded_group"] == _LAW.excluded_group

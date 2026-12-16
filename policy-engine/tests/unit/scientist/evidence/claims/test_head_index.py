@@ -2216,6 +2216,7 @@ def _build_packet_bound_owner_case(
     claim_metadata: dict[str, object] | None = None,
     evidence_refs: tuple[ArtifactRef, ...] | None = None,
     selected_packet: bool = False,
+    additional_claims: tuple[ClaimRecord, ...] = (),
 ) -> tuple[
     _RepositoryClaimLedgerOwner,
     PreparedClaimLedgerInitialization,
@@ -2261,7 +2262,8 @@ def _build_packet_bound_owner_case(
                 evidence_refs=list(evidence_refs),
                 source_attribution=["explicitly synthetic source"],
                 metadata=claim_metadata or {},
-            )
+            ),
+            *additional_claims,
         ],
     )
     prepared, packet_ref, initial = _initialize_owner_from_ledger(
@@ -2795,6 +2797,134 @@ def test_packet_bound_snapshot_unappointed_owner_rejects_a_real_root(
 
     assert isinstance(result, ClaimLedgerHeadResolutionNonReceipt)
     assert result.code == "claim_head_absent"
+
+
+@pytest.mark.parametrize("loss", ["missing", "substituted", "lost_view", "absent_artifact"])
+def test_packet_owner_reopens_only_claims_with_lost_source_bytes(tmp_path: Path, loss: str) -> None:
+    """Keep the exact ledger and packet while removing the substance of one claim."""
+    from polisyos.scientist.validation.decision_validity import DecisionValidityService
+
+    store = FileSystemCAS(tmp_path / "cas")
+    options = ArtifactWriteOptions(kind="fixture.claim_evidence", media_type="text/plain")
+    raw_source = b"First district: 210 on time."
+    default = store.put_bytes(raw_source, options)
+    target = default
+    if loss == "lost_view":
+        target = store.put_bytes(
+            raw_source,
+            ArtifactWriteOptions(
+                kind=options.kind,
+                media_type=options.media_type,
+                schema=SchemaInfo(name="fixture.district", version="2"),
+            ),
+        )
+        assert target.manifest_profile_sha256 and target != default
+    independent = store.put_bytes(b"Other district: 190 on time.", options)
+    sibling = ClaimRecord(
+        claim_id="independent",
+        run_id="packet-snapshot",
+        claim_type=ClaimType.FACTUAL,
+        text="Other district: 190 on time.",
+        support_status=ClaimSupportStatus.SUPPORTED,
+        publishability=ClaimPublishability.PUBLISHABLE,
+        readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+        evidence_refs=[independent],
+        source_attribution=["synthetic district ledger"],
+    )
+    owner, _, packet, first = _build_packet_bound_owner_case(
+        store=store,
+        head_index_root=tmp_path / "heads",
+        completed_batches=DecisionValidityService(store),
+        evidence_refs=(target,),
+        additional_claims=(sibling,),
+    )
+
+    def current():
+        snapshot = owner.resolve_current_for_packet(decision_packet_ref=packet)
+        assert isinstance(snapshot, head_index_module.PacketBoundClaimLedgerSnapshot)
+        assert snapshot.head == first.new_head
+        return snapshot
+
+    before = current()
+    assert all(c.visible for c in before.public_export.claims)
+    raw = store.get_bytes(before.head.statement.ledger_artifact_ref)
+    blob, manifest = store._paths(target.artifact_id)
+    member = (
+        store._manifest_path_for_ref(target.artifact_id, target.manifest_profile_sha256)
+        if loss == "lost_view"
+        else blob
+    )
+    assert blob.resolve().is_relative_to(tmp_path.resolve()) and blob.stat().st_nlink == 1
+    assert member.resolve().is_relative_to(tmp_path.resolve()) and member.stat().st_nlink == 1
+    original = member.rename(tmp_path / "held-source")
+    extra = None
+    try:
+        if loss == "substituted":
+            blob.write_bytes(store.get_bytes(independent))
+        if loss == "absent_artifact":
+            extra = manifest.rename(tmp_path / "held-manifest")
+        if loss != "lost_view":
+            # The inventory owner cannot verify the damaged store as a whole.
+            with pytest.raises(ValueError, match="bulk_cas_inventory_not_established"):
+                store.iter_artifact_ids()
+            refusal = owner.resolve_current_for_packet(decision_packet_ref=packet)
+            assert isinstance(refusal, ClaimLedgerHeadResolutionNonReceipt)
+            assert refusal.code == "claim_head_content_mismatch"
+            return
+        assert store.get_bytes(default) == raw_source
+        assert store.verify(default).ok
+        assert target.artifact_id in store.iter_artifact_ids()
+        after = current()
+        assert store.get_bytes(after.head.statement.ledger_artifact_ref) == raw
+        assert after.ledger == before.ledger
+        # Intrinsic replay is about the frozen ledger, never a present release.
+        replay = owner.verify_historical_packet_snapshot(snapshot=before)
+        assert replay == before.ledger
+        assert after.public_export.omitted_claim_ids == ["snapshot-claim"]
+        rows = {row.claim_id: row for row in after.public_export.claims}
+        hidden = rows["snapshot-claim"]
+        assert not hidden.visible and not hidden.text
+        assert hidden.omission_reason == "claim_evidence_not_resolved"
+        assert hidden.support_status == "not_evaluable"
+        assert hidden.publishability == "review_required"
+        assert rows["independent"] == next(
+            c for c in before.public_export.claims if c.claim_id == "independent"
+        )
+        reviewer = owner.export_current(
+            owner_key=before.head.statement.owner_key, audience=ClaimExportAudience.REVIEWER
+        )
+        assert not isinstance(reviewer, ClaimLedgerHeadResolutionNonReceipt)
+        review = next(row for row in reviewer.claims if row.claim_id == hidden.claim_id)
+        assert review.visible and review.text
+        assert review.publishability == "review_required"
+        assert "claim_evidence_not_resolved" in review.blocked_reasons
+    finally:
+        original.replace(member)
+        if extra is not None:
+            extra.replace(manifest)
+    assert current() == before
+
+
+def test_packet_source_attribution_alone_cannot_keep_a_factual_release(tmp_path: Path) -> None:
+    """A signed head and a source label still need exact factual evidence."""
+    from polisyos.scientist.validation.decision_validity import DecisionValidityService
+
+    store = FileSystemCAS(tmp_path / "cas")
+    owner, _, packet, initial = _build_packet_bound_owner_case(
+        store=store,
+        head_index_root=tmp_path / "heads",
+        completed_batches=DecisionValidityService(store),
+        evidence_refs=(),
+    )
+    current = owner.resolve_current_for_packet(decision_packet_ref=packet)
+    assert isinstance(current, head_index_module.PacketBoundClaimLedgerSnapshot)
+    assert current.head == initial.new_head
+    (record,) = current.ledger.current_claims
+    assert record.source_attribution and not record.evidence_refs
+    assert record.publishability == ClaimPublishability.PUBLISHABLE
+    (row,) = current.public_export.claims
+    assert not row.visible and row.publishability == "review_required"
+    assert row.omission_reason == "claim_evidence_not_resolved"
 
 
 def test_packet_bound_snapshot_reverifies_source_bytes(packet_bound_owner_case) -> None:

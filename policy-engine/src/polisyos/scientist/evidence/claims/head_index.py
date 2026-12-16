@@ -97,6 +97,47 @@ def _read_exact_artifact(
     return raw
 
 
+def _unresolved_claim_sources(
+    store: ArtifactStore, ledger: AppendOnlyClaimLedger
+) -> frozenset[str]:
+    """Check exact current evidence views without rewriting historical claims.
+
+    A complete store inventory and a retained root can both be valid after one
+    selected manifest disappears. Cache only during this read and include the
+    manifest profile in the identity. Successful resolution confers no new right.
+    """
+    from polisyos.scientist.evidence.claims.models import ClaimPublishability, ClaimType
+
+    verified: dict[tuple[str, str, str, str | None], bool] = {}
+
+    def available(ref: ArtifactRef) -> bool:
+        key = artifacts.artifact_ref_identity_key(ref)
+        if key not in verified:
+            try:
+                _read_exact_artifact(store=store, ref=ref)
+            except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+                verified[key] = False
+            else:
+                verified[key] = True
+        return verified[key]
+
+    limited = set()
+    for claim in ledger.current_claims:
+        if claim.publishability is not ClaimPublishability.PUBLISHABLE:
+            continue
+        refs = (
+            *claim.evidence_refs,
+            *claim.reviewer_refs,
+            claim.provenance_ref,
+            claim.uncertainty_profile_ref,
+        )
+        if (claim.claim_type is not ClaimType.SOURCE_QUALITY and not claim.evidence_refs) or any(
+            not available(ref) for ref in refs if ref is not None
+        ):
+            limited.add(claim.claim_id)
+    return frozenset(limited)
+
+
 def _persist_profiled_statement(
     *,
     store: ArtifactStore,
@@ -3954,7 +3995,10 @@ class _RepositoryClaimLedgerOwner:
                 store=self.store, current=current, completed_batches=self.completed_batches
             )
             public_export = _format_resolved_claim_ledger(
-                ledger, audience=ClaimExportAudience.PUBLIC, pending_projection=pending
+                ledger,
+                unresolved_sources=_unresolved_claim_sources(self.store, ledger),
+                audience=ClaimExportAudience.PUBLIC,
+                pending_projection=pending,
             )
             return PacketBoundClaimLedgerSnapshot(
                 decision_packet_ref=decision_packet_ref,
@@ -4043,6 +4087,7 @@ class _RepositoryClaimLedgerOwner:
             # The neutral pending input is a counterfactual evaluation context,
             # not evidence of historical absence. Its currentness metadata is
             # deliberately discarded; only the native verified ledger leaves.
+            # Live source availability governs today's release, not this replay.
             intrinsic = _format_resolved_claim_ledger(
                 ledger,
                 audience=ClaimExportAudience.PUBLIC,
@@ -4557,6 +4602,7 @@ class _RepositoryClaimLedgerOwner:
             )
             return _format_resolved_claim_ledger(
                 ledger,
+                unresolved_sources=_unresolved_claim_sources(self.store, ledger),
                 audience=audience,
                 pending_projection=pending_projection,
             )

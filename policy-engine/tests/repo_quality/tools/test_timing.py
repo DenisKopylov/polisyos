@@ -44,6 +44,7 @@ from tools.lib.timing import (
     timing_key_for,
     uncatalogued_timing_lanes,
 )
+from tools.quality.testing.run_timed_suite import _bound_execution_receipt
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 VALIDATION_ROOT = REPO_ROOT / "tools" / "quality" / "validation"
@@ -2670,6 +2671,100 @@ def test_external_suite_runner_emits_same_child_pytest_workload_receipt(
         assert blocked.returncode == 74
         assert not blocked_receipt.exists()
         assert "could not persist pytest execution receipt" in blocked.stderr
+
+
+def test_timed_receipt_consumer_rejects_a_c7_shaped_sidecar(tmp_path: Path) -> None:
+    """A generic timing reader must reject strict-C7 envelope substitution."""
+
+    sidecar = tmp_path / "collection.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "schema_version": "policyos.ukraine.c7.workload_receipt.v2",
+                "attempt_id": "attempt-1",
+                "node_ids_by_path": {},
+                "workload_identity": {},
+                "collection_context": {"profile": "policyos.ukraine.c7.collection.v1"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    record = ToolRunRecord(
+        tool="tests.external",
+        category="external",
+        output_format="text",
+        status="completed",
+        preflight_status="ready",
+        started_at="2026-12-16T00:00:00Z",
+        duration_ms=1.0,
+        exit_code=0,
+    )
+    with pytest.raises(ValueError, match="generic three-field workload sidecar"):
+        _bound_execution_receipt(
+            attempt_id="attempt-1",
+            timing_key="tests.external:default",
+            cwd=REPO_ROOT,
+            argv=[],
+            selected_paths=(),
+            sidecar_path=sidecar,
+            records=[record],
+        )
+
+
+def test_external_suite_runner_rejects_mixed_c7_receipt_context(tmp_path: Path) -> None:
+    """A C7 phase request cannot be silently combined with generic timing capture."""
+
+    scratch_parent = REPO_ROOT / "_build" / "test-timing-receipts"
+    scratch_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch_parent) as raw_scratch:
+        scratch = Path(raw_scratch)
+        test_path = scratch / "test_mixed_context.py"
+        marker = scratch / "child-ran"
+        test_path.write_text(
+            "from pathlib import Path\n"
+            f"def test_marker(): Path({str(marker)!r}).write_text('ran')\n",
+            encoding="utf-8",
+        )
+        relative_test_path = test_path.relative_to(REPO_ROOT).as_posix()
+        receipt_path = scratch / "mixed-receipt.jsonl"
+        timing_log = tmp_path / "timing.jsonl"
+        environment = os.environ.copy()
+        environment["POLISYOS_TOOLS_TIMING_LOG"] = str(timing_log)
+        for name in (
+            "POLISYOS_PYTEST_RECEIPT_OUTPUT_ROOT",
+            "POLISYOS_PYTEST_RECEIPT_PHASES_SIDECAR",
+            "POLISYOS_PYTEST_RECEIPT_CODE_ROOT",
+        ):
+            environment.pop(name, None)
+        environment["POLISYOS_PYTEST_RECEIPT_PHASES_SIDECAR"] = str(
+            scratch / "unexpected-c7-phases.json"
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(TIMED_SUITE_RUNNER),
+                "--lane",
+                "tests.external:default",
+                "--capture-pytest-workload",
+                "--receipt-output",
+                receipt_path.relative_to(REPO_ROOT).as_posix(),
+                "--",
+                sys.executable,
+                "-m",
+                "pytest",
+                relative_test_path,
+                "-q",
+            ],
+            cwd=REPO_ROOT,
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 2
+        assert "C7-only receipt context" in result.stderr
+        assert not marker.exists()
+        assert not receipt_path.exists()
 
 
 def test_timing_persistence_failure_does_not_change_child_result(tmp_path: Path) -> None:

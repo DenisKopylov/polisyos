@@ -26,6 +26,13 @@ from tools.lib.timing import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _PYTEST_RECEIPT_PLUGIN = "tools.quality.testing.pytest_workload_receipt"
+_PYTEST_RECEIPT_PURPOSE_ENV = "POLISYOS_PYTEST_RECEIPT_PURPOSE"
+_PYTEST_TIMED_WORKLOAD_PURPOSE = "timed_workload"
+_C7_ONLY_RECEIPT_ENV = (
+    "POLISYOS_PYTEST_RECEIPT_OUTPUT_ROOT",
+    "POLISYOS_PYTEST_RECEIPT_PHASES_SIDECAR",
+    "POLISYOS_PYTEST_RECEIPT_CODE_ROOT",
+)
 _PYTEST_RECEIPT_SCHEMA_VERSION = "policyos.timing.pytest_execution_receipt.v1"
 _RECEIPT_FAILURE_EXIT_CODE = 74
 
@@ -80,6 +87,12 @@ def _parse_args() -> argparse.Namespace:
         parser.error("provide a command after '--'")
     if args.capture_pytest_workload != (args.receipt_output is not None):
         parser.error("--capture-pytest-workload and --receipt-output must be supplied together")
+    mixed_receipt_context = sorted(name for name in _C7_ONLY_RECEIPT_ENV if name in os.environ)
+    if args.capture_pytest_workload and mixed_receipt_context:
+        parser.error(
+            "timed workload capture cannot inherit C7-only receipt context: "
+            + ", ".join(mixed_receipt_context)
+        )
     args.cwd = _validated_repo_path(args.cwd)
     return args
 
@@ -192,7 +205,7 @@ def _bound_execution_receipt(
         "node_ids_by_path",
         "workload_identity",
     }:
-        raise ValueError("pytest workload sidecar has the wrong shape")
+        raise ValueError("timed suite requires the generic three-field workload sidecar")
     if sidecar["attempt_id"] != attempt_id:
         raise ValueError("pytest workload sidecar attempt does not match the runner")
     node_map_payload = sidecar["node_ids_by_path"]
@@ -270,6 +283,7 @@ def main() -> int:
         child_environment["PYTHONPATH"] = os.pathsep.join(
             value for value in (str(REPO_ROOT), existing_pythonpath) if value
         )
+        child_environment[_PYTEST_RECEIPT_PURPOSE_ENV] = _PYTEST_TIMED_WORKLOAD_PURPOSE
         child_environment["POLISYOS_PYTEST_RECEIPT_ATTEMPT_ID"] = attempt_id
         child_environment["POLISYOS_PYTEST_RECEIPT_REPO_ROOT"] = str(REPO_ROOT)
         child_environment["POLISYOS_PYTEST_RECEIPT_SIDECAR"] = str(sidecar_path)

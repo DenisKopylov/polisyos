@@ -32,12 +32,55 @@ _WORKLOAD_RECEIPT_SCHEMA = "policyos.ukraine.c7.workload_receipt.v2"
 _REPO_ROOT_ENV = "POLISYOS_PYTEST_RECEIPT_REPO_ROOT"
 _TEST_PATHS_ENV = "POLISYOS_PYTEST_RECEIPT_TEST_PATHS"
 _CODE_ROOT_ENV = "POLISYOS_PYTEST_RECEIPT_CODE_ROOT"
+_PURPOSE_ENV = "POLISYOS_PYTEST_RECEIPT_PURPOSE"
+_TIMED_WORKLOAD_PURPOSE = "timed_workload"
+_C7_ONLY_ENV = (_OUTPUT_ROOT_ENV, _PHASES_OUTPUT_PATH_ENV, _CODE_ROOT_ENV)
 _COLLECTED_NODE_IDS: tuple[str, ...] | None = None
 _PHASE_REPORTS: list[dict[str, str | None]] = []
+_JSON_DUMPS = json.dumps
+
+
+def _receipt_purpose() -> str:
+    """Resolve the opt-in timed-workload path while keeping C7 strict by default."""
+    purpose = os.environ.get(_PURPOSE_ENV, "c7")
+    if purpose == "c7":
+        return purpose
+    if purpose != _TIMED_WORKLOAD_PURPOSE:
+        raise ValueError(f"unsupported pytest receipt purpose: {purpose}")
+    mixed = sorted(name for name in _C7_ONLY_ENV if name in os.environ)
+    if mixed:
+        raise ValueError(
+            "timed workload receipt cannot include C7-only fields: " + ", ".join(mixed)
+        )
+    return purpose
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Reject unknown or mixed receipt purposes before collecting test items."""
+    del config
+    _receipt_purpose()
 
 
 def _sha256(payload: bytes) -> str:
     return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def normalize_pytest_phase_report(report: pytest.TestReport) -> dict[str, str | None]:
+    """Convert one pytest phase report to the shared receipt representation."""
+    was_xfail = report.outcome == "passed" and getattr(report, "wasxfail", None) is not None
+    outcome = "xpassed" if was_xfail else report.outcome
+    reason: str | None = None
+    if outcome in {"failed", "skipped"}:
+        reason_text = getattr(report, "longreprtext", "")
+        reason = str(reason_text).strip()[:2000] or f"pytest reported {outcome} without detail"
+    elif outcome == "xpassed":
+        reason = str(getattr(report, "wasxfail", "unexpected xpass")).strip()[:2000]
+    return {
+        "node_id": str(report.nodeid),
+        "when": str(report.when),
+        "outcome": str(outcome),
+        "reason": reason,
+    }
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -206,6 +249,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     if sum(len(node_ids) for node_ids in node_ids_by_path.values()) != len(session.items):
         raise ValueError("pytest receipt node map does not cover the executed session")
 
+    purpose = _receipt_purpose()
     config_source = session.config.inipath
     if config_source is None:
         raise ValueError("timed pytest receipt requires an explicit pytest config")
@@ -221,17 +265,20 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         "config_digest": _sha256(config_source.read_bytes()),
         "node_map_digest": _pytest_node_map_digest(node_ids_by_path),
     }
-    collection_context = _collection_context(session, repo_root)
     payload = {
-        "schema_version": _WORKLOAD_RECEIPT_SCHEMA,
         "attempt_id": os.environ[_ATTEMPT_ID_ENV],
         "node_ids_by_path": node_ids_by_path,
         "workload_identity": workload_identity,
-        "collection_context": collection_context,
     }
+    if purpose != _TIMED_WORKLOAD_PURPOSE:
+        payload = {
+            "schema_version": _WORKLOAD_RECEIPT_SCHEMA,
+            **payload,
+            "collection_context": _collection_context(session, repo_root),
+        }
     atomic_write_text(
         output_path,
-        json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n",
+        _JSON_DUMPS(payload, sort_keys=True, separators=(",", ":")) + "\n",
     )
 
 
@@ -241,22 +288,7 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
     if _PHASES_OUTPUT_PATH_ENV not in os.environ:
         return
-    was_xfail = report.outcome == "passed" and getattr(report, "wasxfail", None) is not None
-    outcome = "xpassed" if was_xfail else report.outcome
-    reason: str | None = None
-    if outcome in {"failed", "skipped"}:
-        reason_text = getattr(report, "longreprtext", "")
-        reason = str(reason_text).strip()[:2000] or f"pytest reported {outcome} without detail"
-    elif outcome == "xpassed":
-        reason = str(getattr(report, "wasxfail", "unexpected xpass")).strip()[:2000]
-    _PHASE_REPORTS.append(
-        {
-            "node_id": report.nodeid,
-            "when": report.when,
-            "outcome": outcome,
-            "reason": reason,
-        }
-    )
+    _PHASE_REPORTS.append(normalize_pytest_phase_report(report))
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
@@ -284,5 +316,5 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     }
     atomic_write_text(
         phases_path,
-        json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n",
+        _JSON_DUMPS(payload, sort_keys=True, separators=(",", ":")) + "\n",
     )

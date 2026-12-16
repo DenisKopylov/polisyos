@@ -3,6 +3,7 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ReviewPresenceSummary } from "@/app/realtime/ReviewCollaborationIndicators";
+import { WebSocketRealtimeTransport } from "@/app/realtime/websocketTransport";
 import { renderWithProviders } from "@/test/render";
 import { useReviewCollaborationSurface } from "./useReviewCollaborationSurface";
 
@@ -172,6 +173,62 @@ describe("useReviewCollaborationSurface", () => {
       "Could not connect to the review stream",
     );
     expect(screen.getByText("Participant count unavailable")).toBeVisible();
+  });
+
+  it("routes engagement and departure through each live subscription", () => {
+    const messages: [string, string][] = [];
+    const closed: string[] = [];
+    class Socket {
+      static OPEN = 1;
+      readyState = Socket.OPEN;
+      readonly channel: string;
+
+      constructor(url: string) {
+        this.channel = new URL(url).searchParams.get("channel") ?? "";
+      }
+
+      send(data: string) {
+        const message = JSON.parse(data) as { type: string };
+        messages.push([this.channel, message.type]);
+      }
+
+      close() {
+        closed.push(this.channel);
+        this.readyState = 3;
+      }
+    }
+
+    vi.stubGlobal("WebSocket", Socket);
+    vi.useFakeTimers();
+    try {
+      const transport = new WebSocketRealtimeTransport();
+      subscribeMock.mockImplementation(transport.subscribe.bind(transport));
+      const { unmount } = renderWithProviders(<SurfaceProbe />);
+      const surface = screen.getByTestId("review-surface");
+      fireEvent.mouseEnter(surface);
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      fireEvent.mouseLeave(surface);
+      expect(messages).toEqual([
+        ["review.lock", "lock.acquire"],
+        ["review.presence", "presence.heartbeat"],
+        ["review.lock", "lock.renew"],
+        ["review.cursor", "cursor.leave"],
+        ["review.lock", "lock.release"],
+      ]);
+      unmount();
+      expect(new Set(closed)).toEqual(
+        new Set(["review.cursor", "review.lock", "review.presence"]),
+      );
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(messages).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("throttles cursor updates and avoids layout reads on every mouse move", () => {

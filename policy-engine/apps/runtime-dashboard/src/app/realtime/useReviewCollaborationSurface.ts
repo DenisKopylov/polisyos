@@ -9,6 +9,7 @@ import type {
 } from "@/app/realtime/ReviewCollaborationIndicators";
 import { getRealtimeClient } from "@/app/realtime/realtimeClient";
 import type {
+  RealtimeSubscription,
   ReviewCursorSnapshot,
   ReviewLockSnapshot,
   ReviewPresenceSnapshot,
@@ -77,15 +78,9 @@ export function useReviewCollaborationSurface({
   );
   const [state, setState] =
     useState<ReviewCollaborationSurfaceState>(INITIAL_STATE);
-  const presenceSendRef = useRef<((payload: unknown) => void) | undefined>(
-    undefined,
-  );
-  const cursorSendRef = useRef<((payload: unknown) => void) | undefined>(
-    undefined,
-  );
-  const lockSendRef = useRef<((payload: unknown) => void) | undefined>(
-    undefined,
-  );
+  const presenceRef = useRef<RealtimeSubscription | undefined>(undefined);
+  const cursorRef = useRef<RealtimeSubscription | undefined>(undefined);
+  const lockRef = useRef<RealtimeSubscription | undefined>(undefined);
   const engagedRef = useRef(false);
   const rectRef = useRef<SurfaceRect | null>(null);
   const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(
@@ -258,15 +253,15 @@ export function useReviewCollaborationSurface({
       ),
     ];
 
-    presenceSendRef.current = subscriptions[0]?.send;
-    cursorSendRef.current = subscriptions[1]?.send;
-    lockSendRef.current = subscriptions[2]?.send;
+    presenceRef.current = subscriptions[0];
+    cursorRef.current = subscriptions[1];
+    lockRef.current = subscriptions[2];
 
     return () => {
       engagedRef.current = false;
-      presenceSendRef.current = undefined;
-      cursorSendRef.current = undefined;
-      lockSendRef.current = undefined;
+      presenceRef.current = undefined;
+      cursorRef.current = undefined;
+      lockRef.current = undefined;
       subscriptions.forEach((subscription) => subscription.close());
       setState(INITIAL_STATE);
     };
@@ -281,7 +276,7 @@ export function useReviewCollaborationSurface({
     const acquireLock = () => {
       engagedRef.current = true;
       updateRect();
-      lockSendRef.current?.({ type: "lock.acquire" });
+      lockRef.current?.send?.({ type: "lock.acquire" });
     };
     const releaseLock = () => {
       engagedRef.current = false;
@@ -291,8 +286,8 @@ export function useReviewCollaborationSurface({
         window.cancelAnimationFrame(cursorFrameRef.current);
         cursorFrameRef.current = null;
       }
-      cursorSendRef.current?.({ type: "cursor.leave" });
-      lockSendRef.current?.({ type: "lock.release" });
+      cursorRef.current?.send?.({ type: "cursor.leave" });
+      lockRef.current?.send?.({ type: "lock.release" });
     };
     const updateRect = () => {
       const nextRect = element.getBoundingClientRect();
@@ -339,7 +334,7 @@ export function useReviewCollaborationSurface({
       }
 
       lastCursorRef.current = { x: clampedX, y: clampedY };
-      cursorSendRef.current?.({
+      cursorRef.current?.send?.({
         type: "cursor.update",
         x: clampedX,
         y: clampedY,
@@ -399,8 +394,8 @@ export function useReviewCollaborationSurface({
       if (!engagedRef.current || document.visibilityState === "hidden") {
         return;
       }
-      presenceSendRef.current?.({ type: "presence.heartbeat" });
-      lockSendRef.current?.({ type: "lock.renew" });
+      presenceRef.current?.send?.({ type: "presence.heartbeat" });
+      lockRef.current?.send?.({ type: "lock.renew" });
     }, 10_000);
 
     return () => {

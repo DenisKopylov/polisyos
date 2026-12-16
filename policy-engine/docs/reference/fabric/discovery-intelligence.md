@@ -63,7 +63,7 @@ the contract future AI-assisted discovery must preserve.
 
 ## Entity Resolution
 
-`ProbabilisticEntityResolver` emits explainable candidate matches with name,
+`WeightedEntityMatchResolver` emits explainable candidate matches with name,
 identifier, and attribute evidence. `EntityMatchStore` persists candidates and
 append-only override envelopes. Accepted overrides require actor, reason,
 provenance, and merge-governance evidence; they do not overwrite canonical world

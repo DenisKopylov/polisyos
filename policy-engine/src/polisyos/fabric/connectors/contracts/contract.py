@@ -15,7 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.core.canon import content_hash as compute_content_hash
-from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_probability
+from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_unit_interval
 from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
 
 from .governance import SchemaApprovalMetadata
@@ -130,7 +130,7 @@ class ConnectorSchemaContract(BaseModel):
     def _validate_min_completeness(cls, value: object) -> float | None:
         if value is None:
             return None
-        return ensure_probability(value, what="min_completeness")
+        return ensure_unit_interval(value, what="min_completeness")
 
     @field_validator("field_completeness", mode="before")
     @classmethod
@@ -140,7 +140,7 @@ class ConnectorSchemaContract(BaseModel):
         if not isinstance(value, dict):
             raise TypeError("field_completeness must be a mapping")
         return {
-            field_name: ensure_probability(
+            field_name: ensure_unit_interval(
                 threshold,
                 what=f"field_completeness[{field_name}]",
             )

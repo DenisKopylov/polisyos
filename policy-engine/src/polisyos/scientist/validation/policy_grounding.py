@@ -131,21 +131,21 @@ _MAJOR_CLAIM_EVIDENCE_GRAPH_MISSING_CODES = frozenset(
 )
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _as_refs(value: object) -> list[str]:
     if isinstance(value, str):
-        return [_text(value)] if _text(value) else []
+        return [_to_trimmed_text(value)] if _to_trimmed_text(value) else []
     if not isinstance(value, list):
         return []
-    return [_text(item) for item in value if _text(item)]
+    return [_to_trimmed_text(item) for item in value if _to_trimmed_text(item)]
 
 
 def _as_graph_refs(value: object) -> list[str]:
     if isinstance(value, str):
-        return [_text(value)] if _text(value) else []
+        return [_to_trimmed_text(value)] if _to_trimmed_text(value) else []
     refs: list[str] = []
     if isinstance(value, Mapping):
         for key in (
@@ -178,7 +178,7 @@ def _dedupe(values: list[str]) -> list[str]:
     deduped: list[str] = []
     seen: set[str] = set()
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)
@@ -187,7 +187,7 @@ def _dedupe(values: list[str]) -> list[str]:
 
 
 def _claim_id(claim: dict[str, Any], index: int) -> str:
-    return _text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
+    return _to_trimmed_text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
 
 
 def _claim_type(claim: dict[str, Any]) -> str:
@@ -195,7 +195,7 @@ def _claim_type(claim: dict[str, Any]) -> str:
 
 
 def _normalize_family_token(value: object) -> str:
-    token = re.sub(r"[^a-z0-9_]+", "_", _text(value).casefold()).strip("_")
+    token = re.sub(r"[^a-z0-9_]+", "_", _to_trimmed_text(value).casefold()).strip("_")
     token = re.sub(r"_+", "_", token)
     return _CLAIM_FAMILY_ALIASES.get(token, token)
 
@@ -216,7 +216,7 @@ def _claim_family(claim: dict[str, Any]) -> str:
 
 
 def _claim_text(claim: dict[str, Any]) -> str:
-    return _text(claim.get("text") or claim.get("claim") or claim.get("statement"))
+    return _to_trimmed_text(claim.get("text") or claim.get("claim") or claim.get("statement"))
 
 
 def _normalize_signature_text(value: str) -> str:
@@ -235,7 +235,7 @@ def _is_major_claim(claim: dict[str, Any]) -> bool:
 
 
 def _documented_no_grounding_rationale(claim: dict[str, Any]) -> str:
-    return _text(
+    return _to_trimmed_text(
         claim.get("no_grounding_rationale")
         or claim.get("grounding_rationale")
         or claim.get("not_grounded_rationale")
@@ -424,7 +424,9 @@ def _data_quality_limitations_for_claim(
     return matched
 
 
-def _to_float(value: str | Buffer | SupportsFloat | SupportsIndex | None) -> float | None:
+def _parse_optional_float(
+    value: str | Buffer | SupportsFloat | SupportsIndex | None,
+) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
@@ -474,7 +476,7 @@ def _ordered_policy_grounding_issues(
 
     def _rank(indexed_issue: tuple[int, dict[str, Any]]) -> tuple[int, int]:
         index, issue = indexed_issue
-        code = _text(issue.get("code"))
+        code = _to_trimmed_text(issue.get("code"))
         if code in _MAJOR_CLAIM_EVIDENCE_GRAPH_MISSING_CODES:
             return (2, index)
         if code == "multi_model_policy_disagreement":
@@ -489,7 +491,7 @@ def _claim_extraction_issues(
 ) -> list[dict[str, Any]]:
     if not isinstance(claim_extraction_report, dict):
         return []
-    status = _text(
+    status = _to_trimmed_text(
         claim_extraction_report.get("extraction_status") or claim_extraction_report.get("status")
     ).casefold()
     if status in {"", "pass", "passed", "ok", "success"}:
@@ -503,9 +505,9 @@ def _claim_extraction_issues(
     issue_codes: list[str] = []
     if isinstance(raw_issues, list):
         issue_codes = [
-            _text(issue.get("code"))
+            _to_trimmed_text(issue.get("code"))
             for issue in raw_issues
-            if isinstance(issue, dict) and _text(issue.get("code"))
+            if isinstance(issue, dict) and _to_trimmed_text(issue.get("code"))
         ]
     if review_required:
         return [
@@ -548,7 +550,7 @@ def _applied_norm_refs(normative_evidence: dict[str, Any] | None) -> set[str]:
         if not isinstance(norm, dict):
             continue
         for key in ("norm_id", "id", "artifact_id"):
-            value = _text(norm.get(key))
+            value = _to_trimmed_text(norm.get(key))
             if value:
                 refs.add(value)
     return refs
@@ -571,7 +573,7 @@ def _selected_data_refs(fabric_retrieval_trace: dict[str, Any] | None) -> set[st
             "data_snapshot_ref",
             "input_bindings_ref",
         ):
-            value = _text(source.get(key))
+            value = _to_trimmed_text(source.get(key))
             if value:
                 refs.add(value)
     return refs
@@ -600,7 +602,7 @@ def _method_ref_values(method: dict[str, Any]) -> set[str]:
         "method_output_ref",
         "result_ref",
     ):
-        value = _text(method.get(key))
+        value = _to_trimmed_text(method.get(key))
         if value:
             refs.add(value)
     return refs
@@ -638,8 +640,8 @@ def _numeric_claim_parts(claim: dict[str, Any]) -> tuple[str, float | None, floa
     nested = claim.get("numeric_claim")
     if not isinstance(nested, dict):
         nested = {}
-    metric = _text(claim.get("metric") or nested.get("metric"))
-    value = _to_float(
+    metric = _to_trimmed_text(claim.get("metric") or nested.get("metric"))
+    value = _parse_optional_float(
         claim.get("value")
         if "value" in claim
         else (
@@ -648,7 +650,7 @@ def _numeric_claim_parts(claim: dict[str, Any]) -> tuple[str, float | None, floa
             else claim.get("claim_value", nested.get("value"))
         )
     )
-    tolerance = _to_float(claim.get("tolerance") or nested.get("tolerance"))
+    tolerance = _parse_optional_float(claim.get("tolerance") or nested.get("tolerance"))
     return metric, value, tolerance
 
 
@@ -672,7 +674,7 @@ def _is_recommendation_claim(claim: dict[str, Any]) -> bool:
 def _recommendation_signature(claim: dict[str, Any]) -> str | None:
     if not _is_recommendation_claim(claim) or not _is_major_claim(claim):
         return None
-    action = _text(
+    action = _to_trimmed_text(
         claim.get("policy_action")
         or claim.get("action")
         or claim.get("intervention")
@@ -685,7 +687,7 @@ def _recommendation_signature(claim: dict[str, Any]) -> str | None:
 
 
 def _variant_id(variant: dict[str, Any], index: int) -> str:
-    return _text(
+    return _to_trimmed_text(
         variant.get("model_variant_id")
         or variant.get("variant_id")
         or variant.get("model")
@@ -724,7 +726,7 @@ def _variant_ref(variant: dict[str, Any], index: int) -> dict[str, str]:
         "policy_grounding_matrix_ref",
         "llm_model_adjudication_ref",
     ):
-        value = _text(variant.get(key))
+        value = _to_trimmed_text(variant.get(key))
         if value:
             ref[key] = value
     return ref
@@ -771,7 +773,7 @@ def _normalize_adjudication_decision(value: dict[str, Any] | None) -> dict[str, 
         return None
     if isinstance(value.get("decision"), dict):
         decision = dict(value["decision"])
-        artifact_ref = _text(
+        artifact_ref = _to_trimmed_text(
             value.get("artifact_ref")
             or value.get("llm_model_adjudication_ref")
             or decision.get("artifact_ref")
@@ -797,12 +799,12 @@ def _adjudication_covers_disagreements(
     if not isinstance(adjudication_decision, dict):
         return False, "missing"
     variant_ids = {_variant_id(variant, index) for index, variant in enumerate(model_variants)}
-    selected_variant_id = _text(
+    selected_variant_id = _to_trimmed_text(
         adjudication_decision.get("selected_variant_id")
         or adjudication_decision.get("model_variant_id")
         or adjudication_decision.get("variant_id")
     )
-    rationale = _text(
+    rationale = _to_trimmed_text(
         adjudication_decision.get("rationale")
         or adjudication_decision.get("selected_variant_rationale")
     )
@@ -810,15 +812,15 @@ def _adjudication_covers_disagreements(
         adjudication_decision.get("evidence_refs")
         or adjudication_decision.get("selected_variant_evidence_refs")
     )
-    decision_code = _text(adjudication_decision.get("code"))
+    decision_code = _to_trimmed_text(adjudication_decision.get("code"))
     covered_codes = set(_as_refs(adjudication_decision.get("disagreement_codes")))
     if not covered_codes and isinstance(adjudication_decision.get("disagreements"), list):
         covered_codes = {
-            _text(item.get("code"))
+            _to_trimmed_text(item.get("code"))
             for item in adjudication_decision["disagreements"]
-            if isinstance(item, dict) and _text(item.get("code"))
+            if isinstance(item, dict) and _to_trimmed_text(item.get("code"))
         }
-    disagreement_codes = {_text(item.get("code")) for item in disagreements}
+    disagreement_codes = {_to_trimmed_text(item.get("code")) for item in disagreements}
     if selected_variant_id not in variant_ids:
         return False, "selected_variant_missing"
     if not rationale:
@@ -888,7 +890,7 @@ def _method_evidence_ref(method: dict[str, Any]) -> str | None:
         "id",
         "method_fqn",
     ):
-        value = _text(method.get(key))
+        value = _to_trimmed_text(method.get(key))
         if value:
             return value
     return None
@@ -904,7 +906,7 @@ def _method_metric_output(
         result_summary = method.get("result_summary")
         if not isinstance(result_summary, dict) or metric not in result_summary:
             continue
-        value = _to_float(result_summary.get(metric))
+        value = _parse_optional_float(result_summary.get(metric))
         if value is not None:
             return value, _method_evidence_ref(method)
     return None, None
@@ -1377,7 +1379,7 @@ def _causal_statistical_validity_issues(
 ) -> list[dict[str, Any]]:
     if not isinstance(report, dict):
         return []
-    status = _text(report.get("status") or "pass").casefold()
+    status = _to_trimmed_text(report.get("status") or "pass").casefold()
     if status == "pass":
         return []
 
@@ -1418,7 +1420,7 @@ def _causal_statistical_validity_issues(
     for item in raw_issues:
         if not isinstance(item, dict):
             continue
-        code = _text(item.get("code")) or "causal_statistical_validity_failed"
+        code = _to_trimmed_text(item.get("code")) or "causal_statistical_validity_failed"
         severity = item.get("severity")
         if code in {
             "power_failure",
@@ -1652,7 +1654,7 @@ def build_policy_grounding_matrix_report(
     return report
 
 
-def normalize_policy_grounding_matrix(
+def recompute_policy_grounding_matrix(
     report: dict[str, Any],
     *,
     normative_evidence: dict[str, Any] | None = None,
@@ -1769,5 +1771,5 @@ __all__ = [
     "CLAIM_FAMILIES",
     "SCHEMA_VERSION",
     "build_policy_grounding_matrix_report",
-    "normalize_policy_grounding_matrix",
+    "recompute_policy_grounding_matrix",
 ]

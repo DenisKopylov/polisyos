@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from .contract import DataContract
-    from .source_bindings import SourceBinding
+    from .source_bindings import MetricSourceMapping
 
 
 _DEFAULT_MAX_RESULTS = 5
@@ -104,14 +104,14 @@ class MetricSearcher:
         self,
         contracts: list[DataContract],
         *,
-        bindings: Sequence[SourceBinding] | None = None,
+        bindings: Sequence[MetricSourceMapping] | None = None,
         threshold: float = 0.7,
         max_results: int = _DEFAULT_MAX_RESULTS,
     ) -> None:
         self._contracts: dict[str, DataContract] = {c.metric_id: c for c in contracts}
         self._threshold = threshold
         self._max_results = max_results
-        self._bindings: list[SourceBinding] = list(bindings or [])
+        self._bindings: list[MetricSourceMapping] = list(bindings or [])
 
         self._alias_index: dict[str, list[str]] = {}
         self._build_alias_index(contracts)
@@ -131,7 +131,7 @@ class MetricSearcher:
         self,
         contracts: Sequence[DataContract],
         *,
-        bindings: Sequence[SourceBinding] | None = None,
+        bindings: Sequence[MetricSourceMapping] | None = None,
     ) -> list[str]:
         """Refresh the indices and return changed metric IDs.
 

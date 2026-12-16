@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any, Literal
 
 from polisyos.scholar.search.models import ClaimSupportLink, SourceSnippet, WebEvidenceBundle
-from polisyos.scholar.search.scoring import detect_conflict_score, lexical_support_score
+from polisyos.scholar.search.scoring import detect_conflict_score, lexical_match_score
 from polisyos.scientist.evidence.claims.models import (
     ClaimRecord,
 )
@@ -35,7 +35,7 @@ def build_claim_support_links(
     for index, claim in enumerate(claims):
         claim_id, claim_text, namespace = _claim_identity(claim, index=index)
         ranked = sorted(
-            ((lexical_support_score(claim_text, snippet.text), snippet) for snippet in snippets),
+            ((lexical_match_score(claim_text, snippet.text), snippet) for snippet in snippets),
             key=lambda item: (-item[0], item[1].source_id, item[1].snippet_id),
         )
         selected = [(score, snippet) for score, snippet in ranked if score >= score_threshold][

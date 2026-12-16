@@ -102,7 +102,7 @@ def _validators(
             ["selected_methods", "input_refs", "assumptions", "uncertainty"],
         ),
         (
-            "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix",
+            "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix",
             "scientist_policy_artifacts",
             "quality_evidence/policy_grounding_matrix.json",
             "src/polisyos/scientist/validation/policy_grounding.py",

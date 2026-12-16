@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from polisyos.scholar import build_scholar_spine_evidence_binding
+from polisyos.scholar import build_scholar_policy_case_evidence_binding
 
 
 def test_scholar_spine_binding_consumes_neutral_producer_spine_context() -> None:
-    binding = build_scholar_spine_evidence_binding(
+    binding = build_scholar_policy_case_evidence_binding(
         literature_refs=["paper:credit-survival"],
         spine_context={
             "schema_version": "policyos.producer_spine_context.v1",

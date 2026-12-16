@@ -2323,8 +2323,8 @@ def test_historical_materialization_report_input_rebuilds_owner_from_exact_cas_p
 ) -> None:
     from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo
     from polisyos.runtime.http.services.control.nl_pipeline import (
-        _runtime_quality_historical_report_materialization_input_is_verified,
         _runtime_quality_report_materialization_input_is_verified,
+        _verify_historical_report_materialization_input,
     )
     from polisyos.runtime.quality.report_registry import runtime_quality_report_owner_contract
     from tests.unit.runtime.quality.test_runtime_quality_report_owner_contract import (
@@ -2377,14 +2377,14 @@ def test_historical_materialization_report_input_rebuilds_owner_from_exact_cas_p
         "tenant_context": owner,
         "current_publication_verifier": verify,
     }
-    assert _runtime_quality_historical_report_materialization_input_is_verified(predecessor, **args)
-    assert not _runtime_quality_historical_report_materialization_input_is_verified(
+    assert _verify_historical_report_materialization_input(predecessor, **args)
+    assert not _verify_historical_report_materialization_input(
         predecessor.model_copy(update={"manifest_profile_sha256": "sha256:" + "0" * 64}), **args
     )
-    assert not _runtime_quality_historical_report_materialization_input_is_verified(
+    assert not _verify_historical_report_materialization_input(
         predecessor.model_copy(update={"role": "production_data_quality_report"}), **args
     )
-    assert not _runtime_quality_historical_report_materialization_input_is_verified(
+    assert not _verify_historical_report_materialization_input(
         predecessor,
         **{
             **args,
@@ -2393,7 +2393,7 @@ def test_historical_materialization_report_input_rebuilds_owner_from_exact_cas_p
             ),
         },
     )
-    assert not _runtime_quality_historical_report_materialization_input_is_verified(
+    assert not _verify_historical_report_materialization_input(
         predecessor, **{**args, "current_publication_verifier": lambda _basis: False}
     )
 
@@ -2416,7 +2416,7 @@ def test_historical_materialization_report_input_rebuilds_owner_from_exact_cas_p
         return (
             candidate_report_key == report_key
             and candidate_ref_key == ref_key
-            and _runtime_quality_historical_report_materialization_input_is_verified(
+            and _verify_historical_report_materialization_input(
                 candidate, **args
             )
         )

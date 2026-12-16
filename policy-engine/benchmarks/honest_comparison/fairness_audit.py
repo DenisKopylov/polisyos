@@ -1,4 +1,4 @@
-"""Pre-run fairness audit: verify symmetric configs before Tier A/B runs."""
+"""Check the requested configuration constraints before Tier A/B runs."""
 
 from __future__ import annotations
 
@@ -26,13 +26,15 @@ def _digest(config: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
-def audit_fairness(
+def check_requested_config_constraints(
     method_configs: dict[str, dict[str, Any]],
     *,
     require_same_cv: bool = True,
     require_same_param_count: bool = True,
 ) -> AuditVerdict:
-    """Validate that all methods in a tier share symmetric configs.
+    """Compare requested CV folds, non-null parameter counts and bootstrap draws.
+
+    A match does not establish which settings any adapter actually used.
 
     Parameters
     ----------
@@ -88,6 +90,7 @@ def audit_fairness(
             violations.append(f"Bootstrap draws mismatch: {bootstrap_vals}")
 
     manifest = {
+        "scope": "requested_configuration_only",
         "method_digests": digests,
         "violations": violations,
         "passed": len(violations) == 0,

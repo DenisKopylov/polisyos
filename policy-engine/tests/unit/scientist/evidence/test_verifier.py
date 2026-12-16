@@ -5,7 +5,7 @@ from pathlib import Path
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import content_hash
 from polisyos.scholar.search.cache import UrlFetchCache
-from polisyos.scholar.search.fetcher import source_id_from_url
+from polisyos.scholar.search.fetcher import local_source_key_from_url_and_content
 from polisyos.scholar.search.models import (
     ClaimSupportLink,
     FetchResult,
@@ -94,7 +94,7 @@ def _bundle(
         status="ok",
     )
     fetched = UrlFetchCache(cas=cas).put(fetched, raw_bytes=raw_bytes).to_fetch_result()
-    source_id = source_id_from_url(url, digest)
+    source_id = local_source_key_from_url_and_content(url, digest)
     source = build_source_metadata(
         source_id=source_id,
         hit=WebSearchHit(

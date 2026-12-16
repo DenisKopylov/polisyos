@@ -135,7 +135,7 @@ def cmd_train(args: argparse.Namespace) -> int:
 
     result = sim.train(n_episodes=args.n_episodes, output_dir=args.output)
 
-    if getattr(result, "is_qualified_training", False) is not True:
+    if getattr(result, "is_native_training_result_projection", False) is not True:
         reason = getattr(result, "reason", None)
         reason_code = reason.code if reason is not None else "training_result_unqualified"
         _write(

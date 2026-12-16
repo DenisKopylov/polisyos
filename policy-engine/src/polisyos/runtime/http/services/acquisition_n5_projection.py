@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     )
 
 
-class SelectedN5ScopeNotEstablishedError(ValueError):
+class CandidateSimulationScopeNotEstablishedError(ValueError):
     """The selected N5 result has no declared tenant and cell binding."""
 
 
@@ -35,7 +35,7 @@ def read_selected_n5_result_manifest(
     manifest = read_core_manifest_profile(store, ref)[0]
     scope = manifest.tenant_context
     if scope is None:
-        raise SelectedN5ScopeNotEstablishedError("generic_n5_result_scope_not_established")
+        raise CandidateSimulationScopeNotEstablishedError("generic_n5_result_scope_not_established")
     if (scope.tenant_id, scope.cell_id) != (tenant_id, cell_id):
         raise ArtifactOwnershipError("selected N5 result belongs to another tenant or cell")
     return manifest
@@ -60,7 +60,7 @@ def build_candidate_n5_result_body(
     )
     return RunCandidateSimulationN5ResultBody.model_validate(
         {
-            **n5_numerical_body_payload(
+            **build_candidate_simulation_result_payload(
                 ref=ref,
                 manifest=manifest,
                 result=result,
@@ -71,7 +71,7 @@ def build_candidate_n5_result_body(
     )
 
 
-def n5_numerical_body_payload(
+def build_candidate_simulation_result_payload(
     *,
     ref: ArtifactRef,
     manifest: ArtifactManifest,

@@ -112,7 +112,7 @@ class _Envelope1DMechanism:
 
 
 @dataclass(frozen=True)
-class _CycMonGridMechanism:
+class _CyclicMonotonicityGridMechanism:
     property_name: str
     player_id: str
     type_labels: tuple[str, ...]
@@ -382,11 +382,11 @@ def _normalize_envelope_mechanism(
     )
 
 
-def _normalize_cycmon_mechanism(
+def _normalize_cyclic_monotonicity_grid(
     design: MechanismDesignSpec,
     semantics: MechanismSemanticsSpec,
     property_name: str,
-) -> _CycMonGridMechanism:
+) -> _CyclicMonotonicityGridMechanism:
     if semantics.fragment is not MechanismSemanticFragment.CYCMON_GRID:
         raise ValueError("cycmon_lp backend requires semantics.fragment='cycmon_grid'")
     type_spaces = {item.player_id: item.type_space for item in design.bayesian_types}
@@ -415,7 +415,7 @@ def _normalize_cycmon_mechanism(
         if explicit_payment_labels
         else None
     )
-    return _CycMonGridMechanism(
+    return _CyclicMonotonicityGridMechanism(
         property_name=property_name,
         player_id=fragment.player_id,
         type_labels=type_labels,
@@ -980,8 +980,8 @@ def _evaluate_envelope_1d(
     return report, certificate
 
 
-def _cycmon_edge_weight(
-    mechanism: _CycMonGridMechanism,
+def _cyclic_monotonicity_edge_weight(
+    mechanism: _CyclicMonotonicityGridMechanism,
     source_label: str,
     target_label: str,
 ) -> Fraction:
@@ -994,8 +994,8 @@ def _cycmon_edge_weight(
     )
 
 
-def _find_negative_cycle(
-    mechanism: _CycMonGridMechanism,
+def _find_negative_cycle_for_cyclic_monotonicity(
+    mechanism: _CyclicMonotonicityGridMechanism,
 ) -> tuple[list[str] | None, dict[str, Fraction]]:
     labels = list(mechanism.type_labels)
     dist = {label: Fraction(0) for label in labels}
@@ -1005,7 +1005,7 @@ def _find_negative_cycle(
         last_updated = None
         for source in labels:
             for target in labels:
-                weight = -_cycmon_edge_weight(mechanism, source, target)
+                weight = -_cyclic_monotonicity_edge_weight(mechanism, source, target)
                 candidate = dist[source] + weight
                 if candidate < dist[target]:
                     dist[target] = candidate
@@ -1032,7 +1032,7 @@ def _find_negative_cycle(
 
 
 def _payments_from_utilities(
-    mechanism: _CycMonGridMechanism,
+    mechanism: _CyclicMonotonicityGridMechanism,
     utilities: dict[str, Fraction],
 ) -> dict[str, Fraction]:
     return {
@@ -1042,8 +1042,8 @@ def _payments_from_utilities(
     }
 
 
-def _cycmon_deviation_witness(
-    mechanism: _CycMonGridMechanism,
+def _cyclic_monotonicity_deviation_witness(
+    mechanism: _CyclicMonotonicityGridMechanism,
     *,
     payments: dict[str, Fraction],
 ) -> tuple[dict[str, Any] | None, int]:
@@ -1085,8 +1085,8 @@ def _cycmon_deviation_witness(
     return None, checks
 
 
-def _evaluate_cycmon_grid(
-    mechanism: _CycMonGridMechanism,
+def _evaluate_cyclic_monotonicity_grid(
+    mechanism: _CyclicMonotonicityGridMechanism,
     request: ICVerificationRequest,
     *,
     input_digest: str,
@@ -1121,12 +1121,12 @@ def _evaluate_cycmon_grid(
         )
 
     explicit_payments = mechanism.payment_by_label
-    cycle, dist = _find_negative_cycle(mechanism)
+    cycle, dist = _find_negative_cycle_for_cyclic_monotonicity(mechanism)
     if explicit_payments is None:
         if cycle is not None:
             cycle_sum = Fraction(0)
             for idx in range(len(cycle) - 1):
-                cycle_sum += _cycmon_edge_weight(mechanism, cycle[idx], cycle[idx + 1])
+                cycle_sum += _cyclic_monotonicity_edge_weight(mechanism, cycle[idx], cycle[idx + 1])
             report = ICVerificationReport(
                 property=request.property,
                 mode=request.mode,
@@ -1173,7 +1173,7 @@ def _evaluate_cycmon_grid(
             )
             for label in mechanism.type_labels
         }
-        witness, checks = _cycmon_deviation_witness(mechanism, payments=payments)
+        witness, checks = _cyclic_monotonicity_deviation_witness(mechanism, payments=payments)
         if witness is not None:
             report = ICVerificationReport(
                 property=request.property,
@@ -2093,8 +2093,10 @@ def evaluate_incentive_compatibility(
         return _evaluate_envelope_1d(mechanism, request, input_digest=effective_digest)
 
     if backend == "cycmon_lp":
-        mechanism = _normalize_cycmon_mechanism(design, effective_semantics, request.property)
-        return _evaluate_cycmon_grid(mechanism, request, input_digest=effective_digest)
+        mechanism = _normalize_cyclic_monotonicity_grid(
+            design, effective_semantics, request.property
+        )
+        return _evaluate_cyclic_monotonicity_grid(mechanism, request, input_digest=effective_digest)
 
     report = ICVerificationReport(
         property=request.property,

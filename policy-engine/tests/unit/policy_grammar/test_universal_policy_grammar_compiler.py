@@ -211,7 +211,7 @@ def test_compiler_preserves_each_explicit_identification_mode(mode: Identificati
 
 def test_component_modes_remain_independent_and_scalar_projection_refuses() -> None:
     from polisyos.policy_grammar._impl.facets import derive_facets
-    from polisyos.policy_grammar._impl.normalizer import normalise_intent
+    from polisyos.policy_grammar._impl.normalizer import normalize_intent
 
     interventions = [
         InterventionSpec(
@@ -246,7 +246,7 @@ def test_component_modes_remain_independent_and_scalar_projection_refuses() -> N
     authority = _authority_profile(PolicyLayerLevel.LOCAL)
     spine = _concept_spine_refs(intent.intent_id)
     scalar = derive_facets(
-        normalized=normalise_intent(intent),
+        normalized=normalize_intent(intent),
         authority_type=authority.authority_type,
         concept_spine_refs=spine,
     )

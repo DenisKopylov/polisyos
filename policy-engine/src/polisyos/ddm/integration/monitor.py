@@ -21,7 +21,7 @@ from polisyos.ddm.integration.events import (
 )
 from polisyos.ddm.integration.incident import (
     build_incident_payload,
-    build_root_cause_bundle,
+    collect_monitor_incident_evidence,
 )
 from polisyos.ddm.integration.model_registry import (
     ModelRegistryReadinessRecord,
@@ -123,7 +123,7 @@ class DriftAndDegradationMonitor:
             timestamp=effective_timestamp,
         )
         enriched_degradation = _attach_readiness(degradation_event, readiness)
-        root_cause = build_root_cause_bundle(
+        root_cause = collect_monitor_incident_evidence(
             model_id=model_id,
             model_version=model_version,
             shift_events=shift_risks,

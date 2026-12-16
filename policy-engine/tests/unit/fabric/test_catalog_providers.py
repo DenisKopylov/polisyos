@@ -4,7 +4,7 @@ from typing import Any, cast
 
 from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver
 from polisyos.fabric.catalog.semantic import _resolve_profile_payloads
-from polisyos.fabric.catalog.source_bindings import SourceBinding
+from polisyos.fabric.catalog.source_bindings import MetricSourceMapping
 
 
 def test_fast_lane_resolver_uses_injected_connector_registry(tmp_path) -> None:
@@ -30,7 +30,7 @@ def test_semantic_profile_payloads_use_injected_registry() -> None:
 
     payloads = _resolve_profile_payloads(
         [
-            SourceBinding(
+            MetricSourceMapping(
                 metric_id="test.metric",
                 connector_id="test.connector",
                 dataset_id="test.dataset",

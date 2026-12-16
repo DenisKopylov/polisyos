@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.runtime.quality.design_axes.coupling_composition import resolve_bind_verify
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
-    build_g4_promotion_request_dicts_from_data_home,
+    build_case_candidate_admission_requests,
     load_layer3_gx_data_home,
     read_layer3_gx_pinned_case_id,
 )
@@ -1449,7 +1449,7 @@ def build_g4_promotion_requests_from_gx_data_home(
 
     return tuple(
         Layer3G4PromotionRequest.model_validate(payload)
-        for payload in build_g4_promotion_request_dicts_from_data_home(repo_root)
+        for payload in build_case_candidate_admission_requests(repo_root)
     )
 
 
@@ -3548,7 +3548,7 @@ def _persisted_g4_runtime_request_payloads(repo_root: Path) -> tuple[dict[str, A
 
     gx_requests = tuple(
         request
-        for request in build_g4_promotion_request_dicts_from_data_home(repo_root)
+        for request in build_case_candidate_admission_requests(repo_root)
         if _request_is_replayable_g4_input(repo_root, request)
     )
     if repo_root.resolve() != REPO_ROOT.resolve():

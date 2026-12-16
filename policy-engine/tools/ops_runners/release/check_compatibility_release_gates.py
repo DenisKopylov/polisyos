@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from urllib.parse import unquote, urlsplit
 
-from tools.lib.document_references import reference_scan_text
+from tools.lib.document_references import filter_live_reference_scan_text
 from tools.lib.fs import (
     iter_repository_files,
     measure_file_reads,
@@ -1293,7 +1293,7 @@ def _validate_release_companion_paths(repo_root: Path, header: dict[str, Any]) -
                 )
             )
             continue
-        scan_text = reference_scan_text(relative, source_text)
+        scan_text = filter_live_reference_scan_text(relative, source_text)
         for target in _rendered_markdown_anchor_hrefs(markdown_renderer, scan_text):
             parsed_target = urlsplit(target)
             if parsed_target.scheme or parsed_target.netloc:

@@ -63,5 +63,5 @@ from polisyos.berl.perturbations.heldout import (  # noqa: E402
     perturbation_support_rates as perturbation_support_rates,
 )
 from polisyos.berl.perturbations.sampling import (  # noqa: E402
-    sample_local_perturbations as sample_local_perturbations,
+    sample_coordinatewise_uniform_perturbations as sample_coordinatewise_uniform_perturbations,
 )

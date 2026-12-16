@@ -124,7 +124,7 @@ def test_inventory_maps_validators_to_runtime_layers_and_expected_refs() -> None
             "foundry_methods",
             "quality_evidence/foundry_method_report.json",
         ),
-        "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix": (
+        "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix": (
             "scientist_policy_artifacts",
             "quality_evidence/policy_grounding_matrix.json",
         ),

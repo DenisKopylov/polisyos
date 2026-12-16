@@ -4,7 +4,7 @@ from polisyos.foundry.methods.catalog.policy.welfare import (
     clear_social_weight_manifest_registry,
     register_social_weight_manifest,
 )
-from polisyos.foundry.plugins.economics import EconomicState, SocialWelfareObjective
+from polisyos.foundry.plugins.economics import EconomicState, WeightedSocialWelfareObjective
 
 
 def _register_test_social_weights() -> str:
@@ -37,7 +37,7 @@ def test_social_welfare_objective_applies_registered_social_weight_ref() -> None
     )
     state = state.replace(agents=agents)
 
-    objective = SocialWelfareObjective(weights={}, social_weight_ref=social_weight_ref)
+    objective = WeightedSocialWelfareObjective(weights={}, social_weight_ref=social_weight_ref)
     welfare = objective.evaluate(state)
 
     raw_weights = jnp.array([2.0, 1.0, 0.5], dtype=jnp.float32)

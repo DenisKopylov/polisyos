@@ -2273,7 +2273,7 @@ outputs = [
   "architecture/policy_design_case/layer3_gy_n0_investigation.md",
 ]
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_generation_cycle_disposition_ledger.json" = "sha256:69757955ac4797e916a439bd19484278cfee5fa7da732c52e75f0b2e76e57e10"
-source_integrity_sha256."architecture/policy_design_case/layer3_gy_n0_investigation.md" = "sha256:925bad2de30d87cc73a31c6d7870928076d3677f2f2e952bc9d793a4bd46adae"
+source_integrity_sha256."architecture/policy_design_case/layer3_gy_n0_investigation.md" = "sha256:9abc8d1e4b7c87de614870fae25fa960868560c787455ba102936d771d709aa2"
 regenerate_commands = [
   "uv run python tools/quality/validation/check_layer3_gy_generation_cycle_disposition_ledger.py --repo-root . --check --output-format json",
 ]

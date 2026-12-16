@@ -56,16 +56,16 @@ _RECOMMENDATION_KEYS = frozenset(
 )
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _text_list(value: object) -> list[str]:
     if isinstance(value, str):
-        token = _text(value)
+        token = _to_trimmed_text(value)
         return [token] if token else []
     if isinstance(value, list | tuple | set):
-        return [token for item in value if (token := _text(item))]
+        return [token for item in value if (token := _to_trimmed_text(item))]
     return []
 
 
@@ -105,29 +105,29 @@ def _list(value: object) -> list[Any]:
 def _first_token(value: object) -> str:
     if isinstance(value, list | tuple | set):
         for item in value:
-            token = _text(item)
+            token = _to_trimmed_text(item)
             if token:
                 return token
         return ""
-    return _text(value)
+    return _to_trimmed_text(value)
 
 
 def _first_country_code(context: Mapping[str, Any]) -> str:
     countries = context.get("countries")
     if isinstance(countries, list | tuple):
         for country in countries:
-            token = _text(country).upper()
+            token = _to_trimmed_text(country).upper()
             if token:
                 return token
     for key in ("country_code", "country", "jurisdiction", "jurisdiction_norm"):
-        token = _text(context.get(key)).upper()
+        token = _to_trimmed_text(context.get(key)).upper()
         if token:
             return token
     return ""
 
 
 def _domain_from_payload(payload: Mapping[str, Any]) -> str:
-    return _text(
+    return _to_trimmed_text(
         payload.get("policy_domain")
         or payload.get("top_domain")
         or payload.get("domain")
@@ -153,11 +153,13 @@ def _default_query_terms(
 ) -> list[str]:
     terms = [
         _domain_from_payload(target_context),
-        _text(target_context.get("jurisdiction") or target_context.get("jurisdiction_norm")),
+        _to_trimmed_text(
+            target_context.get("jurisdiction") or target_context.get("jurisdiction_norm")
+        ),
     ]
     for claim in recommendation_claims[:3]:
         terms.append(
-            _text(
+            _to_trimmed_text(
                 claim.get("text")
                 or claim.get("recommended_action")
                 or claim.get("description")
@@ -192,7 +194,7 @@ def _query_normalization_payload(
     provided = _mapping(query_normalization_report)
     if provided is not None:
         payload = dict(provided)
-        if candidate_norm_count == 0 and not _text(payload.get("blocker_code")):
+        if candidate_norm_count == 0 and not _to_trimmed_text(payload.get("blocker_code")):
             payload["blocker_code"] = blocker_code or "no_relevant_norm_found"
         if not _text_list(payload.get("kg_paths")) and kg_paths:
             payload["kg_paths"] = kg_paths
@@ -218,7 +220,7 @@ def _query_normalization_trace_issue(
     original_terms = _text_list(query_normalization_report.get("original_terms"))
     kg_paths = _text_list(query_normalization_report.get("kg_paths"))
     language_coverage = _mapping(query_normalization_report.get("language_coverage")) or {}
-    blocker_code = _text(query_normalization_report.get("blocker_code"))
+    blocker_code = _to_trimmed_text(query_normalization_report.get("blocker_code"))
     if (
         normalized_terms
         and original_terms
@@ -263,7 +265,7 @@ def _legal_requirements_from_inputs(
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, requirement in enumerate(requirements):
-        requirement_id = _text(requirement.get("requirement_id"))
+        requirement_id = _to_trimmed_text(requirement.get("requirement_id"))
         fingerprint = requirement_id or _stable_ref(
             {"index": index, "legal_requirement": requirement}
         )
@@ -349,7 +351,7 @@ def _retrieval_status(
     explicit: str | None,
     candidate_norms: list[dict[str, Any]],
 ) -> str:
-    token = _text(explicit).casefold()
+    token = _to_trimmed_text(explicit).casefold()
     aliases = {
         "complete": "completed",
         "success": "completed",
@@ -396,9 +398,11 @@ def _retrieval_blocker_for_status(status: str) -> dict[str, Any] | None:
 
 def _issue_from_blocker(blocker: Mapping[str, Any]) -> dict[str, Any]:
     return _issue(
-        code=_text(blocker.get("code")) or "lex_retrieval_blocked",
-        message=_text(blocker.get("message")) or "Lex retrieval emitted a typed blocker.",
-        next_action=_text(blocker.get("next_action")) or "Resolve the Lex retrieval blocker.",
+        code=_to_trimmed_text(blocker.get("code")) or "lex_retrieval_blocked",
+        message=_to_trimmed_text(blocker.get("message"))
+        or "Lex retrieval emitted a typed blocker.",
+        next_action=_to_trimmed_text(blocker.get("next_action"))
+        or "Resolve the Lex retrieval blocker.",
     )
 
 
@@ -415,7 +419,8 @@ def _competence_rows(applied_norms: list[dict[str, Any]]) -> list[dict[str, Any]
                 "jurisdiction": _norm_jurisdiction(norm),
                 "source_authority": authority,
                 "authority_level": level,
-                "competent_authority": _text(norm.get("competent_authority")) or authority,
+                "competent_authority": _to_trimmed_text(norm.get("competent_authority"))
+                or authority,
             }
         )
     return rows
@@ -439,25 +444,27 @@ def _walk_mappings(value: object, *, depth: int = 0) -> list[dict[str, Any]]:
 
 
 def _norm_id(norm: dict[str, Any]) -> str:
-    return _text(norm.get("norm_id") or norm.get("id") or norm.get("artifact_id"))
+    return _to_trimmed_text(norm.get("norm_id") or norm.get("id") or norm.get("artifact_id"))
 
 
 def _norm_jurisdiction(norm: dict[str, Any]) -> str:
-    return _text(norm.get("jurisdiction") or norm.get("jurisdiction_norm"))
+    return _to_trimmed_text(norm.get("jurisdiction") or norm.get("jurisdiction_norm"))
 
 
 def _norm_domain(norm: dict[str, Any]) -> str:
-    return _text(norm.get("policy_domain") or norm.get("top_domain") or norm.get("domain"))
+    return _to_trimmed_text(
+        norm.get("policy_domain") or norm.get("top_domain") or norm.get("domain")
+    )
 
 
 def _norm_authority(norm: dict[str, Any]) -> tuple[str, str]:
-    authority = _text(
+    authority = _to_trimmed_text(
         norm.get("source_authority")
         or norm.get("authority")
         or norm.get("publisher")
         or norm.get("doc_source_authority")
     )
-    level = _text(norm.get("authority_level") or norm.get("source_authority_level"))
+    level = _to_trimmed_text(norm.get("authority_level") or norm.get("source_authority_level"))
     return authority, level
 
 
@@ -485,31 +492,31 @@ def _norm_from_pack_rule(
     applicability_jurisdiction = _mapping(applicability.get("jurisdiction")) or {}
 
     if not _norm_jurisdiction(norm):
-        norm["jurisdiction"] = _first_selector_value(applicability_jurisdiction) or _text(
-            pack_defaults.get("jurisdiction")
-        )
+        norm["jurisdiction"] = _first_selector_value(
+            applicability_jurisdiction
+        ) or _to_trimmed_text(pack_defaults.get("jurisdiction"))
     if not _norm_domain(norm):
         norm["policy_domain"] = (
             _domain_from_payload(backend_metadata)
             or _domain_from_payload(metadata)
             or _domain_from_payload(pack_defaults)
         )
-    if not _text(norm.get("effective_from")):
-        norm["effective_from"] = _text(
+    if not _to_trimmed_text(norm.get("effective_from")):
+        norm["effective_from"] = _to_trimmed_text(
             applicability_time.get("valid_from") or pack_defaults.get("effective_date")
         )
-    if not _text(norm.get("effective_to")):
-        norm["effective_to"] = _text(applicability_time.get("valid_to"))
+    if not _to_trimmed_text(norm.get("effective_to")):
+        norm["effective_to"] = _to_trimmed_text(applicability_time.get("valid_to"))
     authority, level = _norm_authority(norm)
     if not authority:
-        norm["source_authority"] = _text(
+        norm["source_authority"] = _to_trimmed_text(
             backend_metadata.get("source_authority")
             or metadata.get("source_authority")
             or pack_defaults.get("source_authority")
             or pack_defaults.get("authority")
         )
     if not level:
-        norm["authority_level"] = _text(
+        norm["authority_level"] = _to_trimmed_text(
             backend_metadata.get("authority_level")
             or metadata.get("authority_level")
             or pack_defaults.get("authority_level")
@@ -579,47 +586,65 @@ def _candidate_norms_from_lex_kg(
                 except search_errors:
                     continue
                 for row in rows:
-                    norm_id = _text(getattr(row, "fact_id", ""))
+                    norm_id = _to_trimmed_text(getattr(row, "fact_id", ""))
                     if not norm_id:
                         continue
-                    doc_name = _text(getattr(row, "doc_name", ""))
+                    doc_name = _to_trimmed_text(getattr(row, "doc_name", ""))
                     candidates.append(
                         {
                             "norm_id": norm_id,
                             "artifact_id": norm_id,
-                            "fact_class": _text(getattr(row, "norm_type_canon", ""))
-                            or _text(getattr(row, "norm_type", ""))
+                            "fact_class": _to_trimmed_text(getattr(row, "norm_type_canon", ""))
+                            or _to_trimmed_text(getattr(row, "norm_type", ""))
                             or "lex_kg_fact",
-                            "action_canon": _text(getattr(row, "action_canon", "")),
-                            "norm_type": _text(getattr(row, "norm_type", "")),
-                            "norm_type_canon": _text(getattr(row, "norm_type_canon", "")),
-                            "condition_text_uk": _text(getattr(row, "condition_text_uk", "")),
-                            "exception_text_uk": _text(getattr(row, "exception_text_uk", "")),
-                            "procedure_text_uk": _text(getattr(row, "procedure_text_uk", "")),
-                            "thresholds_json": _text(getattr(row, "thresholds_json", "")),
-                            "jurisdiction": _text(getattr(row, "jurisdiction", "")),
-                            "policy_domain": _text(getattr(row, "top_domain", "")),
-                            "effective_from": _text(getattr(row, "effective_from", "")),
-                            "effective_to": _text(getattr(row, "effective_to", "")),
-                            "temporal_state": _text(getattr(row, "temporal_state", "")),
-                            "temporal_resolution_status": _text(
+                            "action_canon": _to_trimmed_text(getattr(row, "action_canon", "")),
+                            "norm_type": _to_trimmed_text(getattr(row, "norm_type", "")),
+                            "norm_type_canon": _to_trimmed_text(
+                                getattr(row, "norm_type_canon", "")
+                            ),
+                            "condition_text_uk": _to_trimmed_text(
+                                getattr(row, "condition_text_uk", "")
+                            ),
+                            "exception_text_uk": _to_trimmed_text(
+                                getattr(row, "exception_text_uk", "")
+                            ),
+                            "procedure_text_uk": _to_trimmed_text(
+                                getattr(row, "procedure_text_uk", "")
+                            ),
+                            "thresholds_json": _to_trimmed_text(
+                                getattr(row, "thresholds_json", "")
+                            ),
+                            "jurisdiction": _to_trimmed_text(getattr(row, "jurisdiction", "")),
+                            "policy_domain": _to_trimmed_text(getattr(row, "top_domain", "")),
+                            "effective_from": _to_trimmed_text(getattr(row, "effective_from", "")),
+                            "effective_to": _to_trimmed_text(getattr(row, "effective_to", "")),
+                            "temporal_state": _to_trimmed_text(getattr(row, "temporal_state", "")),
+                            "temporal_resolution_status": _to_trimmed_text(
                                 getattr(row, "temporal_resolution_status", "")
                             ),
-                            "legal_unit_subtype": _text(getattr(row, "legal_unit_subtype", "")),
-                            "route_class": _text(getattr(row, "route_class", "")),
+                            "legal_unit_subtype": _to_trimmed_text(
+                                getattr(row, "legal_unit_subtype", "")
+                            ),
+                            "route_class": _to_trimmed_text(getattr(row, "route_class", "")),
                             "relevance_rationale": (
                                 f"Retrieved as a search candidate from Lex KG with "
                                 f"normalized query term {term!r}."
                             ),
                             "legal_query_term": term,
                             "doc_name": doc_name,
-                            "doc_id": _text(getattr(row, "doc_id", "")),
-                            "doc_family_id": _text(getattr(row, "doc_family_id", "")),
-                            "version_id": _text(getattr(row, "version_id", "")),
-                            "doc_reestr_code": _text(getattr(row, "doc_reestr_code", "")),
-                            "provision_citation": _text(getattr(row, "provision_citation", "")),
-                            "source_quote_uk": _text(getattr(row, "source_quote_uk", "")),
-                            "fact_text": _text(getattr(row, "fact_text", "")),
+                            "doc_id": _to_trimmed_text(getattr(row, "doc_id", "")),
+                            "doc_family_id": _to_trimmed_text(getattr(row, "doc_family_id", "")),
+                            "version_id": _to_trimmed_text(getattr(row, "version_id", "")),
+                            "doc_reestr_code": _to_trimmed_text(
+                                getattr(row, "doc_reestr_code", "")
+                            ),
+                            "provision_citation": _to_trimmed_text(
+                                getattr(row, "provision_citation", "")
+                            ),
+                            "source_quote_uk": _to_trimmed_text(
+                                getattr(row, "source_quote_uk", "")
+                            ),
+                            "fact_text": _to_trimmed_text(getattr(row, "fact_text", "")),
                             "confidence": getattr(row, "confidence", 0.0),
                         }
                     )
@@ -676,7 +701,7 @@ def _target_context_from_runtime_payload(
     nested_target = _mapping(context.get("target_context")) or {}
     cross_graph = _mapping(context.get("cross_graph_evidence_config")) or {}
     jurisdiction = (
-        _text(context.get("jurisdiction") or context.get("jurisdiction_norm")).upper()
+        _to_trimmed_text(context.get("jurisdiction") or context.get("jurisdiction_norm")).upper()
         or _first_country_code(nested_target)
         or _first_country_code(cross_graph)
     )
@@ -686,9 +711,9 @@ def _target_context_from_runtime_payload(
         or _domain_from_payload(cross_graph)
     )
     as_of_value = (
-        _text(as_of)
-        or _text(context.get("as_of") or context.get("as_of_iso"))
-        or _text(nested_target.get("as_of") or nested_target.get("as_of_iso"))
+        _to_trimmed_text(as_of)
+        or _to_trimmed_text(context.get("as_of") or context.get("as_of_iso"))
+        or _to_trimmed_text(nested_target.get("as_of") or nested_target.get("as_of_iso"))
     )
     if not as_of_value:
         raw_year = nested_target.get("publication_year") or cross_graph.get("target_year")
@@ -703,7 +728,7 @@ def _target_context_from_runtime_payload(
         "jurisdiction": jurisdiction,
         "policy_domain": policy_domain,
         "as_of": as_of_value,
-        "domain_hint": _text(domain_hint),
+        "domain_hint": _to_trimmed_text(domain_hint),
     }
 
 
@@ -753,7 +778,9 @@ def _coerce_recommendation_claim(item: object) -> dict[str, Any] | None:
     ):
         return None
     if "text" not in claim:
-        claim["text"] = _text(claim.get("recommended_action") or claim.get("description"))
+        claim["text"] = _to_trimmed_text(
+            claim.get("recommended_action") or claim.get("description")
+        )
     claim.setdefault("major", True)
     return claim
 
@@ -768,13 +795,15 @@ def _recommendation_claims_from_trinity_payload(bundle: object) -> list[dict[str
         intervention = _mapping(raw_intervention)
         if intervention is None:
             continue
-        intervention_id = _text(intervention.get("intervention_id") or f"intervention_{index + 1}")
+        intervention_id = _to_trimmed_text(
+            intervention.get("intervention_id") or f"intervention_{index + 1}"
+        )
         claims.append(
             {
                 "claim_id": f"intervention:{intervention_id}",
                 "claim_type": "recommendation",
                 "major": True,
-                "text": _text(intervention.get("description") or intervention_id),
+                "text": _to_trimmed_text(intervention.get("description") or intervention_id),
                 "norm_refs": _claim_norm_refs(intervention),
             }
         )
@@ -785,8 +814,8 @@ def _dedupe_claims(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[str] = set()
     result: list[dict[str, Any]] = []
     for index, claim in enumerate(claims):
-        claim_id = _text(claim.get("claim_id") or claim.get("id"))
-        fingerprint = claim_id or _text(claim.get("text")) or f"claim_{index}"
+        claim_id = _to_trimmed_text(claim.get("claim_id") or claim.get("id"))
+        fingerprint = claim_id or _to_trimmed_text(claim.get("text")) or f"claim_{index}"
         if fingerprint in seen:
             continue
         seen.add(fingerprint)
@@ -891,8 +920,8 @@ def _classify_norm(
         return None, rejected, issue
 
     if as_of is not None:
-        effective_from = parse_iso_date(_text(norm.get("effective_from")) or None)
-        effective_to = parse_iso_date(_text(norm.get("effective_to")) or None)
+        effective_from = parse_iso_date(_to_trimmed_text(norm.get("effective_from")) or None)
+        effective_to = parse_iso_date(_to_trimmed_text(norm.get("effective_to")) or None)
         if effective_from is None:
             rejected, issue = _reject(
                 norm,
@@ -918,7 +947,7 @@ def _classify_norm(
             )
             return None, rejected, issue
 
-    superseded_by = _text(norm.get("superseded_by") or norm.get("successor_norm_id"))
+    superseded_by = _to_trimmed_text(norm.get("superseded_by") or norm.get("successor_norm_id"))
     if superseded_by:
         rejected, issue = _reject(
             norm,
@@ -954,7 +983,7 @@ def _claim_norm_refs(claim: dict[str, Any]) -> list[str]:
     refs = claim.get("norm_refs") or claim.get("normative_refs") or claim.get("norm_ids") or []
     if not isinstance(refs, list):
         return []
-    return [_text(ref) for ref in refs if _text(ref)]
+    return [_to_trimmed_text(ref) for ref in refs if _to_trimmed_text(ref)]
 
 
 def _claim_value(claim: Mapping[str, Any], *keys: str) -> str:
@@ -1046,7 +1075,7 @@ def _claim_norm_score(norm: Mapping[str, Any], claim: Mapping[str, Any]) -> dict
         score += 1
     else:
         missing_facets.append("jurisdiction")
-    if _text(norm.get("effective_from")):
+    if _to_trimmed_text(norm.get("effective_from")):
         matched_facets.append("temporal_validity")
         score += 1
     else:
@@ -1158,12 +1187,14 @@ def _recommendation_coverage(
     applied_norm_ids = {_norm_id(norm) for norm in applied_norms}
     rejected_norm_ids = {_norm_id(norm) for norm in rejected_norms}
     for index, claim in enumerate(recommendation_claims):
-        claim_id = _text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
+        claim_id = _to_trimmed_text(
+            claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}"
+        )
         major = bool(claim.get("major", True))
         refs = _claim_norm_refs(claim)
         applicable_refs = [ref for ref in refs if ref in applied_norm_ids]
         rejected_refs = [ref for ref in refs if ref in rejected_norm_ids]
-        rationale = _text(
+        rationale = _to_trimmed_text(
             claim.get("no_normative_anchor_rationale") or claim.get("normative_gap_rationale")
         )
 
@@ -1245,7 +1276,9 @@ def _recommendation_coverage(
                 )
             ][:3]
             matched_candidate_refs = [
-                _text(row["norm_id"]) for row in selected_scores if _text(row["norm_id"])
+                _to_trimmed_text(row["norm_id"])
+                for row in selected_scores
+                if _to_trimmed_text(row["norm_id"])
             ]
             # Retrieval candidates that are not a top claim-text match are
             # still candidates; scoring is not a rejection or authority test.
@@ -1273,12 +1306,12 @@ def _recommendation_coverage(
                             **row,
                             "selection_status": (
                                 "candidate"
-                                if _text(row["norm_id"]) in matched_candidate_refs
+                                if _to_trimmed_text(row["norm_id"]) in matched_candidate_refs
                                 else "not_selected"
                             ),
                             "reason_code": (
                                 relation_refusal.code
-                                if _text(row["norm_id"]) in matched_candidate_refs
+                                if _to_trimmed_text(row["norm_id"]) in matched_candidate_refs
                                 else _score_reason(row)
                             ),
                         }
@@ -1351,7 +1384,9 @@ def _recommendation_coverage(
                     "candidate_norm_refs": candidate_norm_ids,
                     "selected_norm_refs": [],
                     "rejected_norm_refs": [
-                        _text(row["norm_id"]) for row in scored if _text(row["norm_id"])
+                        _to_trimmed_text(row["norm_id"])
+                        for row in scored
+                        if _to_trimmed_text(row["norm_id"])
                     ],
                 }
                 anchor = {
@@ -1415,14 +1450,14 @@ def _merge_legal_authority_anchors(
     legal_authority_anchors: object,
 ) -> list[dict[str, Any]]:
     legal_by_claim = {
-        _text(anchor.get("claim_id")): dict(anchor)
+        _to_trimmed_text(anchor.get("claim_id")): dict(anchor)
         for anchor in _mapping_list(legal_authority_anchors)
-        if _text(anchor.get("claim_id"))
+        if _to_trimmed_text(anchor.get("claim_id"))
     }
     merged: list[dict[str, Any]] = []
     seen: set[str] = set()
     for legacy in legacy_anchors:
-        claim_id = _text(legacy.get("claim_id"))
+        claim_id = _to_trimmed_text(legacy.get("claim_id"))
         legal = legal_by_claim.get(claim_id)
         if legal is None:
             merged.append(legacy)
@@ -1446,7 +1481,7 @@ def _merge_legal_authority_anchors(
     return merged
 
 
-def _status_from_issues(issues: list[dict[str, Any]]) -> str:
+def _worst_issue_status(issues: list[dict[str, Any]]) -> str:
     if any(issue.get("severity") == "fail" for issue in issues):
         return "fail"
     if any(issue.get("severity") == "warn" for issue in issues):
@@ -1488,15 +1523,15 @@ def build_normative_applicability_report(
         for norm in candidate_norms
         if isinstance(norm, dict)
     ]
-    target_jurisdiction = _text(
+    target_jurisdiction = _to_trimmed_text(
         target_context.get("jurisdiction") or target_context.get("jurisdiction_norm")
     )
-    target_domain = _text(
+    target_domain = _to_trimmed_text(
         target_context.get("policy_domain")
         or target_context.get("top_domain")
         or target_context.get("domain")
     )
-    as_of_raw = _text(target_context.get("as_of") or target_context.get("as_of_iso"))
+    as_of_raw = _to_trimmed_text(target_context.get("as_of") or target_context.get("as_of_iso"))
     as_of = parse_iso_date(as_of_raw) if as_of_raw else None
     resolved_retrieval_status = _retrieval_status(
         explicit=retrieval_status,
@@ -1526,7 +1561,9 @@ def build_normative_applicability_report(
         kg_paths=resolved_kg_paths,
         candidate_norm_count=len(candidate_norms),
         blocker_code=(
-            _text(retrieval_blocker.get("code")) if retrieval_blocker is not None else None
+            _to_trimmed_text(retrieval_blocker.get("code"))
+            if retrieval_blocker is not None
+            else None
         ),
     )
 
@@ -1567,14 +1604,14 @@ def build_normative_applicability_report(
         or any(
             bool(_candidate_anchor_scores(claim, candidate_norms))
             and bool(claim.get("major", True))
-            and not _text(
+            and not _to_trimmed_text(
                 claim.get("no_normative_anchor_rationale") or claim.get("normative_gap_rationale")
             )
             for claim in recommendation_claims
         )
     )
     if relation_required and not any(
-        _text(issue.get("code")) == relation_refusal.code
+        _to_trimmed_text(issue.get("code")) == relation_refusal.code
         for issue in _mapping_list(legal_authority.get("issues"))
     ):
         issues.append(
@@ -1609,7 +1646,8 @@ def build_normative_applicability_report(
 
     authority_blocker_rows = _mapping_list(authority_blockers)
     if relation_required and not any(
-        _text(blocker.get("code")) == relation_refusal.code for blocker in authority_blocker_rows
+        _to_trimmed_text(blocker.get("code")) == relation_refusal.code
+        for blocker in authority_blocker_rows
     ):
         authority_blocker_rows.append(
             {
@@ -1620,7 +1658,7 @@ def build_normative_applicability_report(
             }
         )
     if retrieval_blocker is not None and not any(
-        _text(blocker.get("code")) == retrieval_blocker["code"]
+        _to_trimmed_text(blocker.get("code")) == retrieval_blocker["code"]
         for blocker in authority_blocker_rows
     ):
         authority_blocker_rows.append(retrieval_blocker)
@@ -1643,8 +1681,8 @@ def build_normative_applicability_report(
         issue
         for issue in coverage_issues
         if not (
-            _text(issue.get("claim_id")) in legal_selected_claim_ids
-            and _text(issue.get("code"))
+            _to_trimmed_text(issue.get("claim_id")) in legal_selected_claim_ids
+            and _to_trimmed_text(issue.get("code"))
             in {
                 "missing_claim_specific_normative_anchor",
                 "missing_recommendation_normative_anchor",
@@ -1670,7 +1708,7 @@ def build_normative_applicability_report(
             )
         )
 
-    status = _status_from_issues(issues)
+    status = _worst_issue_status(issues)
     legal_requirements = _legal_requirements_from_inputs(
         scenario_evidence_contract=scenario_evidence_contract,
         query_normalization_report=normalized_query_report,
@@ -1827,7 +1865,7 @@ def build_runtime_normative_applicability_report(
         legal_corpus_snapshot=_mapping(
             context.get("legal_corpus_snapshot") or context.get("corpus_snapshot")
         ),
-        retrieval_status=_text(context.get("retrieval_status")) or None,
+        retrieval_status=_to_trimmed_text(context.get("retrieval_status")) or None,
         authority_blockers=_mapping_list(
             context.get("authority_blockers") or context.get("blockers")
         ),
@@ -1869,7 +1907,7 @@ def _has_retrieval_trace(report: Mapping[str, Any]) -> bool:
 
 def _add_issue(report: dict[str, Any], issue: dict[str, Any]) -> dict[str, Any]:
     issues = [*list(report.get("issues") or []), issue]
-    status = _status_from_issues(issues)
+    status = _worst_issue_status(issues)
     summary = dict(report.get("summary") or {})
     summary["retrieval_trace_present"] = False
     report = {
@@ -1923,7 +1961,8 @@ def normalize_normative_applicability_report(report: dict[str, Any]) -> dict[str
     missing_retrieval_trace = _has_legal_shape(report) and not _has_retrieval_trace(report)
     missing_zero_candidate_query_normalization = (
         not candidate_norms
-        and _text(report.get("retrieval_status")) in {"no_relevant_norm_found", "missing_store"}
+        and _to_trimmed_text(report.get("retrieval_status"))
+        in {"no_relevant_norm_found", "missing_store"}
         and _mapping(report.get("query_normalization_report")) is None
     )
     normalized = build_normative_applicability_report(
@@ -1941,7 +1980,7 @@ def normalize_normative_applicability_report(report: dict[str, Any]) -> dict[str
         jurisdiction_filters=_text_list(report.get("jurisdiction_filters")),
         time_filters=_text_list(report.get("time_filters") or report.get("effective_date_filters")),
         legal_corpus_snapshot=_mapping(report.get("legal_corpus_snapshot")),
-        retrieval_status=_text(report.get("retrieval_status")) or None,
+        retrieval_status=_to_trimmed_text(report.get("retrieval_status")) or None,
         authority_blockers=_mapping_list(
             report.get("authority_blockers") or report.get("blockers")
         ),

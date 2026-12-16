@@ -23,7 +23,7 @@ from polisyos.core.evaluation import (
 )
 from polisyos.fabric.connectors.contracts import DataSchema
 from polisyos.fabric.data_plane.tabular import require_dataframe
-from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_probability
+from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_unit_interval
 from polisyos.ir.connectors import FetchResult, QualityTier
 
 from .completeness import CompletenessAnalyzer, SamplingStrategy
@@ -137,31 +137,31 @@ class QualityScorer:
         return self._scorer.score(
             {
                 "freshness": freshness_score,
-                "completeness": ensure_probability(
+                "completeness": ensure_unit_interval(
                     completeness_score,
                     what="quality completeness_score",
                 ),
-                "consistency": ensure_probability(
+                "consistency": ensure_unit_interval(
                     consistency_score,
                     what="quality consistency_score",
                 ),
                 "profile": (
-                    ensure_probability(profile_score, what="quality profile_score")
+                    ensure_unit_interval(profile_score, what="quality profile_score")
                     if profile_score is not None
                     else None
                 ),
                 "anomaly": (
-                    ensure_probability(anomaly_score, what="quality anomaly_score")
+                    ensure_unit_interval(anomaly_score, what="quality anomaly_score")
                     if anomaly_score is not None
                     else None
                 ),
                 "drift": (
-                    ensure_probability(drift_score, what="quality drift_score")
+                    ensure_unit_interval(drift_score, what="quality drift_score")
                     if drift_score is not None
                     else None
                 ),
                 "contract": (
-                    ensure_probability(contract_score, what="quality contract_score")
+                    ensure_unit_interval(contract_score, what="quality contract_score")
                     if contract_score is not None
                     else None
                 ),
@@ -188,7 +188,7 @@ class QualityScorer:
             drift_score=drift_score,
             contract_score=contract_score,
         )
-        return ensure_probability(breakdown.score, what="quality aggregate score", clamp=True)
+        return ensure_unit_interval(breakdown.score, what="quality aggregate score", clamp=True)
 
     def assign_tier(self, score: float) -> QualityTier:
         return self._tier_mapper.map(score)
@@ -275,7 +275,7 @@ class DataQualityValidator:
                 anomaly_score=anomaly_report.score,
                 drift_score=drift_report.score if drift_report is not None else None,
             )
-            score = ensure_probability(base_breakdown.score, what="quality score", clamp=True)
+            score = ensure_unit_interval(base_breakdown.score, what="quality score", clamp=True)
             final_breakdown = base_breakdown
 
             contract_result = None
@@ -305,7 +305,7 @@ class DataQualityValidator:
                     drift_score=drift_report.score if drift_report is not None else None,
                     contract_score=contract_result.score,
                 )
-                score = ensure_probability(
+                score = ensure_unit_interval(
                     final_breakdown.score,
                     what="quality score",
                     clamp=True,

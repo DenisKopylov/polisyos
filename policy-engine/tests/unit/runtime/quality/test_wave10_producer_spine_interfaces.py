@@ -10,7 +10,7 @@ from polisyos.runtime.quality.semantic_binding import (
     build_producer_spine_read_context,
     build_semantic_binding_ledger,
 )
-from polisyos.scholar import build_scholar_spine_evidence_binding
+from polisyos.scholar import build_scholar_policy_case_evidence_binding
 from polisyos.scientist.artifacts.decision_compiler import compile_draft_decision_packet
 from polisyos.scientist.validation.policy_grounding import (
     build_policy_grounding_matrix_report,
@@ -90,7 +90,7 @@ def test_producer_reports_consume_spine_context_and_emit_candidate_bindings() ->
         expected_source_families=["production_msme_panel"],
         spine_context=context,
     )
-    scholar_report = build_scholar_spine_evidence_binding(
+    scholar_report = build_scholar_policy_case_evidence_binding(
         literature_refs=["literature:msme-survival-review"],
         spine_context=context,
     )

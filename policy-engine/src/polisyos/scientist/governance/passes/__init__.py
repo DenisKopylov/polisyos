@@ -25,7 +25,7 @@ __all__ = [
     "EquityPass",
     "FabricTrustGatePass",
     "FreshnessPass",
-    "HumanReviewRequiredPass",
+    "UnsupportedGraphEdgeReviewRequestPass",
     "IncentiveCompatibilityPass",
     "IssueSeverity",
     "LegalPass",
@@ -75,10 +75,10 @@ def __getattr__(name: str) -> Any:
         from .freshness_pass import FreshnessPass
 
         return FreshnessPass
-    if name == "HumanReviewRequiredPass":
-        from .human_review_pass import HumanReviewRequiredPass
+    if name == "UnsupportedGraphEdgeReviewRequestPass":
+        from .human_review_pass import UnsupportedGraphEdgeReviewRequestPass
 
-        return HumanReviewRequiredPass
+        return UnsupportedGraphEdgeReviewRequestPass
     if name == "IncentiveCompatibilityPass":
         from .incentive_compatibility_pass import IncentiveCompatibilityPass
 

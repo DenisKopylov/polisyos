@@ -51,7 +51,7 @@ states and distinct accounting/seed fields are still checked separately.
 Progressive tax, means testing and positive-threshold versus zero-finding labor
 provide deliberate unequal regimes. No model is retired or substituted.
 
-`baselines.normalized_income_budget_loss` preserves the historical
+`baselines.legacy_normalized_income_and_budget_balance_loss` preserves the historical
 `GlobalState` normalized income/budget formula; the two `policy_loss_fn`
 compatibility paths resolve to this same function. Nonnegative income whose
 mean absolute value is at least 1 has income score -1 at any positive scale.

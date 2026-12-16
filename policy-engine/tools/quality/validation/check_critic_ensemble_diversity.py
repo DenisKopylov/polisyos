@@ -584,9 +584,9 @@ def _verdicts_from_case(case: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...
 
 def _case_id(case: Mapping[str, Any]) -> str:
     return (
-        _text(case.get("case_id"))
-        or _text(case.get("id"))
-        or _text(case.get("run_id"))
+        _to_trimmed_text(case.get("case_id"))
+        or _to_trimmed_text(case.get("id"))
+        or _to_trimmed_text(case.get("run_id"))
         or "unknown-case"
     )
 
@@ -667,13 +667,13 @@ def _average(values: Sequence[float]) -> float:
 
 
 def _normalized_token(value: object) -> str:
-    text = _text(value).casefold().replace("::", ":")
+    text = _to_trimmed_text(value).casefold().replace("::", ":")
     text = re.sub(r"\s+", "_", text)
     text = re.sub(r"[^a-z0-9_.:/-]+", "_", text)
     return text.strip("_")
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

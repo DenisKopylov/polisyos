@@ -24,7 +24,12 @@ from benchmarks.comparators import (
     comparator_degraded_reasons,
 )
 from benchmarks.harness import BenchmarkCircuit, BenchmarkReport, CaseResult, Verdict
-from benchmarks.honest_comparison.config import BenchmarkConfig, FairnessTier
+from benchmarks.honest_comparison.config import (
+    BenchmarkConfig,
+    FairnessTier,
+    nuisance_config_for_tier,
+)
+from benchmarks.honest_comparison.fairness_audit import check_requested_config_constraints
 from benchmarks.honest_comparison.metrics import AggregatedMetrics
 from benchmarks.honest_comparison.runner import run_benchmark
 from benchmarks.reporting import build_preflight, build_report_payload, print_preflight
@@ -89,6 +94,38 @@ def _synthetic_report(raw_metrics: dict[str, list[AggregatedMetrics]]) -> Benchm
     )
 
 
+def _verified_config_manifests(
+    cfg: BenchmarkConfig, raw_result: dict[str, Any], report: BenchmarkReport
+) -> dict[str, dict[str, Any]]:
+    """Reconcile requested settings against the tier and the measured methods."""
+    submitted = raw_result.get("fairness_manifests")
+    verified: dict[str, dict[str, Any]] = {}
+    for tier in cfg.effective_tiers():
+        requested = nuisance_config_for_tier(tier)
+        if requested is None:
+            continue
+        key = tier.value
+        methods = {row.method_name for row in raw_result["metrics"].get(key, [])}
+        supplied = submitted.get(key) if isinstance(submitted, dict) else None
+        if methods and isinstance(supplied, dict) and supplied.get("passed") is True:
+            check = check_requested_config_constraints(dict.fromkeys(sorted(methods), requested))
+            if check.passed and supplied == json.loads(check.manifest_json):
+                verified[key] = supplied
+                continue
+        report.cases.append(
+            CaseResult(
+                name=f"requested_config_constraints::{key}",
+                circuit=BenchmarkCircuit.COMPARISON,
+                verdict=Verdict.FAIL,
+                elapsed_s=0.0,
+                memory_delta_mb=0.0,
+                error_msg="Missing, failed or inconsistent requested configuration check",
+                result_payload={"tier": key, "methods": sorted(methods)},
+            )
+        )
+    return verified
+
+
 def _aggregate_metrics(raw_metrics: dict[str, list[AggregatedMetrics]]) -> dict[str, Any]:
     by_tier: dict[str, Any] = {}
     for tier_name, metrics_list in raw_metrics.items():
@@ -144,7 +181,8 @@ def _benchmark_payload(
         print_preflight(preflight)
 
     report = _synthetic_report(raw_result["metrics"])
-    payload = build_report_payload(
+    manifests = _verified_config_manifests(cfg, raw_result, report)
+    return build_report_payload(
         report,
         suite_id=SUITE_ID,
         mode=mode.value,
@@ -156,16 +194,13 @@ def _benchmark_payload(
         proof_class="publication_benchmark",
         claim_profile_targets=["full_stack_publication_claim"],
         public_claim_eligible=False,
-        blockers=[],
         extra={
-            "fairness_manifests": raw_result.get("pairwise", {}),
+            "fairness_manifests": manifests,
             "native_environment": raw_result.get("env", {}),
             "native_output_path": str(raw_output_path) if raw_output_path else None,
             "method_profile": "honest_head_to_head",
         },
     )
-    payload["overall_status"] = "passed"
-    return payload
 
 
 def main() -> int:

@@ -17,7 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from polisyos.fabric.numerics.finite import ensure_probability, finite_or_none
+from polisyos.fabric.numerics.finite import ensure_unit_interval, finite_or_none
 from polisyos.ir.kernel.units import UnitRef
 
 from ._schema_types import Additivity, SchemaType, SemanticType
@@ -314,7 +314,7 @@ class FieldSpec(BaseModel):
     @field_validator("expected_completeness", mode="after")
     @classmethod
     def _validate_expected_completeness(cls, value: float) -> float:
-        return ensure_probability(value, what="expected_completeness")
+        return ensure_unit_interval(value, what="expected_completeness")
 
     @model_validator(mode="after")
     def validate_element_type(self) -> FieldSpec:

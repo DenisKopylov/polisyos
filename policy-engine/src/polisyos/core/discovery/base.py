@@ -31,7 +31,7 @@ class DuplicatePolicy(str, Enum):
 
 
 @dataclass(slots=True)
-class DiscoveryError:
+class DiscoveryDiagnostic:
     """Discovery error exception."""
 
     source: str

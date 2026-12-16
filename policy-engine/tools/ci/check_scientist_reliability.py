@@ -128,7 +128,7 @@ def _scorecard_result(payload: dict[str, object]) -> ToolResult:
     )
 
 
-def _emit(content: str, *, output: Path | None) -> None:
+def _write_output_or_stdout(content: str, *, output: Path | None) -> None:
     if output is not None:
         atomic_write_text(output, content if content.endswith("\n") else content + "\n")
         return
@@ -169,7 +169,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             exit_code=2,
         )
         if args.output_format == "json":
-            _emit(
+            _write_output_or_stdout(
                 json.dumps(
                     {
                         "assessment_id": "scientist_gate2_reliability",
@@ -181,13 +181,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output=args.output,
             )
         else:
-            _emit(format_tool_result(result, output_format=args.output_format), output=args.output)
+            _write_output_or_stdout(
+                format_tool_result(result, output_format=args.output_format), output=args.output
+            )
         return 2
 
     if args.output_format == "json":
-        _emit(json.dumps(payload, indent=2, sort_keys=True), output=args.output)
+        _write_output_or_stdout(json.dumps(payload, indent=2, sort_keys=True), output=args.output)
     else:
-        _emit(
+        _write_output_or_stdout(
             format_tool_result(_scorecard_result(payload), output_format=args.output_format),
             output=args.output,
         )

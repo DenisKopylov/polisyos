@@ -20,7 +20,7 @@ from polisyos.scientist.governance.passes._artifact_resolution import (
 logger = get_logger(__name__)
 
 
-class HumanReviewRequiredPass(ValidatorPass):
+class UnsupportedGraphEdgeReviewRequestPass(ValidatorPass):
     """Emit `HUMAN_REVIEW_REQUESTED` and populate `human_review_request` state.
 
     The pass runs only under `ProfileLevel.STRICT` and resolves a direct
@@ -105,4 +105,4 @@ def _edge_path(edge: CausalEdge) -> str:
     return f"{edge.src}->{edge.dst}@lag={edge.lag}"
 
 
-__all__ = ["HumanReviewRequiredPass"]
+__all__ = ["UnsupportedGraphEdgeReviewRequestPass"]

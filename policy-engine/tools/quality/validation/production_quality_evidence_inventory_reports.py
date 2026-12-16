@@ -198,7 +198,7 @@ def _quality_report_specs(
                 repo_root=repo_root,
             ),
             "validators": [
-                "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix",
+                "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix",
             ],
             "first_missing_producer": None,
         },

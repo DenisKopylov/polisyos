@@ -321,13 +321,13 @@ _METHOD_VALIDITY_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _slug(value: object) -> str:
     text = "".join(
-        ch if ch.isalnum() or ch in {".", "_", "-", ":"} else "-" for ch in _text(value)
+        ch if ch.isalnum() or ch in {".", "_", "-", ":"} else "-" for ch in _to_trimmed_text(value)
     ).strip("-")
     return text or "method"
 
@@ -410,11 +410,11 @@ def _state_value(state: object, key: str) -> object:
 
 
 def _method_id(method: dict[str, Any]) -> str:
-    return _text(method.get("method_id") or method.get("id") or method.get("method_fqn"))
+    return _to_trimmed_text(method.get("method_id") or method.get("id") or method.get("method_fqn"))
 
 
 def _method_family(method: dict[str, Any]) -> str:
-    return _text(
+    return _to_trimmed_text(
         method.get("method_family") or method.get("family") or method.get("method_expectation")
     )
 
@@ -424,7 +424,7 @@ def _method_expectations(method: dict[str, Any]) -> set[str]:
     if not isinstance(values, list):
         values = []
     family = _method_family(method)
-    result = {_text(value).casefold() for value in values if _text(value)}
+    result = {_to_trimmed_text(value).casefold() for value in values if _to_trimmed_text(value)}
     if family:
         result.add(family.casefold())
     return result
@@ -481,9 +481,9 @@ def _generated_ref(prefix: str, method_id: str, label: str) -> str:
 
 def _assumption_status(value: object) -> str:
     if isinstance(value, Mapping):
-        status = _text(value.get("status") or value.get("gate_status")).casefold()
+        status = _to_trimmed_text(value.get("status") or value.get("gate_status")).casefold()
     else:
-        status = _text(value).casefold()
+        status = _to_trimmed_text(value).casefold()
     if status in {"fail", "failed", "block", "blocked", "missing"}:
         return "fail"
     if status in {"warn", "warning", "limited", "degraded"}:
@@ -497,13 +497,13 @@ def _runtime_assumption_gates(method: dict[str, Any]) -> list[dict[str, str]]:
         gates: list[dict[str, str]] = []
         for item in raw_gates:
             gate = _mapping(item)
-            gate_ref = _text(
+            gate_ref = _to_trimmed_text(
                 gate.get("gate_ref")
                 or gate.get("assumption_gate_ref")
                 or gate.get("ref")
                 or gate.get("id")
             )
-            assumption = _text(gate.get("assumption") or gate.get("assumption_id"))
+            assumption = _to_trimmed_text(gate.get("assumption") or gate.get("assumption_id"))
             status = _assumption_status(gate.get("status") or gate.get("gate_status"))
             if gate_ref and assumption:
                 gates.append(
@@ -521,7 +521,7 @@ def _runtime_assumption_gates(method: dict[str, Any]) -> list[dict[str, str]]:
     gates = []
     if isinstance(assumptions, Mapping):
         for assumption, value in assumptions.items():
-            assumption_id = _text(assumption)
+            assumption_id = _to_trimmed_text(assumption)
             if not assumption_id:
                 continue
             gates.append(
@@ -534,7 +534,7 @@ def _runtime_assumption_gates(method: dict[str, Any]) -> list[dict[str, str]]:
             )
     else:
         for item in _as_list(assumptions):
-            assumption_id = _text(item)
+            assumption_id = _to_trimmed_text(item)
             if not assumption_id:
                 continue
             gates.append(
@@ -650,7 +650,7 @@ def _registry_surface_issues(
     missing_surfaces: list[str] = []
     for surface_name in required_surfaces:
         surface = _mapping(validity_surfaces.get(surface_name))
-        status = _text(surface.get("status")).casefold()
+        status = _to_trimmed_text(surface.get("status")).casefold()
         if _surface_ref(surface) and status not in {"fail", "failed", "missing"}:
             continue
         missing_surfaces.append(surface_name)
@@ -676,11 +676,11 @@ def _registry_surface_issues(
 def _status_pass(payload: object) -> bool:
     if not isinstance(payload, dict):
         return False
-    status = _text(payload.get("status") or payload.get("quality_status")).casefold()
+    status = _to_trimmed_text(payload.get("status") or payload.get("quality_status")).casefold()
     if status in {"pass", "passed", "ok", "success"}:
         return True
     if status in {"not_applicable", "not-applicable", "n/a", "na"}:
-        return bool(_text(payload.get("rationale") or payload.get("reason")))
+        return bool(_to_trimmed_text(payload.get("rationale") or payload.get("reason")))
     return bool(payload.get("present")) or any(
         key in payload
         for key in (
@@ -725,7 +725,7 @@ def _surface_status(ref: str | None, payload: dict[str, Any]) -> str:
     if ref:
         return "present"
     if payload:
-        return _text(payload.get("status") or payload.get("quality_status")) or "present"
+        return _to_trimmed_text(payload.get("status") or payload.get("quality_status")) or "present"
     return "missing"
 
 
@@ -900,7 +900,7 @@ def _issue(
     }
 
 
-def _status_from_issues(issues: list[dict[str, Any]]) -> str:
+def _worst_issue_status(issues: list[dict[str, Any]]) -> str:
     if any(issue.get("severity") == "fail" for issue in issues):
         return "fail"
     if any(issue.get("severity") == "warn" for issue in issues):
@@ -935,7 +935,7 @@ def _has_validity_surface(method: dict[str, Any], *surface_names: str) -> bool:
         surface = _mapping(validity_surfaces.get(surface_name))
         if _surface_ref(surface):
             return True
-        status = _text(surface.get("status")).casefold()
+        status = _to_trimmed_text(surface.get("status")).casefold()
         if status in {"pass", "present", "satisfied", "ok", "success"}:
             return True
     return False
@@ -1106,7 +1106,7 @@ def _method_obligation_issues(
     for obligation in obligations:
         if obligation.get("status") == "satisfied":
             continue
-        expectation = _text(obligation.get("expectation"))
+        expectation = _to_trimmed_text(obligation.get("expectation"))
         missing = ", ".join(str(item) for item in obligation.get("missing_facets") or [])
         issues.append(
             _issue(
@@ -1216,7 +1216,7 @@ def _degradation_status(method: dict[str, Any]) -> str | None:
     degradation = method.get("degradation") or method.get("degrade")
     if not isinstance(degradation, dict):
         return None
-    status = _text(degradation.get("status")).casefold()
+    status = _to_trimmed_text(degradation.get("status")).casefold()
     if status in {"degraded", "fail", "failed", "blocked", "insufficient_data"}:
         return status
     return None
@@ -1431,7 +1431,7 @@ def _validate_method(
     failed_gates = [
         gate.get("gate_ref") or gate.get("assumption")
         for gate in runtime_assumption_gates
-        if _text(gate.get("status")).casefold() in {"fail", "failed", "block", "blocked"}
+        if _to_trimmed_text(gate.get("status")).casefold() in {"fail", "failed", "block", "blocked"}
     ]
     if failed_gates:
         issues.append(
@@ -1621,7 +1621,7 @@ def _method_id_from_output(
     evidence: dict[str, Any],
     result: dict[str, Any],
 ) -> str:
-    return _text(
+    return _to_trimmed_text(
         output.get("method_id")
         or output.get("method_fqn")
         or evidence.get("method_fqn")
@@ -1641,13 +1641,13 @@ def _infer_method_family(
     evidence: dict[str, Any],
     output: dict[str, Any],
 ) -> str:
-    explicit = _text(
+    explicit = _to_trimmed_text(
         output.get("method_family") or report.get("method_family") or evidence.get("method_family")
     )
     if explicit:
         return explicit
     haystack = " ".join(
-        _text(value).casefold()
+        _to_trimmed_text(value).casefold()
         for value in (
             method_id,
             report.get("method"),
@@ -1684,7 +1684,7 @@ def _assumptions_from_payloads(
         result.get("assumptions"),
         _mapping(evidence.get("artifacts")).get("assumptions"),
     ):
-        values = [item for item in _as_list(value) if _text(item)]
+        values = [item for item in _as_list(value) if _to_trimmed_text(item)]
         if values:
             return values
     return []
@@ -1754,7 +1754,7 @@ def _missingness_from_payloads(
         return payload
     for diagnostic in _as_list(report.get("diagnostics")):
         item = _mapping(diagnostic)
-        name = _text(item.get("test_name") or item.get("name")).casefold()
+        name = _to_trimmed_text(item.get("test_name") or item.get("name")).casefold()
         if "missing" not in name:
             continue
         details = _mapping(item.get("details"))
@@ -1808,7 +1808,7 @@ def _sensitivity_from_payloads(
     )
     if explicit:
         explicit = _unbound_sensitivity_projection(explicit)
-        status = _text(explicit.get("status")).casefold()
+        status = _to_trimmed_text(explicit.get("status")).casefold()
         if status == "completed":
             explicit = {**explicit, "status": "pass"}
         return explicit
@@ -1918,7 +1918,7 @@ def _degradation_from_payloads(
     )
     if explicit:
         return explicit
-    status = _text(report.get("status")).casefold()
+    status = _to_trimmed_text(report.get("status")).casefold()
     if status and status not in {"success", "pass", "passed", "ok"}:
         return {
             "status": "fail",
@@ -2279,11 +2279,12 @@ def _selection_issues_from_rejections(
     if selected_methods:
         return []
     has_causal_generic_rejection = any(
-        _text(method.get("reason_code")) == "generic_simulation_not_valid_for_expected_method"
+        _to_trimmed_text(method.get("reason_code"))
+        == "generic_simulation_not_valid_for_expected_method"
         for method in rejected_methods
     )
     has_generic_method_rejection = any(
-        _text(method.get("reason_code"))
+        _to_trimmed_text(method.get("reason_code"))
         in {"generic_method_execution_not_admissible", "generic_method_not_admissible"}
         for method in rejected_methods
     )
@@ -2337,15 +2338,15 @@ def build_foundry_method_report(
     normalized_foundry_input_refs = _normalize_ref_mapping(foundry_input_refs or {})
     normalized_method_requirements = normalize_method_requirements(method_requirements)
     expected = {
-        _text(expectation).casefold()
+        _to_trimmed_text(expectation).casefold()
         for expectation in (expected_method_expectations or [])
-        if _text(expectation)
+        if _to_trimmed_text(expectation)
     }
     for requirement in normalized_method_requirements:
         expected.update(
-            _text(expectation).casefold()
+            _to_trimmed_text(expectation).casefold()
             for expectation in requirement.method_expectations
-            if _text(expectation)
+            if _to_trimmed_text(expectation)
         )
     normalized_candidate_methods = list(candidate_methods or selected_methods)
     normalized_rejected_methods = list(rejected_methods or [])
@@ -2414,7 +2415,7 @@ def build_foundry_method_report(
             )
         )
 
-    status = _status_from_issues(issues)
+    status = _worst_issue_status(issues)
     selected_methods = [
         {key: value for key, value in method.items() if key != "execution_result"}
         for method in selected_methods
@@ -2554,7 +2555,7 @@ def normalize_foundry_method_report(
     ]
     expected = expected_method_expectations or report.get("expected_method_expectations") or []
     expected = (
-        [_text(value) for value in expected if _text(value)]
+        [_to_trimmed_text(value) for value in expected if _to_trimmed_text(value)]
         if isinstance(
             expected,
             list,
@@ -2585,9 +2586,9 @@ def build_foundry_method_report_from_execution_outputs(
     """Build a method-quality report from executed method outputs and Foundry refs."""
     normalized_foundry_refs = _normalize_ref_mapping(foundry_input_refs or {})
     expected = {
-        _text(expectation).casefold()
+        _to_trimmed_text(expectation).casefold()
         for expectation in (expected_method_expectations or [])
-        if _text(expectation)
+        if _to_trimmed_text(expectation)
     }
     candidate_methods = [
         _selected_method_from_output(
@@ -2628,12 +2629,12 @@ def _state_expected_method_expectations(state: object) -> list[str]:
     params = _state_section(state, "params")
     expected = params.get("expected_method_expectations")
     if isinstance(expected, list):
-        return [_text(item) for item in expected if _text(item)]
+        return [_to_trimmed_text(item) for item in expected if _to_trimmed_text(item)]
     scenario_contract = _mapping(params.get("golden_scenario_contract"))
     evidence_contract = _mapping(scenario_contract.get("expected_evidence_contract"))
     method_expectations = evidence_contract.get("foundry_method_expectations")
     if isinstance(method_expectations, list):
-        return [_text(item) for item in method_expectations if _text(item)]
+        return [_to_trimmed_text(item) for item in method_expectations if _to_trimmed_text(item)]
     return []
 
 

@@ -1,5 +1,5 @@
 import { RuntimeApiClient } from "../../packages/runtime-api-client/canonicalRuntimeApiClient.js";
-import { verifyGovernedProjectionCatalog } from "./governedProjectionProof.js";
+import { checkGovernedProjectionCatalogAvailability } from "./governedProjectionProof.js";
 
 /**
  * @template {typeof HTMLElement} T
@@ -131,7 +131,7 @@ function connectClient(baseUrl) {
 async function renderGovernedProjectionCatalogProof(baseUrl) {
   const { client, isCurrent } = beginRequest("runs");
   elements.runsState.textContent = `Connected to ${baseUrl}`;
-  const proof = await verifyGovernedProjectionCatalog(client);
+  const proof = await checkGovernedProjectionCatalogAvailability(client);
   if (!isCurrent()) {
     return;
   }

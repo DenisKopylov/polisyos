@@ -254,7 +254,7 @@ def _compare_envelope(
     )
 
 
-def _compare_cycmon(
+def _compare_cyclic_monotonicity_grid(
     authored: MechanismSemanticsSpec,
     implementation: MechanismSemanticsSpec,
     *,
@@ -381,7 +381,7 @@ def evaluate_ic_implementation_conformance(
             implementation_digest=implementation_digest,
         )
     if backend == "cycmon_lp":
-        return _compare_cycmon(
+        return _compare_cyclic_monotonicity_grid(
             authored,
             implementation,
             authored_digest=authored_digest,

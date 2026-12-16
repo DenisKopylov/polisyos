@@ -428,7 +428,7 @@ class TrainingResult:
     result_role: Literal["native_training_v1", "legacy_or_evaluation"] = "legacy_or_evaluation"
 
     @property
-    def is_qualified_training(self) -> bool:
+    def is_native_training_result_projection(self) -> bool:
         """Whether this projection explicitly describes a current native producer outcome.
 
         Historical objects inherit conservative class defaults. This projection
@@ -443,7 +443,7 @@ class TrainingResult:
         )
 
     def plot_losses(self, save_path: str | None = None):
-        if not self.is_qualified_training:
+        if not self.is_native_training_result_projection:
             raise ValueError("Unqualified result has no attested optimizer loss curve")
         from polisyos.foundry.agent_sim.visualization import TrainingVisualizer
 

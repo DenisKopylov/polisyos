@@ -94,7 +94,7 @@ class LegalAuthorityRequirementCompiler:
         jurisdiction_fallback_config: Mapping[str, Any],
     ) -> LegalAuthorityRequirementSpec:
         claim_id = _claim_id(claim)
-        claim_ref = _text(claim.get("claim_ref")) or f"claim:{claim_id}"
+        claim_ref = _to_trimmed_text(claim.get("claim_ref")) or f"claim:{claim_id}"
         authority_types = _required_authority_types(claim)
         mandatory = _claim_requires_legal_authority(claim, target_context) or bool(authority_types)
         out_of_scope = not mandatory and not authority_types
@@ -102,7 +102,7 @@ class LegalAuthorityRequirementCompiler:
             authority_types = ("implementing",)
 
         window, time_role = _temporal_window(claim, target_context)
-        jurisdiction = _text(
+        jurisdiction = _to_trimmed_text(
             claim.get("jurisdiction")
             or claim.get("jurisdiction_norm")
             or target_context.get("jurisdiction")
@@ -141,7 +141,7 @@ class LegalAuthorityRequirementCompiler:
                 start=window.get("start"),
                 end=window.get("end"),
                 time_role=time_role,
-                legal_as_of=_text(
+                legal_as_of=_to_trimmed_text(
                     claim.get("legal_as_of")
                     or target_context.get("legal_as_of")
                     or target_context.get("as_of")
@@ -171,7 +171,7 @@ class LegalAuthorityRequirementCompiler:
             ),
             fallback_policy=fallback_policy,
             jurisdiction=jurisdiction or None,
-            authority_profile_ref=_text(
+            authority_profile_ref=_to_trimmed_text(
                 claim.get("authority_profile_ref")
                 or claim.get("authority_profile")
                 or target_context.get("authority_profile_ref")
@@ -252,7 +252,7 @@ def compile_legal_authority_requirement_artifact(
             "producer": "legal_authority_requirement_compiler",
             "pattern_guards": list(requirements[0].pattern_refs) if requirements else [],
             "requirement_count": len(requirements),
-            "jurisdiction_fallback_config_ref": _text(
+            "jurisdiction_fallback_config_ref": _to_trimmed_text(
                 (jurisdiction_fallback_config or {}).get("config_ref")
             )
             or None,
@@ -313,8 +313,8 @@ def _claim_requires_legal_authority(
     target_context: Mapping[str, Any],
 ) -> bool:
     if _explicit_false(claim.get("legal_authority_required")) and (
-        _text(claim.get("no_legal_authority_rationale"))
-        or _text(claim.get("no_normative_anchor_rationale"))
+        _to_trimmed_text(claim.get("no_legal_authority_rationale"))
+        or _to_trimmed_text(claim.get("no_normative_anchor_rationale"))
     ):
         return False
     for key in _AUTHORITY_REQUIRED_KEYS:
@@ -322,11 +322,11 @@ def _claim_requires_legal_authority(
             return True
     if _required_authority_types(claim):
         return True
-    if _text(claim.get("no_legal_authority_rationale")) or _text(
+    if _to_trimmed_text(claim.get("no_legal_authority_rationale")) or _to_trimmed_text(
         claim.get("no_normative_anchor_rationale")
     ):
         return False
-    profile = _text(
+    profile = _to_trimmed_text(
         claim.get("authority_profile")
         or claim.get("requested_authority_level")
         or target_context.get("authority_profile")
@@ -359,7 +359,7 @@ def _required_hierarchy_depth(
         return explicit
     depths: list[int] = []
     for obligation in obligations:
-        if _text(obligation.get("family")).casefold() != "legal":
+        if _to_trimmed_text(obligation.get("family")).casefold() != "legal":
             continue
         metadata = _mapping(obligation.get("metadata")) or {}
         depth = _int_or_none(
@@ -380,7 +380,7 @@ def _temporal_window(
     for key in ("implementation_period", "policy_effective_window"):
         if target_context.get(key):
             return _window_payload(target_context.get(key)), key
-    as_of = _text(target_context.get("as_of") or target_context.get("as_of_iso"))
+    as_of = _to_trimmed_text(target_context.get("as_of") or target_context.get("as_of_iso"))
     return {"start": as_of or None, "end": None}, "legal_as_of"
 
 
@@ -397,7 +397,7 @@ def _instrument_classes(
         )
     ]
     for facet in facets:
-        if _text(facet.get("facet_type")) == "instrument_type":
+        if _to_trimmed_text(facet.get("facet_type")) == "instrument_type":
             values.extend(_text_tuple(facet.get("value")))
     return _dedupe(values)
 
@@ -421,8 +421,8 @@ def _scope_predicates(
     if window.get("start") or window.get("end"):
         times.append("/".join(item for item in (window.get("start"), window.get("end")) if item))
     for facet in facets:
-        facet_type = _text(facet.get("facet_type"))
-        value = _text(facet.get("value"))
+        facet_type = _to_trimmed_text(facet.get("facet_type"))
+        value = _to_trimmed_text(facet.get("value"))
         if not value:
             continue
         if facet_type == "population_predicate":
@@ -448,9 +448,9 @@ def _fallback_policy(
         return LegalRequirementFallbackPolicy(mode=LegalRequirementFallbackMode.NOT_APPLICABLE)
     return LegalRequirementFallbackPolicy(
         mode=LegalRequirementFallbackMode.GOVERNED_CONFIG_REQUIRED,
-        config_ref=_text(config.get("config_ref")) or None,
-        owner=_text(config.get("owner")) or None,
-        review_ref=_text(config.get("review_ref")) or None,
+        config_ref=_to_trimmed_text(config.get("config_ref")) or None,
+        owner=_to_trimmed_text(config.get("owner")) or None,
+        review_ref=_to_trimmed_text(config.get("review_ref")) or None,
     )
 
 
@@ -459,14 +459,14 @@ def _claim_refs(claim: Mapping[str, Any], key: str) -> tuple[str, ...]:
 
 
 def _facet_refs(facets: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
-    return _dedupe(_text(facet.get("facet_id")) for facet in facets)
+    return _dedupe(_to_trimmed_text(facet.get("facet_id")) for facet in facets)
 
 
 def _legal_obligation_refs(obligations: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
     refs = [
-        _text(obligation.get("obligation_id") or obligation.get("candidate_id"))
+        _to_trimmed_text(obligation.get("obligation_id") or obligation.get("candidate_id"))
         for obligation in obligations
-        if _text(obligation.get("family")).casefold() == "legal"
+        if _to_trimmed_text(obligation.get("family")).casefold() == "legal"
     ]
     return _dedupe(refs)
 
@@ -474,16 +474,19 @@ def _legal_obligation_refs(obligations: Sequence[Mapping[str, Any]]) -> tuple[st
 def _window_payload(value: object) -> dict[str, str | None]:
     if isinstance(value, Mapping):
         return {
-            "start": _text(value.get("start") or value.get("valid_from") or value.get("from"))
+            "start": _to_trimmed_text(
+                value.get("start") or value.get("valid_from") or value.get("from")
+            )
             or None,
-            "end": _text(value.get("end") or value.get("valid_to") or value.get("to")) or None,
+            "end": _to_trimmed_text(value.get("end") or value.get("valid_to") or value.get("to"))
+            or None,
         }
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         return {"start": None, "end": None}
     if "/" in text:
         start, end = text.split("/", 1)
-        return {"start": _text(start) or None, "end": _text(end) or None}
+        return {"start": _to_trimmed_text(start) or None, "end": _to_trimmed_text(end) or None}
     return {"start": text, "end": None}
 
 
@@ -514,11 +517,11 @@ def _text_tuple(value: object) -> tuple[str, ...]:
     if value is None:
         return ()
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return (text,) if text else ()
     if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
-        return _dedupe(_text(item) for item in value)
-    text = _text(value)
+        return _dedupe(_to_trimmed_text(item) for item in value)
+    text = _to_trimmed_text(value)
     return (text,) if text else ()
 
 
@@ -526,7 +529,7 @@ def _dedupe(values: Iterable[object]) -> tuple[str, ...]:
     result: list[str] = []
     seen: set[str] = set()
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)
@@ -560,13 +563,13 @@ def _explicit_false(value: object) -> bool:
 
 
 def _required_text(value: object) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         raise ValueError("value must be non-empty text")
     return text
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

@@ -12,7 +12,7 @@ from polisyos.runtime.quality.scholar_academic_evidence import (
 )
 from polisyos.scholar import (
     build_scholar_academic_evidence_report_from_web_bundle,
-    build_scholar_spine_evidence_binding,
+    build_scholar_policy_case_evidence_binding,
 )
 from polisyos.scholar.search.models import (
     ClaimSupportLink,
@@ -1378,7 +1378,7 @@ def test_scholar_spine_binding_carries_requirement_refs() -> None:
         ],
     )
 
-    binding = build_scholar_spine_evidence_binding(
+    binding = build_scholar_policy_case_evidence_binding(
         literature_refs=["sha256:literature"],
         requirement_specs=[spec],
     )

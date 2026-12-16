@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from polisyos.berl.perturbations import FeatureConstraint
 
 
-def sample_local_perturbations(
+def sample_coordinatewise_uniform_perturbations(
     *,
     x: Mapping[str, float],
     feature_names: Sequence[str],

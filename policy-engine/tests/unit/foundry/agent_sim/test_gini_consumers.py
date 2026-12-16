@@ -29,7 +29,10 @@ from polisyos.foundry.agent_sim.policy import SharedPolicy
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.methods.catalog.simulation.dynamics import AgentPopulationSimulationEstimator
 from polisyos.foundry.plugins.economics import EconomicsPlugin, EconomicState
-from polisyos.foundry.plugins.economics.objectives import GiniObjective, SocialWelfareObjective
+from polisyos.foundry.plugins.economics.objectives import (
+    WealthGiniObjective,
+    WeightedSocialWelfareObjective,
+)
 
 _READERS = (
     "critic-wealth",
@@ -143,7 +146,7 @@ def test_non_gini_rewards_continue_to_allow_signed_resource_simulation(compiled)
 def test_social_welfare_uses_current_gini_with_original_sign_and_weight(compiled):
     before = EconomicState.empty(n_agents=2, seed=7)
     current = before.replace(agents=before.agents.replace(wealth=jnp.asarray([1.0, 3.0])))
-    evaluate = SocialWelfareObjective({"neg_gini": 0.7}).evaluate
+    evaluate = WeightedSocialWelfareObjective({"neg_gini": 0.7}).evaluate
     if compiled:
         evaluate = jax.jit(evaluate)
     assert float(evaluate(current)) == pytest.approx(-0.7 / 4, abs=2e-7)
@@ -232,9 +235,9 @@ def test_current_population_gini_preserves_existing_consumer_dtype_abi(
                 ),
             )
             function = (
-                GiniObjective().evaluate
+                WealthGiniObjective().evaluate
                 if reader == "plugin-gini"
-                else lambda s: -SocialWelfareObjective({"neg_gini": 1.0}).evaluate(s)
+                else lambda s: -WeightedSocialWelfareObjective({"neg_gini": 1.0}).evaluate(s)
             )
             argument = economic
         else:

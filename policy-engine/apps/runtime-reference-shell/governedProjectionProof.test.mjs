@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { RuntimeApiClient } from "../../packages/runtime-api-client/canonicalRuntimeApiClient.js";
-import { verifyGovernedProjectionCatalog } from "./governedProjectionProof.js";
+import { checkGovernedProjectionCatalogAvailability } from "./governedProjectionProof.js";
 
 test("reference-shell proof consumes the generated catalog operation", async () => {
   const calls = [];
@@ -43,7 +43,7 @@ test("reference-shell proof consumes the generated catalog operation", async () 
     },
   });
 
-  const result = await verifyGovernedProjectionCatalog(client);
+  const result = await checkGovernedProjectionCatalogAvailability(client);
 
   assert.deepEqual(result, { status: "available", projectionCount: 1 });
   assert.equal(calls.length, 1);
@@ -64,7 +64,7 @@ test("reference-shell proof reports generated-client transport failures", async 
       }),
   });
 
-  const result = await verifyGovernedProjectionCatalog(client);
+  const result = await checkGovernedProjectionCatalogAvailability(client);
 
   assert.equal(result.status, "unavailable");
   assert.match(result.reason, /503 Service Unavailable/);

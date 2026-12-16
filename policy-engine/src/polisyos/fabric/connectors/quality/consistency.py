@@ -15,7 +15,7 @@ import re
 import pandas as pd
 
 from polisyos.fabric.connectors.contracts.schema import DataSchema as _DataSchema
-from polisyos.fabric.numerics.finite import ensure_probability, is_finite_number
+from polisyos.fabric.numerics.finite import ensure_unit_interval, is_finite_number
 
 from .report import ConsistencyResult, RuleViolation
 
@@ -61,7 +61,7 @@ class ConsistencyChecker:
         violations.extend(type_violations)
         penalty += type_penalty
 
-        score = ensure_probability(1.0 - penalty, what="consistency score", clamp=True)
+        score = ensure_unit_interval(1.0 - penalty, what="consistency score", clamp=True)
 
         return ConsistencyResult(score=score, violations=violations, penalty=penalty)
 

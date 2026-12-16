@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def split_to_bundle(payload: TrinityBundle | Mapping[str, Any]) -> TrinityBundle:
+def as_problem_policy_model_bundle(payload: TrinityBundle | Mapping[str, Any]) -> TrinityBundle:
     """Split to bundle helper."""
     if isinstance(payload, TrinityBundle):
         return payload
@@ -35,6 +35,6 @@ def is_trinity_migrated(data: dict[str, object]) -> bool:
 
 
 __all__ = [
+    "as_problem_policy_model_bundle",
     "is_trinity_migrated",
-    "split_to_bundle",
 ]

@@ -364,7 +364,7 @@ def test_economics_training_updates_policy_and_produces_readable_artifact(
     assert any(value > 0.0 for value in gradient_norms)
     assert isinstance(result, TrainingResult)
     assert result.status == "trained"
-    assert result.is_qualified_training
+    assert result.is_native_training_result_projection
     assert result.result_role == "native_training_v1"
     assert result.trained_policy is not None
     assert result.artifact is not None
@@ -608,7 +608,7 @@ def test_economics_training_updates_policy_and_produces_readable_artifact(
         seed=7,
     )
     assert reset_result.status == "trained"
-    assert reset_result.is_qualified_training
+    assert reset_result.is_native_training_result_projection
     assert reset_result.artifact_refs is None
     assert reset_result.trained_policy is not None
     assert _tree_delta(result.trained_policy, reset_result.trained_policy) == 0.0
@@ -1364,7 +1364,7 @@ def test_native_training_ignores_inactive_payload_without_rewriting_source(
                 artifact_store=FileSystemCAS(tmp_path / name),
             )
         assert result.status == "trained", (name, result.reason)
-        assert result.is_qualified_training
+        assert result.is_native_training_result_projection
         assert result.trained_policy is not None
         assert result.artifact_refs is not None
         assert gradients[name] and all(math.isfinite(x) for x in gradients[name])

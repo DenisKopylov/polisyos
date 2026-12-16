@@ -34,7 +34,7 @@ from polisyos.core.contracts.control import (
 from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.fabric._adapters.observability import FABRIC_TRACE_NAMES
 from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver
-from polisyos.fabric.catalog.source_bindings import SourceBinding
+from polisyos.fabric.catalog.source_bindings import MetricSourceMapping
 from polisyos.fabric.connectors.base import _LocalCapturePolicy, _safe_local_path
 
 from .executor import ExecutePlanResult, FetchExecutor, _fetch_request
@@ -1998,7 +1998,7 @@ class RetrievalService:
         return 1
 
     def _promote_binding(self, candidate: PromotionCandidate) -> None:
-        binding = SourceBinding(
+        binding = MetricSourceMapping(
             metric_id=candidate.metric_id,
             connector_id=candidate.connector_id,
             dataset_id=candidate.dataset_id,

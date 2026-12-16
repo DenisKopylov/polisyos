@@ -43,7 +43,7 @@ from polisyos.fabric.catalog.resolver_fast_lane import (
     FastLaneResolver,
     FastLaneResolveResult,
 )
-from polisyos.fabric.catalog.source_bindings import SourceBinding, SourceBindingCollection
+from polisyos.fabric.catalog.source_bindings import MetricSourceMapping, SourceBindingCollection
 from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest, FetchResult
 from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
 from polisyos.fabric.retrieval.executor import FetchExecutor
@@ -1496,7 +1496,7 @@ def labour_curated_dir(tmp_path: Path) -> tuple[Path, str, str]:
     )
     bindings = SourceBindingCollection(
         bindings=[
-            SourceBinding(
+            MetricSourceMapping(
                 metric_id=metric_id,
                 connector_id="worldbank.wdi",
                 dataset_id=dataset_id,
@@ -1657,7 +1657,7 @@ def scoped_alias_retrieval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     bindings = SourceBindingCollection(
         bindings=[
-            SourceBinding(
+            MetricSourceMapping(
                 metric_id="scope_metric",
                 connector_id="worldbank.wdi",
                 dataset_id=dataset_id,
@@ -1976,7 +1976,7 @@ def test_fastlane_preview_fallback_keeps_exact_requested_geography_and_dates(
     source_templates.append(("fallback", {"estimate": ["secondary"]}))
     bindings = SourceBindingCollection(
         bindings=[
-            SourceBinding(
+            MetricSourceMapping(
                 metric_id=metric,
                 connector_id=connector_id,
                 dataset_id=dataset_id,
@@ -2026,7 +2026,7 @@ def test_worldbank_preview_fallback_fills_declared_empty_country_filter(
     indicator = "NY.GDP.PCAP.CD"
     bindings = SourceBindingCollection(
         bindings=[
-            SourceBinding(
+            MetricSourceMapping(
                 metric_id=metric,
                 connector_id="worldbank.wdi",
                 dataset_id=indicator,

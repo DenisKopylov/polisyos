@@ -384,7 +384,9 @@ def _audit_case(
         "obligation_graph_ref": obligation_graph_ref,
         "claim_decomposition_ref": claim_decomposition_ref,
         "producer_pipeline_ref": producer_pipeline_ref,
-        "adjudication_label": _text(adjudication.get("case_label") if adjudication else None),
+        "adjudication_label": _to_trimmed_text(
+            adjudication.get("case_label") if adjudication else None
+        ),
         "score_weights": dict(SCORE_WEIGHTS),
         **buckets,
         "construct_vocabulary": construct_vocabulary,
@@ -410,8 +412,8 @@ def _run_w6_w7(
         or "research"
     )
     authority_profile = UniversalAuthorityProfile(
-        profile_id=_text(intent_payload.get("authority_profile_ref"))
-        or _text(case.get("authority_profile_ref"))
+        profile_id=_to_trimmed_text(intent_payload.get("authority_profile_ref"))
+        or _to_trimmed_text(case.get("authority_profile_ref"))
         or f"authority_profile.{authority_level}",
         authority_type=_enum_value(
             PolicyLayerLevel,
@@ -423,7 +425,7 @@ def _run_w6_w7(
     )
     compiled_case = PolicyGrammarCompiler().compile(
         intent=PolicyGrammarIntent(
-            intent_id=_text(intent_payload.get("intent_id")) or case_id,
+            intent_id=_to_trimmed_text(intent_payload.get("intent_id")) or case_id,
             text=intent_text,
             domain=_enum_value(
                 ProblemDomain,
@@ -517,9 +519,9 @@ def _run_producer_pipeline(
     )
     return run_eight_stage_producer_pipeline(
         run_id=run_id,
-        job_id=_text(case.get("job_id")) or f"job-{_slug(run_id)}",
-        tenant_id=_text(case.get("tenant_id")) or "w11e-truthfulness-audit",
-        request_ref=_text(case.get("request_ref")) or f"request:{_slug(run_id)}",
+        job_id=_to_trimmed_text(case.get("job_id")) or f"job-{_slug(run_id)}",
+        tenant_id=_to_trimmed_text(case.get("tenant_id")) or "w11e-truthfulness-audit",
+        request_ref=_to_trimmed_text(case.get("request_ref")) or f"request:{_slug(run_id)}",
         authority_profile=authority_level,
         spine_context=_spine_context(case, compiled_case=compiled_case),
         claims=claims,
@@ -586,8 +588,8 @@ def _compare_obligations(
             scope_drift.append(
                 {
                     **row,
-                    "expected_scope": _text(annotation.get("scope")),
-                    "compiled_scope": _text(compiled.get("scope")),
+                    "expected_scope": _to_trimmed_text(annotation.get("scope")),
+                    "compiled_scope": _to_trimmed_text(compiled.get("scope")),
                 }
             )
         if authority_changed:
@@ -660,7 +662,7 @@ def _match_score(
             annotation.get("obligation_id"),
             annotation.get("id"),
         )
-        if _text(value)
+        if _to_trimmed_text(value)
     }
     compiled_ids = {
         _normalized_token(value)
@@ -672,7 +674,7 @@ def _match_score(
             compiled.get("annotation_obligation_id"),
             *(_sequence(compiled.get("candidate_refs"))),
         )
-        if _text(value)
+        if _to_trimmed_text(value)
     }
     if annotation_ids.intersection(compiled_ids):
         return 100, "explicit_id"
@@ -701,7 +703,9 @@ def _compiled_obligation_records(graph: ObligationGraph) -> list[dict[str, Any]]
             {
                 "compiled_obligation_id": item.frontier_id,
                 "bundle_id": item.bundle_id,
-                "annotation_obligation_id": _text(metadata.get("annotation_obligation_id")),
+                "annotation_obligation_id": _to_trimmed_text(
+                    metadata.get("annotation_obligation_id")
+                ),
                 "family": item.bundle_key.family,
                 "remedy_path": item.bundle_key.remedy_path,
                 "scope": item.bundle_key.scope,
@@ -744,7 +748,7 @@ def _expected_annotation_records(case: Mapping[str, Any]) -> list[dict[str, Any]
             status = status or "expected"
         records.append(
             {
-                "annotation_id": _text(row.get("obligation_id") or row.get("id"))
+                "annotation_id": _to_trimmed_text(row.get("obligation_id") or row.get("id"))
                 or f"annotation-obligation-{index:04d}",
                 "family": _normalized_token(_annotation_family(row)),
                 "remedy_path": _annotation_remedy(row),
@@ -757,7 +761,7 @@ def _expected_annotation_records(case: Mapping[str, Any]) -> list[dict[str, Any]
                     or row.get("construct_ref")
                 ),
                 "status": status,
-                "source_ref": _text(row.get("source_ref") or row.get("text_ref")),
+                "source_ref": _to_trimmed_text(row.get("source_ref") or row.get("text_ref")),
             }
         )
     return records
@@ -1221,8 +1225,8 @@ def _match_row(
     match_basis: str,
 ) -> dict[str, Any]:
     return {
-        "annotation_id": _text(annotation.get("annotation_id")),
-        "compiled_obligation_id": _text(compiled.get("compiled_obligation_id")),
+        "annotation_id": _to_trimmed_text(annotation.get("annotation_id")),
+        "compiled_obligation_id": _to_trimmed_text(compiled.get("compiled_obligation_id")),
         "family": _normalized_token(compiled.get("family") or annotation.get("family")),
         "remedy_path": _normalized_token(
             compiled.get("remedy_path") or annotation.get("remedy_path")
@@ -1298,7 +1302,7 @@ def _compiled_authority(row: Mapping[str, Any]) -> str:
 
 
 def _annotation_text(row: Mapping[str, Any]) -> str:
-    return _text(
+    return _to_trimmed_text(
         row.get("description")
         or row.get("obligation_text")
         or row.get("text")
@@ -1307,7 +1311,7 @@ def _annotation_text(row: Mapping[str, Any]) -> str:
 
 
 def _compiled_text(row: Mapping[str, Any]) -> str:
-    return _text(row.get("obligation_text") or row.get("description") or row.get("text"))
+    return _to_trimmed_text(row.get("obligation_text") or row.get("description") or row.get("text"))
 
 
 def _text_similarity(left: str, right: str) -> float:
@@ -1325,7 +1329,7 @@ def _tokens(value: str) -> tuple[str, ...]:
 def _construct_refs(value: object) -> tuple[str, ...]:
     refs: list[str] = []
     for item in _sequence(value):
-        text = _text(item)
+        text = _to_trimmed_text(item)
         if not text:
             continue
         normalized = text if text.startswith("construct:") else f"construct:{text}"
@@ -1386,13 +1390,13 @@ def _average(values: Sequence[float]) -> float:
 
 
 def _required_text(value: object, *, field_name: str) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         raise CompilationTruthfulnessInputError(f"{field_name} is required")
     return text
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
@@ -1401,14 +1405,14 @@ def _normalized_scope(value: object) -> str:
 
 
 def _normalized_token(value: object) -> str:
-    text = _text(value).casefold().replace("::", ":")
+    text = _to_trimmed_text(value).casefold().replace("::", ":")
     text = re.sub(r"\s+", "_", text)
     text = re.sub(r"[^a-z0-9_.:/-]+", "_", text)
     return text.strip("_")
 
 
 def _slug(value: object) -> str:
-    text = re.sub(r"[^a-zA-Z0-9_.-]+", "-", _text(value))
+    text = re.sub(r"[^a-zA-Z0-9_.-]+", "-", _to_trimmed_text(value))
     return text.strip("-").casefold() or "unknown"
 
 

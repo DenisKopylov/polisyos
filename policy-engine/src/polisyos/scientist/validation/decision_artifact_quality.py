@@ -170,7 +170,7 @@ def build_decision_artifact_quality_report(
                 serious=serious,
             )
         )
-        registry_ref = _text(
+        registry_ref = _to_trimmed_text(
             normalized_claim_registry.get("runtime_claim_registry_ref")
             or normalized_claim_registry.get("registry_ref")
         )
@@ -240,7 +240,7 @@ def build_decision_artifact_quality_report(
             receipt=production_approval_currentness_receipt,
             packet_ref=approval_packet_ref,
             tenant_id=production_approval_tenant_id,
-            run_id=_text(artifact.get("run_id")),
+            run_id=_to_trimmed_text(artifact.get("run_id")),
             expected_audience=production_approval_audience,
         )
         if verified_approval_currentness is None:
@@ -286,7 +286,9 @@ def build_decision_artifact_quality_report(
         "summary": {
             "recommendation_count": len(_recommendations(artifact)),
             "major_recommendation_count": sum(
-                1 for recommendation in _recommendations(artifact) if _is_major(recommendation)
+                1
+                for recommendation in _recommendations(artifact)
+                if _is_major_claim(recommendation)
             ),
             "input_ref_count": len(input_refs),
             "required_section_count": len(REQUIRED_MAJOR_RECOMMENDATION_SECTIONS),
@@ -422,7 +424,9 @@ def _claim_evidence_binding_issues(
     serious: bool,
 ) -> list[dict[str, Any]]:
     recommendations = [
-        recommendation for recommendation in _recommendations(artifact) if _is_major(recommendation)
+        recommendation
+        for recommendation in _recommendations(artifact)
+        if _is_major_claim(recommendation)
     ]
     if not recommendations:
         return []
@@ -447,7 +451,7 @@ def _claim_evidence_binding_issues(
         ]
 
     issues: list[dict[str, Any]] = []
-    contract_status = _text(contract.get("status")).casefold()
+    contract_status = _to_trimmed_text(contract.get("status")).casefold()
     if contract_status in {"blocked", "fail", "failed"}:
         for item in contract.get("issues") or []:
             if not isinstance(item, Mapping):
@@ -456,8 +460,8 @@ def _claim_evidence_binding_issues(
                 _issue(
                     code="decision_artifact_claim_evidence_contract_blocked",
                     severity="fail",
-                    claim_id=_text(item.get("claim_id")),
-                    public_section=_text(item.get("statement_scope")),
+                    claim_id=_to_trimmed_text(item.get("claim_id")),
+                    public_section=_to_trimmed_text(item.get("statement_scope")),
                     message=str(
                         item.get("message") or "Runtime claim evidence contract blocks publication."
                     ),
@@ -513,9 +517,9 @@ def _runtime_claim_registry_issues(
             continue
         issues.append(
             _issue(
-                code=_text(item.get("code")) or "runtime_claim_registry_issue",
+                code=_to_trimmed_text(item.get("code")) or "runtime_claim_registry_issue",
                 severity=severity if item.get("severity") == "fail" else "warn",
-                claim_id=_text(item.get("claim_id")),
+                claim_id=_to_trimmed_text(item.get("claim_id")),
                 message=str(
                     item.get("message") or "Runtime claim registry does not bind a public claim."
                 ),
@@ -524,13 +528,13 @@ def _runtime_claim_registry_issues(
                     or "Regenerate the runtime claim registry before publication."
                 ),
                 phase="runtime_claim_registry",
-                missing_evidence_type=_text(item.get("missing_evidence_type"))
+                missing_evidence_type=_to_trimmed_text(item.get("missing_evidence_type"))
                 or "claim_registry_entry",
                 runtime_claim_registry_issue=dict(item),
             )
         )
     if (
-        _text(runtime_claim_registry.get("status")).casefold()
+        _to_trimmed_text(runtime_claim_registry.get("status")).casefold()
         in {
             "blocked",
             "fail",
@@ -563,8 +567,8 @@ def _bound_statement_scopes_by_claim(
     for statement in raw_statements:
         if not isinstance(statement, Mapping):
             continue
-        claim_id = _text(statement.get("claim_id"))
-        scope = _text(statement.get("statement_scope"))
+        claim_id = _to_trimmed_text(statement.get("claim_id"))
+        scope = _to_trimmed_text(statement.get("statement_scope"))
         if not claim_id or not scope:
             continue
         if statement.get("has_text") is False:
@@ -602,7 +606,7 @@ def _support_refs(recommendation: Mapping[str, Any], key: str) -> list[str]:
 
 def _refs_from_value(value: object) -> list[str]:
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return [text] if text else []
     if isinstance(value, Mapping):
         refs: list[str] = []
@@ -673,18 +677,18 @@ def _required_section_issues(
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     for recommendation in _recommendations(artifact):
-        if not _is_major(recommendation):
+        if not _is_major_claim(recommendation):
             continue
         sections = recommendation.get("sections")
         section_map = sections if isinstance(sections, Mapping) else {}
         for section in REQUIRED_MAJOR_RECOMMENDATION_SECTIONS:
-            if _text(section_map.get(section)):
+            if _to_trimmed_text(section_map.get(section)):
                 continue
             issues.append(
                 _issue(
                     code="major_recommendation_missing_required_section",
                     severity="fail" if serious else "warn",
-                    claim_id=_text(recommendation.get("claim_id")),
+                    claim_id=_to_trimmed_text(recommendation.get("claim_id")),
                     section=section,
                     message=(
                         f"Major public recommendations must include {section.replace('_', ' ')}."
@@ -705,12 +709,12 @@ def _uncertainty_language_issues(
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     for recommendation in _recommendations(artifact):
-        if not _is_major(recommendation):
+        if not _is_major_claim(recommendation):
             continue
         sections = recommendation.get("sections")
         section_map = sections if isinstance(sections, Mapping) else {}
         for section in ("uncertainty", "residual_uncertainty"):
-            text = _text(section_map.get(section))
+            text = _to_trimmed_text(section_map.get(section))
             if not text:
                 continue
             lowered = text.casefold()
@@ -719,7 +723,7 @@ def _uncertainty_language_issues(
                     _issue(
                         code="uncertainty_language_overconfident",
                         severity="fail" if serious else "warn",
-                        claim_id=_text(recommendation.get("claim_id")),
+                        claim_id=_to_trimmed_text(recommendation.get("claim_id")),
                         section=section,
                         message="Uncertainty language denies residual uncertainty.",
                         next_action=(
@@ -734,7 +738,7 @@ def _uncertainty_language_issues(
                     _issue(
                         code="uncertainty_language_not_qualified",
                         severity="fail" if serious else "warn",
-                        claim_id=_text(recommendation.get("claim_id")),
+                        claim_id=_to_trimmed_text(recommendation.get("claim_id")),
                         section=section,
                         message="Uncertainty section lacks calibrated qualifier language.",
                         next_action=(
@@ -1130,8 +1134,8 @@ def _collect_input_refs(
         "conflict_check_ref": conflict_check_ref,
         "approval_packet_ref": approval_packet_ref,
     }.items():
-        if _text(value):
-            refs[key] = _text(value)
+        if _to_trimmed_text(value):
+            refs[key] = _to_trimmed_text(value)
     for payload in (
         artifact.get("refs"),
         policy_grounding_matrix,
@@ -1144,7 +1148,7 @@ def _collect_input_refs(
         for key, value in payload.items():
             if not str(key).endswith("_ref") and not str(key).endswith("_trace"):
                 continue
-            ref_value = _text(value)
+            ref_value = _to_trimmed_text(value)
             if ref_value:
                 normalized_key = str(key) if str(key).endswith("_ref") else f"{key}_ref"
                 refs.setdefault(normalized_key, ref_value)
@@ -1197,7 +1201,7 @@ def _supporting_claims(artifact: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [item for item in raw if isinstance(item, Mapping)]
 
 
-def _is_major(claim: Mapping[str, Any]) -> bool:
+def _is_major_claim(claim: Mapping[str, Any]) -> bool:
     value = claim.get("major")
     if value is None:
         return True
@@ -1209,7 +1213,7 @@ def _is_major(claim: Mapping[str, Any]) -> bool:
 
 
 def _claim_id(claim: Mapping[str, Any]) -> str:
-    return _text(claim.get("claim_id") or claim.get("id") or "claim")
+    return _to_trimmed_text(claim.get("claim_id") or claim.get("id") or "claim")
 
 
 def _citation_refs(claim: Mapping[str, Any]) -> list[str]:
@@ -1217,10 +1221,10 @@ def _citation_refs(claim: Mapping[str, Any]) -> list[str]:
     for key in ("citation_refs", "citations", "source_refs", "norm_refs"):
         value = claim.get(key)
         if isinstance(value, str):
-            if _text(value):
-                refs.append(_text(value))
+            if _to_trimmed_text(value):
+                refs.append(_to_trimmed_text(value))
         elif isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
-            refs.extend(_text(item) for item in value if _text(item))
+            refs.extend(_to_trimmed_text(item) for item in value if _to_trimmed_text(item))
     return sorted(set(refs))
 
 
@@ -1236,7 +1240,7 @@ def _public_text_values(value: object) -> list[str]:
             found.extend(_public_text_values(item))
         return found
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return [text] if text else []
     return []
 
@@ -1247,7 +1251,7 @@ def _forbidden_paths(value: object, *, path: str = "compiled_artifact") -> list[
         for key, item in value.items():
             key_text = str(key)
             child_path = f"{path}.{key_text}"
-            if _is_forbidden_key(key_text):
+            if _is_field_forbidden_in_public_output(key_text):
                 found.append((child_path, key_text))
                 continue
             found.extend(_forbidden_paths(item, path=child_path))
@@ -1257,7 +1261,7 @@ def _forbidden_paths(value: object, *, path: str = "compiled_artifact") -> list[
     return found
 
 
-def _is_forbidden_key(key: str) -> bool:
+def _is_field_forbidden_in_public_output(key: str) -> bool:
     lowered = key.casefold()
     return any(token in lowered for token in PUBLIC_FORBIDDEN_KEY_TOKENS)
 
@@ -1268,11 +1272,11 @@ def _status_from_context(
     *,
     fallback_key: str,
 ) -> str:
-    context_status = _text(context_value).casefold()
+    context_status = _to_trimmed_text(context_value).casefold()
     if context_status and context_status != "present":
         return context_status
     if isinstance(report, Mapping):
-        return _text(report.get(fallback_key) or report.get("status")).casefold()
+        return _to_trimmed_text(report.get(fallback_key) or report.get("status")).casefold()
     return context_status or "missing"
 
 
@@ -1282,28 +1286,28 @@ def _approval_state(
     quality_scorecard: Mapping[str, Any] | None,
 ) -> str:
     if isinstance(approval_state, Mapping):
-        explicit = _text(
+        explicit = _to_trimmed_text(
             approval_state.get("state")
             or approval_state.get("approval_state")
             or approval_state.get("decision")
         )
         if explicit:
             return explicit.casefold()
-    elif _text(approval_state):
-        return _text(approval_state).casefold()
-    context_state = _text(context.get("approval_state"))
+    elif _to_trimmed_text(approval_state):
+        return _to_trimmed_text(approval_state).casefold()
+    context_state = _to_trimmed_text(context.get("approval_state"))
     if context_state:
         return context_state.casefold()
     if isinstance(quality_scorecard, Mapping):
-        return _text(quality_scorecard.get("approval_state")).casefold()
+        return _to_trimmed_text(quality_scorecard.get("approval_state")).casefold()
     return "missing"
 
 
 def _is_serious_profile(profile: str) -> bool:
-    return _text(profile).casefold() in SERIOUS_PROFILES
+    return _to_trimmed_text(profile).casefold() in SERIOUS_PROFILES
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

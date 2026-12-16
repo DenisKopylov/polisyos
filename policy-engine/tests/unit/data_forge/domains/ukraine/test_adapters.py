@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from polisyos.data_forge.domains.ukraine.adapters import (
-    AgentIdentityResolver,
+    RegistryEntityIdLookup,
     SourceExecutionContext,
     TabularSourceAdapter,
 )
@@ -37,7 +37,7 @@ def test_identity_resolver_requires_namespace_for_untyped_values() -> None:
             "edrpou": ["456", "123"],
         }
     )
-    resolver = AgentIdentityResolver(registry)
+    resolver = RegistryEntityIdLookup(registry)
     frame = pd.DataFrame(
         {
             "source_agent_id": ["123", "agent::one", "123", "agent::one"],
@@ -63,7 +63,7 @@ def test_identity_resolver_accepts_typed_agent_and_explicit_registration_code() 
             "registration_code": ["123", "456"],
         }
     )
-    resolver = AgentIdentityResolver(registry)
+    resolver = RegistryEntityIdLookup(registry)
     frame = pd.DataFrame(
         {
             "source_agent_id": ["agent::one", None],
@@ -97,7 +97,7 @@ def test_d1_source_normalization_and_participant_binding_report_untyped_endpoint
             "region_code": ["01", "02"],
         }
     )
-    identity_resolver = AgentIdentityResolver(registry)
+    identity_resolver = RegistryEntityIdLookup(registry)
     source_rows = {
         "customs_trade": [
             {

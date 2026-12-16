@@ -159,7 +159,7 @@ def _render_result(result: ToolResult, output_format: Literal["text", "json", "j
     return ET.tostring(suite, encoding="unicode") + "\n"
 
 
-def _emit(content: str, *, output: Path | None) -> None:
+def _write_output_or_stdout(content: str, *, output: Path | None) -> None:
     if output is not None:
         atomic_write_text(output, content if content.endswith("\n") else content + "\n")
         return
@@ -205,7 +205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = _phase0_result(payload)
         exit_code = result.exit_code if args.require_passing else 0
 
-    _emit(_render_result(result, args.output_format), output=args.output)
+    _write_output_or_stdout(_render_result(result, args.output_format), output=args.output)
     if args.output is not None:
         print(result.summary, file=sys.stderr)
     return exit_code

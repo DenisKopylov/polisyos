@@ -8,9 +8,9 @@ const manifestProfileSha256Pattern = /^sha256:[0-9a-f]{64}$/u;
 const artifactIdPattern = /^sha256:[0-9a-fA-F]{64}$/u;
 const s2DesignSearchOperationId = "phase2.refine.layer2_s2_design_search";
 const s2DesignSearchInputSchema = z.record(z.string(), z.unknown());
-export const S2_DESIGN_SEARCH_INPUT_PARAM = "layer2_s2_design_search_input";
+export const DESIGN_SEARCH_INPUT_PARAMETER = "layer2_s2_design_search_input";
 const DESIGN_WORKSPACE_BASE_RUN_PARAM = "design_workspace_base_run";
-export const S2_DESIGN_SEARCH_INPUT_ERROR =
+export const DESIGN_SEARCH_INPUT_ERROR =
   "pages.artifacts.simulation.viewer.invalidPayload";
 
 const workflowArtifactIdSchema = z
@@ -71,12 +71,12 @@ function parseS2DesignSearchInput(value: string): unknown {
 }
 
 /** Whether the explicit S2 operation lacks its required JSON object. */
-export function hasInvalidS2DesignSearchInput(rows: ParamFormValue[]): boolean {
+export function hasInvalidDesignSearchInput(rows: ParamFormValue[]): boolean {
   const params = workflowCustomParams(rows);
   return (
     isS2DesignSearchWorkflow(params) &&
     !s2DesignSearchInputSchema.safeParse(
-      parseS2DesignSearchInput(params[S2_DESIGN_SEARCH_INPUT_PARAM] ?? ""),
+      parseS2DesignSearchInput(params[DESIGN_SEARCH_INPUT_PARAMETER] ?? ""),
     ).success
   );
 }
@@ -137,10 +137,10 @@ function validateWorkflowProfileSelection(
 export const workflowLaunchSchema = workflowLaunchFieldsSchema
   .superRefine(validateWorkflowProfileSelection)
   .superRefine((values, context) => {
-    if (hasInvalidS2DesignSearchInput(values.customParams)) {
+    if (hasInvalidDesignSearchInput(values.customParams)) {
       context.addIssue({
         code: "custom",
-        message: S2_DESIGN_SEARCH_INPUT_ERROR,
+        message: DESIGN_SEARCH_INPUT_ERROR,
         path: ["customParams"],
       });
     }
@@ -353,9 +353,9 @@ export function buildWorkflowLaunchRequest(
     if (hasDesignWorkspaceSelection(validatedValues.customParams)) {
       params.operator_intent = validatedValues.executionIntent.trim() || null;
     }
-    params[S2_DESIGN_SEARCH_INPUT_PARAM] = s2DesignSearchInputSchema.parse(
+    params[DESIGN_SEARCH_INPUT_PARAMETER] = s2DesignSearchInputSchema.parse(
       parseS2DesignSearchInput(
-        customParams[S2_DESIGN_SEARCH_INPUT_PARAM] ?? "",
+        customParams[DESIGN_SEARCH_INPUT_PARAMETER] ?? "",
       ),
     );
   }

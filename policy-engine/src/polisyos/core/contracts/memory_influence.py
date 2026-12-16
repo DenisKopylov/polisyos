@@ -187,9 +187,9 @@ def build_memory_influence_record(
     boundary = _mapping(payload.get("authority_boundary"))
     return MemoryInfluenceRecord(
         run_id=run_id,
-        memory_id=_text(payload.get("memory_id") or payload.get("lesson_id")),
+        memory_id=_to_trimmed_text(payload.get("memory_id") or payload.get("lesson_id")),
         memory_kind=_enum_value(payload.get("kind") or payload.get("memory_kind")),
-        source_run_id=_text(payload.get("source_run_id")),
+        source_run_id=_to_trimmed_text(payload.get("source_run_id")),
         source_kind=_enum_value(boundary.get("source_kind")),
         source_status=_enum_value(boundary.get("source_status")),
         influence_modes=tuple(str(mode) for mode in applicability["influence_modes"]),
@@ -270,7 +270,9 @@ def _evaluate_payload_applicability(
         blocked.append("expired")
     else:
         reasons.append("not_expired")
-    if _text(scope.get("task_family") or "policy") != _text(context.get("task_family") or "policy"):
+    if _to_trimmed_text(scope.get("task_family") or "policy") != _to_trimmed_text(
+        context.get("task_family") or "policy"
+    ):
         blocked.append("task_family_mismatch")
     else:
         reasons.append("task_family_match")
@@ -301,33 +303,37 @@ def _check_scope(
     reasons: list[str],
     blocked: list[str],
 ) -> None:
-    visibility = _text(scope.get("visibility") or "domain")
+    visibility = _to_trimmed_text(scope.get("visibility") or "domain")
     if visibility == "local_run":
-        if _text(payload.get("source_run_id")) != _text(context.get("run_id")):
+        if _to_trimmed_text(payload.get("source_run_id")) != _to_trimmed_text(
+            context.get("run_id")
+        ):
             blocked.append("run_scope_mismatch")
         else:
             reasons.append("run_scope_match")
         return
     if visibility == "tenant":
-        if not _text(scope.get("tenant_hash")) or _text(scope.get("tenant_hash")) != _text(
-            context.get("tenant_hash")
-        ):
+        if not _to_trimmed_text(scope.get("tenant_hash")) or _to_trimmed_text(
+            scope.get("tenant_hash")
+        ) != _to_trimmed_text(context.get("tenant_hash")):
             blocked.append("tenant_scope_mismatch")
         else:
             reasons.append("tenant_scope_match")
         return
     if visibility == "domain":
-        if _text(scope.get("domain") or "general") != _text(context.get("domain") or "general"):
+        if _to_trimmed_text(scope.get("domain") or "general") != _to_trimmed_text(
+            context.get("domain") or "general"
+        ):
             blocked.append("domain_scope_mismatch")
         else:
             reasons.append("domain_scope_match")
     else:
         reasons.append("global_public_scope")
     for key in ("workflow_id", "method_family"):
-        expected = _text(scope.get(key))
+        expected = _to_trimmed_text(scope.get(key))
         if not expected:
             continue
-        if expected != _text(context.get(key)):
+        if expected != _to_trimmed_text(context.get(key)):
             blocked.append(f"{key}_mismatch")
         else:
             reasons.append(f"{key}_match")
@@ -382,10 +388,10 @@ def _mapping(value: object) -> dict[str, Any]:
 
 def _enum_value(value: object) -> str:
     raw = getattr(value, "value", value)
-    return _text(raw)
+    return _to_trimmed_text(raw)
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

@@ -289,7 +289,7 @@ def _text_output(comparisons: list[Comparison], warnings: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _emit(content: str, *, output: Path | None) -> None:
+def _write_output_or_stdout(content: str, *, output: Path | None) -> None:
     if output is not None:
         atomic_write_text(output, content if content.endswith("\n") else content + "\n")
         return
@@ -326,7 +326,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         structured_format = (
             args.output_format if args.output_format in {"json", "junit"} else "text"
         )
-        _emit(format_tool_result(result, output_format=structured_format), output=args.output)
+        _write_output_or_stdout(
+            format_tool_result(result, output_format=structured_format), output=args.output
+        )
         return 2
 
     comparisons, warnings = compare_benchmarks(
@@ -344,7 +346,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1 if any(not c.passed for c in comparisons) else 0
 
     if args.output_format == "text":
-        _emit(_text_output(comparisons, warnings), output=args.output)
+        _write_output_or_stdout(_text_output(comparisons, warnings), output=args.output)
     else:
         result = _structured_result(
             comparisons,
@@ -352,7 +354,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             latency_threshold=args.latency_threshold,
             throughput_threshold=args.throughput_threshold,
         )
-        _emit(format_tool_result(result, output_format=args.output_format), output=args.output)
+        _write_output_or_stdout(
+            format_tool_result(result, output_format=args.output_format), output=args.output
+        )
 
     # Exit with error if any benchmark failed
     if comparisons and not all(c.passed for c in comparisons):

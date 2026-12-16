@@ -37,7 +37,7 @@ is restored. Public helper lifecycle remains distinct:
 
 | Helper/input | Observable contract |
 | --- | --- |
-| `split_to_bundle(model)`, `load_policy(model)` | Preserve the ready model's identity. |
+| `as_problem_policy_model_bundle(model)`, `load_policy(model)` | Preserve the ready model's identity. |
 | `migrate_policy_ir(mapping)` at `1.0` | Validate the complete Trinity bundle and return that same mapping. |
 | `migrate_policy_ir_identity(mapping)` | Validate, then return a normalized Python-mode model dump including defaults. |
 | `load_trinity_bundle(...)` | Return `(model, None)`; shape loading alone is not migration admission. |

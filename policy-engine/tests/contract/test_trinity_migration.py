@@ -5,7 +5,10 @@ from __future__ import annotations
 import pytest
 
 from polisyos.ir.loading.loaders import PolicyLoadError, load_policy, load_trinity
-from polisyos.ir.migrations.trinity_migration import is_trinity_migrated, split_to_bundle
+from polisyos.ir.migrations.trinity_migration import (
+    as_problem_policy_model_bundle,
+    is_trinity_migrated,
+)
 from polisyos.ir.trinity import TrinityBundle
 
 ZERO_REF = "sha256:" + "0" * 64
@@ -49,7 +52,7 @@ def _bundle_payload() -> dict:
 
 
 def test_split_to_bundle_accepts_mapping() -> None:
-    bundle = split_to_bundle(_bundle_payload())
+    bundle = as_problem_policy_model_bundle(_bundle_payload())
     assert isinstance(bundle, TrinityBundle)
     assert bundle.policy_spec.policy_id == "ps_test"
 

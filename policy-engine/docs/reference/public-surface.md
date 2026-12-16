@@ -11073,7 +11073,7 @@ SourceSnippet
 WebEvidenceBundle
 build_scholar_academic_evidence_report
 build_scholar_academic_evidence_report_from_web_bundle
-build_scholar_spine_evidence_binding
+build_scholar_policy_case_evidence_binding
 enrich_topic
 normalize_scholar_academic_evidence_report
 persist_knowledge_bundle_payload
@@ -11128,7 +11128,6 @@ WebEvidenceBundle
 WebSearchHit
 WebSearchProvider
 WikipediaOpenSearchProvider
-anti_seo_score
 apply_adaptive_query_reformulation
 build_research_brief
 build_source_metadata
@@ -11139,12 +11138,13 @@ detect_paywall
 fetch_and_find_in_page
 fetch_open_page
 find_in_page
-lexical_support_score
+lexical_match_score
+local_source_key_from_url_and_content
 plan_query_graph
 reconstruct_openalex_abstract
 sanitize_untrusted_text
 score_search_hit
-source_id_from_url
+search_spam_penalty
 source_rank_key
 validate_content_type
 validate_fetch_url
@@ -11178,7 +11178,7 @@ SourceSnippet
 WebEvidenceBundle
 build_scholar_academic_evidence_report
 build_scholar_academic_evidence_report_from_web_bundle
-build_scholar_spine_evidence_binding
+build_scholar_policy_case_evidence_binding
 enrich_topic
 normalize_scholar_academic_evidence_report
 persist_knowledge_bundle_payload

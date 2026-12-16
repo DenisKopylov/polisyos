@@ -14,8 +14,8 @@ from polisyos.fabric.entity_resolution import (
     AdministrativeChange,
     EntityMatchStore,
     EntityRecord,
-    ProbabilisticEntityResolver,
     SimulationSource,
+    WeightedEntityMatchResolver,
     persist_simulation_source,
     simulation_basis_ref,
 )
@@ -45,7 +45,7 @@ def _source_case(
         )
         for source in ("town", "district")
     ]
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
     candidate = resolver.resolve(records, min_confidence=0)[0]
     source_refs = [
         persist_simulation_source(

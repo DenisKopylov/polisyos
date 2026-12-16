@@ -164,7 +164,7 @@ files = sorted(path for path in root.rglob("*.py") if path.is_file())
 print(f"denominator: {len(files)} Python files under {root}")
 for symbol in (
     "build_policy_grounding_matrix_report",
-    "normalize_policy_grounding_matrix",
+    "recompute_policy_grounding_matrix",
 ):
     print(f"{symbol}:")
     for path in files:

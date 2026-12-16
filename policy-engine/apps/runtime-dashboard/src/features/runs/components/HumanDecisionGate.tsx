@@ -9,7 +9,7 @@ import {
 } from "@polisyos/atlas-ui";
 
 import type {
-  CapturedHumanDecisionGate,
+  CapturedHumanDecisionGateResponse,
   HumanDecisionMutationRequest,
 } from "@/features/runs/api/useHumanDecisions";
 import {
@@ -30,7 +30,7 @@ import {
 
 type HumanDecisionGateProps = Readonly<{
   canMutate: boolean;
-  captured: CapturedHumanDecisionGate;
+  captured: CapturedHumanDecisionGateResponse;
   onOpenEvidence: (artifactDigest: string) => Promise<void>;
   onSubmit: (input: HumanDecisionFormInput) => Promise<void>;
 }>;

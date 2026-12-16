@@ -60,10 +60,38 @@ def test_real_production_clock_varies_but_full_verified_semantics_recompute(
     actual_j_family_pair, actual_j_catalog
 ):
     old, new, _ = actual_j_family_pair
+    from pydantic import ValidationError
+
+    from polisyos.pdc import gy_content_hash
+    from polisyos.runtime.quality.authority import OutcomeReplayProof
+
     old_raw, new_raw = old._frozen_final_output(), new._frozen_final_output()
     assert old_raw != new_raw
     old_sem, new_sem = _semantics(old_raw, actual_j_catalog), _semantics(new_raw, actual_j_catalog)
     for row in (old_sem, new_sem):
+        compared = row[owner.OUTCOME_REPLAY_PATH]["replay_proof"]
+        assert compared["output_hash"].startswith("semantic:sha256:")
+        run = row[owner.OUTCOME_RUN_PATH]
+        assert compared["input_hashes"] == run["input_hashes"]
+        assert compared["output_hash"] == run["output_hash"]
+        receipt = run["http_receipts"]["readback"]
+        assert receipt["observed_search_exit_contract_hash"] == compared["output_hash"]
+        assert compared["schema_version"] == "policyos.runtime.outcome_replay_proof.v2"
+        assert compared["level_proofs"][2]["output_hash"] == compared["output_hash"]
+        proof = row[owner.OUTCOME_RUN_PATH]["production_loop_run_proof"]
+        audit = {
+            "producer_roots": compared["producer_roots"],
+            "output_cas_refs": [
+                ref for ref in proof["output_cas_refs"] if ref != proof["output_replay_proof_ref"]
+            ],
+            "output_cas_manifest_profiles": compared["output_cas_manifest_profiles"],
+        }
+        observed = compared["level_proofs"][2]["input_hash"]
+        assert observed == "semantic:" + gy_content_hash(audit)
+        audit.pop("output_cas_manifest_profiles")
+        assert observed != "semantic:" + gy_content_hash(audit)
+        with pytest.raises(ValidationError, match="output_hash"):
+            OutcomeReplayProof.model_validate(compared)
         row[owner.OUTCOME_RUN_PATH].pop("gx_validator_status")
         row[owner.OUTCOME_RUN_PATH].pop("gx_validation")
     issues = []
@@ -115,6 +143,23 @@ def test_recorded_cas_closure_refuses_detached_content_while_markers_remain(
         _semantics(changed, actual_j_catalog)
 
 
+@pytest.mark.parametrize("substitute", [False, True])
+def test_recorded_get_digest_cannot_be_repaired_by_projection(
+    actual_j_family_pair, actual_j_catalog, substitute
+):
+    """Keep all proof markers but detach the independent GET observation."""
+    old, new, _ = actual_j_family_pair
+    changed = old._frozen_final_output()
+    readback = changed[owner.OUTCOME_RUN_PATH]["http_receipts"]["readback"]
+    name = "observed_search_exit_contract_hash"
+    original = readback.pop(name)
+    if substitute:
+        readback[name] = new._frozen_final_output()[owner.OUTCOME_RUN_PATH]["output_hash"]
+        assert readback[name] != original
+    with pytest.raises(owner.LoopFamilyCustodyError, match="get_contract_hash_drift"):
+        _semantics(changed, actual_j_catalog)
+
+
 def test_comparison_preserves_unknown_fields_and_original_scope(
     actual_j_family_pair, actual_j_catalog
 ):
@@ -135,8 +180,17 @@ def test_full_recorded_gx_is_replayed_and_failed_marker_cannot_disappear(
     old, new, _ = actual_j_family_pair
     recorded = old._frozen_final_output()
     actual_reader = owner._read_json
+    from tools.quality.validation import check_layer3_gy_generated_public_lifecycle_audit as audit
+
     actual_comparator = owner._compare_j_current_outputs
+    actual_inventory = audit.validate_gy_lifecycle_registry
+    inventories = []
     comparisons = []
+
+    def observe_inventory(root):
+        inventory = actual_inventory(root)
+        inventories.append(inventory)
+        return inventory
 
     def read_recorded(path, issues):
         relative = path.relative_to(REPO_ROOT).as_posix()
@@ -147,7 +201,10 @@ def test_full_recorded_gx_is_replayed_and_failed_marker_cannot_disappear(
     def compare_actual(**kwargs):
         assert kwargs["fresh"] is new
         comparisons.append(kwargs["fresh"])
-        return actual_comparator(**kwargs)
+        assert kwargs["issues"] == []
+        result = actual_comparator(**kwargs)
+        assert kwargs["issues"] == []
+        return result
 
     # Exercise the real CLI owner's handoff, not only its direct comparator.
     # Both families were produced by the actual durable worker and full GX.
@@ -155,8 +212,25 @@ def test_full_recorded_gx_is_replayed_and_failed_marker_cannot_disappear(
         gate.setattr(owner, "build_live_loop_artifacts", lambda repo_root: new)
         gate.setattr(owner, "_read_json", read_recorded)
         gate.setattr(owner, "_compare_j_current_outputs", compare_actual)
+        gate.setattr(audit, "validate_gy_lifecycle_registry", observe_inventory)
         report = owner.validate(REPO_ROOT, write=False)
     assert len(comparisons) == 1
+    # The CLI must also propagate the independent on-disk registry result
+    # exactly. A successful replay cannot clear a repository-level refusal.
+    (inventory,) = inventories
+    assert report["issues"] == inventory["issues"]
+    assert report["status"] == inventory["status"]
+    assert report["status"] == ("fail" if report["issues"] else "pass")
+
+    # Exercise the historical expected-red control explicitly on BOTH actual
+    # runs. The current GX owner now passes the unchanged readiness manifests.
+    failed_issues = []
+    for family in (recorded, new._frozen_final_output()):
+        run = copy.deepcopy(family[owner.OUTCOME_RUN_PATH])
+        assert run["gx_validator_status"] == run["gx_validation"]["status"] == "pass"
+        assert run["gx_validation"]["finding_identities"] == []
+        run["gx_validator_status"] = run["gx_validation"]["status"] = "expected_red"
+        owner._validate_gx_status_fields(run, failed_issues)
     expected = [
         {
             "code": "layer3_gy_outcome_gx_not_passed",
@@ -166,10 +240,7 @@ def test_full_recorded_gx_is_replayed_and_failed_marker_cannot_disappear(
         },
         {"code": "layer3_gy_outcome_gx_report_not_passed", "path": owner.OUTCOME_RUN_PATH},
     ] * 2
-    assert report["status"] == "fail"
-    assert sorted(json.dumps(row, sort_keys=True) for row in report["issues"]) == sorted(
-        json.dumps(row, sort_keys=True) for row in expected
-    )
+    assert failed_issues == expected
     corrupted = old._frozen_final_output()
     corrupted[owner.OUTCOME_RUN_PATH]["gx_validation"]["report_sha256"] = "sha256:" + "a" * 64
     issues = []
@@ -279,6 +350,22 @@ def test_recorded_refusal_capsule_requires_complete_actual_recomputation(
         s1.append((value.model_dump(mode="json"), decision.model_dump(mode="json")))
         return decision
 
+    original_finish = owner._RecordedProductionRecomputation.finish
+    rejected_stores = []
+
+    def finish(execution, semantics, context):
+        # The same verified bytes under a detached store cannot witness
+        # the actual replay. Keep the evidence, arguments and output intact.
+        other = copy.copy(context["store"])
+        assert other is not context["store"]
+        with pytest.raises(
+            owner.LoopFamilyCustodyError, match="production_recorded_replay_store_mismatch"
+        ):
+            original_finish(execution, semantics, {**context, "store": other})
+        rejected_stores.append(other)
+        return original_finish(execution, semantics, context)
+
+    monkeypatch.setattr(owner._RecordedProductionRecomputation, "finish", finish)
     monkeypatch.setattr(loop, "resolve_production_case_admission", resolve)
     monkeypatch.setattr(loop, "compose_graded_outcome", compose)
     result = owner._j_family_semantics(
@@ -303,11 +390,12 @@ def test_recorded_refusal_capsule_requires_complete_actual_recomputation(
     fresh_result = owner._j_family_semantics(
         payloads=new._frozen_final_output(), repo_root=REPO_ROOT, catalog=actual_j_catalog
     )
+    assert len(rejected_stores) == 2
     assert recorded._compare_to_current(fresh_result[3], new) == []
     basis = owner._VerifiedLoopFamily(
         payload, exit_readback=recorded, issuer=owner._LIVE_LOOP_ISSUER
     )
-    assert owner.freeze_pre_gx_output_family(basis) == json.loads(
+    assert owner.capture_admitted_output_family(basis) == json.loads(
         owner._pre_gx_family_bytes(payload)
     )
 
@@ -463,7 +551,7 @@ def test_production_witness_projection_rejects_complete_raw_mutation_quantity(
     admission = loop.resolve_production_case_admission(
         store=store,
         receipt_ref=packet["admission_ref"],
-        request_ref=packet["request_ref"],
+        request_ref=store.intake_ref_for_admission(packet["request_ref"], packet["admission_ref"]),
         catalog=actual_j_catalog,
         repo_root=REPO_ROOT,
     )

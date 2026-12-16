@@ -84,7 +84,7 @@ from polisyos.runtime.http.services.artifact_inspector import (
 )
 from polisyos.runtime.http.services.bureaucratic_docx import (
     BureaucraticDocxUnavailableError,
-    render_editable_bureaucratic_docx,
+    render_editable_policy_draft_docx,
 )
 from polisyos.runtime.http.services.bureaucratic_rendering import (
     BureaucraticExportFormatUnavailableError,
@@ -1518,7 +1518,7 @@ if router is not None:
         editable_docx = None
         if body.include_editable_docx:
             try:
-                editable_docx = render_editable_bureaucratic_docx(document)
+                editable_docx = render_editable_policy_draft_docx(document)
             except BureaucraticDocxUnavailableError as exc:
                 raise not_acceptable(
                     "The editable draft is unavailable. The authorized HTML draft can be printed.",

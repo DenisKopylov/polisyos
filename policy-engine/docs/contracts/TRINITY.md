@@ -180,9 +180,11 @@ It handles canonical Trinity-era `policy_ir` payloads; the current registered
 baseline is version `1.0`, and no schema-transition edge is registered at this
 source pin. The helper explicitly rejects legacy non-Trinity payloads,
 including `schema_version` values beginning with `2.` and payloads containing
-a `semantic` key. The package also provides `split_to_bundle()` and
+a `semantic` key. The package also provides `as_problem_policy_model_bundle()` and
 `is_trinity_migrated()` as Trinity validation helpers in
-`polisyos.ir.migrations.trinity_migration`.
+`polisyos.ir.migrations.trinity_migration`. Callers of the former `split_to_bundle()`
+should use `as_problem_policy_model_bundle()`. It returns a supplied bundle or
+validates a mapping against the current bundle model. It performs no version upgrade.
 
 Older planning and contract documents refer to `PolicySurfaceIR` and
 `polisyos.ir.legacy.migrations`. Those are historical migration notes, not

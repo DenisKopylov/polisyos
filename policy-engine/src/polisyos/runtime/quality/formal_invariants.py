@@ -612,10 +612,10 @@ def _semantic_issues(
     repo_root: Path,
 ) -> list[FormalInvariantIssue]:
     issues: list[FormalInvariantIssue] = []
-    check_type = _text(row.get("accepted_check_type")).casefold()
-    criticality = _text(row.get("criticality")).casefold()
-    status = _text(row.get("status")).casefold()
-    model_property = _text(row.get("model_property"))
+    check_type = _to_trimmed_text(row.get("accepted_check_type")).casefold()
+    criticality = _to_trimmed_text(row.get("criticality")).casefold()
+    status = _to_trimmed_text(row.get("status")).casefold()
+    model_property = _to_trimmed_text(row.get("model_property"))
 
     if check_type and check_type not in ACCEPTED_CHECK_TYPES | UNIT_TEST_ONLY_CHECKS:
         issues.append(
@@ -1381,7 +1381,9 @@ def _reissue_liveness_issues(
     field = f"reissue[{index}]"
     deadline_s = _effective_deadline_s(record)
     elapsed_s = _elapsed_s(record)
-    terminal = state in _REISSUE_TERMINAL_STATUSES or bool(_text(record.get("resolution_ref")))
+    terminal = state in _REISSUE_TERMINAL_STATUSES or bool(
+        _to_trimmed_text(record.get("resolution_ref"))
+    )
     if not terminal and deadline_s is None:
         issues.append(
             _liveness_issue(
@@ -1464,18 +1466,18 @@ def _mapping_rows(value: object) -> tuple[Mapping[str, Any], ...]:
 
 def _state(record: Mapping[str, Any]) -> str:
     return (
-        _text(record.get("state"))
-        or _text(record.get("status"))
-        or _text(record.get("liveness_state"))
+        _to_trimmed_text(record.get("state"))
+        or _to_trimmed_text(record.get("status"))
+        or _to_trimmed_text(record.get("liveness_state"))
         or "unknown"
     ).casefold()
 
 
 def _producer_key(record: Mapping[str, Any]) -> str:
     return (
-        _text(record.get("producer_key"))
-        or _text(record.get("producer_component"))
-        or _text(record.get("case_id"))
+        _to_trimmed_text(record.get("producer_key"))
+        or _to_trimmed_text(record.get("producer_component"))
+        or _to_trimmed_text(record.get("case_id"))
         or "unknown"
     )
 
@@ -1515,8 +1517,8 @@ def _has_escalation_signal(record: Mapping[str, Any]) -> bool:
     state = _state(record)
     return (
         state in _LIVENESS_ESCALATION_STATES
-        or bool(_text(record.get("escalation_ref")))
-        or bool(_text(record.get("runtime_escalation_ref")))
+        or bool(_to_trimmed_text(record.get("escalation_ref")))
+        or bool(_to_trimmed_text(record.get("runtime_escalation_ref")))
         or bool(_mapping_rows(record.get("blockers")))
         or bool(_mapping_rows(record.get("liveness_blockers")))
     )
@@ -1607,7 +1609,7 @@ def _non_empty_string(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

@@ -53,7 +53,7 @@ from polisyos.runtime.quality.capability_index import (
 from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
     Layer3GXDataHomeBlockedError,
-    build_g1_request_dicts_from_data_home,
+    build_case_grounding_search_requests,
     load_layer3_gx_concept_alias_graph,
     load_layer3_gx_data_home,
     read_layer3_gx_construct_bundle_id,
@@ -1567,7 +1567,7 @@ def _default_requests(
     repo_root: Path | None = None,
 ) -> tuple[Layer3G1SubstrateSearchRequest, ...]:
     root = REPO_ROOT if repo_root is None else Path(repo_root)
-    request_payloads = build_g1_request_dicts_from_data_home(root)
+    request_payloads = build_case_grounding_search_requests(root)
     return tuple(
         Layer3G1SubstrateSearchRequest.model_validate(payload) for payload in request_payloads
     )

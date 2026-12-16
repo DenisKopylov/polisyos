@@ -3,7 +3,7 @@
 from polisyos.fabric.numerics.finite import (
     ensure_finite_float,
     ensure_non_negative_finite,
-    ensure_probability,
+    ensure_unit_interval,
     finite_or_none,
     is_finite_number,
 )
@@ -11,7 +11,7 @@ from polisyos.fabric.numerics.finite import (
 __all__ = [
     "ensure_finite_float",
     "ensure_non_negative_finite",
-    "ensure_probability",
+    "ensure_unit_interval",
     "finite_or_none",
     "is_finite_number",
 ]

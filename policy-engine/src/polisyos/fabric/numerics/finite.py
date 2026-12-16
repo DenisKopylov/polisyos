@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ensure_finite_float",
     "ensure_non_negative_finite",
-    "ensure_probability",
+    "ensure_unit_interval",
     "finite_or_none",
     "is_finite_number",
 ]
@@ -43,7 +43,7 @@ def ensure_non_negative_finite(value: object, *, what: str) -> float:
     return numeric
 
 
-def ensure_probability(value: object, *, what: str, clamp: bool = False) -> float:
+def ensure_unit_interval(value: object, *, what: str, clamp: bool = False) -> float:
     """Return a finite normalized score in ``[0, 1]``."""
     numeric = ensure_finite_float(value, what=what)
     if 0.0 <= numeric <= 1.0:

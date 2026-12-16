@@ -19,7 +19,7 @@ from polisyos.scholar.search.cache import UrlFetchCache
 from polisyos.scholar.search.fetcher import (
     fetch_and_find_in_page,
     fetch_open_page,
-    source_id_from_url,
+    local_source_key_from_url_and_content,
 )
 from polisyos.scholar.search.models import (
     ClaimSupportLink,
@@ -52,7 +52,7 @@ from polisyos.scholar.search.scoring import (
     compress_page_to_snippets,
     detect_conflict_score,
     detect_duplicate_source_id,
-    lexical_support_score,
+    lexical_match_score,
     score_search_hit,
     source_rank_key,
 )
@@ -479,7 +479,7 @@ class ScholarDeepSearchService:
             ]
             for hit, fetch_result, snippets in await asyncio.gather(*fetch_tasks):
                 seen_urls.add(str(hit.url))
-                source_id = source_id_from_url(
+                source_id = local_source_key_from_url_and_content(
                     fetch_result.final_url,
                     fetch_result.content_sha256,
                 )
@@ -614,7 +614,7 @@ class ScholarDeepSearchService:
         snippets = []
         if fetch_result.status not in {"error", "blocked"}:
             snippets = compress_page_to_snippets(
-                source_id=source_id_from_url(
+                source_id=local_source_key_from_url_and_content(
                     fetch_result.final_url,
                     fetch_result.content_sha256,
                 ),
@@ -699,7 +699,7 @@ def _build_claim_supports(
         )
     for _index, (claim_id, claim_text, requirement) in enumerate(claim_rows):
         ranked = sorted(
-            ((lexical_support_score(claim_text, snippet.text), snippet) for snippet in snippets),
+            ((lexical_match_score(claim_text, snippet.text), snippet) for snippet in snippets),
             key=lambda item: (-item[0], item[1].source_id, item[1].snippet_id),
         )
         selected = [(score, snippet) for score, snippet in ranked if score > 0][:8]

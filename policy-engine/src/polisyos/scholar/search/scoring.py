@@ -49,7 +49,7 @@ def score_search_hit(hit: WebSearchHit) -> float:
     quality = rank_score + _domain_quality_boost(domain)
     if hit.source_type in {"government", "academic", "law"}:
         quality += 0.20
-    quality -= anti_seo_score(str(hit.url), title=hit.title, text=hit.snippet)
+    quality -= search_spam_penalty(str(hit.url), title=hit.title, text=hit.snippet)
     return round(max(0.0, quality), 6)
 
 
@@ -68,7 +68,7 @@ def build_source_metadata(
             0,
             int((datetime.now(UTC) - published_at).total_seconds() // 86400),
         )
-    anti_seo = anti_seo_score(str(hit.url), title=fetch.title or hit.title, text=fetch.text)
+    anti_seo = search_spam_penalty(str(hit.url), title=fetch.title or hit.title, text=fetch.text)
     quality = max(
         0.0,
         score_search_hit(hit)
@@ -204,7 +204,7 @@ def compress_page_to_snippets(
     return snippets
 
 
-def lexical_support_score(claim_text: str, snippet_text: str) -> float:
+def lexical_match_score(claim_text: str, snippet_text: str) -> float:
     """Score claim/snippet overlap using token Jaccard similarity."""
     claim_terms = _tokenize(claim_text)
     snippet_terms = _tokenize(snippet_text)
@@ -232,7 +232,7 @@ def detect_conflict_score(
     return 0.0, None
 
 
-def anti_seo_score(url: str, *, title: str, text: str) -> float:
+def search_spam_penalty(url: str, *, title: str, text: str) -> float:
     """Penalize SEO spam, doorway pages, and low-signal marketing content."""
     combined = f"{url} {title} {text[:5000]}".lower()
     score = 0.0
@@ -292,12 +292,12 @@ def _polarity(text: str) -> int:
 
 
 __all__ = [
-    "anti_seo_score",
     "build_source_metadata",
     "compress_page_to_snippets",
     "detect_conflict_score",
     "detect_duplicate_source_id",
-    "lexical_support_score",
+    "lexical_match_score",
     "score_search_hit",
+    "search_spam_penalty",
     "source_rank_key",
 ]

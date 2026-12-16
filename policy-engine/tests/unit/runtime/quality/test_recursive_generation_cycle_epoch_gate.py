@@ -1457,6 +1457,7 @@ def _assert_constructor_contract(
 def _assert_task_44_export_contract(
     *,
     expected_decision_names: tuple[str, ...],
+    expected_owner_names: tuple[str, ...],
     decision_owner_names: set[str],
     decision_facade_names: set[str],
     decision_star_names: set[str],
@@ -1477,7 +1478,13 @@ def _assert_task_44_export_contract(
 ) -> None:
     expected_decision = set(expected_decision_names)
     assert len(expected_decision_names) == len(expected_decision)
-    assert decision_owner_names == expected_decision
+    expected_owner = set(expected_owner_names)
+    assert len(expected_owner) == len(expected_owner_names)
+    assert decision_owner_names == expected_owner
+    owner_only = expected_owner - expected_decision
+    assert owner_only.isdisjoint(core_public_names)
+    assert owner_only.isdisjoint(core_dir_names)
+    assert owner_only.isdisjoint(core_lazy_imports)
     assert decision_facade_names == expected_decision
     decision_direct_only = set(decision_direct_only_names)
     assert decision_direct_only.issubset(expected_decision)
@@ -1523,7 +1530,7 @@ def _assert_task_44_export_contract(
         "_DecisionValidityStateStore",
         "DecisionValidityStateStore",
         "EpochValidityPredicateClass",
-        "NoEpochTransitionVerifier",
+        "UnconfiguredEpochTransitionVerifier",
         "ArtifactEpochValidityAuthorityGate",
         "ArtifactEpochValidityN9EvidenceResolver",
         "ArtifactEpochValidityPreN9SubjectAuthority",
@@ -3010,10 +3017,9 @@ def test_task_44_public_export_denominator_is_exact() -> None:
     from polisyos.core.contracts import control, decision_validity
     from polisyos.scientist.validation import decision_validity as scientist_decision_validity
 
-    # This is the complete current owner contract, not only the originally
-    # reported epoch subset. Updating the public owner requires an explicit
-    # review of this frozen denominator and its facade projections.
-    expected_decision_names = (
+    # Freeze the module and package contracts independently. Capture helpers
+    # are package exports, while source receipts remain local to the owner.
+    shared_decision_names = (
         "DecisionBasisSection",
         "DecisionDependencyEvent",
         "DecisionDependencyKind",
@@ -3060,6 +3066,24 @@ def test_task_44_public_export_denominator_is_exact() -> None:
         "PreN9AdmittedCandidate",
         "PreN9EpochValiditySubjectStatement",
     )
+    expected_owner_names = (
+        *shared_decision_names,
+        "RegisteredMaterialization",
+        "RegisteredSQLAdmissionBinding",
+        "RegisteredSQLUseContract",
+        "SourceAdmissionCarrier",
+        "SourceAdmissionReceipt",
+        "SourceCurrentUseProjection",
+        "SourceRegistrationReceipt",
+        "source_admission_basis_digest",
+    )
+    expected_decision_names = (
+        *shared_decision_names,
+        "RegisteredSQLAdmissionBinding",
+        "RegisteredSQLCapture",
+        "RegisteredSQLUseContract",
+        "registered_sql_capture_input_refs",
+    )
     expected_control_facade_names = (
         "CatalogRunProfile",
         "CausalFrontierAreaRecord",
@@ -3074,7 +3098,9 @@ def test_task_44_public_export_denominator_is_exact() -> None:
         "ConnectorInfo",
         "ConnectorsListResponse",
         "ControlFailureEnvelope",
+        "ControlJobCancellationRequest",
         "ControlJobResponse",
+        "ControlJobState",
         "ControlOutboxEventInfo",
         "ControlOutboxEventsResponse",
         "ControlWorkerLeaseInfo",
@@ -3089,6 +3115,8 @@ def test_task_44_public_export_denominator_is_exact() -> None:
         "EpochValidityBatchResponse",
         "DataSourceBinding",
         "ExecutionProfile",
+        "ExploratoryQuestionSelection",
+        "FetchPlan",
         "WorkflowDataSourceBinding",
         "IngestRequest",
         "IngestResponse",
@@ -3099,9 +3127,16 @@ def test_task_44_public_export_denominator_is_exact() -> None:
         "LexSearchResultItem",
         "LexSourceRelationRefusal",
         "NaturalLanguageRunRequest",
+        "ObservationalHTERequestV2",
+        "ObservationalRunInput",
+        "ObservationalRunMethodSelection",
         "ProductionApprovalCurrentnessReceipt",
+        "RegisteredSQLGraphInputSelection",
+        "RunBudgetScope",
         "RunLaunchResponse",
         "WorkflowRunRequest",
+        "WorkflowStressObjectiveAdmission",
+        "WorkflowStressObjectiveIntent",
         "require_production_approval_currentness_receipt",
     )
     control_epoch_names = ("EpochValidityBatchRequest", "EpochValidityBatchResponse")
@@ -3112,11 +3147,12 @@ def test_task_44_public_export_denominator_is_exact() -> None:
         "DecisionLifecycleJobState",
         "DecisionValidityTransition",
     )
-    control_direct_only_names = ("DecisionValidityEventResponse",)
+    control_direct_only_names = ("DecisionValidityEventResponse", "ExploratoryQuestionSelection")
     core_control_names = tuple(core_contracts._MODULE_SYMBOLS[".control"])
     core_decision_names = tuple(core_contracts._MODULE_SYMBOLS[".decision_validity"])
     contract = {
         "expected_decision_names": expected_decision_names,
+        "expected_owner_names": expected_owner_names,
         "decision_owner_names": set(decision_validity.__all__),
         "decision_facade_names": set(core_decision_names),
         "decision_star_names": set(core_contracts.__all__) & set(expected_decision_names),
@@ -3140,7 +3176,7 @@ def test_task_44_public_export_denominator_is_exact() -> None:
     }
     _assert_task_44_export_contract(**contract)
 
-    assert tuple(decision_validity.__all__) == expected_decision_names
+    assert tuple(decision_validity.__all__) == expected_owner_names
     assert tuple(name for name in core_control_names if name.startswith("EpochValidityBatch")) == (
         control_epoch_names
     )
@@ -3165,12 +3201,20 @@ def test_task_44_public_export_denominator_is_exact() -> None:
     for forbidden in (
         "_DecisionValidityStateStore",
         "DecisionValidityStateStore",
-        "NoEpochTransitionVerifier",
+        "UnconfiguredEpochTransitionVerifier",
     ):
         assert forbidden not in scientist_validation.__dict__
 
     # Removal and retargeting probes change real public members while retaining
     # the surrounding marker/schema shapes.
+    for key, names in (
+        ("decision_owner_names", contract["decision_owner_names"] - {"SourceAdmissionReceipt"}),
+        ("decision_facade_names", contract["decision_facade_names"] - {"RegisteredSQLCapture"}),
+        ("core_public_names", contract["core_public_names"] | {"SourceAdmissionReceipt"}),
+        ("control_star_names", contract["control_star_names"] | {"ExploratoryQuestionSelection"}),
+    ):
+        with pytest.raises(AssertionError):
+            _assert_task_44_export_contract(**{**contract, key: names})
     with pytest.raises(AssertionError):
         _assert_task_44_export_contract(
             **{
@@ -3199,7 +3243,7 @@ def test_task_44_public_export_denominator_is_exact() -> None:
             **{
                 **contract,
                 "control_owner_names": contract["control_owner_names"]
-                | {"NoEpochTransitionVerifier"},
+                | {"UnconfiguredEpochTransitionVerifier"},
             }
         )
     with pytest.raises(AssertionError):

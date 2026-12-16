@@ -62,10 +62,10 @@ def _require_entity_resolution_manifest(
 
 def _scoped(candidate: EntityMatchCandidate) -> bool:
     """Require both originals on every v2 result, including rejected overrides."""
-    from .resolver import ProbabilisticEntityResolver
+    from .resolver import WeightedEntityMatchResolver
 
     left, right = candidate.left_record, candidate.right_record
-    if left is None and right is None and candidate.method != ProbabilisticEntityResolver().method:
+    if left is None and right is None and candidate.method != WeightedEntityMatchResolver().method:
         return False
     if left is None or right is None:
         raise ValueError("Scoped entity match requires both source records")

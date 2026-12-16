@@ -19,8 +19,8 @@ from benchmarks.reporting import (  # noqa: E402
     build_preflight,
     build_report_payload,
     print_preflight,
-    suite_overall_status_from_counts,
     summarize_report_outcomes,
+    summarize_suite_execution_status,
 )
 from benchmarks.runtime import resolve_mode, resolve_tier  # noqa: E402
 from benchmarks.temporal.common import (  # noqa: E402
@@ -53,7 +53,7 @@ def _build_payload(mode: str, *, quiet: bool) -> dict[str, object]:
     )
     scorecard["checks"]["all_registered_cases_evaluated"] = all_cases_evaluated
     scorecard["passes_all"] = bool(scorecard["passes_all"]) and all_cases_evaluated
-    suite_status = suite_overall_status_from_counts(counts)
+    suite_status = summarize_suite_execution_status(counts)
     if suite_status == "passed" and not scorecard["passes_all"]:
         suite_status = "failed"
     public_claim_eligible = bool(scorecard["passes_all"])

@@ -860,7 +860,9 @@ def test_review_request_is_not_satisfied_by_an_unrelated_gate_decision(
         persist_causal_graph_model,
     )
     from polisyos.ir.governance.gate import GateDecision, GateVerdict
-    from polisyos.scientist.governance.passes.human_review_pass import HumanReviewRequiredPass
+    from polisyos.scientist.governance.passes.human_review_pass import (
+        UnsupportedGraphEdgeReviewRequestPass,
+    )
     from polisyos.scientist.nodes.builtins.governance.governance_gate_requests import (
         _create_gate_request,
         _serialize_gate_request_ref,
@@ -868,7 +870,9 @@ def test_review_request_is_not_satisfied_by_an_unrelated_gate_decision(
     from polisyos.scientist.orchestration.kernel.gate_protocol import HumanGateProtocol
 
     monkeypatch.setattr(
-        run_governance, "_RUNTIME_PIPELINE", ValidationPipeline([HumanReviewRequiredPass()])
+        run_governance,
+        "_RUNTIME_PIPELINE",
+        ValidationPipeline([UnsupportedGraphEdgeReviewRequestPass()]),
     )
     store = FileSystemCAS(tmp_path)
     registry_ref = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref

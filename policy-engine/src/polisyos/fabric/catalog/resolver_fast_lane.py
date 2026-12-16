@@ -18,7 +18,7 @@ from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.fabric.catalog.providers import resolve_catalog_providers
 from polisyos.fabric.catalog.registry import DataContractRegistry
 from polisyos.fabric.catalog.search import MetricSearcher
-from polisyos.fabric.catalog.source_bindings import SourceBinding, SourceBindingRegistry
+from polisyos.fabric.catalog.source_bindings import MetricSourceMapping, SourceBindingRegistry
 from polisyos.ir.connectors import TrustLevel
 
 if TYPE_CHECKING:
@@ -471,7 +471,7 @@ class FastLaneResolver:
     def _score_binding(
         self,
         *,
-        binding: SourceBinding,
+        binding: MetricSourceMapping,
         metric_match: float,
         need: DataNeed,
     ) -> tuple[float, float, float, int | None, str]:

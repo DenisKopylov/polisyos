@@ -15,7 +15,7 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.ir.artifacts.io import get_json_artifact
 
 from .models import EntityMatchCandidate, EntityRecord
-from .resolver import ProbabilisticEntityResolver
+from .resolver import WeightedEntityMatchResolver
 from .store import EntityMatchStore, _require_entity_resolution_manifest, _selected_ref_fields
 
 if TYPE_CHECKING:
@@ -167,7 +167,7 @@ def resolve_simulation_cohorts(
     matches = EntityMatchStore(store)
     batch = matches.load_candidates(batch_ref)
     candidate = next((c for c in batch.candidates if c.match_id == match_id), None)
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
     if (
         candidate is None
         or batch.method != resolver.method

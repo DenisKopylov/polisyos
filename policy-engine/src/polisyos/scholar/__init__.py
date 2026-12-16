@@ -35,7 +35,7 @@ __all__ = [
     "WebEvidenceBundle",
     "build_scholar_academic_evidence_report",
     "build_scholar_academic_evidence_report_from_web_bundle",
-    "build_scholar_spine_evidence_binding",
+    "build_scholar_policy_case_evidence_binding",
     "enrich_topic",
     "normalize_scholar_academic_evidence_report",
     "persist_knowledge_bundle_payload",
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
         scholar_academic_evidence_required as scholar_academic_evidence_required,
     )
     from polisyos.scholar._impl.spine import (
-        build_scholar_spine_evidence_binding as build_scholar_spine_evidence_binding,
+        build_scholar_policy_case_evidence_binding as build_scholar_policy_case_evidence_binding,
     )
     from polisyos.scholar.orchestrator.bundle import (
         persist_knowledge_bundle_payload as persist_knowledge_bundle_payload,
@@ -111,9 +111,9 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.scholar._impl.evidence",
         "SCHOLAR_ACADEMIC_EVIDENCE_SCHEMA_VERSION",
     ),
-    "build_scholar_spine_evidence_binding": (
+    "build_scholar_policy_case_evidence_binding": (
         "polisyos.scholar._impl.spine",
-        "build_scholar_spine_evidence_binding",
+        "build_scholar_policy_case_evidence_binding",
     ),
     "sanitize_untrusted_text": (
         "polisyos.scholar.search.security",

@@ -15,7 +15,7 @@
 #
 # Example: deep-import exception
 # [[exception]]
-# id = "GX-2026-04-DEEP-001"
+# id = "EXAMPLE-DEEP-IMPORT-001"
 # check = "deep_import"
 # owner = "team-polisyos"
 # reason = "Temporary direct import until a stable facade is extracted"

@@ -211,45 +211,47 @@ def _report_text_list(report: Mapping[str, Any], field: str) -> list[str] | None
     return value
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _normalized_expected_family_list(value: object, *, field: str) -> list[str]:
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise ValueError(f"fabric_source_selection_{field}_must_be_text_list")
-    return [normalized for item in value if (normalized := _text(item))]
+    return [normalized for item in value if (normalized := _to_trimmed_text(item))]
 
 
 def _source_id(source: dict[str, Any]) -> str:
-    return _text(source.get("source_id") or source.get("id") or source.get("binding_id"))
+    return _to_trimmed_text(source.get("source_id") or source.get("id") or source.get("binding_id"))
 
 
 def _source_family(source: dict[str, Any]) -> str:
-    return _text(
+    return _to_trimmed_text(
         source.get("source_family") or source.get("family") or source.get("data_source_family")
     )
 
 
 def _source_kind(source: dict[str, Any]) -> str:
-    return _text(source.get("source_kind") or source.get("kind") or source.get("evidence_kind"))
+    return _to_trimmed_text(
+        source.get("source_kind") or source.get("kind") or source.get("evidence_kind")
+    )
 
 
 def _status_pass(value: object) -> bool:
     if not isinstance(value, dict):
         return False
-    status = _text(value.get("status") or value.get("quality_status")).casefold()
+    status = _to_trimmed_text(value.get("status") or value.get("quality_status")).casefold()
     return status in {"pass", "passed", "ok", "success"}
 
 
 def _status_value(value: object) -> str:
     if not isinstance(value, dict):
         return ""
-    return _text(value.get("status") or value.get("quality_status")).casefold()
+    return _to_trimmed_text(value.get("status") or value.get("quality_status")).casefold()
 
 
 def _optional_text(value: object) -> str | None:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return text or None
 
 
@@ -278,7 +280,7 @@ def _issue(
     }
 
 
-def _status_from_issues(issues: list[dict[str, Any]]) -> str:
+def _worst_issue_status(issues: list[dict[str, Any]]) -> str:
     if any(issue.get("severity") == "fail" for issue in issues):
         return "fail"
     if any(issue.get("severity") == "warn" for issue in issues):
@@ -294,7 +296,7 @@ def _source_is_fixture_like(source: dict[str, Any]) -> bool:
             _source_id(source),
             _source_family(source),
             _source_kind(source),
-            _text(source.get("source_path")),
+            _to_trimmed_text(source.get("source_path")),
         ]
     ).casefold()
     return any(marker in haystack for marker in FIXTURE_MARKERS)
@@ -518,17 +520,19 @@ def _validate_selected_source(
             continue
         if isinstance(diagnostic, dict):
             status = _status_value(diagnostic)
-            diagnostic_code = _text(diagnostic.get("code") or diagnostic.get("reason_code"))
+            diagnostic_code = _to_trimmed_text(
+                diagnostic.get("code") or diagnostic.get("reason_code")
+            )
             issues.append(
                 _issue(
                     code=diagnostic_code or code,
                     source_id=source_id,
                     severity=("warn" if status in {"warn", "warning", "degraded"} else "fail"),
                     message=(
-                        _text(diagnostic.get("message"))
+                        _to_trimmed_text(diagnostic.get("message"))
                         or (f"Selected source {source_id} has failing {field} diagnostics.")
                     ),
-                    next_action=_text(diagnostic.get("next_action")) or next_action,
+                    next_action=_to_trimmed_text(diagnostic.get("next_action")) or next_action,
                 )
             )
             continue
@@ -541,7 +545,7 @@ def _validate_selected_source(
             )
         )
 
-    if _text(source.get("relevance_rationale")) == "":
+    if _to_trimmed_text(source.get("relevance_rationale")) == "":
         issues.append(
             _issue(
                 code="selected_source_missing_relevance_rationale",
@@ -585,7 +589,7 @@ def _validate_selected_source(
 
 def _validate_rejected_source(source: dict[str, Any]) -> list[dict[str, Any]]:
     source_id = _source_id(source)
-    reason_code = _text(source.get("reason_code"))
+    reason_code = _to_trimmed_text(source.get("reason_code"))
     if reason_code:
         return []
     code = (
@@ -616,8 +620,8 @@ def _scenario_data_requirements(
     return [
         requirement
         for requirement in requirements
-        if _text(requirement.get("domain")).casefold() == "data"
-        and _text(requirement.get("expected_family"))
+        if _to_trimmed_text(requirement.get("domain")).casefold() == "data"
+        and _to_trimmed_text(requirement.get("expected_family"))
     ]
 
 
@@ -625,9 +629,9 @@ def _scenario_expected_source_families(
     scenario_evidence_contract: Mapping[str, Any] | None,
 ) -> list[str]:
     return [
-        _text(requirement.get("expected_family"))
+        _to_trimmed_text(requirement.get("expected_family"))
         for requirement in _scenario_data_requirements(scenario_evidence_contract)
-        if _text(requirement.get("expected_family"))
+        if _to_trimmed_text(requirement.get("expected_family"))
     ]
 
 
@@ -666,18 +670,18 @@ def _scenario_contract_id_from_inputs(
 
 
 def _contract_finding_family(finding: Mapping[str, Any]) -> str:
-    return _text(finding.get("expected_family") or finding.get("source_family"))
+    return _to_trimmed_text(finding.get("expected_family") or finding.get("source_family"))
 
 
 def _contract_binding_status(finding: Mapping[str, Any]) -> str:
-    binding_status = _text(finding.get("binding_status")).casefold()
+    binding_status = _to_trimmed_text(finding.get("binding_status")).casefold()
     if binding_status in {"selected", "satisfied"}:
         return "satisfied"
     if binding_status in {"blocked", "missing"}:
         return "blocked"
     if binding_status in {"rejected", "failed"}:
         return "failed"
-    status = _text(finding.get("status")).casefold()
+    status = _to_trimmed_text(finding.get("status")).casefold()
     if status in {"satisfied", "pass", "passed", "ok"}:
         return "satisfied"
     if status in {"blocked", "missing"}:
@@ -742,7 +746,7 @@ def _source_family_contract_projection(
     for expected_family in sorted(expected_families):
         source_ids = selected_families.get(expected_family, [])
         finding = findings_by_family.get(expected_family)
-        candidate_ref = _text(finding.get("candidate_ref")) if finding else ""
+        candidate_ref = _to_trimmed_text(finding.get("candidate_ref")) if finding else ""
         candidate_selected = bool(candidate_ref and candidate_ref in selected_source_ids)
         if finding is not None and candidate_selected:
             projection = _contract_binding_projection(
@@ -766,7 +770,7 @@ def _source_family_contract_projection(
                 issues.append(
                     _issue(
                         code="source_contract_binding_unsatisfied",
-                        source_id=_text(finding.get("candidate_ref")) or None,
+                        source_id=_to_trimmed_text(finding.get("candidate_ref")) or None,
                         message=message,
                         next_action=(
                             "Complete the missing dictionary, schema, field, quality, "
@@ -840,7 +844,7 @@ def _source_family_contract_projection(
         issues.append(
             _issue(
                 code="source_family_mismatch",
-                source_id=_text(finding.get("candidate_ref")) if finding else None,
+                source_id=_to_trimmed_text(finding.get("candidate_ref")) if finding else None,
                 message=message,
                 next_action=(
                     "Select a Fabric source whose source_family matches the scenario "
@@ -879,7 +883,7 @@ def _classify_selected_sources(
         for binding in contract_projection.get("selected_contract_bindings") or []
         if isinstance(binding, Mapping) and _contract_binding_status(binding) == "satisfied"
         for source_id in binding.get("selected_source_ids") or []
-        if _text(source_id)
+        if _to_trimmed_text(source_id)
     }
     classified: list[dict[str, Any]] = []
     for source in selected_sources:
@@ -905,14 +909,14 @@ def _fabric_spine_bindings(
 ) -> dict[str, Any]:
     scenario_requirements = _scenario_data_requirements(scenario_evidence_contract)
     requirement_ids = [
-        _text(finding.get("requirement_id"))
+        _to_trimmed_text(finding.get("requirement_id"))
         for finding in contract_findings
-        if _text(finding.get("requirement_id"))
+        if _to_trimmed_text(finding.get("requirement_id"))
     ]
     requirement_ids.extend(
-        _text(requirement.get("requirement_id"))
+        _to_trimmed_text(requirement.get("requirement_id"))
         for requirement in scenario_requirements
-        if _text(requirement.get("requirement_id"))
+        if _to_trimmed_text(requirement.get("requirement_id"))
     )
     selected_bindings = [
         binding
@@ -935,19 +939,19 @@ def _fabric_spine_bindings(
         "consumed_requirement_ids": list(dict.fromkeys(requirement_ids)),
         "context_source_refs": [_source_id(source) for source in selected_sources],
         "selected_contract_binding_refs": [
-            _text(binding.get("candidate_ref"))
+            _to_trimmed_text(binding.get("candidate_ref"))
             for binding in selected_bindings
-            if _text(binding.get("candidate_ref"))
+            if _to_trimmed_text(binding.get("candidate_ref"))
         ],
         "rejected_contract_binding_refs": [
-            _text(binding.get("candidate_ref") or binding.get("requirement_id"))
+            _to_trimmed_text(binding.get("candidate_ref") or binding.get("requirement_id"))
             for binding in rejected_bindings
-            if _text(binding.get("candidate_ref") or binding.get("requirement_id"))
+            if _to_trimmed_text(binding.get("candidate_ref") or binding.get("requirement_id"))
         ],
         "blocked_requirement_ids": [
-            _text(blocker.get("requirement_id") or blocker.get("expected_family"))
+            _to_trimmed_text(blocker.get("requirement_id") or blocker.get("expected_family"))
             for blocker in blockers
-            if _text(blocker.get("requirement_id") or blocker.get("expected_family"))
+            if _to_trimmed_text(blocker.get("requirement_id") or blocker.get("expected_family"))
         ],
         "emitted_binding_statuses": [
             {
@@ -1005,7 +1009,7 @@ def build_fabric_source_selection_trace(
     expected_families = {
         source_family.casefold()
         for source_family in (expected_source_families or scenario_expected_families or [])
-        if _text(source_family)
+        if _to_trimmed_text(source_family)
     }
     contract_findings = _contract_binding_findings(production_data_contract_binding_report)
     scenario_contract_id = _scenario_contract_id_from_inputs(
@@ -1030,7 +1034,9 @@ def build_fabric_source_selection_trace(
         for source in candidate_sources
     ]
     normalized_selected_ids = {
-        _text(source_id) for source_id in selected_source_ids if _text(source_id)
+        _to_trimmed_text(source_id)
+        for source_id in selected_source_ids
+        if _to_trimmed_text(source_id)
     }
     selected_sources, selected_id_issues = _selected_sources_from_ids(
         candidate_sources=normalized_candidate_sources,
@@ -1079,7 +1085,7 @@ def build_fabric_source_selection_trace(
     )
     issues.extend(contract_projection["issues"])
 
-    status = _status_from_issues(issues)
+    status = _worst_issue_status(issues)
     trace = {
         "schema_version": SCHEMA_VERSION,
         "status": status,
@@ -1123,8 +1129,8 @@ def build_fabric_source_selection_trace(
                 blocker_refs=[issue.get("code") for issue in issues],
             )
         )
-    if _text(fabric_retrieval_trace_ref):
-        trace["fabric_retrieval_trace_ref"] = _text(fabric_retrieval_trace_ref)
+    if _to_trimmed_text(fabric_retrieval_trace_ref):
+        trace["fabric_retrieval_trace_ref"] = _to_trimmed_text(fabric_retrieval_trace_ref)
     return trace
 
 
@@ -1180,13 +1186,13 @@ def normalize_fabric_retrieval_trace(
     normalized = build_fabric_source_selection_trace(
         query_intent=query_intent,
         candidate_sources=candidate_sources,
-        selected_source_ids=[_text(source_id) for source_id in selected_source_ids],
+        selected_source_ids=[_to_trimmed_text(source_id) for source_id in selected_source_ids],
         rejected_sources=rejected_sources,
         expected_source_families=expected,
         canary_kind=canary_kind,
         materialization_refs=materialization_refs,
         production_data_evidence_context=production_data_evidence_context,
-        fabric_retrieval_trace_ref=_text(report.get("fabric_retrieval_trace_ref")),
+        fabric_retrieval_trace_ref=_to_trimmed_text(report.get("fabric_retrieval_trace_ref")),
         data_forge_snapshot_binding=data_forge_snapshot_binding,
         scenario_evidence_contract=scenario_contract_payload,
         production_data_contract_binding_report=contract_binding_report,
@@ -1218,7 +1224,7 @@ def normalize_fabric_retrieval_trace(
             )
         )
         normalized["issues"] = issues
-        normalized["status"] = _status_from_issues(issues)
+        normalized["status"] = _worst_issue_status(issues)
         normalized["blocking_issue_count"] = sum(
             1 for issue in issues if issue.get("severity") == "fail"
         )
@@ -1301,7 +1307,7 @@ def _derived_feature_bindings(
     *,
     source_facets: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    source_ref = _text(source_facets.get("source_ref"))
+    source_ref = _to_trimmed_text(source_facets.get("source_ref"))
     rows = source.get("derived_features") or source.get("derived_feature_bindings")
     features: list[dict[str, Any]] = []
     for row in _rows_from(rows):
@@ -1373,7 +1379,7 @@ def _refs_from_value(value: object) -> tuple[str, ...]:
     if value is None:
         return ()
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return (text,) if text else ()
     if isinstance(value, Mapping):
         ref = next(

@@ -616,7 +616,7 @@ def _render_payload(
     return ET.tostring(suite, encoding="unicode") + "\n"
 
 
-def _emit(content: str, *, output: Path | None) -> None:
+def _write_output_or_stdout(content: str, *, output: Path | None) -> None:
     if output is not None:
         atomic_write_text(output, content if content.endswith("\n") else content + "\n")
         return
@@ -695,7 +695,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             deep_copy_allowlist=deep_copy_allowlist,
         )
 
-    _emit(_render_payload(payload, args.output_format), output=args.output)
+    _write_output_or_stdout(_render_payload(payload, args.output_format), output=args.output)
     if args.output is not None:
         print(_phase1_result(payload).summary)
 

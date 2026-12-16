@@ -18,7 +18,7 @@ from polisyos.core.contracts.fabric import (
     ProvenanceCoreRefModel,
 )
 from polisyos.fabric.evidence import persist_provenance_graph
-from polisyos.fabric.numerics.finite import ensure_probability
+from polisyos.fabric.numerics.finite import ensure_unit_interval
 from polisyos.fabric.provenance.core import (
     ActivityType,
     AgentType,
@@ -247,7 +247,7 @@ def _aggregate_quality_indicators(
         for value in metric_values:
             try:
                 scores.append(
-                    ensure_probability(
+                    ensure_unit_interval(
                         value.get("score", 0.0),
                         what=f"{metric_name} quality score",
                         clamp=True,

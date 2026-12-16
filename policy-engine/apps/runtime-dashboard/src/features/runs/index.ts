@@ -5,7 +5,7 @@ export {
 } from "@/features/runs/api/useRunsSample";
 export {
   getAverageRunDuration,
-  getDecisionQueue,
+  selectRunsWithArtifacts,
   groupRunsByStatus,
 } from "@/features/runs/domain/status";
 export { ControlPreAdmissionRecoveryNotice } from "@/features/runs/components/ControlPreAdmissionRecoveryNotice";

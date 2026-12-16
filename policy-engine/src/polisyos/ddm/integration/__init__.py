@@ -51,9 +51,9 @@ _LAZY_EXPORTS = {
         "polisyos.ddm.integration.model_registry",
         "build_model_registry_record",
     ),
-    "build_root_cause_bundle": (
+    "collect_monitor_incident_evidence": (
         "polisyos.ddm.integration.incident",
-        "build_root_cause_bundle",
+        "collect_monitor_incident_evidence",
     ),
     "evaluate_registry_gate": (
         "polisyos.ddm.integration.model_registry",
@@ -108,6 +108,6 @@ __all__ = [
     "ShiftRiskEvent",
     "build_incident_payload",
     "build_model_registry_record",
-    "build_root_cause_bundle",
+    "collect_monitor_incident_evidence",
     "evaluate_registry_gate",
 ]

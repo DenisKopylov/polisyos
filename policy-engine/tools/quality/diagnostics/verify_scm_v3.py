@@ -202,7 +202,7 @@ def _run_check(
     )
 
 
-def _write_markdown(
+def _write_check_matrix_markdown(
     *,
     path: Path,
     generated_at: str,
@@ -298,7 +298,7 @@ def main() -> None:
     evidence_path = output_dir / f"scm_v3_verification_evidence_{stamp}.json"
     matrix_path = output_dir / f"scm_v3_verification_matrix_{stamp}.md"
     evidence_path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8")
-    _write_markdown(
+    _write_check_matrix_markdown(
         path=matrix_path,
         generated_at=generated_at,
         spec_path=(repo_root.parent / "scm-implementation-spec-v3.md").resolve(),

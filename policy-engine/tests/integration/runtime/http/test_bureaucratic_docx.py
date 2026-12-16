@@ -33,7 +33,7 @@ from polisyos.core.contracts.runtime import (
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.core.security import tenant_scope
-from polisyos.runtime.http.services.bureaucratic_docx import render_editable_bureaucratic_docx
+from polisyos.runtime.http.services.bureaucratic_docx import render_editable_policy_draft_docx
 from polisyos.runtime.http.services.source_retirement import SourceDeliveryMarker
 from tests._helpers.runtime_http import _with_fixture_authority_surface_packet
 from tests.integration.runtime.http.test_policy_bundle_views import _TENANT, editions  # noqa: F401
@@ -232,7 +232,7 @@ def test_editable_word_applies_declared_language_only_to_the_citation_run() -> N
         ],
     )
 
-    editable = render_editable_bureaucratic_docx(document)
+    editable = render_editable_policy_draft_docx(document)
     with ZipFile(BytesIO(base64.b64decode(editable.content_base64, validate=True))) as archive:
         body = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
         styles = ElementTree.fromstring(archive.read("word/styles.xml"))  # noqa: S314

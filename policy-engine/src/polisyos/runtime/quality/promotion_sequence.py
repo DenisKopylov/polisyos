@@ -4558,15 +4558,15 @@ def _run_n9_promotion_port_batch(
     )
 
 
-def _n11_owner_projection(value: object) -> object:
+def _normalize_owner_value_for_ledger(value: object) -> object:
     """Project owner content onto ledger-canonical scalars without float ambiguity."""
 
     if isinstance(value, BaseModel):
-        return _n11_owner_projection(value.model_dump(mode="json"))
+        return _normalize_owner_value_for_ledger(value.model_dump(mode="json"))
     if isinstance(value, Mapping):
-        return {str(key): _n11_owner_projection(item) for key, item in value.items()}
+        return {str(key): _normalize_owner_value_for_ledger(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
-        return [_n11_owner_projection(item) for item in value]
+        return [_normalize_owner_value_for_ledger(item) for item in value]
     if isinstance(value, float):
         return repr(value)
     if isinstance(value, (str, int, bool)) or value is None:
@@ -4583,7 +4583,7 @@ def _calibration_owner_projection(
             "owner_status": "missing",
             "candidate_id": promotion_input.candidate_summary.candidate_id,
         }
-    return _n11_owner_projection(receipt.calibration_receipt)
+    return _normalize_owner_value_for_ledger(receipt.calibration_receipt)
 
 
 def _data_trust_owner_projection(
@@ -4595,7 +4595,7 @@ def _data_trust_owner_projection(
             "owner_status": "missing",
             "candidate_id": promotion_input.candidate_summary.candidate_id,
         }
-    return _n11_owner_projection(receipt.value_outer_set.data_trust)
+    return _normalize_owner_value_for_ledger(receipt.value_outer_set.data_trust)
 
 
 def _promotion_offer_claim_scope_ref(

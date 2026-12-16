@@ -18,7 +18,7 @@ ARTIFACT_ID = "sha256:" + "a" * 64
         ("polisyos.fabric.ingestion.ingestion", "DatasetFetchSpec"),
         ("polisyos.fabric.ingestion.ingestion_providers", "IngestionDependencies"),
         ("polisyos.fabric.connectors.ingestion.connectors_ingestion", "run"),
-        ("polisyos.fabric.trust.trust", "two_pass_compare"),
+        ("polisyos.fabric.trust.trust", "bounds_from_two_scenario_values"),
         ("polisyos.fabric.trust.adapter", "envelope_from_trust_bounds"),
         ("polisyos.fabric.quality.quality", "QualityIndicators"),
         ("polisyos.fabric.quality.fitness_report", "DataFitnessReport"),
@@ -28,7 +28,7 @@ ARTIFACT_ID = "sha256:" + "a" * 64
         ("polisyos.fabric.evidence.decision_data", "FabricDecisionData"),
         ("polisyos.fabric.identity.manifest", "DatasetManifest"),
         ("polisyos.fabric.identity.segment_manifest", "write_segment_manifest"),
-        ("polisyos.fabric.numerics.finite", "ensure_probability"),
+        ("polisyos.fabric.numerics.finite", "ensure_unit_interval"),
         ("polisyos.fabric.data_plane.tabular", "require_dataframe"),
         ("polisyos.fabric.data_plane.temporal", "parse_datetime_utc"),
         ("polisyos.fabric.config.config", "FabricConfig"),
@@ -72,9 +72,9 @@ def test_fabric_connectors_ingestion_group_reexports_canonical_entrypoints() -> 
 
 def test_fabric_trust_group_preserves_bounds_and_envelope_semantics() -> None:
     from polisyos.fabric.trust.adapter import envelope_from_trust_bounds
-    from polisyos.fabric.trust.trust import two_pass_compare
+    from polisyos.fabric.trust.trust import bounds_from_two_scenario_values
 
-    bounds = two_pass_compare(10, 4, method="fixture")
+    bounds = bounds_from_two_scenario_values(10, 4, method="fixture")
     envelope = envelope_from_trust_bounds(bounds, trust_policy_id="trust.policy")
 
     assert bounds.lower == Decimal("4")
@@ -166,9 +166,9 @@ def test_fabric_identity_group_validates_dataset_and_segment_manifest_helpers() 
 
 
 def test_fabric_numerics_group_rejects_non_finite_values() -> None:
-    from polisyos.fabric.numerics.finite import ensure_finite_float, ensure_probability
+    from polisyos.fabric.numerics.finite import ensure_finite_float, ensure_unit_interval
 
-    assert ensure_probability(1.5, what="probability", clamp=True) == 1.0
+    assert ensure_unit_interval(1.5, what="probability", clamp=True) == 1.0
     with pytest.raises(ValueError, match="must be finite"):
         ensure_finite_float(float("nan"), what="quality score")
 

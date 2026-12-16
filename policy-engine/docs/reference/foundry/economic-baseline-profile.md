@@ -5,7 +5,7 @@ Source of truth: `src/polisyos/foundry/plugins/economics/baselines.py`, `tests/u
 Source inspection pin: `c35222b3dcf103338175cf300c5fe9487e6416f3`.
 Evidence level: implementation and test sources inspected at this pin; tests were not run for this docs-only review. The earlier closure and hold receipts below remain historical evidence.
 
-`polisyos.foundry.plugins.economics.baselines.normalized_income_budget_loss`
+`polisyos.foundry.plugins.economics.baselines.legacy_normalized_income_and_budget_balance_loss`
 owns the historical native `GlobalState` profile. Both
 `polisyos.foundry.methods.loss.policy_loss_fn` and the corresponding internal
 facade retain the identical callable. The relocation preserves the formula:

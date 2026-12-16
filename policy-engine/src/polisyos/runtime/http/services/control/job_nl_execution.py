@@ -89,7 +89,7 @@ class _CapacityCandidateInput:
     snapshot_ref: ArtifactRef
 
 
-class _NLCandidateN5Checkpoint(BaseModel):
+class _CandidateSimulationCheckpoint(BaseModel):
     """Exact configured candidate proof pending its value projection."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -967,7 +967,7 @@ class ControlNLJobExecutionMixin:
             context, completion=completion, require_completed_work=True
         )
         verified = completion.verified_scope
-        checkpoint = _NLCandidateN5Checkpoint(
+        checkpoint = _CandidateSimulationCheckpoint(
             job_id=job.job_id,
             run_id=verified.run_id,
             tenant_id=verified.tenant_id,
@@ -1011,7 +1011,7 @@ class ControlNLJobExecutionMixin:
             input_roles=roles,
         )
         readback = read_core_json_artifact(self._artifact_store, checkpoint_ref)
-        if _NLCandidateN5Checkpoint.model_validate(readback.value).model_dump(
+        if _CandidateSimulationCheckpoint.model_validate(readback.value).model_dump(
             mode="json"
         ) != checkpoint.model_dump(mode="json"):
             raise ValueError("nl_pause_n5_checkpoint_content_mismatch")
@@ -1019,7 +1019,7 @@ class ControlNLJobExecutionMixin:
 
     def _read_paused_candidate_n5_checkpoint(
         self, job: ControlJobRecord
-    ) -> _NLCandidateN5Checkpoint:
+    ) -> _CandidateSimulationCheckpoint:
         """Reopen the SQL-selected checkpoint and its independently owned numerical output."""
         store = self._control_store
         selection = store.read_paused_nl_job_selection(job)
@@ -1033,7 +1033,7 @@ class ControlNLJobExecutionMixin:
         scope: ControlJobExecutionScope,
         selection: NLCandidatePauseSelection,
     ) -> tuple[
-        _NLCandidateN5Checkpoint,
+        _CandidateSimulationCheckpoint,
         _CandidateSimulationV5NumericalRead,
         GenerationSourceHandoff | None,
     ]:
@@ -1045,7 +1045,7 @@ class ControlNLJobExecutionMixin:
 
         store = self._control_store
         created = store.get_job_created_event_payload(job.job_id)
-        checkpoint = _NLCandidateN5Checkpoint.model_validate(
+        checkpoint = _CandidateSimulationCheckpoint.model_validate(
             read_core_json_artifact(self._artifact_store, selection.checkpoint_ref).value
         )
         if (

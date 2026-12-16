@@ -98,7 +98,7 @@ def test_actual_local_fetch_consumes_declared_source_and_preserves_candidate_sta
 ) -> None:
     """Metadata from discovery cannot silently select another actual source."""
 
-    from polisyos.fabric.catalog.source_bindings import SourceBinding, SourceBindingCollection
+    from polisyos.fabric.catalog.source_bindings import MetricSourceMapping, SourceBindingCollection
     from polisyos.fabric.connectors import FileTabularConnector
     from polisyos.fabric.connectors.base import ConnectionConfig
     from polisyos.fabric.connectors.registry import ConnectorRegistry
@@ -181,7 +181,7 @@ def test_actual_local_fetch_consumes_declared_source_and_preserves_candidate_sta
         (curated / "source_bindings.json").write_text(
             SourceBindingCollection(
                 bindings=[
-                    SourceBinding(
+                    MetricSourceMapping(
                         metric_id="metric.test",
                         connector_id="files.tabular",
                         dataset_id=str(owner.csv_path),

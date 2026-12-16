@@ -39,10 +39,33 @@ def _isolated_repo(tmp_path: Path) -> Path:
     return root
 
 
-def test_gx_validator_records_current_expected_red_overclaims() -> None:
-    validator = _validator()
+def test_current_readiness_manifests_agree_with_reducer_decisions() -> None:
+    """The unmodified manifests no longer contain the historical override."""
+    report = _validator().validate_layer3_gx_hardening(REPO_ROOT)
+    assert report["status"] == "pass"
+    assert report["issues"] == []
+    assert report["artifacts"]["layer3_gx_expected_red_checks"]["checks"] == []
 
-    report = validator.validate_layer3_gx_hardening(REPO_ROOT)
+
+def test_readiness_check_records_manifest_override_of_reducer_output(tmp_path: Path) -> None:
+    """Changing only the G4 headline cannot promote a blocked decision."""
+    validator = _validator()
+    root = _isolated_repo(tmp_path)
+    manifest = root / "architecture/policy_design_case/layer3_g4_readiness_manifest.json"
+    original = json.loads(manifest.read_bytes())
+    assert original["status"] == "fail"
+    assert original["promotion_state"] == "promotion_blocked"
+    _write_json(manifest, {**original, "status": "pass"})
+
+    report = validator.validate_layer3_gx_hardening(root)
+
+    assert any(
+        issue["code"] == "layer3_gx_readiness_manifest_overrides_reducer_output"
+        and issue["path"].endswith("layer3_g4_readiness_manifest.json#status")
+        and issue["persisted_status"] == "pass"
+        and issue["reducer_status"] == "promotion_blocked"
+        for issue in report["issues"]
+    )
 
     assert report["status"] == "expected_red"
     assert report["issues"]

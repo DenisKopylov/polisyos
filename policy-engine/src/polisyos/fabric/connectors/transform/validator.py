@@ -21,7 +21,7 @@ from polisyos.fabric.connectors.transform.pipeline import (
 )
 from polisyos.fabric.numerics.finite import (
     ensure_finite_float,
-    ensure_probability,
+    ensure_unit_interval,
     is_finite_number,
 )
 
@@ -51,7 +51,7 @@ class CompletenessRule:
     threshold: float = 0.95
 
     def __post_init__(self) -> None:
-        self.threshold = ensure_probability(self.threshold, what=f"{self.name} threshold")
+        self.threshold = ensure_unit_interval(self.threshold, what=f"{self.name} threshold")
 
     @property
     def name(self) -> str:

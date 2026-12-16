@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import platform
 import sys
@@ -17,7 +18,7 @@ from benchmarks.honest_comparison.config import (
     nuisance_config_for_tier,
 )
 from benchmarks.honest_comparison.dgp_library import DGP_REGISTRY, DGPData
-from benchmarks.honest_comparison.fairness_audit import audit_fairness
+from benchmarks.honest_comparison.fairness_audit import check_requested_config_constraints
 from benchmarks.honest_comparison.metrics import (
     AggregatedMetrics,
     aggregate_metrics,
@@ -235,17 +236,19 @@ def run_benchmark(cfg: BenchmarkConfig, output_path: Path | None = None) -> dict
         logger.info(f"\n--- Tier {tier_key} ---")
         shared_config = nuisance_config_for_tier(tier)
 
-        # Fairness audit for Tier A/B
+        # Compare requested settings before the adapters run.
         if shared_config is not None:
             method_configs = {}
             for m in methods:
                 method_configs[m.name] = dict(shared_config)
-            audit = audit_fairness(method_configs)
+            audit = check_requested_config_constraints(method_configs)
             fairness_manifests[tier_key] = audit.manifest_json
             if not audit.passed:
-                logger.error(f"Fairness audit FAILED for Tier {tier_key}: {audit.violations}")
+                logger.error(
+                    "Requested configuration mismatch for %s: %s", tier_key, audit.violations
+                )
                 continue
-            logger.info(f"Fairness audit passed for Tier {tier_key}")
+            logger.info("Requested configuration constraints satisfied for %s", tier_key)
 
         tier_metrics: list[AggregatedMetrics] = []
 
@@ -333,4 +336,9 @@ def run_benchmark(cfg: BenchmarkConfig, output_path: Path | None = None) -> dict
         logger.info(f"Markdown report saved to {md_path}")
 
     logger.info("=== Benchmark complete ===")
-    return {"metrics": all_metrics, "pairwise": all_pairwise, "env": env_snap}
+    return {
+        "metrics": all_metrics,
+        "pairwise": all_pairwise,
+        "env": env_snap,
+        "fairness_manifests": json.loads(json_report)["fairness_manifests"],
+    }

@@ -701,7 +701,7 @@ root cause is known, fix it in code instead of filing it here.
 - Durable fix path: Implemented
   `polisyos.scientist.validation.policy_grounding` with
   `build_policy_grounding_matrix_report` and
-  `normalize_policy_grounding_matrix`. The canary evidence assembler now
+  `recompute_policy_grounding_matrix`. The canary evidence assembler now
   normalizes `policy_grounding_matrix` after Lex/Fabric/Foundry reports and
   fails quality when raw `status=pass` contains unsupported recommendations,
   numeric claims that do not match Foundry outputs, or normative refs absent

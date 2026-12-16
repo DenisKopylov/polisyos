@@ -20,7 +20,7 @@ from polisyos.fabric.connectors.transform.pipeline import (
     TransformError,
     TransformLineage,
 )
-from polisyos.fabric.numerics.finite import ensure_probability, is_finite_number
+from polisyos.fabric.numerics.finite import ensure_unit_interval, is_finite_number
 
 __all__ = [
     "ImputationStrategy",
@@ -77,7 +77,7 @@ class ImputationTransform(DataTransform):
             self.fill_value = 0.0
         if self.strategy == ImputationStrategy.CONSTANT and self.fill_value is None:
             raise ValueError("fill_value must be set for constant strategy")
-        self.max_missing_pct = ensure_probability(
+        self.max_missing_pct = ensure_unit_interval(
             self.max_missing_pct,
             what="max_missing_pct",
         )
@@ -304,7 +304,7 @@ def validate_imputation_quality(
         "mean_change_pct": float(mean_change_pct),
         "std_change_pct": float(std_change_pct),
         "outliers_introduced": outliers_introduced,
-        "quality_score": ensure_probability(
+        "quality_score": ensure_unit_interval(
             1.0 - min(float(mean_change_pct), 1.0),
             what="imputation quality_score",
             clamp=True,

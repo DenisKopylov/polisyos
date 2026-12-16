@@ -445,18 +445,20 @@ class ProductionDataContractIndex:
             except (TypeError, ValueError) as exc:
                 basis = None
                 basis_error = f"requirement_basis_invalid:{type(exc).__name__}"
-        producer_report_ref = _text(scenario_evidence_contract.get("producer_report_ref"))
+        producer_report_ref = _to_trimmed_text(
+            scenario_evidence_contract.get("producer_report_ref")
+        )
         subject_refs = tuple(
-            _text(item)
+            _to_trimmed_text(item)
             for item in scenario_evidence_contract.get("subject_refs") or ()
-            if _text(item)
+            if _to_trimmed_text(item)
         )
         rule_version_refs = tuple(
-            _text(item)
+            _to_trimmed_text(item)
             for item in scenario_evidence_contract.get("rule_version_refs") or ()
-            if _text(item)
+            if _to_trimmed_text(item)
         )
-        input_content_hash = _text(scenario_evidence_contract.get("input_content_hash"))
+        input_content_hash = _to_trimmed_text(scenario_evidence_contract.get("input_content_hash"))
         if (
             basis is not None
             and basis.state == "established"
@@ -555,8 +557,8 @@ class ProductionDataContractIndex:
             "source_contracts_path": str(self.source_contracts_path)
             if self.source_contracts_path
             else None,
-            "scenario_contract_id": _text(scenario_contract_id),
-            "scenario_id": _text(scenario_id),
+            "scenario_contract_id": _to_trimmed_text(scenario_contract_id),
+            "scenario_id": _to_trimmed_text(scenario_id),
             "candidate_count": len(self.candidates),
             "source_families": sorted(
                 {
@@ -583,7 +585,7 @@ class ProductionDataContractIndex:
     def bind_requirement(self, requirement: Mapping[str, Any]) -> dict[str, Any]:
         """Bind one data scenario requirement to the best matching candidate."""
 
-        expected_family = _text(requirement.get("expected_family"))
+        expected_family = _to_trimmed_text(requirement.get("expected_family"))
         required_facets = tuple(
             str(item) for item in requirement.get("required_facets") or () if str(item).strip()
         )
@@ -633,7 +635,9 @@ class ProductionDataContractIndex:
         missing_quality = [facet for facet in QUALITY_REQUIRED_FACETS if facet not in present]
         missing_facets = sorted(set(missing_required + missing_quality))
         source_contract_validation = dict(candidate.source_contract_validation)
-        source_contract_status = _text(source_contract_validation.get("status")).casefold()
+        source_contract_status = _to_trimmed_text(
+            source_contract_validation.get("status")
+        ).casefold()
         limitations = _claim_bound_limitations(
             requirement=requirement,
             candidate=candidate,
@@ -785,7 +789,7 @@ def _requirements_from_data_requirement_specs(
 def _data_requirement_spec_from_legacy_requirement(
     requirement: Mapping[str, Any],
 ) -> DataRequirementSpec:
-    expected_family = _text(requirement.get("expected_family")) or "production_data"
+    expected_family = _to_trimmed_text(requirement.get("expected_family")) or "production_data"
     required_facets = tuple(
         dict.fromkeys(
             str(item)
@@ -796,7 +800,7 @@ def _data_requirement_spec_from_legacy_requirement(
             if str(item).strip()
         )
     )
-    requirement_id = _text(requirement.get("requirement_id")) or (
+    requirement_id = _to_trimmed_text(requirement.get("requirement_id")) or (
         f"scenario:data:{expected_family}"
     )
     claim_scope = tuple(
@@ -817,11 +821,12 @@ def _data_requirement_spec_from_legacy_requirement(
         claim_use="decision_support",
         required_data_families=(expected_family,),
         scope={
-            "population": _text(requirement.get("beneficiary_class")) or "scenario_population",
-            "geography": _text(requirement.get("jurisdiction")) or "scenario_geography",
-            "time": _text(requirement.get("temporal_scope")) or "scenario_time",
+            "population": _to_trimmed_text(requirement.get("beneficiary_class"))
+            or "scenario_population",
+            "geography": _to_trimmed_text(requirement.get("jurisdiction")) or "scenario_geography",
+            "time": _to_trimmed_text(requirement.get("temporal_scope")) or "scenario_time",
             "time_role": "observation_time",
-            "jurisdiction": _text(requirement.get("jurisdiction")) or None,
+            "jurisdiction": _to_trimmed_text(requirement.get("jurisdiction")) or None,
         },
         recency_horizon="P90D",
         lineage_strictness="strict",
@@ -888,7 +893,7 @@ def _build_candidates(
         contract = contracts_by_id.get(contract_id or "", {})
         candidate = _candidate_from_rows(
             root=root,
-            bundle_role=_text(binding.get("bundle_role")) or "curated",
+            bundle_role=_to_trimmed_text(binding.get("bundle_role")) or "curated",
             bundle=curated_bundle,
             contract=contract,
             source_binding=binding,
@@ -904,7 +909,7 @@ def _build_candidates(
             continue
         candidate = _candidate_from_rows(
             root=root,
-            bundle_role=_text(contract.get("bundle_role")) or "curated",
+            bundle_role=_to_trimmed_text(contract.get("bundle_role")) or "curated",
             bundle=curated_bundle,
             contract=contract,
             source_binding={},
@@ -959,8 +964,8 @@ def _candidate_from_rows(
     version_ref = (
         contract_id
         or source_binding_id
-        or _text(bundle.get("version_id"))
-        or _text(bundle.get("path"))
+        or _to_trimmed_text(bundle.get("version_id"))
+        or _to_trimmed_text(bundle.get("path"))
         or bundle_role
     )
     if not source_family or not version_ref:
@@ -986,7 +991,7 @@ def _candidate_from_rows(
             "reason_code": "source_contract_artifact_unverified",
             "artifact_integrity_status": integrity_status,
         }
-    if _text(source_contract_validation.get("status")).casefold() != "pass":
+    if _to_trimmed_text(source_contract_validation.get("status")).casefold() != "pass":
         facet_refs.pop("source_contract_ref", None)
     return ProductionDataContractCandidate(
         candidate_ref=(
@@ -1073,7 +1078,7 @@ def _limitation(
     severity: str,
     degrade_reason: str,
 ) -> dict[str, Any]:
-    requirement_id = _text(requirement.get("requirement_id")) or "scenario:data:unknown"
+    requirement_id = _to_trimmed_text(requirement.get("requirement_id")) or "scenario:data:unknown"
     return {
         "code": code,
         "facet": facet,
@@ -1120,7 +1125,7 @@ def _has_fail_limitation(limitations: Sequence[Mapping[str, Any]]) -> bool:
 
 def _diagnostic_status(value: object) -> str | None:
     if isinstance(value, Mapping):
-        status = _text(value.get("status") or value.get("severity"))
+        status = _to_trimmed_text(value.get("status") or value.get("severity"))
         if status.casefold() in _STATUS_FAIL_VALUES:
             return "fail"
         if status.casefold() in _STATUS_WARN_VALUES:
@@ -1150,12 +1155,14 @@ def _explicit_limitation_ref(
             "limitation_ref",
             "degrade_reason_ref",
         ):
-            value = _text(row.get(key))
+            value = _to_trimmed_text(row.get(key))
             if value:
                 return value
         diagnostic = row.get("missingness" if facet == "missingness_refs" else "outlier_profile")
         if isinstance(diagnostic, Mapping):
-            value = _text(diagnostic.get("limitation_ref") or diagnostic.get("degrade_reason_ref"))
+            value = _to_trimmed_text(
+                diagnostic.get("limitation_ref") or diagnostic.get("degrade_reason_ref")
+            )
             if value:
                 return value
     return None
@@ -1165,7 +1172,7 @@ def _source_contract_ref(value: object) -> str | None:
     """Return the first source-contract reference from a facet-like value."""
 
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return text or None
     if isinstance(value, Mapping):
         for key in (
@@ -1176,7 +1183,7 @@ def _source_contract_ref(value: object) -> str | None:
             "artifact_ref",
             "content_hash",
         ):
-            text = _text(value.get(key))
+            text = _to_trimmed_text(value.get(key))
             if text:
                 return text
         return None
@@ -1343,8 +1350,8 @@ def _embedded_source_contracts(
 
 
 def _source_contract_blocker_code(validation: Mapping[str, Any]) -> str | None:
-    status = _text(validation.get("status")).casefold()
-    reason_code = _text(validation.get("reason_code"))
+    status = _to_trimmed_text(validation.get("status")).casefold()
+    reason_code = _to_trimmed_text(validation.get("reason_code"))
     if status == "pass":
         return None
     blocking_reasons = {
@@ -1427,7 +1434,7 @@ def _refs(value: object) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return [text] if text else []
     if isinstance(value, Mapping):
         for key in (
@@ -1438,16 +1445,16 @@ def _refs(value: object) -> list[str]:
             "source_contract_id",
             "source_contract_ref",
         ):
-            text = _text(value.get(key))
+            text = _to_trimmed_text(value.get(key))
             if text:
                 return [text]
-        return [text for text in (_text(item) for item in value.values()) if text]
+        return [text for text in (_to_trimmed_text(item) for item in value.values()) if text]
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         refs: list[str] = []
         for item in value:
             refs.extend(_refs(item))
         return list(dict.fromkeys(refs))
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return [text] if text else []
 
 
@@ -1484,7 +1491,7 @@ def _source_family(row: Mapping[str, Any]) -> str:
         "family",
         "dataset_family",
     ):
-        value = _text(row.get(key))
+        value = _to_trimmed_text(row.get(key))
         if value:
             return value
     return ""
@@ -1492,7 +1499,7 @@ def _source_family(row: Mapping[str, Any]) -> str:
 
 def _contract_id(row: Mapping[str, Any]) -> str | None:
     for key in ("contract_id", "data_contract_id", "metric_id", "metric_ref", "id"):
-        value = _text(row.get(key))
+        value = _to_trimmed_text(row.get(key))
         if value:
             return value
     return None
@@ -1500,11 +1507,11 @@ def _contract_id(row: Mapping[str, Any]) -> str | None:
 
 def _binding_id(row: Mapping[str, Any]) -> str | None:
     for key in ("binding_id", "source_binding_id", "id"):
-        value = _text(row.get(key))
+        value = _to_trimmed_text(row.get(key))
         if value:
             return value
-    connector = _text(row.get("connector_id"))
-    dataset = _text(row.get("dataset_id"))
+    connector = _to_trimmed_text(row.get("connector_id"))
+    dataset = _to_trimmed_text(row.get("dataset_id"))
     if connector and dataset:
         return f"{connector}:{dataset}"
     return None
@@ -1805,8 +1812,8 @@ def _curated_bundle(
         return "curated", bundles["curated"]
     for role, bundle in bundles.items():
         role_text = str(role).casefold()
-        bundle_role = _text(bundle.get("role")).casefold()
-        path_text = _text(bundle.get("path")).casefold()
+        bundle_role = _to_trimmed_text(bundle.get("role")).casefold()
+        path_text = _to_trimmed_text(bundle.get("path")).casefold()
         if "curated" in {role_text, bundle_role} or "curated" in path_text:
             return str(role), bundle
     return None, {}
@@ -1820,13 +1827,13 @@ def _source_contract_record_key(record: Mapping[str, Any]) -> tuple[str, ...]:
         else ()
     )
     return (
-        _text(record.get("id")),
-        _text(record.get("version")),
-        _text(record.get("status")),
-        _text(record.get("content_hash")),
-        _text(record.get("computed_content_hash")),
-        _text(record.get("content_hash_status")),
-        _text(record.get("invalid_record_sha256")),
+        _to_trimmed_text(record.get("id")),
+        _to_trimmed_text(record.get("version")),
+        _to_trimmed_text(record.get("status")),
+        _to_trimmed_text(record.get("content_hash")),
+        _to_trimmed_text(record.get("computed_content_hash")),
+        _to_trimmed_text(record.get("content_hash_status")),
+        _to_trimmed_text(record.get("invalid_record_sha256")),
         *issue_values,
     )
 
@@ -1869,9 +1876,10 @@ def _source_contract_scope_key(record: Mapping[str, Any]) -> tuple[str, ...] | N
         return None
 
     identity = tuple(
-        _text(source.get(field)) for field in ("connector_id", "dataset_pattern", "profile_id")
+        _to_trimmed_text(source.get(field))
+        for field in ("connector_id", "dataset_pattern", "profile_id")
     )
-    version = _text(record.get("version"))
+    version = _to_trimmed_text(record.get("version"))
     if not version or any(not field for field in identity):
         return None
 
@@ -1880,7 +1888,7 @@ def _source_contract_scope_key(record: Mapping[str, Any]) -> tuple[str, ...] | N
         if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
             return "[]"
         return json.dumps(
-            sorted({_text(value) for value in raw if _text(value)}),
+            sorted({_to_trimmed_text(value) for value in raw if _to_trimmed_text(value)}),
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -1893,8 +1901,8 @@ def _source_contract_scope_key(record: Mapping[str, Any]) -> tuple[str, ...] | N
         version,
         values("allowed_uses"),
         values("disallowed_uses"),
-        _text(deprecation.get("deprecated_at")),
-        _text(deprecation.get("sunset_at")),
+        _to_trimmed_text(deprecation.get("deprecated_at")),
+        _to_trimmed_text(deprecation.get("sunset_at")),
     )
 
 
@@ -1943,14 +1951,14 @@ def _source_contract_index(payload: Mapping[str, Any]) -> dict[str, Mapping[str,
             continue
         conflict_records = _unique_source_contract_records(scoped_records)
         for record in conflict_records:
-            source_contract_id = _text(record.get("id"))
+            source_contract_id = _to_trimmed_text(record.get("id"))
             conflicts = conflicts_by_id.setdefault(source_contract_id, {})
             for conflicting_record in conflict_records:
                 conflicts[_source_contract_record_key(conflicting_record)] = conflicting_record
 
     grouped: dict[str, list[Mapping[str, Any]]] = {}
     for record in unique_records:
-        grouped.setdefault(_text(record.get("id")), []).append(record)
+        grouped.setdefault(_to_trimmed_text(record.get("id")), []).append(record)
     return {
         source_contract_id: {
             "id": source_contract_id,
@@ -1970,7 +1978,7 @@ def _normalize_source_contract_record(row: Mapping[str, Any]) -> dict[str, Any] 
     contract = nested_contract if has_nested_contract else row
 
     def values(source: Mapping[str, Any], keys: Sequence[str]) -> list[str]:
-        return [normalized for key in keys if (normalized := _text(source.get(key)))]
+        return [normalized for key in keys if (normalized := _to_trimmed_text(source.get(key)))]
 
     id_values = values(row, ("source_contract_id", "id"))
     if has_nested_contract:
@@ -2183,7 +2191,7 @@ def _present(value: object) -> bool:
     return bool(value)
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

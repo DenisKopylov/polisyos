@@ -262,7 +262,7 @@ def normalize_runtime_claim_registry(
         issues.append(
             _issue(
                 code=relation_refusal.code,
-                claim_id=_text(row.get("claim_id")),
+                claim_id=_to_trimmed_text(row.get("claim_id")),
                 missing_evidence_type="legal_authority_relation",
                 message=(
                     "Lex norm refs remain candidate evidence because their claim-to-source "
@@ -276,7 +276,9 @@ def normalize_runtime_claim_registry(
                 legal_relation_refusal=relation_refusal.to_payload(),
             )
         )
-    rows_by_id = {str(row.get("claim_id")): row for row in rows if _text(row.get("claim_id"))}
+    rows_by_id = {
+        str(row.get("claim_id")): row for row in rows if _to_trimmed_text(row.get("claim_id"))
+    }
     has_relation_refusal = (
         (
             _relation_refusal_present(normative_evidence, relation_refusal.code)
@@ -346,8 +348,8 @@ def normalize_runtime_claim_registry(
         )
     )
 
-    status = _status_from_issues(issues)
-    registry_ref = _text(payload.get(REPORT_REF_KEY) or payload.get("registry_ref"))
+    status = _worst_issue_status(issues)
+    registry_ref = _to_trimmed_text(payload.get(REPORT_REF_KEY) or payload.get("registry_ref"))
     summary: dict[str, object] = {
         "claim_count": len(rows),
         "major_claim_count": len(major_claim_ids),
@@ -408,7 +410,7 @@ def claim_registry_rows_by_id(
     rows = {}
     for index, row in enumerate(_claim_rows(claim_registry)):
         normalized = _normalize_entry_row(dict(row), index=index, run_id=None)
-        claim_id = _text(normalized.get("claim_id"))
+        claim_id = _to_trimmed_text(normalized.get("claim_id"))
         if claim_id:
             rows[claim_id] = _project_registry_legal_refs(normalized)
     return rows
@@ -670,12 +672,12 @@ def _entry_from_claim(
         "claim_ref": _safe_ref(claim.get("claim_ref") or claim.get("cas_ref"))
         or _stable_claim_ref(claim),
         "runtime_event_ref": _runtime_event_ref(claim, claim_id=claim_id, run_id=run_id),
-        "claim_family": _text(claim.get("claim_family") or claim.get("family")),
-        "claim_type": _text(claim.get("claim_type") or claim.get("type")),
-        "claim_use": _text(claim.get("claim_use") or claim.get("use")),
-        "authority_role": _text(claim.get("authority_role")) or "producer_authority",
-        "provenance_kind": _text(claim.get("provenance_kind")) or "runtime_emitted",
-        "assurance_node_id": _text(
+        "claim_family": _to_trimmed_text(claim.get("claim_family") or claim.get("family")),
+        "claim_type": _to_trimmed_text(claim.get("claim_type") or claim.get("type")),
+        "claim_use": _to_trimmed_text(claim.get("claim_use") or claim.get("use")),
+        "authority_role": _to_trimmed_text(claim.get("authority_role")) or "producer_authority",
+        "provenance_kind": _to_trimmed_text(claim.get("provenance_kind")) or "runtime_emitted",
+        "assurance_node_id": _to_trimmed_text(
             claim.get("assurance_node_id")
             or claim.get("claim_node_id")
             or f"claim-node-{_slug(claim_id)}"
@@ -848,7 +850,7 @@ def _entry_from_claim(
             "scenario_evidence_contract_id",
             "producer_handshake_ledger_ref",
         ):
-            value = _text(spine_context.get(key))
+            value = _to_trimmed_text(spine_context.get(key))
             if value:
                 entry[key] = value
         handshake_refs = _as_refs(spine_context.get("producer_handshake_refs"))
@@ -865,13 +867,15 @@ def _normalize_entry_row(
     index: int,
     run_id: str | None,
 ) -> dict[str, Any]:
-    claim_id = _text(row.get("claim_id") or row.get("id") or f"claim_{index + 1}")
+    claim_id = _to_trimmed_text(row.get("claim_id") or row.get("id") or f"claim_{index + 1}")
     normalized = _entry_from_claim(
         {**dict(row), "claim_id": claim_id},
         index=index,
         run_id=run_id,
         scenario_evidence_contract=None,
-        registry_ref=_text(row.get("runtime_claim_registry_ref") or row.get(REPORT_REF_KEY))
+        registry_ref=_to_trimmed_text(
+            row.get("runtime_claim_registry_ref") or row.get(REPORT_REF_KEY)
+        )
         or None,
         spine_context=None,
     )
@@ -921,7 +925,7 @@ def _normalize_entry_row(
 
 
 def _entry_issues(row: Mapping[str, Any]) -> list[dict[str, Any]]:
-    claim_id = _text(row.get("claim_id"))
+    claim_id = _to_trimmed_text(row.get("claim_id"))
     issues: list[dict[str, Any]] = []
     for key, label in _REQUIRED_ENTRY_REF_SPECS:
         if _as_refs(row.get(key)):
@@ -994,7 +998,7 @@ def _entry_issues(row: Mapping[str, Any]) -> list[dict[str, Any]]:
                 rejected_method_refs=_dedupe([*rejected_methods, *generic_selected]),
             )
         )
-    claim_use = _text(row.get("claim_use") or row.get("use"))
+    claim_use = _to_trimmed_text(row.get("claim_use") or row.get("use"))
     if claim_use == "superiority" and (
         not _as_refs(row.get("baseline_refs")) or not _as_refs(row.get("alternative_refs"))
     ):
@@ -1042,7 +1046,7 @@ def _candidate_firewall_issues(
     if hypothesis_ledger is None:
         embedded = row.get("hypothesis_ledger")
         hypothesis_ledger = embedded if isinstance(embedded, Mapping) else None
-    claim_id = _text(row.get("claim_id"))
+    claim_id = _to_trimmed_text(row.get("claim_id"))
     issues: list[dict[str, Any]] = []
     slot_payloads = (
         ("legal_authority", {"selected_norm_refs": _as_refs(row.get("selected_norm_refs"))}),
@@ -1198,7 +1202,7 @@ def _refs_for_aliases(payload: Mapping[str, Any], aliases: tuple[str, ...]) -> l
 
 def _as_refs(value: object) -> list[str]:
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return [text] if text else []
     if isinstance(value, Mapping):
         refs: list[str] = []
@@ -1237,7 +1241,7 @@ def _as_refs(value: object) -> list[str]:
 
 
 def _claim_id(claim: Mapping[str, Any], index: int) -> str:
-    return _text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
+    return _to_trimmed_text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
 
 
 def _is_major_claim(claim: Mapping[str, Any]) -> bool:
@@ -1276,13 +1280,17 @@ def _relation_refusal_present(
     if not isinstance(normative_evidence, Mapping):
         return False
     refusal = normative_evidence.get("legal_relation_refusal")
-    if isinstance(refusal, Mapping) and _text(refusal.get("code")) == refusal_code:
+    if isinstance(refusal, Mapping) and _to_trimmed_text(refusal.get("code")) == refusal_code:
         return True
     for key in ("issue_codes", "issues", "authority_blockers", "blockers"):
         values = normative_evidence.get(key)
         if isinstance(values, Sequence) and not isinstance(values, str | bytes | bytearray):
             for value in values:
-                code = _text(value.get("code")) if isinstance(value, Mapping) else _text(value)
+                code = (
+                    _to_trimmed_text(value.get("code"))
+                    if isinstance(value, Mapping)
+                    else _to_trimmed_text(value)
+                )
                 if code == refusal_code:
                     return True
     return False
@@ -1342,14 +1350,14 @@ def _global_data_refs(fabric_retrieval_trace: Mapping[str, Any] | None) -> list[
 
 
 def _is_generic_method_ref(ref: str) -> bool:
-    lowered = _text(ref).casefold()
+    lowered = _to_trimmed_text(ref).casefold()
     return lowered in {"foundry.execute", "execute", "method.execute"} or lowered.endswith(
         ".execute"
     )
 
 
 def _requires_method_runtime_evidence(ref: str) -> bool:
-    lowered = _text(ref).casefold()
+    lowered = _to_trimmed_text(ref).casefold()
     return lowered.startswith(("method-output:", "foundry.", "ir.method."))
 
 
@@ -1359,7 +1367,7 @@ def _runtime_event_ref(
     claim_id: str,
     run_id: str | None,
 ) -> str:
-    explicit = _text(claim.get("runtime_event_ref") or claim.get("diagnostic_event_ref"))
+    explicit = _to_trimmed_text(claim.get("runtime_event_ref") or claim.get("diagnostic_event_ref"))
     if explicit:
         return explicit
     run = _slug(run_id or "runtime")
@@ -1381,14 +1389,14 @@ def _stable_claim_ref(claim: Mapping[str, Any]) -> str:
 
 
 def _safe_ref(value: object) -> str:
-    return _text(value)
+    return _to_trimmed_text(value)
 
 
 def _dedupe(values: Sequence[str]) -> list[str]:
     deduped: list[str] = []
     seen: set[str] = set()
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)
@@ -1419,7 +1427,7 @@ def _issue(
     }
 
 
-def _status_from_issues(issues: Sequence[Mapping[str, Any]]) -> str:
+def _worst_issue_status(issues: Sequence[Mapping[str, Any]]) -> str:
     if any(issue.get("severity") == "fail" for issue in issues):
         return "fail"
     if any(issue.get("severity") == "warn" for issue in issues):
@@ -1428,11 +1436,11 @@ def _status_from_issues(issues: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _slug(value: object) -> str:
-    text = re.sub(r"[^a-zA-Z0-9._:-]+", "-", _text(value)).strip("-")
+    text = re.sub(r"[^a-zA-Z0-9._:-]+", "-", _to_trimmed_text(value)).strip("-")
     return text or "claim"
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

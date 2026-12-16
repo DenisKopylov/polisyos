@@ -15,7 +15,9 @@ import pytest
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.methods._internal.loss import policy_loss_fn as internal_alias
 from polisyos.foundry.methods.loss import policy_loss_fn as public_alias
-from polisyos.foundry.plugins.economics.baselines import normalized_income_budget_loss
+from polisyos.foundry.plugins.economics.baselines import (
+    legacy_normalized_income_and_budget_balance_loss,
+)
 from polisyos.foundry.runtime import numeric as public_numeric
 from polisyos.foundry.runtime.numeric import finite_loss_or_inf
 
@@ -43,7 +45,11 @@ def test_original_sign_scale_population_and_budget_oracles(
         agents=state.agents.replace(income=jnp.asarray(income, dtype=jnp.float32)),
         government_balance=jnp.asarray(balance, dtype=jnp.float32),
     )
-    evaluate = jax.jit(normalized_income_budget_loss) if compiled else normalized_income_budget_loss
+    evaluate = (
+        jax.jit(legacy_normalized_income_and_budget_balance_loss)
+        if compiled
+        else legacy_normalized_income_and_budget_balance_loss
+    )
     actual = evaluate(state, min_balance=minimum)
     assert actual.dtype == jnp.float32
     np.testing.assert_allclose(actual, float(expected), rtol=0, atol=1e-6)
@@ -60,20 +66,26 @@ def test_historical_population_includes_supplied_inactive_entries():
         ),
         government_balance=jnp.asarray(0.0, dtype=jnp.float32),
     )
-    assert float(jax.jit(normalized_income_budget_loss)(state)) == pytest.approx(1 / 3)
+    assert float(jax.jit(legacy_normalized_income_and_budget_balance_loss)(state)) == pytest.approx(
+        1 / 3
+    )
 
 
 @pytest.mark.parametrize("compiled", [False, True], ids=["eager", "jit"])
 def test_empty_historical_population_is_unavailable_not_measured_zero(compiled):
     state = GlobalState.empty(n_agents=0, n_firms=1)
-    evaluate = jax.jit(normalized_income_budget_loss) if compiled else normalized_income_budget_loss
+    evaluate = (
+        jax.jit(legacy_normalized_income_and_budget_balance_loss)
+        if compiled
+        else legacy_normalized_income_and_budget_balance_loss
+    )
     assert np.isposinf(evaluate(state))
 
 
 def test_aliases_and_real_public_numeric_guard_keep_their_identity():
     from polisyos.foundry.execute._internal import numeric as numeric_owner
 
-    assert internal_alias is public_alias is normalized_income_budget_loss
+    assert internal_alias is public_alias is legacy_normalized_income_and_budget_balance_loss
     assert all(
         getattr(public_numeric, name) is getattr(numeric_owner, name)
         for name in public_numeric.__all__
@@ -114,9 +126,9 @@ subprocess.Popen = denied
 threading.Thread.start = denied
 from polisyos.foundry.plugins.core import PluginRegistry
 before = tuple(PluginRegistry().list_plugins())
-from polisyos.foundry.plugins.economics.baselines import normalized_income_budget_loss
+from polisyos.foundry.plugins.economics.baselines import legacy_normalized_income_and_budget_balance_loss
 from polisyos.foundry.methods.loss import policy_loss_fn
-assert policy_loss_fn is normalized_income_budget_loss
+assert policy_loss_fn is legacy_normalized_income_and_budget_balance_loss
 assert tuple(PluginRegistry().list_plugins()) == before
 print('fresh import: identity, no registration, no guarded IO/process/thread start')
 """

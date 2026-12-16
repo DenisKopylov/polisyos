@@ -206,7 +206,7 @@ class FetchExecutor:
         )
         return result
 
-    def replay_fetch(
+    def refetch_exact_request(
         self,
         *,
         plan: FetchPlan,

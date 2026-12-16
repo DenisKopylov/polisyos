@@ -345,7 +345,7 @@ def _conformal_radius(abs_errors: np.ndarray, coverage: float) -> np.ndarray:
     return radius
 
 
-def _weighted_interval_score(errors: np.ndarray, radius: np.ndarray, alpha: float) -> float:
+def _mean_prediction_interval_score(errors: np.ndarray, radius: np.ndarray, alpha: float) -> float:
     err = np.asarray(errors, dtype=float)
     rad = np.asarray(radius, dtype=float)
     lower = -rad
@@ -456,7 +456,7 @@ def build_residual_conformal_bundle(
             last_radius = radius
             covered = abs_errors <= radius
             empirical = float(np.mean(covered))
-            wis = _weighted_interval_score(error_array, radius, alpha)
+            wis = _mean_prediction_interval_score(error_array, radius, alpha)
             sample_count = int(error_array.shape[0])
             if covered.size == sample_count:
                 coverage_tests = evaluate_interval_coverage_tests(
@@ -925,7 +925,7 @@ def build_reconciled_conformal_bundle(
 
         covered = horizon_abs_errors <= radius[None, :]
         empirical = float(np.mean(covered))
-        wis = _weighted_interval_score(residuals[:, :, horizon - 1], radius, alpha)
+        wis = _mean_prediction_interval_score(residuals[:, :, horizon - 1], radius, alpha)
         state = _diagnostic_state(
             empirical,
             nominal_coverage,

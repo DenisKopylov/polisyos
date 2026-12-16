@@ -130,7 +130,7 @@ class _ArtifactJsonStore(Protocol):
     ) -> ArtifactRef: ...
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
@@ -152,7 +152,7 @@ def _jsonable(value: object) -> object:
     return value
 
 
-def _to_float(value: object) -> float | None:
+def _parse_optional_float(value: object) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
@@ -162,7 +162,7 @@ def _to_float(value: object) -> float | None:
 
 
 def _status(value: object) -> str:
-    return _text(value).casefold()
+    return _to_trimmed_text(value).casefold()
 
 
 def _mapping_status(mapping: dict[str, Any]) -> str:
@@ -180,8 +180,8 @@ def _status_degraded(value: object) -> bool:
 def _interval_contains_zero(value: object) -> bool:
     if not isinstance(value, list | tuple) or len(value) != 2:
         return False
-    low = _to_float(value[0])
-    high = _to_float(value[1])
+    low = _parse_optional_float(value[0])
+    high = _parse_optional_float(value[1])
     if low is None or high is None:
         return False
     return min(low, high) <= 0 <= max(low, high)
@@ -215,7 +215,7 @@ def _issue(
     }
 
 
-def _status_from_issues(issues: list[dict[str, Any]]) -> str:
+def _worst_issue_status(issues: list[dict[str, Any]]) -> str:
     if any(issue.get("severity") == "fail" for issue in issues):
         return "fail"
     if any(issue.get("severity") == "warn" for issue in issues):
@@ -224,23 +224,23 @@ def _status_from_issues(issues: list[dict[str, Any]]) -> str:
 
 
 def _case_id(case: dict[str, Any], index: int) -> str:
-    return _text(case.get("case_id") or case.get("id") or f"case_{index + 1}")
+    return _to_trimmed_text(case.get("case_id") or case.get("id") or f"case_{index + 1}")
 
 
 def _method_family(case: dict[str, Any]) -> str:
-    return _text(case.get("method_family") or case.get("family")).casefold()
+    return _to_trimmed_text(case.get("method_family") or case.get("family")).casefold()
 
 
 def _scenario(case: dict[str, Any]) -> str:
-    return _text(case.get("scenario") or case.get("test_kind")).casefold()
+    return _to_trimmed_text(case.get("scenario") or case.get("test_kind")).casefold()
 
 
 def _known_answer_diagnostic(case: dict[str, Any]) -> dict[str, Any]:
-    expected = _to_float(case.get("expected_effect"))
-    observed = _to_float(
+    expected = _parse_optional_float(case.get("expected_effect"))
+    observed = _parse_optional_float(
         case.get("observed_effect") if "observed_effect" in case else case.get("effect_estimate")
     )
-    tolerance = _to_float(case.get("tolerance"))
+    tolerance = _parse_optional_float(case.get("tolerance"))
     delta = abs(observed - expected) if observed is not None and expected is not None else None
     return {
         "expected_effect": expected,
@@ -293,7 +293,7 @@ def _validate_placebo_or_negative_control(
     scenario: str,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     diagnostic = _known_answer_diagnostic(case)
-    confidence = _to_float(case.get("recommendation_confidence")) or 0.0
+    confidence = _parse_optional_float(case.get("recommendation_confidence")) or 0.0
     uncertainty = _mapping(case.get("uncertainty"))
     interval_contains_zero = _interval_contains_zero(uncertainty.get("interval"))
     degraded = _status_degraded(case.get("degradation_status") or case.get("status"))
@@ -384,8 +384,8 @@ def _validate_uncertainty(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     uncertainty = _mapping(case.get("uncertainty"))
     issues: list[dict[str, Any]] = []
-    expected_type = _text(contract.get("uncertainty_type"))
-    actual_type = _text(uncertainty.get("type") or uncertainty.get("uncertainty_type"))
+    expected_type = _to_trimmed_text(contract.get("uncertainty_type"))
+    actual_type = _to_trimmed_text(uncertainty.get("type") or uncertainty.get("uncertainty_type"))
     if not uncertainty or not actual_type:
         issues.append(
             _issue(
@@ -438,8 +438,8 @@ def _validate_sample_diagnostics(
     diagnostics = _mapping(case.get("sample_diagnostics"))
     minimums = _mapping(contract.get("minimum_sample_diagnostics"))
     issues: list[dict[str, Any]] = []
-    sample_size = _to_float(diagnostics.get("sample_size"))
-    minimum_sample_size = _to_float(
+    sample_size = _parse_optional_float(diagnostics.get("sample_size"))
+    minimum_sample_size = _parse_optional_float(
         diagnostics.get("min_required_sample_size") or minimums.get("sample_size")
     )
     if sample_size is None or minimum_sample_size is None or sample_size < minimum_sample_size:
@@ -463,8 +463,8 @@ def _validate_sample_diagnostics(
             )
         )
 
-    power = _to_float(diagnostics.get("power"))
-    minimum_power = _to_float(diagnostics.get("min_power") or minimums.get("power"))
+    power = _parse_optional_float(diagnostics.get("power"))
+    minimum_power = _parse_optional_float(diagnostics.get("min_power") or minimums.get("power"))
     if power is None or minimum_power is None or power < minimum_power:
         issues.append(
             _issue(
@@ -522,8 +522,8 @@ def _validate_missingness(
     scenario: str,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     missingness = _mapping(case.get("missingness"))
-    missing_rate = _to_float(missingness.get("missing_rate"))
-    max_missing_rate = _to_float(missingness.get("max_missing_rate"))
+    missing_rate = _parse_optional_float(missingness.get("missing_rate"))
+    max_missing_rate = _parse_optional_float(missingness.get("max_missing_rate"))
     passes_status = _status_pass(missingness)
     passes_rate = (
         missing_rate is not None
@@ -559,9 +559,9 @@ def _validate_uncertainty_calibration(
     scenario: str,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     calibration = _mapping(case.get("uncertainty_calibration"))
-    coverage = _to_float(calibration.get("coverage"))
-    target = _to_float(calibration.get("target_coverage"))
-    tolerance = _to_float(calibration.get("tolerance"))
+    coverage = _parse_optional_float(calibration.get("coverage"))
+    target = _parse_optional_float(calibration.get("target_coverage"))
+    tolerance = _parse_optional_float(calibration.get("tolerance"))
     close_enough = (
         coverage is not None
         and target is not None
@@ -692,7 +692,7 @@ def _normalize_case(
         "case_id": case_id,
         "method_family": method_family,
         "scenario": scenario,
-        "estimand": _text(case.get("estimand") or contract.get("estimand")),
+        "estimand": _to_trimmed_text(case.get("estimand") or contract.get("estimand")),
         "fixture_seed": case.get("fixture_seed"),
         "input_shape": _mapping(case.get("input_shape")),
         "method_contract": dict(contract),
@@ -703,7 +703,7 @@ def _normalize_case(
         "sensitivity": sensitivity,
         "missingness": missingness,
         "uncertainty_calibration": uncertainty_calibration,
-        "status": _status_from_issues(issues),
+        "status": _worst_issue_status(issues),
     }
     if placebo_negative_control is not None:
         normalized["placebo_negative_control"] = placebo_negative_control
@@ -733,15 +733,19 @@ def build_causal_statistical_validity_report(
         normalized_cases.append(normalized_case)
         issues.extend(case_issues)
 
-    status = _status_from_issues(issues)
+    status = _worst_issue_status(issues)
     scenarios = sorted(
-        {_text(case.get("scenario")) for case in normalized_cases if _text(case.get("scenario"))}
+        {
+            _to_trimmed_text(case.get("scenario"))
+            for case in normalized_cases
+            if _to_trimmed_text(case.get("scenario"))
+        }
     )
     families = sorted(
         {
-            _text(case.get("method_family"))
+            _to_trimmed_text(case.get("method_family"))
             for case in normalized_cases
-            if _text(case.get("method_family"))
+            if _to_trimmed_text(case.get("method_family"))
         }
     )
     return {
@@ -789,7 +793,7 @@ def normalize_causal_statistical_validity_report(report: dict[str, Any]) -> dict
     )
     normalized = build_causal_statistical_validity_report(
         benchmark_cases=cases,
-        benchmark_suite_id=_text(report.get("benchmark_suite_id"))
+        benchmark_suite_id=_to_trimmed_text(report.get("benchmark_suite_id"))
         or "foundry-causal-statistical-validity-offline-v1",
     )
     return {**report, **normalized}

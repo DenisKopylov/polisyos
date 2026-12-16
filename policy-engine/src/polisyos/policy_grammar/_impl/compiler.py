@@ -11,7 +11,7 @@ from polisyos.core import artifacts, contracts
 from .artifacts import persist_universal_policy_design_case
 from .authority import bind_authority_profile, status_for_authority_profile
 from .facets import FACET_NAMES, derive_facets
-from .normalizer import normalise_component_intent, normalise_intent
+from .normalizer import normalise_component_intent, normalize_intent
 
 if TYPE_CHECKING:
     from .schema import (
@@ -49,7 +49,7 @@ class PolicyGrammarCompiler:
         normalized = (
             normalise_component_intent(intent, intervention=intent.policy_spec.interventions[0])
             if intent.policy_spec is not None
-            else normalise_intent(intent)
+            else normalize_intent(intent)
         )
         envelope = bind_authority_profile(authority_profile)
         derivation = derive_facets(

@@ -34,7 +34,7 @@ RUN_ID = os.environ.get(
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(REPO))
 
-from benchmarks.reporting import suite_overall_status_from_counts  # noqa: E402
+from benchmarks.reporting import summarize_suite_execution_status  # noqa: E402
 from benchmarks.suite_registry import filtered_suite_specs  # noqa: E402
 
 
@@ -287,7 +287,7 @@ def _standard_suite_report(
     if counts["n_over_budget"] > counts["n_total"]:
         return _invalid_suite_report("n_over_budget exceeds n_total")
 
-    derived_status = suite_overall_status_from_counts(counts)
+    derived_status = summarize_suite_execution_status(counts)
     smoke_hidden_gate_failure = (
         job.suite_id == "temporal_hidden"
         and expected_mode == "smoke"

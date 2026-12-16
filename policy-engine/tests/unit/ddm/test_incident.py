@@ -15,7 +15,7 @@ from polisyos.ddm.contracts.events import (
 )
 from polisyos.ddm.integration.incident import (
     build_incident_payload,
-    build_root_cause_bundle,
+    collect_monitor_incident_evidence,
 )
 from polisyos.ddm.readiness import map_readiness
 
@@ -160,7 +160,7 @@ def test_incident_payload_preserves_readiness_severity_action_lattice(
 
     root_cause = None
     if quality is not None:
-        root_cause = build_root_cause_bundle(
+        root_cause = collect_monitor_incident_evidence(
             model_id=_MODEL_ID,
             model_version=_MODEL_VERSION,
             data_quality_signals=[quality],

@@ -34,7 +34,7 @@ import { API_BASE_URL } from "@/shared/lib/constants";
 
 export type { HumanDecisionCreateReceipt };
 
-export type HumanDecisionGate =
+export type HumanDecisionGateResponse =
   components["schemas"]["HumanDecisionGateResponse"];
 export type HumanDecisionReplaySelector =
   | components["schemas"]["HumanDecisionPA2ReplaySelector"]
@@ -44,12 +44,12 @@ export type HumanDecisionMutationRequest =
 export type HumanDecisionReviewEffectiveness =
   components["schemas"]["HumanDecisionReviewEffectivenessResponse"];
 
-export type CapturedHumanDecisionGate = Readonly<{
-  packet: HumanDecisionGate;
+export type CapturedHumanDecisionGateResponse = Readonly<{
+  packet: HumanDecisionGateResponse;
   rawPacketBytes: Uint8Array;
 }>;
 
-export type VerifiedHumanDecisionEvidence = Readonly<{
+export type IntegrityCheckedHumanDecisionEvidence = Readonly<{
   bytes: Uint8Array;
   mediaType: string;
 }>;
@@ -163,7 +163,7 @@ export function withoutHumanDecisionOwnedQuery(rawSearch: string): string {
 }
 
 function gateResponseMatchesSelector(
-  packet: HumanDecisionGate,
+  packet: HumanDecisionGateResponse,
   selector: GateQuery,
 ): boolean {
   const replay = packet.continuation;
@@ -298,7 +298,7 @@ export async function fetchHumanDecisionGate(
   runId: string,
   selector: GateQuery,
   fetchImpl: RuntimeFetch = authAwareRuntimeFetch,
-): Promise<CapturedHumanDecisionGate> {
+): Promise<CapturedHumanDecisionGateResponse> {
   let rawPacketBytes: Uint8Array | null = null;
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/runs/{run_id}/human-decision-gate",
@@ -321,7 +321,7 @@ export async function fetchHumanDecisionGate(
   }
   const packet = humanDecisionGateResponseSchema.parse(
     data,
-  ) as HumanDecisionGate;
+  ) as HumanDecisionGateResponse;
   if (
     packet.run_id !== runId ||
     !gateResponseMatchesSelector(packet, selector) ||
@@ -342,7 +342,7 @@ export async function fetchHumanDecisionEvidence(
   artifactDigest: string,
   exposureSessionRef: string,
   fetchImpl: RuntimeFetch = authAwareRuntimeFetch,
-): Promise<VerifiedHumanDecisionEvidence> {
+): Promise<IntegrityCheckedHumanDecisionEvidence> {
   const origin =
     typeof window === "undefined" ? "http://localhost" : window.location.origin;
   const base = API_BASE_URL
@@ -400,7 +400,7 @@ export async function fetchHumanDecisionEvidence(
   });
 }
 
-export function humanDecisionGateQueryPolicy() {
+export function humanDecisionGateCachePolicy() {
   return { kind: "never_cache_authority" } as const;
 }
 
@@ -415,7 +415,8 @@ export function useHumanDecisionGate(
     [rawSearch],
   );
   const [consumed, setConsumed] = useState(false);
-  const [latest, setLatest] = useState<CapturedHumanDecisionGate | null>(null);
+  const [latest, setLatest] =
+    useState<CapturedHumanDecisionGateResponse | null>(null);
   const [online, setOnline] = useState(() => onlineManager.isOnline());
   const key = selectorKey(initialSelector);
   const query = useGovernedQuery(
@@ -430,7 +431,7 @@ export function useHumanDecisionGate(
         },
         queryKey: queryKeys.humanDecisionGate(runId, key),
       },
-      humanDecisionGateQueryPolicy(),
+      humanDecisionGateCachePolicy(),
     ),
   );
 

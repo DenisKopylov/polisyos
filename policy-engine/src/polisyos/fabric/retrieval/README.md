@@ -174,7 +174,7 @@ Run from the repository root (`policy-engine/`).
 - `rg -n "RetrievalService|FetchExecutor|ExploreLaneDiscovery" src/polisyos/fabric/retrieval`
   Jump to the main retrieval entrypoints. Smoke-tested on 2026-04-17.
 
-- `rg -n "FastLaneResolver|SourceBinding|MetricSearcher" src/polisyos/fabric/catalog src/polisyos/fabric/retrieval`
+- `rg -n "FastLaneResolver|MetricSourceMapping|MetricSearcher" src/polisyos/fabric/catalog src/polisyos/fabric/retrieval`
   Follow the boundary between retrieval and catalog resolution. Smoke-tested on
   2026-04-17.
 

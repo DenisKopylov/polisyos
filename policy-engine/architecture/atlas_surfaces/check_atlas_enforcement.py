@@ -3162,7 +3162,7 @@ def _authority_semantic_copy_errors(
         "AuthoritySemanticCopy",
         "AuthoritySemanticReviewReceipt",
         "ReviewReceiptInput",
-        "admitAuthoritySemanticReviewReceipt",
+        "requireAcceptedAuthoritySemanticReviewReceipt",
         "assertIssuedAuthoritySemanticCopy",
         "presentMayNotUseFor",
         "presentSemanticCopy",

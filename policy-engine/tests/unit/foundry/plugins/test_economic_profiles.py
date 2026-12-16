@@ -24,7 +24,9 @@ from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
 from polisyos.foundry.methods.loss import policy_loss_fn
 from polisyos.foundry.methods.selection.registry import MethodRegistry
 from polisyos.foundry.plugins.economics import EconomicsPlugin, EconomicState
-from polisyos.foundry.plugins.economics.baselines import normalized_income_budget_loss
+from polisyos.foundry.plugins.economics.baselines import (
+    legacy_normalized_income_and_budget_balance_loss,
+)
 from polisyos.foundry.plugins.economics.mechanisms import (
     LaborMarketMechanism as TransitionLabor,
 )
@@ -352,7 +354,7 @@ def test_named_historical_income_score_preserves_hand_calculation_and_consumer(
         agents=state.agents.replace(income=jnp.asarray(income)),
         government_balance=jnp.asarray(-2000.0),
     )
-    assert policy_loss_fn is normalized_income_budget_loss
+    assert policy_loss_fn is legacy_normalized_income_and_budget_balance_loss
     # Budget breach (-1000 - -2000)/1000 = 1, with weight 10.
     assert float(jax.jit(policy_loss_fn)(state)) == pytest.approx(expected + 10.0)
     safe = state.replace(government_balance=jnp.asarray(0.0))
@@ -365,10 +367,10 @@ def test_historical_positive_unit_income_score_is_scale_invariant_not_welfare() 
         current = state.replace(
             agents=state.agents.replace(income=jnp.asarray([1.0, 2.0, 3.0]) * scale)
         )
-        assert float(normalized_income_budget_loss(current)) == -1.0
+        assert float(legacy_normalized_income_and_budget_balance_loss(current)) == -1.0
     # EconomicState wealth is a stock, and is not an admitted GlobalState income input.
     with pytest.raises(AttributeError, match="government_balance"):
-        normalized_income_budget_loss(EconomicState.empty(n_agents=3, seed=8))
+        legacy_normalized_income_and_budget_balance_loss(EconomicState.empty(n_agents=3, seed=8))
 
 
 @pytest.mark.parametrize(

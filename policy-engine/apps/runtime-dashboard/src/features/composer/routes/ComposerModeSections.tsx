@@ -55,10 +55,10 @@ import {
   buildWorkflowLaunchRequest,
   hasInvalidLimitedRunBudget,
   hasDesignWorkspaceSelection,
-  hasInvalidS2DesignSearchInput,
+  hasInvalidDesignSearchInput,
   naturalLanguageLaunchSchema,
-  S2_DESIGN_SEARCH_INPUT_ERROR,
-  S2_DESIGN_SEARCH_INPUT_PARAM,
+  DESIGN_SEARCH_INPUT_ERROR,
+  DESIGN_SEARCH_INPUT_PARAMETER,
   type NaturalLanguageLaunchFormInputValues,
   type NaturalLanguageLaunchFormValues,
   type ParamFormValue,
@@ -1767,12 +1767,12 @@ export function WorkflowComposerSection({
     control: form.control,
     name: "customParams",
   });
-  const s2InputInvalid = hasInvalidS2DesignSearchInput(workflowParamValues);
+  const s2InputInvalid = hasInvalidDesignSearchInput(workflowParamValues);
   const s2InputErrorId = useId();
   const s2InputErrorIndex = s2InputInvalid
     ? workflowParamValues
         .map(({ key }) => key.trim())
-        .lastIndexOf(S2_DESIGN_SEARCH_INPUT_PARAM)
+        .lastIndexOf(DESIGN_SEARCH_INPUT_PARAMETER)
     : -1;
   const dataSourceType = useWatch({
     control: form.control,
@@ -2244,8 +2244,8 @@ export function WorkflowComposerSection({
                       className="text-danger mt-2 text-xs"
                       role="alert"
                     >
-                      {S2_DESIGN_SEARCH_INPUT_PARAM}{" "}
-                      {t(S2_DESIGN_SEARCH_INPUT_ERROR)}
+                      {DESIGN_SEARCH_INPUT_PARAMETER}{" "}
+                      {t(DESIGN_SEARCH_INPUT_ERROR)}
                     </p>
                   ) : null}
                 </div>

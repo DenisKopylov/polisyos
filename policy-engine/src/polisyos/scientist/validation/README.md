@@ -22,6 +22,11 @@ The old first-level packages `polisyos.scientist.decision_validity`,
 `verification` were removed after reaching zero non-compat callers. New code
 should import from this validation hub.
 
+Internal callers of `polisyos.scientist.validation` must replace
+`normalize_policy_grounding_matrix` with `recompute_policy_grounding_matrix`.
+The helper evaluates the supplied claims against their evidence. A previously
+reported positive status cannot stand in for that evaluation.
+
 ## Epoch-validity owner intake
 
 `DecisionValidityService` admits an epoch transition only through its configured verifier. It
@@ -29,7 +34,7 @@ reconciles the complete owner target denominator, persists the complete pending 
 first packet mutation, resumes idempotently after a crash, and exposes completed evidence only by
 content-bound receipt ref. Generic dependency events cannot admit or clear semantic-epoch state.
 Runtime can configure canonical production and independent origin verification on this same
-owner. Empty deployments retain `NoEpochTransitionVerifier`; the HTTP request cannot supply a
+owner. Empty deployments retain `UnconfiguredEpochTransitionVerifier`; the HTTP request cannot supply a
 verifier or authority. A signature never substitutes for canonical producer provenance.
 
 Scientist can also persist and exact-read a strict semantic-epoch impact snapshot from the same

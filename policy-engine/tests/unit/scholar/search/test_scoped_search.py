@@ -14,7 +14,7 @@ from polisyos.scholar.search.cache import UrlFetchCache
 from polisyos.scholar.search.fetcher import (
     _extract_title_and_text,
     fetch_open_page,
-    source_id_from_url,
+    local_source_key_from_url_and_content,
 )
 from polisyos.scholar.search.models import (
     FetchResult,
@@ -125,7 +125,7 @@ def build_scoped_search_fixture(tmp_path: Path) -> ScopedSearchFixture:
     )
     url = "https://registry.gov.ua/public-entities/ministry"
     raw_bytes, extracted, fetched = _cache_html_page(cas, url=url, html=page_html)
-    source_id = source_id_from_url(url, content_hash(raw_bytes))
+    source_id = local_source_key_from_url_and_content(url, content_hash(raw_bytes))
     hit = WebSearchHit(
         url=url,
         provider="fixture",

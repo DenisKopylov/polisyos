@@ -1,4 +1,4 @@
-import { getDecisionQueue, groupRunsByStatus } from "./status";
+import { selectRunsWithArtifacts, groupRunsByStatus } from "./status";
 import * as runStatus from "./status";
 
 describe("run status helpers", () => {
@@ -48,7 +48,7 @@ describe("run status helpers", () => {
   });
 
   it("derives the artifact-backed decision queue without inspecting status", () => {
-    expect(getDecisionQueue(runs).map((run) => run.run_id)).toEqual([
+    expect(selectRunsWithArtifacts(runs).map((run) => run.run_id)).toEqual([
       "run-2",
       "run-3",
     ]);

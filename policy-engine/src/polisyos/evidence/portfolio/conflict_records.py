@@ -197,7 +197,7 @@ def build_conflict_record(
     payload = {
         "schema_version": CONFLICT_RECORD_SCHEMA_VERSION,
         "contract_id": CONFLICT_RECORD_CONTRACT_ID,
-        "conflict_id": _text(conflict_id)
+        "conflict_id": _to_trimmed_text(conflict_id)
         or _stable_conflict_id(
             run_id=run_id,
             claim_ids=clean_claim_ids,
@@ -207,13 +207,13 @@ def build_conflict_record(
             conflicting_source_refs=clean_source_refs,
             description=description,
         ),
-        "run_id": _text(run_id),
+        "run_id": _to_trimmed_text(run_id),
         "claim_ids": clean_claim_ids,
         "conflict_type": conflict_kind.value,
         "resolution_route": route.value,
         "severity": conflict_severity.value,
         "conflicting_source_refs": clean_source_refs,
-        "description": _text(description),
+        "description": _to_trimmed_text(description),
         "need_id": _optional_text(need_id),
         "dimension": _optional_text(dimension),
         "detected_by": detected_by,
@@ -372,7 +372,7 @@ def _portfolio_ids_by_claim(
     for raw in portfolio_designs:
         if not isinstance(raw, Mapping):
             continue
-        portfolio_id = _text(
+        portfolio_id = _to_trimmed_text(
             raw.get("portfolio_id")
             or raw.get("portfolio_design_id")
             or raw.get("design_id")
@@ -397,7 +397,7 @@ def _portfolio_ids_by_claim_from_registry(
     for row in rows:
         if not isinstance(row, Mapping):
             continue
-        claim_id = _text(row.get("claim_id"))
+        claim_id = _to_trimmed_text(row.get("claim_id"))
         if not claim_id:
             continue
         result.setdefault(claim_id, [])
@@ -434,20 +434,20 @@ def _stable_conflict_id(
 
 
 def _required_text(value: object, code: str, field: str) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         raise ConflictRecordError(code, f"{field} is required.", field)
     return text
 
 
 def _optional_text(value: object) -> str | None:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return text or None
 
 
 def _clean_texts(value: object) -> list[str]:
     if isinstance(value, str):
-        return [_text(value)] if _text(value) else []
+        return [_to_trimmed_text(value)] if _to_trimmed_text(value) else []
     if isinstance(value, Mapping):
         refs: list[str] = []
         for key in ("ref", "id", "claim_id", "portfolio_id", "source_ref", "source_id"):
@@ -465,7 +465,7 @@ def _dedupe(values: Sequence[str]) -> list[str]:
     deduped: list[str] = []
     seen: set[str] = set()
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)
@@ -474,11 +474,11 @@ def _dedupe(values: Sequence[str]) -> list[str]:
 
 
 def _slug(value: object) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9._:-]+", "-", _text(value)).strip("-")
+    slug = re.sub(r"[^a-zA-Z0-9._:-]+", "-", _to_trimmed_text(value)).strip("-")
     return slug or "conflict"
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

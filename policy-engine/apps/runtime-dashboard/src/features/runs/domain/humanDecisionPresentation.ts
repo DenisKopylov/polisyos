@@ -1,5 +1,5 @@
 import type {
-  HumanDecisionGate,
+  HumanDecisionGateResponse,
   HumanDecisionMutationRequest,
 } from "@/features/runs/api/useHumanDecisions";
 
@@ -35,7 +35,7 @@ function collectFacts(
 }
 
 /** Return a complete, ordered projection of the server packet for DOM parity. */
-export function buildHumanDecisionFacts(gate: HumanDecisionGate) {
+export function buildHumanDecisionFacts(gate: HumanDecisionGateResponse) {
   const facts: HumanDecisionFact[] = [];
   collectFacts(gate, "", facts);
   return Object.freeze(facts);
@@ -43,7 +43,7 @@ export function buildHumanDecisionFacts(gate: HumanDecisionGate) {
 
 /** Admit an appeal link only when its route, case, and source are mutually bound. */
 export function resolveHumanDecisionAppealHref(
-  gate: HumanDecisionGate,
+  gate: HumanDecisionGateResponse,
 ): string | null {
   const contestability = gate.contestability;
   const request = gate.decision_request;
@@ -87,7 +87,7 @@ export type HumanDecisionFormInput = Readonly<{
 
 /** Copy only the concrete server submission selector into a caller-authored mutation. */
 export function buildHumanDecisionMutation(
-  gate: HumanDecisionGate,
+  gate: HumanDecisionGateResponse,
   input: HumanDecisionFormInput,
 ): HumanDecisionMutationRequest {
   const submission = gate.submission;

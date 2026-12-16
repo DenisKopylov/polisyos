@@ -29,7 +29,7 @@ establish publication authority. `ComplianceIssue` uses local `info`, `warning`,
 severities. Unless an earlier `reject` or `human_gate` verdict takes precedence, a blocker makes
 `RunGovernanceNode` report `reject`; a warning by itself does not become a universal
 `review_required` state. Human review is a separate typed path: under `STRICT`,
-`HumanReviewRequiredPass` emits an `info` issue with code
+`UnsupportedGraphEdgeReviewRequestPass` emits an `info` issue with code
 `HUMAN_REVIEW_REQUESTED`, and the node creates a separate review request and sets `human_gate`
 unless the verdict is already `reject`. A typed decision for the governance gate does not resolve
 the separate review request or establish reviewer authority.
@@ -65,7 +65,7 @@ The builtin registry map contains the following entries at the evidence pin:
 | `equity`                    | `EquityPass`                   | 25                | Yes             |
 | `fabric_trust`              | `FabricTrustGatePass`          | 50                | Yes             |
 | `freshness`                 | `FreshnessPass`                | 15                | No              |
-| `human_review_required`     | `HumanReviewRequiredPass`      | 50                | Yes             |
+| `human_review_required`     | `UnsupportedGraphEdgeReviewRequestPass`      | 50                | Yes             |
 | `incentive_compatibility`   | `IncentiveCompatibilityPass`   | 40                | No              |
 | `legal`                     | `LegalPass`                    | 100               | No              |
 | `literature_gate`           | `LiteratureGatePass`           | 30                | Yes             |

@@ -5,7 +5,10 @@ export type AnyRun = {
   root_artifacts?: Array<unknown> | null;
 };
 
-export function getDecisionQueue<T extends AnyRun>(runs: T[], limit = 6): T[] {
+export function selectRunsWithArtifacts<T extends AnyRun>(
+  runs: T[],
+  limit = 6,
+): T[] {
   return runs
     .filter(
       (run) => (run.root_artifact_count ?? run.root_artifacts?.length ?? 0) > 0,

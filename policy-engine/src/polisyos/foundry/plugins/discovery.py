@@ -68,10 +68,10 @@ def discover_plugins(
     )
     collector = core_discovery.BaseDiscovery[
         DomainPlugin,
-        core_discovery.DiscoveryError,
+        core_discovery.DiscoveryDiagnostic,
     ](
         sources=sources,
-        on_source_error=lambda source, exc: core_discovery.DiscoveryError(
+        on_source_error=lambda source, exc: core_discovery.DiscoveryDiagnostic(
             source=str(getattr(source, "name", type(source).__name__)),
             item=None,
             error_type=type(exc).__name__,

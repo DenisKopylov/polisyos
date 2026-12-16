@@ -9,7 +9,7 @@ from typing import ClassVar
 import pytest
 
 from polisyos.core.artifacts import FileSystemCAS
-from polisyos.fabric.catalog.source_bindings import SourceBinding, SourceBindingRegistry
+from polisyos.fabric.catalog.source_bindings import MetricSourceMapping, SourceBindingRegistry
 from polisyos.fabric.connectors.base import (
     BaseConnector,
     ConnectionConfig,
@@ -40,7 +40,7 @@ from polisyos.fabric.connectors.registry import ConnectorRegistry
 from polisyos.fabric.connectors.resilience import RateLimiter
 from polisyos.fabric.connectors.sources.graphql_api import GraphQLConnector
 from polisyos.fabric.entity_resolution.models import EntityRecord
-from polisyos.fabric.entity_resolution.resolver import ProbabilisticEntityResolver
+from polisyos.fabric.entity_resolution.resolver import WeightedEntityMatchResolver
 from polisyos.fabric.provenance.lineage import FabricLineageTracker
 from polisyos.fabric.world.store import WorldSegmentError, load_world_fact_manifests
 from polisyos.ir.connectors import (
@@ -280,7 +280,7 @@ def test_entity_resolver_bounds_pair_scan_and_candidate_state() -> None:
         )
         for index in range(20)
     ]
-    resolver = ProbabilisticEntityResolver(max_pairs=12, max_candidates=2)
+    resolver = WeightedEntityMatchResolver(max_pairs=12, max_candidates=2)
 
     matches = resolver.resolve(records, min_confidence=0.0)
 
@@ -341,7 +341,7 @@ def test_binding_profile_registry_is_locked_under_concurrent_registration() -> N
 def test_source_binding_registry_persists_atomically(tmp_path: Path) -> None:
     registry = SourceBindingRegistry(tmp_path, strict=False)
     registry.upsert(
-        SourceBinding(
+        MetricSourceMapping(
             metric_id="metric.phase2",
             connector_id="phase2.connector",
             dataset_id="phase2.dataset",

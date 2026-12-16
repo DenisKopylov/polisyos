@@ -244,7 +244,9 @@ def _case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, retained: bool = T
         "selected_manifest_profile_sha256": result_ref.manifest_profile_sha256,
     }
     monkeypatch.setattr(
-        acquisition_n5_projection, "n5_numerical_body_payload", lambda **kwargs: body
+        acquisition_n5_projection,
+        "build_candidate_simulation_result_payload",
+        lambda **kwargs: body,
     )
     return SimpleNamespace(
         control=control,

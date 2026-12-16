@@ -29,7 +29,7 @@ from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry  
 from polisyos.fabric.entity_resolution import (  # noqa: E402
     EntityMatchStore,
     EntityRecord,
-    ProbabilisticEntityResolver,
+    WeightedEntityMatchResolver,
 )
 from polisyos.fabric.world.materialize import (  # noqa: E402
     WorldGraphEdgeRecord,
@@ -150,7 +150,7 @@ def build_report(*, eval_path: Path = DEFAULT_EVAL_PATH) -> dict[str, Any]:
 
 
 def _probe_entity_resolution() -> dict[str, Any]:
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
     matches = resolver.resolve(
         [
             EntityRecord(

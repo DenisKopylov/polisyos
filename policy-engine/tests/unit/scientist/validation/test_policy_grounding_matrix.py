@@ -13,7 +13,7 @@ from polisyos.runtime.quality.ir_analytics_bridge import (
 )
 from polisyos.scientist.validation.policy_grounding import (
     build_policy_grounding_matrix_report,
-    normalize_policy_grounding_matrix,
+    recompute_policy_grounding_matrix,
 )
 
 
@@ -857,7 +857,7 @@ def test_policy_grounding_matrix_warns_when_claim_extraction_requires_review() -
 
 def test_normalize_matrix_refuses_raw_pass_for_unsupported_claim() -> None:
     context = _evidence_context()
-    normalized = normalize_policy_grounding_matrix(
+    normalized = recompute_policy_grounding_matrix(
         {
             "status": "pass",
             "claims": [

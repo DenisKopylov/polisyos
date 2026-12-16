@@ -26,7 +26,7 @@ from polisyos.data_forge.read_api.catalog import (
 )
 from polisyos.method_requirement import MethodValidityRequirementSpec
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
-    build_g2_request_dict_from_data_home,
+    build_case_causal_forecast_request,
     read_layer3_gx_pinned_case_id,
 )
 
@@ -1671,7 +1671,7 @@ def build_g2_free_growth_report(repo_root: Path) -> Layer3G2FreeGrowthReport:
     root = Path(repo_root).resolve()
     db_path = _resolve_path(root, ACADEMIC_SKG_DB_PATH)
     method_path = _resolve_path(root, G2_FREE_GROWTH_METHOD_REGISTRY_PATH)
-    request_payload = build_g2_request_dict_from_data_home(root)
+    request_payload = build_case_causal_forecast_request(root)
     request_pair = (
         str(request_payload.get("cause") or "missing.cause"),
         str(request_payload.get("effect") or "missing.effect"),
@@ -5976,7 +5976,7 @@ def _default_g2_method_request(
     repo_root: Path | None = None,
 ) -> Layer3G2CausalForecastRequest:
     root = REPO_ROOT if repo_root is None else Path(repo_root)
-    return Layer3G2CausalForecastRequest.model_validate(build_g2_request_dict_from_data_home(root))
+    return Layer3G2CausalForecastRequest.model_validate(build_case_causal_forecast_request(root))
 
 
 def _default_g2_runtime_method_candidate() -> dict[str, object]:
@@ -6040,7 +6040,7 @@ def _default_g2_runtime_method_candidate() -> dict[str, object]:
 
 
 def _default_g2_semantic_spine_kwargs() -> dict[str, object]:
-    request_payload = build_g2_request_dict_from_data_home(REPO_ROOT)
+    request_payload = build_case_causal_forecast_request(REPO_ROOT)
     cause = str(request_payload.get("cause") or "policy.missing_cause")
     effect = str(request_payload.get("effect") or "outcome.missing_effect")
     cause_ref = cause.replace(".", "_")

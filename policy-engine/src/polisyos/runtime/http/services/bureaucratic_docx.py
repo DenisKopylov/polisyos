@@ -200,7 +200,7 @@ def _styles(language: str) -> str:
     )
 
 
-def render_editable_bureaucratic_docx(document: BureaucraticDocument) -> BureaucraticEditableDocx:
+def render_editable_policy_draft_docx(document: BureaucraticDocument) -> BureaucraticEditableDocx:
     """Project selected draft content into native paragraphs, tables and hyperlinks."""
     links: dict[str, int] = {}
     draft_notice = document.metadata.get("draft_notice")

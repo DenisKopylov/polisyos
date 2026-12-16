@@ -14,7 +14,7 @@ from polisyos.foundry.welfare.social_weights import (
 )
 
 
-class GDPObjective:
+class TotalActiveIncomeObjective:
     """Maximize GDP."""
 
     @property
@@ -25,7 +25,7 @@ class GDPObjective:
         return state.aggregates.gdp
 
 
-class GiniObjective:
+class WealthGiniObjective:
     """Minimize Gini coefficient (inequality)."""
 
     @property
@@ -53,7 +53,7 @@ class UnemploymentObjective:
         return state.aggregates.unemployment_rate
 
 
-class SocialWelfareObjective:
+class WeightedSocialWelfareObjective:
     """Composite social welfare function."""
 
     weights: dict[str, float]
@@ -92,7 +92,7 @@ class SocialWelfareObjective:
             welfare = welfare + self.weights["gdp"] * state.aggregates.gdp / 1e9
 
         if "neg_gini" in self.weights:
-            welfare = welfare - self.weights["neg_gini"] * GiniObjective().evaluate(state)
+            welfare = welfare - self.weights["neg_gini"] * WealthGiniObjective().evaluate(state)
 
         if "neg_unemployment" in self.weights:
             welfare = welfare - (
@@ -133,7 +133,7 @@ class UtilitarianWelfare:
         return jnp.sum(utility)
 
 
-class RawlsianWelfare:
+class MaximinUtilityObjective:
     """Maximize minimum utility (maximin)."""
 
     @property

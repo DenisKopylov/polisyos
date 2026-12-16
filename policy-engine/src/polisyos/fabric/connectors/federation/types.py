@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from polisyos.fabric.data_plane.temporal import utc_now
-from polisyos.fabric.numerics.finite import ensure_probability
+from polisyos.fabric.numerics.finite import ensure_unit_interval
 from polisyos.ir.connectors import ConnectorMetadataSpec, TrustLevel
 
 if TYPE_CHECKING:
@@ -312,7 +312,7 @@ class RankingWeights(BaseModel):
     @field_validator("trust", "completeness", "freshness", "latency", mode="after")
     @classmethod
     def _validate_finite_weight(cls, value: float) -> float:
-        return ensure_probability(value, what="ranking weight")
+        return ensure_unit_interval(value, what="ranking weight")
 
     def validate_sum(self) -> None:
         """Ensure weights sum to approximately 1.0."""

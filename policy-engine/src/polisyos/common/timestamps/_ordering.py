@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
 
-def latest_object_by_subject(
+def select_latest_fact_value_by_transaction_time(
     facts: pd.DataFrame,
     *,
     subject_ids: set[str],

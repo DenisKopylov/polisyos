@@ -3,7 +3,7 @@
 Covers:
 - optimal_adjustment_set  (O-set, Henckel et al. 2022)
 - optimal_instrument_selection (graphical IV criterion)
-- minimum_cost_identification (greedy Bareinboim-Brito-Pearl 2012)
+- propose_identification_experiment (greedy Bareinboim-Brito-Pearl 2012)
 - adaptive_experiment (sequential budget allocation)
 
 Reference:
@@ -210,7 +210,7 @@ class TestOptimalIV:
 
 
 # ---------------------------------------------------------------------------
-# TestMinimumCostIdentification — minimum_cost_identification
+# TestMinimumCostIdentification — propose_identification_experiment
 # ---------------------------------------------------------------------------
 
 
@@ -220,11 +220,11 @@ class TestMinimumCostIdentification:
     def test_already_identified_observationally(self):
         """Simple DAG (no confounders): cost=0, already_identified=True."""
         from polisyos.foundry.methods.catalog.causal.optimal_design import (
-            minimum_cost_identification,
+            propose_identification_experiment,
         )
 
         graph = _dag([("X", "Y")])
-        plan = minimum_cost_identification(
+        plan = propose_identification_experiment(
             graph,
             "X",
             "Y",
@@ -239,12 +239,12 @@ class TestMinimumCostIdentification:
     def test_empty_interventions_no_crash(self):
         """No available interventions: returns plan without crashing."""
         from polisyos.foundry.methods.catalog.causal.optimal_design import (
-            minimum_cost_identification,
+            propose_identification_experiment,
         )
 
         # Confounded graph: X←U→Y (bidirected)
         graph = _bidir(_dag([("X", "Y")]), "X", "Y")
-        plan = minimum_cost_identification(
+        plan = propose_identification_experiment(
             graph,
             "X",
             "Y",
@@ -257,13 +257,13 @@ class TestMinimumCostIdentification:
     def test_cost_ordering_respected(self):
         """When multiple interventions available, cheapest is tried first."""
         from polisyos.foundry.methods.catalog.causal.optimal_design import (
-            minimum_cost_identification,
+            propose_identification_experiment,
         )
 
         # Graph where either Z1 or Z2 can help (simple observational ID)
         graph = _dag([("Z1", "X"), ("Z2", "X"), ("X", "Y")])
         # Already identified observationally, so cost=0 regardless
-        plan = minimum_cost_identification(
+        plan = propose_identification_experiment(
             graph,
             "X",
             "Y",
@@ -280,11 +280,11 @@ class TestMinimumCostIdentification:
     def test_plan_has_query(self):
         """Returned plan includes a query string."""
         from polisyos.foundry.methods.catalog.causal.optimal_design import (
-            minimum_cost_identification,
+            propose_identification_experiment,
         )
 
         graph = _dag([("X", "Y")])
-        plan = minimum_cost_identification(graph, "X", "Y", available_interventions={})
+        plan = propose_identification_experiment(graph, "X", "Y", available_interventions={})
 
         assert "X" in plan.query
         assert "Y" in plan.query
@@ -292,11 +292,11 @@ class TestMinimumCostIdentification:
     def test_plan_has_rationale(self):
         """Returned plan always has a rationale string."""
         from polisyos.foundry.methods.catalog.causal.optimal_design import (
-            minimum_cost_identification,
+            propose_identification_experiment,
         )
 
         graph = _dag([("X", "Y")])
-        plan = minimum_cost_identification(graph, "X", "Y", available_interventions={})
+        plan = propose_identification_experiment(graph, "X", "Y", available_interventions={})
 
         assert isinstance(plan.rationale, str)
         assert len(plan.rationale) > 0

@@ -140,7 +140,7 @@ def build_ir_analytics_claim_bridge(
         "capability_reality_status": "implemented",
         "runtime_authority_envelope": _authority_envelope(),
         IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY: resolved_bridge_ref,
-        "status": _status_from_issues(issues),
+        "status": _worst_issue_status(issues),
         "method_requirements": [
             requirement.model_dump(mode="json") for requirement in requirements
         ],
@@ -160,7 +160,9 @@ def normalize_ir_analytics_claim_bridge(
 
     if not isinstance(bridge, Mapping):
         return None
-    bridge_ref = _text(bridge.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY) or bridge.get("bridge_ref"))
+    bridge_ref = _to_trimmed_text(
+        bridge.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY) or bridge.get("bridge_ref")
+    )
     rows = [
         _normalize_binding(row, index=index, run_id=run_id, bridge_ref=bridge_ref or None).to_dict()
         for index, row in enumerate(_binding_rows(bridge))
@@ -184,7 +186,7 @@ def normalize_ir_analytics_claim_bridge(
         "capability_reality_status": "implemented",
         "runtime_authority_envelope": _authority_envelope(),
         IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY: bridge_ref,
-        "status": _status_from_issues(issues),
+        "status": _worst_issue_status(issues),
         "claim_bindings": rows,
         "issues": issues,
         "summary": _summary(rows, issues),
@@ -203,7 +205,7 @@ def ir_analytics_claim_bindings_by_claim(
     for row in normalized.get("claim_bindings") or ():
         if not isinstance(row, Mapping):
             continue
-        claim_id = _text(row.get("claim_id"))
+        claim_id = _to_trimmed_text(row.get("claim_id"))
         if claim_id:
             result[claim_id] = dict(row)
     return result
@@ -273,10 +275,12 @@ def merge_ir_analytics_binding_into_registry_entry(
         "proof_composability_statuses",
         _as_texts(binding.get("proof_composability_statuses")),
     )
-    bridge_ref = _text(binding.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY) or binding.get("bridge_ref"))
+    bridge_ref = _to_trimmed_text(
+        binding.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY) or binding.get("bridge_ref")
+    )
     if bridge_ref:
         row[IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY] = bridge_ref
-    runtime_event_ref = _text(binding.get("runtime_event_ref"))
+    runtime_event_ref = _to_trimmed_text(binding.get("runtime_event_ref"))
     if runtime_event_ref:
         row["ir_analytics_runtime_event_ref"] = runtime_event_ref
 
@@ -307,9 +311,9 @@ def ir_analytics_bridge_issues_for_claims(
     normalized_bridge = normalize_ir_analytics_claim_bridge(bridge)
     bindings_by_claim = ir_analytics_claim_bindings_by_claim(normalized_bridge)
     rows_by_claim = {
-        _text(row.get("claim_id")): row
+        _to_trimmed_text(row.get("claim_id")): row
         for row in registry_rows
-        if isinstance(row, Mapping) and _text(row.get("claim_id"))
+        if isinstance(row, Mapping) and _to_trimmed_text(row.get("claim_id"))
     }
     issues = [
         dict(issue)
@@ -319,7 +323,9 @@ def ir_analytics_bridge_issues_for_claims(
     for index, claim in enumerate(claims or ()):
         if not isinstance(claim, Mapping) or not _requires_ir_analytics(claim):
             continue
-        claim_id = _text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
+        claim_id = _to_trimmed_text(
+            claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}"
+        )
         if claim_id in bindings_by_claim or _row_has_ir_analytics_bridge(
             rows_by_claim.get(claim_id),
         ):
@@ -351,7 +357,7 @@ def _normalize_binding(
     run_id: str | None,
     bridge_ref: str | None,
 ) -> IRAnalyticsClaimBinding:
-    claim_id = _text(row.get("claim_id") or row.get("id") or f"claim_{index + 1}")
+    claim_id = _to_trimmed_text(row.get("claim_id") or row.get("id") or f"claim_{index + 1}")
     proof_composability_statuses = _dedupe_texts(
         [
             *_as_texts(row.get("proof_composability_statuses")),
@@ -403,7 +409,9 @@ def _normalize_binding(
             "blocked_certificate_refs",
         ),
     )
-    runtime_event_ref = _text(row.get("runtime_event_ref") or row.get("diagnostic_event_ref"))
+    runtime_event_ref = _to_trimmed_text(
+        row.get("runtime_event_ref") or row.get("diagnostic_event_ref")
+    )
     if not runtime_event_ref:
         runtime_event_ref = (
             f"event://ir_analytics_claim_bridge/{_slug(run_id or 'runtime')}/{_slug(claim_id)}"
@@ -521,7 +529,7 @@ def _normalize_binding(
             )
         ),
         runtime_event_ref=runtime_event_ref,
-        bridge_ref=_text(row.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY) or bridge_ref),
+        bridge_ref=_to_trimmed_text(row.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY) or bridge_ref),
         metadata=_metadata(row),
     )
 
@@ -540,7 +548,7 @@ def _binding_rows(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def _binding_issues(row: Mapping[str, Any]) -> list[dict[str, Any]]:
-    claim_id = _text(row.get("claim_id"))
+    claim_id = _to_trimmed_text(row.get("claim_id"))
     issues: list[dict[str, Any]] = []
     if not claim_id:
         issues.append(
@@ -684,7 +692,7 @@ def _requires_ir_analytics(claim: Mapping[str, Any]) -> bool:
         "required_producer",
         "required_method_authority",
     ):
-        if "ir_analytics" in _text(claim.get(key)).casefold():
+        if "ir_analytics" in _to_trimmed_text(claim.get(key)).casefold():
             return True
     return any(
         ref.casefold() == "ir_analytics" for ref in _as_refs(claim.get("required_producer_refs"))
@@ -698,7 +706,7 @@ def _row_has_ir_analytics_bridge(row: Mapping[str, Any] | None) -> bool:
         _as_refs(row.get("ir_analytics_refs"))
         or _as_refs(row.get("ir_certificate_refs"))
         or _as_refs(row.get("negative_certificate_refs"))
-        or _text(row.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY))
+        or _to_trimmed_text(row.get(IR_ANALYTICS_CLAIM_BRIDGE_REF_KEY))
     )
 
 
@@ -715,7 +723,7 @@ def _refs_for_aliases(payload: Mapping[str, Any], aliases: tuple[str, ...]) -> l
 
 def _as_refs(value: object) -> list[str]:
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return [text] if text else []
     if isinstance(value, Mapping):
         refs: list[str] = []
@@ -768,7 +776,7 @@ def _status_from_nested(value: object) -> list[str]:
 def _metadata(row: Mapping[str, Any]) -> dict[str, Any]:
     metadata = dict(row.get("metadata") or {}) if isinstance(row.get("metadata"), Mapping) else {}
     for key in ("analytics_kind", "method_family", "identification_strategy", "checked_query"):
-        value = _text(row.get(key))
+        value = _to_trimmed_text(row.get(key))
         if value:
             metadata[key] = value
     return metadata
@@ -793,7 +801,7 @@ def _apply_method_requirements_to_rows(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     if not requirements:
         return [dict(row) for row in rows], [], []
-    rows_by_claim = {_text(row.get("claim_id")): dict(row) for row in rows}
+    rows_by_claim = {_to_trimmed_text(row.get("claim_id")): dict(row) for row in rows}
     issues: list[dict[str, Any]] = []
     rejected_methods: list[dict[str, Any]] = []
 
@@ -829,7 +837,7 @@ def _apply_method_requirements_to_rows(
 
     ordered = []
     for row in rows:
-        claim_id = _text(row.get("claim_id"))
+        claim_id = _to_trimmed_text(row.get("claim_id"))
         ordered.append(rows_by_claim.get(claim_id, dict(row)))
     return ordered, issues, rejected_methods
 
@@ -948,7 +956,11 @@ def _summary(
     return {
         "binding_count": len(rows),
         "claim_count": len(
-            {_text(row.get("claim_id")) for row in rows if _text(row.get("claim_id"))},
+            {
+                _to_trimmed_text(row.get("claim_id"))
+                for row in rows
+                if _to_trimmed_text(row.get("claim_id"))
+            },
         ),
         "blocked_claim_count": sum(1 for row in rows if _binding_blocks_claim(row)),
         "limited_claim_count": sum(
@@ -992,7 +1004,7 @@ def _issue(
     }
 
 
-def _status_from_issues(issues: Sequence[Mapping[str, Any]]) -> str:
+def _worst_issue_status(issues: Sequence[Mapping[str, Any]]) -> str:
     if any(issue.get("severity") == "fail" for issue in issues):
         return "fail"
     if any(issue.get("severity") == "warn" for issue in issues):
@@ -1044,7 +1056,7 @@ def _dedupe(values: Sequence[str]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)
@@ -1057,15 +1069,15 @@ def _dedupe_texts(values: Sequence[object]) -> list[str]:
 
 
 def _status_token(value: object) -> str:
-    return _text(value).casefold().replace("-", "_").replace(" ", "_")
+    return _to_trimmed_text(value).casefold().replace("-", "_").replace(" ", "_")
 
 
 def _slug(value: object) -> str:
-    text = re.sub(r"[^a-zA-Z0-9._:-]+", "-", _text(value)).strip("-")
+    text = re.sub(r"[^a-zA-Z0-9._:-]+", "-", _to_trimmed_text(value)).strip("-")
     return text or "claim"
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

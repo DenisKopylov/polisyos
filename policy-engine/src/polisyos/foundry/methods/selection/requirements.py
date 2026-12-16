@@ -226,10 +226,16 @@ def _matches_requirement_family(
     if not required:
         return True
     method_values = {
-        _text(method.get("method_family")).casefold(),
-        *(_text(value).casefold() for value in _string_list(method.get("method_expectations"))),
-        *(_text(value).casefold() for value in _string_list(method.get("tags"))),
-        *(_text(value).casefold() for value in _string_list(method.get("method_contract_targets"))),
+        _to_trimmed_text(method.get("method_family")).casefold(),
+        *(
+            _to_trimmed_text(value).casefold()
+            for value in _string_list(method.get("method_expectations"))
+        ),
+        *(_to_trimmed_text(value).casefold() for value in _string_list(method.get("tags"))),
+        *(
+            _to_trimmed_text(value).casefold()
+            for value in _string_list(method.get("method_contract_targets"))
+        ),
     }
     if requirement.requires_negative_certificate and _string_list(
         method.get("negative_certificate_refs")
@@ -255,7 +261,7 @@ def _explicit_identification_modes(
     for context in raw_contexts:
         if not isinstance(context, Mapping):
             return [], "Identification-mode source facet context must be an object."
-        context_ref = _text(context.get("facet_ref"))
+        context_ref = _to_trimmed_text(context.get("facet_ref"))
         if not context_ref:
             return [], "Identification-mode source facet context has no reference."
         if context_ref in contexts:
@@ -265,24 +271,24 @@ def _explicit_identification_modes(
     for row in rows:
         if not isinstance(row, Mapping):
             return [], "Explicit identification-mode binding must be an object."
-        facet_ref = _text(row.get("facet_ref"))
+        facet_ref = _to_trimmed_text(row.get("facet_ref"))
         if not facet_ref or facet_ref not in requirement.facet_refs:
             return [], "Explicit identification-mode binding is not linked to this claim."
         try:
-            mode = IdentificationMode(_text(row.get("identification_mode")))
+            mode = IdentificationMode(_to_trimmed_text(row.get("identification_mode")))
         except ValueError:
             return [], "Explicit identification-mode binding has an unknown mode."
-        rule_ref = _text(row.get("derivation_rule_ref"))
-        origin = _text(row.get("identification_mode_origin"))
-        row_source = _text(row.get("source_class"))
+        rule_ref = _to_trimmed_text(row.get("derivation_rule_ref"))
+        origin = _to_trimmed_text(row.get("identification_mode_origin"))
+        row_source = _to_trimmed_text(row.get("source_class"))
         if row_source in {"llm_candidate", "llm_critic", "llm_drafter"}:
             return [], "Explicit identification-mode binding came from an LLM candidate."
         context = contexts.get(facet_ref)
         if context is not None:
-            context_value = _text(context.get("value"))
+            context_value = _to_trimmed_text(context.get("value"))
             if context_value and context_value != mode.value:
                 return [], "Explicit identification-mode binding disagrees with its source value."
-            context_source = _text(context.get("source_class"))
+            context_source = _to_trimmed_text(context.get("source_class"))
             if context_source in {"llm_candidate", "llm_critic", "llm_drafter"}:
                 return [], "Explicit identification-mode binding came from an LLM candidate."
             if row_source and context_source and row_source != context_source:
@@ -290,8 +296,8 @@ def _explicit_identification_modes(
             context_metadata = context.get("metadata")
             if not isinstance(context_metadata, Mapping):
                 return [], "Explicit identification-mode source metadata is invalid."
-            context_rule = _text(context_metadata.get("derivation_rule_ref"))
-            context_origin = _text(context_metadata.get("identification_mode_origin"))
+            context_rule = _to_trimmed_text(context_metadata.get("derivation_rule_ref"))
+            context_origin = _to_trimmed_text(context_metadata.get("identification_mode_origin"))
             if rule_ref and context_rule and rule_ref != context_rule:
                 return [], "Explicit identification-mode binding has a different source rule."
             if origin and context_origin and origin != context_origin:
@@ -331,14 +337,14 @@ def _explicit_identification_modes(
     # the explicit rows are a projection. Reconstruct a missing projection so a
     # caller cannot weaken selection by deleting only that secondary copy.
     for facet_ref, context in contexts.items():
-        if _text(context.get("facet_type")) != "method_need":
+        if _to_trimmed_text(context.get("facet_type")) != "method_need":
             continue
         context_metadata = context.get("metadata")
         if not isinstance(context_metadata, Mapping):
             return [], "Identification-mode source metadata is invalid."
-        context_source = _text(context.get("source_class"))
-        rule_ref = _text(context_metadata.get("derivation_rule_ref"))
-        supplied_origin = _text(context_metadata.get("identification_mode_origin"))
+        context_source = _to_trimmed_text(context.get("source_class"))
+        rule_ref = _to_trimmed_text(context_metadata.get("derivation_rule_ref"))
+        supplied_origin = _to_trimmed_text(context_metadata.get("identification_mode_origin"))
         grammar_marked = any(
             key in context_metadata
             for key in (
@@ -358,7 +364,7 @@ def _explicit_identification_modes(
         if supplied_origin and supplied_origin != origin:
             return [], "Identification-mode source origin disagrees with its derivation rule."
         try:
-            mode = IdentificationMode(_text(context.get("value")))
+            mode = IdentificationMode(_to_trimmed_text(context.get("value")))
         except ValueError:
             return [], "Identification-mode source context has an unknown mode."
         if (origin == "default_point" and mode is not IdentificationMode.POINT_IDENTIFIED) or (
@@ -408,8 +414,10 @@ def _serious_requirement(requirement: MethodValidityRequirementSpec) -> bool:
 
 
 def _generic_execution_candidate(method: Mapping[str, Any]) -> bool:
-    family = _text(method.get("method_family") or method.get("family")).casefold()
-    method_id = _text(method.get("method_id") or method.get("id") or method.get("method_fqn"))
+    family = _to_trimmed_text(method.get("method_family") or method.get("family")).casefold()
+    method_id = _to_trimmed_text(
+        method.get("method_id") or method.get("id") or method.get("method_fqn")
+    )
     method_token = method_id.casefold()
     return (
         method_token in {"foundry.execute", "execute", "generic_simulation"}
@@ -420,13 +428,13 @@ def _generic_execution_candidate(method: Mapping[str, Any]) -> bool:
 
 
 def _offline_only_candidate(method: Mapping[str, Any]) -> bool:
-    status = _text(method.get("truthfulness_status")).casefold()
+    status = _to_trimmed_text(method.get("truthfulness_status")).casefold()
     if status == "catalog_only":
         return True
-    if _text(method.get("runtime_truthfulness_tier")):
+    if _to_trimmed_text(method.get("runtime_truthfulness_tier")):
         return False
     return bool(
-        _text(method.get("declared_truthfulness_tier"))
+        _to_trimmed_text(method.get("declared_truthfulness_tier"))
         or _has_ref_mapping(method, "offline_validity_refs", "offline_report_refs")
     )
 
@@ -453,8 +461,10 @@ def _runtime_gate_statuses(method: Mapping[str, Any]) -> dict[str, str]:
     statuses: dict[str, str] = {}
     for item in raw_gates:
         gate = _mapping_or_empty(item)
-        assumption = _text(gate.get("assumption") or gate.get("assumption_id"))
-        status = _text(gate.get("status") or gate.get("gate_status")).casefold() or "pass"
+        assumption = _to_trimmed_text(gate.get("assumption") or gate.get("assumption_id"))
+        status = (
+            _to_trimmed_text(gate.get("status") or gate.get("gate_status")).casefold() or "pass"
+        )
         if assumption:
             statuses[assumption] = status
     return statuses
@@ -471,7 +481,7 @@ def _rejection_row(
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
         "method_id": _method_id(method),
-        "method_family": _text(method.get("method_family") or method.get("family")),
+        "method_family": _to_trimmed_text(method.get("method_family") or method.get("family")),
         "method_requirement_ref": requirement.requirement_id,
         "claim_id": requirement.claim_id,
         "reason_code": reason_code,
@@ -529,26 +539,26 @@ def _mapping_or_empty(value: object) -> dict[str, Any]:
 
 
 def _method_id(method: Mapping[str, Any]) -> str:
-    return _text(method.get("method_id") or method.get("id") or method.get("method_fqn"))
+    return _to_trimmed_text(method.get("method_id") or method.get("id") or method.get("method_fqn"))
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _string_list(value: object) -> list[str]:
     if isinstance(value, str):
-        return [_text(value)] if _text(value) else []
+        return [_to_trimmed_text(value)] if _to_trimmed_text(value) else []
     if not isinstance(value, Sequence):
         return []
-    return _dedupe(_text(item) for item in value)
+    return _dedupe(_to_trimmed_text(item) for item in value)
 
 
 def _dedupe(values: Iterable[object]) -> list[str]:
     seen: set[str] = set()
     output: list[str] = []
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)
@@ -559,7 +569,7 @@ def _dedupe(values: Iterable[object]) -> list[str]:
 def _ref_mapping(value: object) -> dict[str, str]:
     refs: dict[str, str] = {}
     for key, item in _mapping_or_empty(value).items():
-        text = _text(item)
+        text = _to_trimmed_text(item)
         if text:
             refs[str(key)] = text
     return refs
@@ -571,7 +581,7 @@ def _has_ref_mapping(method: Mapping[str, Any], *keys: str) -> bool:
 
 def _status_pass(payload: object) -> bool:
     item = _mapping_or_empty(payload)
-    status = _text(item.get("status") or item.get("quality_status")).casefold()
+    status = _to_trimmed_text(item.get("status") or item.get("quality_status")).casefold()
     if status in {"pass", "passed", "ok", "success"}:
         return True
     return any(key in item for key in ("interval", "ci", "ci_95", "standard_error", "bounds"))
@@ -591,13 +601,13 @@ def _method_candidates_from_capabilities(
     candidates: list[dict[str, Any]] = []
     for raw in capability_bindings:
         binding = _mapping_or_empty(raw)
-        capability_ref = _text(
+        capability_ref = _to_trimmed_text(
             binding.get("selected_capability_ref") or binding.get("capability_ref")
         )
         construct_ref = _normalize_construct(binding.get("construct_ref"))
         targets = _string_list(binding.get("method_contract_targets"))
         for manifest in manifest_by_construct.get(construct_ref, []):
-            target = _text(
+            target = _to_trimmed_text(
                 manifest.get("contract_target")
                 or manifest.get("method_contract_target")
                 or manifest.get("method_id")
@@ -634,9 +644,11 @@ def _method_candidates_from_capabilities(
                     "method_result_refs": {"method_result_ref": f"method-result:{target}"},
                     "capability_ref": capability_ref,
                     "construct_ref": construct_ref,
-                    "capability_index_ref": _text(binding.get("capability_index_ref")),
-                    "construct_registry_ref": _text(binding.get("construct_registry_ref")),
-                    "authority_composition_rule_ref": _text(
+                    "capability_index_ref": _to_trimmed_text(binding.get("capability_index_ref")),
+                    "construct_registry_ref": _to_trimmed_text(
+                        binding.get("construct_registry_ref")
+                    ),
+                    "authority_composition_rule_ref": _to_trimmed_text(
                         binding.get("authority_composition_rule_ref")
                         or binding.get("rule_version_ref")
                     ),
@@ -670,7 +682,7 @@ def _families_for_contract_target(target: str) -> list[str]:
         return ["microsimulation", "simulation"]
     if "panel" in token:
         return ["panel_observational", "causal_effect_estimation"]
-    return [_text(target)]
+    return [_to_trimmed_text(target)]
 
 
 def _contract_assumption_gates(
@@ -679,7 +691,7 @@ def _contract_assumption_gates(
     manifest_rows: Sequence[Mapping[str, Any]],
 ) -> list[str]:
     for row in manifest_rows:
-        row_target = _text(
+        row_target = _to_trimmed_text(
             row.get("contract_target") or row.get("method_contract_target") or row.get("method_id")
         )
         if row_target == target:
@@ -702,15 +714,15 @@ def _manifest_ref(
     binding: Mapping[str, Any],
     manifest_rows: Sequence[Mapping[str, Any]],
 ) -> str:
-    explicit = _text(binding.get("observation_contract_manifest_ref"))
+    explicit = _to_trimmed_text(binding.get("observation_contract_manifest_ref"))
     if explicit:
         return explicit
     for asset in _mapping_list(binding.get("source_assets")):
-        ref = _text(asset.get("ref"))
+        ref = _to_trimmed_text(asset.get("ref"))
         if ref:
             return ref
     for row in manifest_rows:
-        ref = _text(row.get("manifest_ref"))
+        ref = _to_trimmed_text(row.get("manifest_ref"))
         if ref:
             return ref
     return "observation_to_contract_manifest.json"
@@ -727,7 +739,7 @@ def _mapping_list(value: object) -> list[dict[str, Any]]:
 
 
 def _normalize_construct(value: object) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         return ""
     return text if text.startswith("construct:") else f"construct:{text}"

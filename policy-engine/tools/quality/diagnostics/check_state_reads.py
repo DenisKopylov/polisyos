@@ -20,7 +20,7 @@ class ReadRequirements:
     prefix: set[str]
 
 
-class _StateReadVisitor(ast.NodeVisitor):
+class _RecognizedStateReadVisitor(ast.NodeVisitor):
     def __init__(self) -> None:
         self.exact: set[str] = set()
         self.prefix: set[str] = set()
@@ -37,7 +37,7 @@ class _StateReadVisitor(ast.NodeVisitor):
         if isinstance(node.func, ast.Attribute) and node.func.attr == "get":
             bucket = _state_bucket(node.func.value)
             if bucket is not None:
-                key = _string_arg(node)
+                key = _first_literal_positional_arg(node)
                 if key is not None:
                     self.exact.add(f"{bucket}.{key}")
                 else:
@@ -65,7 +65,7 @@ def _state_bucket(node: ast.AST) -> str | None:
     return None
 
 
-def _string_arg(node: ast.Call) -> str | None:
+def _first_literal_positional_arg(node: ast.Call) -> str | None:
     if not node.args:
         return None
     arg = node.args[0]
@@ -81,14 +81,14 @@ def _string_subscript(node: ast.AST) -> str | None:
 
 
 def _extract_execute_requirements(tree: ast.Module) -> ReadRequirements:
-    visitor = _StateReadVisitor()
+    visitor = _RecognizedStateReadVisitor()
     for parsed in ast.walk(tree):
         if isinstance(parsed, ast.FunctionDef) and parsed.name == "execute":
             visitor.visit(parsed)
     return ReadRequirements(exact=visitor.exact, prefix=visitor.prefix)
 
 
-def _read_value_to_path(value: ast.AST) -> str | None:
+def _literal_or_static_prefix_to_path(value: ast.AST) -> str | None:
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
         return value.value
     if isinstance(value, ast.JoinedStr):
@@ -103,7 +103,7 @@ def _read_value_to_path(value: ast.AST) -> str | None:
     return None
 
 
-def _extract_spec_reads(tree: ast.Module) -> tuple[set[str], set[str]]:
+def _extract_node_spec_state_read_declarations(tree: ast.Module) -> tuple[set[str], set[str]]:
     exact: set[str] = set()
     prefix: set[str] = set()
     for parsed in ast.walk(tree):
@@ -123,7 +123,7 @@ def _extract_spec_reads(tree: ast.Module) -> tuple[set[str], set[str]]:
             if not isinstance(kw.value, (ast.List, ast.Tuple)):
                 continue
             for entry in kw.value.elts:
-                path = _read_value_to_path(entry)
+                path = _literal_or_static_prefix_to_path(entry)
                 if not path:
                     continue
                 exact.add(path)
@@ -137,7 +137,9 @@ def _covers_prefix(spec_exact: set[str], spec_prefix: set[str], path: str) -> bo
     return any(entry.startswith(f"{path}.") for entry in spec_exact)
 
 
-def _covers_exact(spec_exact: set[str], spec_prefix: set[str], path: str) -> bool:
+def _declares_exact_or_bucket_coverage(
+    spec_exact: set[str], spec_prefix: set[str], path: str
+) -> bool:
     if path == "run_id":
         return "run_id" in spec_exact
     if path in spec_exact:
@@ -165,13 +167,13 @@ def main() -> int:
     for file_path in _iter_node_files():
         source = file_path.read_text(encoding="utf-8")
         tree = ast.parse(source)
-        spec_exact, spec_prefix = _extract_spec_reads(tree)
+        spec_exact, spec_prefix = _extract_node_spec_state_read_declarations(tree)
         requirements = _extract_execute_requirements(tree)
         for prefix in sorted(requirements.prefix):
             if not _covers_prefix(spec_exact, spec_prefix, prefix):
                 errors.append(f"{file_path}: missing state_reads prefix '{prefix}'")
         for exact in sorted(requirements.exact):
-            if not _covers_exact(spec_exact, spec_prefix, exact):
+            if not _declares_exact_or_bucket_coverage(spec_exact, spec_prefix, exact):
                 errors.append(f"{file_path}: missing state_reads path '{exact}'")
 
     if errors:

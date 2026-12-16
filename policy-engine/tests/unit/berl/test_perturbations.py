@@ -13,7 +13,7 @@ from polisyos.berl.perturbations import (
     PerturbedPoint,
     build_heldout_records,
     perturbation_support_rates,
-    sample_local_perturbations,
+    sample_coordinatewise_uniform_perturbations,
 )
 
 
@@ -44,7 +44,7 @@ def test_feature_constraint_keeps_closed_finite_interval_and_rejects_non_finite_
 
 
 def test_constraint_refusals_reach_heldout_support_summary() -> None:
-    points = sample_local_perturbations(
+    points = sample_coordinatewise_uniform_perturbations(
         x={"x": 0.0},
         feature_names=("x",),
         n=4,

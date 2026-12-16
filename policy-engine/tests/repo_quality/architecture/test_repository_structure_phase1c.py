@@ -38,7 +38,7 @@ def _load_toml(path: Path) -> dict:
         return tomllib.load(stream)
 
 
-def test_name_collision_gate_is_fail_closed() -> None:
+def test_name_collision_gate_declares_fail_closed_mode() -> None:
     gates = _load_toml(REPO_ROOT / "architecture" / "gates" / "structure_remediation.toml")
     name_gate = next(gate for gate in gates["gate"] if gate["id"] == "name_collision_gate")
 

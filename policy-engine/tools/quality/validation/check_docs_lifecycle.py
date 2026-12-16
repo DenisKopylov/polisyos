@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from tools.lib.document_references import reference_scan_text
+from tools.lib.document_references import filter_live_reference_scan_text
 from tools.lib.fs import (
     iter_repository_files as _iter_repository_files,
 )
@@ -581,7 +581,7 @@ def _iter_reference_scan_files(repo_root: Path) -> Iterable[Path]:
 
 def _reference_scan_text(relative: Path, text: str) -> str:
     return _docs_lifecycle_reference_scan._reference_scan_text(
-        relative, text, reference_scan_text=reference_scan_text
+        relative, text, reference_scan_text=filter_live_reference_scan_text
     )
 
 

@@ -1,0 +1,17 @@
+id = "2026-12-16-metric-mapping-training-projection"
+title = "Clarify Python helpers for metric mappings, scenarios, training and validation"
+type = "changed"
+component = "python-helpers"
+owner = "team-polisyos"
+summary = "Direct Python callers must migrate the curated mapping type, two-scenario bounds helper, native training result property, Trinity bundle validator and policy grounding check. No alias is installed."
+evidence = [
+  "tests/unit/fabric/catalog/test_source_bindings.py",
+  "tests/unit/fabric/test_trust_two_pass.py",
+  "tests/unit/remediation/test_plg_03.py",
+  "tests/contract/test_trinity_migration.py",
+  "tests/unit/scientist/validation/test_policy_grounding_matrix.py",
+]
+compatibility = "Breaking changes for callers of implementation modules and the plugin compatibility surface. The on-disk catalog fields and scenario method label are unchanged. Direct JSON Schema consumers must refresh the model reference."
+surface_classification = "internal: fabric.catalog, fabric.trust, foundry.plugins, the ir.migrations helper and scientist.validation outside the supported entrypoints"
+migration = "See the linked package and Trinity guides for the exact imports and property. The native result projection cannot certify an optimizer run or policy effect."
+migration_docs = ["src/polisyos/fabric/README.md", "src/polisyos/foundry/plugins/README.md", "docs/contracts/TRINITY.md", "src/polisyos/scientist/validation/README.md"]

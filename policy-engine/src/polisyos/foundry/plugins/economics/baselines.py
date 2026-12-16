@@ -7,10 +7,10 @@ import jax.numpy as jnp
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.runtime.numeric import finite_loss_or_inf
 
-__all__ = ["normalized_income_budget_loss"]
+__all__ = ["legacy_normalized_income_and_budget_balance_loss"]
 
 
-def normalized_income_budget_loss(
+def legacy_normalized_income_and_budget_balance_loss(
     final_state: GlobalState,
     min_balance: float = -1000.0,
 ) -> float:

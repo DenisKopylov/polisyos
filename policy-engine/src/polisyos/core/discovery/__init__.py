@@ -2,7 +2,7 @@
 
 from .base import (
     BaseDiscovery,
-    DiscoveryError,
+    DiscoveryDiagnostic,
     DiscoverySource,
     DuplicatePolicy,
     SourceBatch,
@@ -14,7 +14,7 @@ from .base import (
 
 __all__ = [
     "BaseDiscovery",
-    "DiscoveryError",
+    "DiscoveryDiagnostic",
     "DiscoverySource",
     "DuplicatePolicy",
     "SourceBatch",

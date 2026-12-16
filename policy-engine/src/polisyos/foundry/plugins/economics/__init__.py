@@ -8,12 +8,12 @@ from .mechanisms import (
     TransferMechanism,
 )
 from .objectives import (
-    GDPObjective,
-    GiniObjective,
-    RawlsianWelfare,
-    SocialWelfareObjective,
+    MaximinUtilityObjective,
+    TotalActiveIncomeObjective,
     UnemploymentObjective,
     UtilitarianWelfare,
+    WealthGiniObjective,
+    WeightedSocialWelfareObjective,
 )
 from .plugin import EconomicsPlugin
 from .rewards import EconomicReward
@@ -26,12 +26,12 @@ __all__ = [
     "EconomicReward",
     "EconomicState",
     "EconomicsPlugin",
-    "GDPObjective",
-    "GiniObjective",
+    "TotalActiveIncomeObjective",
+    "WealthGiniObjective",
     "LaborMarketMechanism",
-    "RawlsianWelfare",
+    "MaximinUtilityObjective",
     "SavingsMechanism",
-    "SocialWelfareObjective",
+    "WeightedSocialWelfareObjective",
     "TaxationMechanism",
     "TransferMechanism",
     "UnemploymentObjective",

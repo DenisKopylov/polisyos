@@ -604,7 +604,7 @@ def resolve_persisted_fetch(
     try:
         executor = FetchExecutor(providers=providers)
         execution_binding = executor._bind_execution(receipt.used_plan)
-        replayed = executor.replay_fetch(
+        replayed = executor.refetch_exact_request(
             plan=receipt.used_plan,
             request=receipt.request,
             execution_binding=execution_binding,

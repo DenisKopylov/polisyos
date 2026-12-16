@@ -849,7 +849,7 @@ class _DecisionValidityStateStore:
             os.close(descriptor)
 
 
-class NoEpochTransitionVerifier:
+class UnconfiguredEpochTransitionVerifier:
     """Production default: no transition verifier has been configured."""
 
     verifier_provenance_ref = None
@@ -869,7 +869,7 @@ class NoEpochTransitionVerifier:
         raise ValueError("verifier_not_configured")
 
 
-class NoEpochDenominatorReconciliationReader:
+class UnconfiguredEpochDenominatorReconciliationReader:
     """Typed empty production slot; a missing reader never admits a relation."""
 
     verifier_provenance_ref = None
@@ -928,10 +928,14 @@ class DecisionValidityService:
             store, self._state._base, self._state.owner_transaction
         )
         self._ttl = max(0, int(reevaluate_ttl_seconds))
-        self._epoch_transition_verifier = epoch_transition_verifier or NoEpochTransitionVerifier()
+        self._epoch_transition_verifier = (
+            epoch_transition_verifier or UnconfiguredEpochTransitionVerifier()
+        )
         self._epoch_denominator_reconciliation_reader = epoch_denominator_reconciliation_reader
         if epoch_transition_verifier is None and epoch_denominator_reconciliation_reader is None:
-            self._epoch_denominator_reconciliation_reader = NoEpochDenominatorReconciliationReader()
+            self._epoch_denominator_reconciliation_reader = (
+                UnconfiguredEpochDenominatorReconciliationReader()
+            )
 
     def _install_registered_sql_issuer_verifier(self, verifier: object) -> None:
         """Install once via the already bound Runtime composition root."""

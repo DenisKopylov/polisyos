@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from polisyos.core.canon import content_hash
-from polisyos.fabric.numerics.finite import ensure_probability
+from polisyos.fabric.numerics.finite import ensure_unit_interval
 from polisyos.fabric.quality.quality import QualityIndicators
 
 if TYPE_CHECKING:
@@ -43,12 +43,12 @@ class FabricQualityGovernanceEvidence:
     source_evidence_hash: str = ""
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "score", ensure_probability(self.score, what="quality score"))
+        object.__setattr__(self, "score", ensure_unit_interval(self.score, what="quality score"))
         object.__setattr__(
             self,
             "component_scores",
             {
-                str(name): ensure_probability(value, what=f"quality component {name}", clamp=True)
+                str(name): ensure_unit_interval(value, what=f"quality component {name}", clamp=True)
                 for name, value in dict(self.component_scores).items()
             },
         )

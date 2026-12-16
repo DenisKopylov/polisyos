@@ -577,7 +577,7 @@ def load_layer3_gx_concept_alias_graph(
     )
 
 
-def build_g1_request_dicts_from_data_home(
+def build_case_grounding_search_requests(
     repo_root: Path,
     *,
     case: str | None = None,
@@ -596,7 +596,7 @@ def build_g1_request_dicts_from_data_home(
     return tuple(rows)
 
 
-def build_g2_request_dict_from_data_home(
+def build_case_causal_forecast_request(
     repo_root: Path,
     *,
     case: str | None = None,
@@ -612,7 +612,7 @@ def build_g2_request_dict_from_data_home(
     return payload
 
 
-def build_g4_promotion_request_dicts_from_data_home(
+def build_case_candidate_admission_requests(
     repo_root: Path,
     *,
     case: str | None = None,
@@ -631,7 +631,7 @@ def build_g4_promotion_request_dicts_from_data_home(
     return tuple(rows)
 
 
-def build_g5_demand_pull_dict_from_data_home(
+def build_case_data_acquisition_request(
     repo_root: Path,
     *,
     case: str | None = None,

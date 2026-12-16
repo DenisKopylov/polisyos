@@ -38,12 +38,25 @@ def _normalize_template_path(path: str) -> str:
     return re.sub(r"\$\{[^}]+\}", "{dynamic}", path.split("?", 1)[0])
 
 
-def _dashboard_runtime_transports() -> set[tuple[str, str, str]]:
+def _typed_client_calls(sources: list[Path]) -> list[tuple[str, str, Path]]:
+    """Resolve each bound constant and conditional path in the typed client calls."""
+    result = subprocess.run(
+        ["node", str(Path(__file__).with_name("dashboard_client_paths.mjs"))],
+        cwd=REPO_ROOT / "apps/runtime-dashboard",
+        input=json.dumps([str(path) for path in sorted(sources)]),
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return [(method, route, Path(source)) for method, route, source in json.loads(result.stdout)]
+
+
+def _dashboard_runtime_transports() -> tuple[set[tuple[str, str, str]], set[tuple[str, str, str]]]:
     source_root = REPO_ROOT / "apps" / "runtime-dashboard" / "src"
     transports: set[tuple[str, str, str]] = set()
-    client_pattern = re.compile(
-        r'runtimeApiClient\.(GET|POST|PUT|PATCH|DELETE)\(\s*["`]([^"`]+)["`]'
-    )
+    client_sources: list[Path] = []
     url_pattern = re.compile(r'buildRuntimeApiUrl\(\s*["`]([^"`]+)["`]')
     raw_fetch_pattern = re.compile(
         r'fetch\(\s*(["`])(/api/v1/.+?)\1\s*(?:,\s*\{(?P<options>.*?)\})?\s*\)',
@@ -62,8 +75,8 @@ def _dashboard_runtime_transports() -> set[tuple[str, str, str]]:
             continue
         text = path.read_text(encoding="utf-8")
         relative = path.relative_to(REPO_ROOT).as_posix()
-        for match in client_pattern.finditer(text):
-            transports.add((match.group(1), _normalize_template_path(match.group(2)), relative))
+        if "runtimeApiClient" in text:
+            client_sources.append(path)
         for match in url_pattern.finditer(text):
             transports.add(("GET", _normalize_template_path(match.group(1)), relative))
         for match in raw_fetch_pattern.finditer(text):
@@ -73,7 +86,11 @@ def _dashboard_runtime_transports() -> set[tuple[str, str, str]]:
             transports.add((method, _normalize_template_path(match.group(2)), relative))
         for match in channel_pattern.finditer(text):
             transports.add(("CHANNEL", _normalize_template_path(match.group(2)), relative))
-    return transports
+    typed = {
+        (method, route, source.relative_to(REPO_ROOT).as_posix())
+        for method, route, source in _typed_client_calls(client_sources)
+    }
+    return typed, transports
 
 
 def _canonical_ds19_collaboration_register_is_present(repo_root: Path) -> bool:
@@ -496,22 +513,69 @@ def test_generated_runtime_client_replays_scoped_resource_and_post(
         assert "value" not in observed
 
 
-def test_every_runtime_client_transport_has_openapi_or_governed_channel_contract() -> None:
-    from polisyos.runtime.http.services.governed_projections import CHANNEL_REGISTRY
-
+def _openapi_operations() -> set[tuple[str, str]]:
     spec = json.loads(
         (REPO_ROOT / "schemas" / "runtime_api_v1.openapi.json").read_text(encoding="utf-8")
     )
-    openapi_operations = {
+    return {
         (method.upper(), path)
         for path, path_item in spec["paths"].items()
         for method in path_item
         if method.upper() in {"GET", "POST", "PUT", "PATCH", "DELETE"}
     }
-    channel_paths = {entry.path_template for entry in CHANNEL_REGISTRY}
-    unresolved: set[tuple[str, str, str]] = set()
 
-    for method, path, source in _dashboard_runtime_transports():
+
+def _undeclared_client_calls(
+    typed: set[tuple[str, str, str]], openapi_operations: set[tuple[str, str]]
+) -> set[tuple[str, str, str]]:
+    # The typed client uses exact OpenAPI templates, including parameter names.
+    return {
+        (method, path, source)
+        for method, path, source in typed
+        if (method, path) not in openapi_operations
+    }
+
+
+def test_client_route_resolution_preserves_shadowed_and_conditional_targets(tmp_path: Path) -> None:
+    """A changed prefix must surface even with the same method and suffix."""
+    source = tmp_path / "calls.ts"
+    source.write_text(
+        'const base = "/api/v1/evidence/source-claims";\n'
+        "runtimeApiClient.use({});\n"
+        'runtimeApiClient["GET"](base);\n'
+        "function nested() {\n"
+        '  const base = flag ? "/api/v1/control/policy-revisions/{run_id}" '
+        ': "/api/v1/control/policy-revisionz/{run_id}";\n'
+        "  runtimeApiClient.POST(`${base}/confirm`);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    calls = _typed_client_calls([source])
+    assert calls == [
+        ("GET", "/api/v1/evidence/source-claims", source),
+        ("POST", "/api/v1/control/policy-revisions/{run_id}/confirm", source),
+        ("POST", "/api/v1/control/policy-revisionz/{run_id}/confirm", source),
+    ]
+    typed = {(method, path, file.name) for method, path, file in calls}
+    residual = _undeclared_client_calls(typed, _openapi_operations())
+    assert residual == {("POST", "/api/v1/control/policy-revisionz/{run_id}/confirm", source.name)}
+    with pytest.raises(AssertionError):
+        _assert_transport_residual_is_governed(residual, ds19_register_present=True)
+    source.write_text("runtimeApiClient.GET(unknownPath);", encoding="utf-8")
+    with pytest.raises(AssertionError, match="Unresolved client route"):
+        _typed_client_calls([source])
+
+
+def test_every_runtime_client_transport_has_openapi_or_governed_channel_contract() -> None:
+    from polisyos.runtime.http.services.governed_projections import CHANNEL_REGISTRY
+
+    openapi_operations = _openapi_operations()
+    channel_paths = {entry.path_template for entry in CHANNEL_REGISTRY}
+    typed, transports = _dashboard_runtime_transports()
+    assert typed
+    unresolved = _undeclared_client_calls(typed, openapi_operations)
+
+    for method, path, source in transports:
         if method == "CHANNEL":
             matched = any(_paths_match(path, contract_path) for contract_path in channel_paths)
         else:
@@ -580,7 +644,7 @@ def test_reference_shell_executes_shared_generated_client_proof() -> None:
 
     assert "../../packages/runtime-api-client/canonicalRuntimeApiClient.js" in shell_source
     assert 'from "./governedProjectionProof.js"' in shell_source
-    assert "await verifyGovernedProjectionCatalog(client)" in shell_source
+    assert "await checkGovernedProjectionCatalogAvailability(client)" in shell_source
     assert "runtime-dashboard/src/api/types" not in shell_source
     assert "runtime-dashboard/src/api/client" not in shell_source
 

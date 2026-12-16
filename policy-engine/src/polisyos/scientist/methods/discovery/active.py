@@ -9,8 +9,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.foundry.methods.catalog.causal.optimal_design import (
-    minimum_cost_identification,
     optimal_adjustment_set,
+    propose_identification_experiment,
 )
 from polisyos.ir.analytics.causal_queries import CausalQuery
 from polisyos.ir.analytics.negative_certificate import BlockingType, NegativeCertificate
@@ -479,7 +479,7 @@ class ActiveDisambiguationPlanner:
         }
         try:
             adjustment = optimal_adjustment_set(graph, treatment=treatment, outcome=outcome)
-            experiment_plan = minimum_cost_identification(
+            experiment_plan = propose_identification_experiment(
                 graph,
                 treatment=treatment,
                 outcome=outcome,

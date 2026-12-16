@@ -59,13 +59,13 @@ def test_legacy_public_and_internal_facades_preserve_identity() -> None:
 def test_named_economic_baseline_owns_the_legacy_facades() -> None:
     try:
         from polisyos.foundry.plugins.economics.baselines import (
-            normalized_income_budget_loss,
+            legacy_normalized_income_and_budget_balance_loss,
         )
     except ModuleNotFoundError as exc:
         pytest.fail(f"canonical economic baseline owner is missing: {exc}")
 
-    assert internal_policy_loss_fn is normalized_income_budget_loss
-    assert legacy_policy_loss_fn is normalized_income_budget_loss
+    assert internal_policy_loss_fn is legacy_normalized_income_and_budget_balance_loss
+    assert legacy_policy_loss_fn is legacy_normalized_income_and_budget_balance_loss
 
 
 def test_legacy_policy_loss_fn_is_jittable_and_differentiable() -> None:

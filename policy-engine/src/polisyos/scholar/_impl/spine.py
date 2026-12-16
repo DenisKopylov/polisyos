@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
 
-def build_scholar_spine_evidence_binding(
+def build_scholar_policy_case_evidence_binding(
     *,
     literature_refs: Sequence[Any] | None = None,
     spine_context: Mapping[str, Any] | None = None,
@@ -38,4 +38,4 @@ def build_scholar_spine_evidence_binding(
     }
 
 
-__all__ = ["build_scholar_spine_evidence_binding"]
+__all__ = ["build_scholar_policy_case_evidence_binding"]

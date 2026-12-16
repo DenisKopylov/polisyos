@@ -290,7 +290,7 @@ def evaluate_claim_support(
     family = _claim_family(claim)
     rule = _RULES[family]
     readiness = _readiness(base_readiness)
-    claim_id = _text(claim.get("claim_id") or claim.get("id") or family.value)
+    claim_id = _to_trimmed_text(claim.get("claim_id") or claim.get("id") or family.value)
     satisfied = _satisfied_predicates(claim)
     missing = [predicate for predicate in rule.required_predicates if predicate not in satisfied]
     support_strength = _support_strength(rule=rule, satisfied=satisfied, missing=missing)
@@ -381,7 +381,7 @@ def _claim_family(claim: Mapping[str, Any]) -> ClaimFamily:
 def _normalize_family(value: ClaimFamily | str) -> ClaimFamily:
     if isinstance(value, ClaimFamily):
         return value
-    token = _text(value).casefold().replace("-", "_").replace(" ", "_")
+    token = _to_trimmed_text(value).casefold().replace("-", "_").replace(" ", "_")
     token = "_".join(part for part in token.split("_") if part)
     if token in _FAMILY_ALIASES:
         return _FAMILY_ALIASES[token]
@@ -391,7 +391,7 @@ def _normalize_family(value: ClaimFamily | str) -> ClaimFamily:
         raise ValueError(f"unsupported claim family: {value!r}") from exc
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
@@ -399,10 +399,10 @@ def _as_sequence(value: object) -> list[object]:
     if value is None:
         return []
     if isinstance(value, str):
-        return [value] if _text(value) else []
+        return [value] if _to_trimmed_text(value) else []
     if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
-        return [item for item in value if _text(item)]
-    return [value] if _text(value) else []
+        return [item for item in value if _to_trimmed_text(item)]
+    return [value] if _to_trimmed_text(value) else []
 
 
 def _has_any(claim: Mapping[str, Any], *keys: str) -> bool:
@@ -412,7 +412,7 @@ def _has_any(claim: Mapping[str, Any], *keys: str) -> bool:
 def _has_numeric_value(claim: Mapping[str, Any]) -> bool:
     nested = claim.get("numeric_claim")
     nested_mapping = nested if isinstance(nested, Mapping) else {}
-    metric = _text(claim.get("metric") or nested_mapping.get("metric"))
+    metric = _to_trimmed_text(claim.get("metric") or nested_mapping.get("metric"))
     value = (
         claim.get("value")
         if "value" in claim
@@ -426,8 +426,8 @@ def _has_numeric_value(claim: Mapping[str, Any]) -> bool:
 def _has_legal_scope(claim: Mapping[str, Any]) -> bool:
     if _has_any(claim, "legal_scope", "scope_refs", "jurisdiction_refs"):
         return True
-    jurisdiction = _text(claim.get("jurisdiction") or claim.get("legal_jurisdiction"))
-    effective_date = _text(
+    jurisdiction = _to_trimmed_text(claim.get("jurisdiction") or claim.get("legal_jurisdiction"))
+    effective_date = _to_trimmed_text(
         claim.get("effective_date")
         or claim.get("as_of_date")
         or claim.get("norm_date")
@@ -554,7 +554,7 @@ def _has_strong_support(
 def _readiness(value: DecisionReadiness | str) -> DecisionReadiness:
     if isinstance(value, DecisionReadiness):
         return value
-    return DecisionReadiness(_text(value))
+    return DecisionReadiness(_to_trimmed_text(value))
 
 
 def _readiness_rank(level: DecisionReadiness) -> int:
@@ -578,7 +578,7 @@ def _publishability_for_support(
 
 
 def _counterevidence_action(item: Mapping[str, Any]) -> CounterevidenceAction:
-    raw = _text(item.get("action") or item.get("effect") or item.get("disposition"))
+    raw = _to_trimmed_text(item.get("action") or item.get("effect") or item.get("disposition"))
     token = raw.casefold().replace("-", "_").replace(" ", "_")
     aliases = {
         "blocked": CounterevidenceAction.BLOCK,
@@ -669,9 +669,9 @@ def _counterevidence_issue(
         severity=severity_by_action[action],
         claim_id=claim_id,
         claim_family=family,
-        message=_text(item.get("reason") or item.get("message"))
+        message=_to_trimmed_text(item.get("reason") or item.get("message"))
         or f"Counterevidence action {action.value} applies to claim {claim_id}.",
-        counterevidence_id=_text(
+        counterevidence_id=_to_trimmed_text(
             item.get("counterevidence_id") or item.get("id") or item.get("evidence_ref")
         )
         or None,

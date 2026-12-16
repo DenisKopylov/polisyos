@@ -56,7 +56,7 @@ class NormalizedPolicyIntent(BaseModel):
         return any(needle in haystack for needle in needles)
 
 
-def normalise_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
+def normalize_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
     """Normalize free-text and existing policy-design contracts into compiler tokens."""
     text_parts: list[str] = []
     if intent.text:
@@ -207,7 +207,7 @@ def normalise_component_intent(
             "policy_spec": component_policy,
         }
     )
-    normalized = normalise_intent(component_intent)
+    normalized = normalize_intent(component_intent)
     return normalized.model_copy(
         update={
             "source_contract_refs": (
@@ -247,4 +247,4 @@ def _dedupe[T](values: list[T]) -> list[T]:
     return deduped
 
 
-__all__ = ["NormalizedPolicyIntent", "normalise_component_intent", "normalise_intent"]
+__all__ = ["NormalizedPolicyIntent", "normalise_component_intent", "normalize_intent"]

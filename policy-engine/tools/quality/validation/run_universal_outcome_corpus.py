@@ -1470,13 +1470,13 @@ def _s2_design_search_summary(
         if s10_outcome_prediction is not None:
             summary.update(
                 {
-                    "forecast_posture_ref": _text(
+                    "forecast_posture_ref": _to_trimmed_text(
                         s10_outcome_prediction.get("forecast_support_ref")
                     ),
-                    "forecast_calibration_record_ref": _text(
+                    "forecast_calibration_record_ref": _to_trimmed_text(
                         s10_outcome_prediction.get("forecast_calibration_record_ref")
                     ),
-                    "forecast_tier": _text(s10_outcome_prediction.get("forecast_tier")),
+                    "forecast_tier": _to_trimmed_text(s10_outcome_prediction.get("forecast_tier")),
                     "forecast_authority_boundary": _mapping(
                         s10_outcome_prediction.get("authority_boundary")
                     ),
@@ -1485,16 +1485,16 @@ def _s2_design_search_summary(
         if s11_predictive_knowledge is not None:
             summary.update(
                 {
-                    "predictive_posture_ref": _text(
+                    "predictive_posture_ref": _to_trimmed_text(
                         s11_predictive_knowledge.get("predictive_knowledge_ref")
                     ),
-                    "proof_carrying_analytics_ref": _text(
+                    "proof_carrying_analytics_ref": _to_trimmed_text(
                         s11_predictive_knowledge.get("proof_carrying_analytics_ref")
                     ),
-                    "per_axis_predictive_calibration_status": _text(
+                    "per_axis_predictive_calibration_status": _to_trimmed_text(
                         s11_predictive_knowledge.get("per_axis_predictive_calibration_status")
                     ),
-                    "effective_predictive_posture": _text(
+                    "effective_predictive_posture": _to_trimmed_text(
                         s11_predictive_knowledge.get("effective_predictive_posture")
                     ),
                     "predictive_authority_boundary": _mapping(
@@ -1505,10 +1505,10 @@ def _s2_design_search_summary(
         if s12_resource_economics is not None:
             summary.update(
                 {
-                    "resource_posture_ref": _text(
+                    "resource_posture_ref": _to_trimmed_text(
                         s12_resource_economics.get("resource_allocation_policy_ref")
                     ),
-                    "explore_exploit_posture": _text(
+                    "explore_exploit_posture": _to_trimmed_text(
                         s12_resource_economics.get("explore_exploit_posture")
                     ),
                     "resource_authority_boundary": _mapping(
@@ -1580,11 +1580,15 @@ def _s2_design_search_summary(
     if s4_epistemic_regime:
         run = run_s2_shadow_design_loop(
             input_row,
-            regime=_text(s4_epistemic_regime.get("predicted_regime")),  # type: ignore[arg-type]
-            design_strategy=_text(s4_epistemic_regime.get("selected_strategy")),
-            regime_claim_ref=_text(s4_epistemic_regime.get("regime_claim_ref")),
-            commitment_profile_ref=_text(s4_epistemic_regime.get("commitment_profile_ref")),
-            commitment_stakes=_text(_nested(s4_epistemic_regime, ("derived_commitment", "stakes"))),  # type: ignore[arg-type]
+            regime=_to_trimmed_text(s4_epistemic_regime.get("predicted_regime")),  # type: ignore[arg-type]
+            design_strategy=_to_trimmed_text(s4_epistemic_regime.get("selected_strategy")),
+            regime_claim_ref=_to_trimmed_text(s4_epistemic_regime.get("regime_claim_ref")),
+            commitment_profile_ref=_to_trimmed_text(
+                s4_epistemic_regime.get("commitment_profile_ref")
+            ),
+            commitment_stakes=_to_trimmed_text(
+                _nested(s4_epistemic_regime, ("derived_commitment", "stakes"))
+            ),  # type: ignore[arg-type]
             composition_posture=composition_posture,
             blind_spot_posture=blind_spot_posture,
             delegation_posture=delegation_posture,
@@ -1799,7 +1803,7 @@ def _s5_coupling_composition_summary(
         ],
         "boundary_gold": boundary_gold,
         "boundary_rows_match_gold": boundary_rows_match_gold,
-        "scale_class": _text(labels.get("scale_class")),
+        "scale_class": _to_trimmed_text(labels.get("scale_class")),
         "composition_disposition": decomposition.composition_disposition,
         "expected_composition_disposition": expected_composition,
         "composition_matches_gold": decomposition.composition_disposition == expected_composition,
@@ -1912,22 +1916,28 @@ def _s5_composition_posture_input(
             s5_coupling_composition.get("composition_receipt_ref"),
             field_name="composition_receipt_ref",
         ),
-        dynamics_requirement_ref=_text(s5_coupling_composition.get("dynamics_requirement_ref"))
+        dynamics_requirement_ref=_to_trimmed_text(
+            s5_coupling_composition.get("dynamics_requirement_ref")
+        )
         or None,
-        tractability_budget_ref=_text(s5_coupling_composition.get("tractability_budget_ref"))
+        tractability_budget_ref=_to_trimmed_text(
+            s5_coupling_composition.get("tractability_budget_ref")
+        )
         or None,
         boundary_coupling_rows=[
             dict(row)
             for row in _sequence_of_mappings(s5_coupling_composition.get("boundary_coupling_table"))
         ],
-        forecast_support_label=_text(
+        forecast_support_label=_to_trimmed_text(
             _nested(s5_coupling_composition, ("forecast_support_scope", "support_label"))
         )
         or None,
         critical_path_module_refs=[
             str(ref) for ref in _sequence(s5_coupling_composition.get("critical_path_module_refs"))
         ],
-        residual_interaction_risk=_text(s5_coupling_composition.get("residual_interaction_risk"))
+        residual_interaction_risk=_to_trimmed_text(
+            s5_coupling_composition.get("residual_interaction_risk")
+        )
         or None,
         authority_mode=_required_text(
             s5_coupling_composition.get("authority_mode"),
@@ -2212,7 +2222,9 @@ def _s6_blind_spot_posture_input(
         axis_rows=[dict(row) for row in _sequence_of_mappings(s6_block.get("axis_rows"))],
         blocking_axis_refs=[str(ref) for ref in _sequence(s6_block.get("blocking_axis_refs"))],
         limiting_axis_refs=[str(ref) for ref in _sequence(s6_block.get("limiting_axis_refs"))],
-        post_intervention_dgp_update_ref=_text(s6_block.get("post_intervention_dgp_update_ref"))
+        post_intervention_dgp_update_ref=_to_trimmed_text(
+            s6_block.get("post_intervention_dgp_update_ref")
+        )
         or None,
         system_dynamics_handoff_required=bool(s6_block.get("system_dynamics_handoff_required")),
         regime_reissue_required=bool(s6_block.get("regime_reissue_required")),
@@ -2324,12 +2336,12 @@ def _s7_delegation_summary(
                     signals.get("decision_action_exercised"),
                     field_name="decision_action_exercised",
                 ),
-                evidence_summary_ref=_text(signals.get("evidence_summary_ref")),
+                evidence_summary_ref=_to_trimmed_text(signals.get("evidence_summary_ref")),
                 disconfirming_evidence_refs=[
                     str(ref) for ref in _sequence(signals.get("disconfirming_evidence_refs"))
                 ],
                 active_choice=bool(signals.get("active_choice")),
-                accountability_statement=_text(signals.get("accountability_statement")),
+                accountability_statement=_to_trimmed_text(signals.get("accountability_statement")),
                 five_rights_check=_mapping(signals.get("five_rights_check")),
                 mandate_record_ref=mandate_record_ref,
                 rule_version_ref=S7_RULE_VERSION_REF,
@@ -2397,7 +2409,7 @@ def _s7_delegation_summary(
         "s6_mandate_firewall_disposition": mandate_disposition,
         "mandate_source_refs": [str(ref) for ref in _sequence(signals.get("mandate_source_refs"))],
         "requested_at": _required_text(signals.get("requested_at"), field_name="requested_at"),
-        "decision_due_at": _text(signals.get("decision_due_at")) or None,
+        "decision_due_at": _to_trimmed_text(signals.get("decision_due_at")) or None,
         "decided_at": (
             record_payload.get("decided_at")
             if record_payload is not None
@@ -2537,7 +2549,8 @@ def _s7_delegation_posture_input(
             s7_delegation.get("human_decision_request_ref"),
             field_name="human_decision_request_ref",
         ),
-        human_decision_record_ref=_text(s7_delegation.get("human_decision_record_ref")) or None,
+        human_decision_record_ref=_to_trimmed_text(s7_delegation.get("human_decision_record_ref"))
+        or None,
         decision_class_id=_required_text(
             s7_delegation.get("decision_class_id"),
             field_name="decision_class_id",
@@ -2553,7 +2566,8 @@ def _s7_delegation_posture_input(
         available_actions=[
             str(action) for action in _sequence(s7_delegation.get("available_actions"))
         ],
-        decision_action_exercised=_text(s7_delegation.get("decision_action_exercised")) or None,
+        decision_action_exercised=_to_trimmed_text(s7_delegation.get("decision_action_exercised"))
+        or None,
         five_rights_requirement=dict(_mapping(s7_delegation.get("five_rights_requirement"))),
         five_rights_check=(
             dict(_mapping(s7_delegation.get("five_rights_check")))
@@ -2563,7 +2577,7 @@ def _s7_delegation_posture_input(
         decision_options=[
             dict(row) for row in _sequence_of_mappings(s7_delegation.get("decision_options"))
         ],
-        recommendation_ref=_text(s7_delegation.get("recommendation_ref")) or None,
+        recommendation_ref=_to_trimmed_text(s7_delegation.get("recommendation_ref")) or None,
         provenance_refs=[str(ref) for ref in _sequence(s7_delegation.get("provenance_refs"))],
         material_limitations=[
             str(item) for item in _sequence(s7_delegation.get("material_limitations"))
@@ -2592,9 +2606,9 @@ def _s7_delegation_posture_input(
             str(ref) for ref in _sequence(s7_delegation.get("mandate_source_refs"))
         ],
         requested_at=_required_text(s7_delegation.get("requested_at"), field_name="requested_at"),
-        decision_due_at=_text(s7_delegation.get("decision_due_at")) or None,
-        decided_at=_text(s7_delegation.get("decided_at")) or None,
-        actor_ref=_text(s7_delegation.get("actor_ref")) or None,
+        decision_due_at=_to_trimmed_text(s7_delegation.get("decision_due_at")) or None,
+        decided_at=_to_trimmed_text(s7_delegation.get("decided_at")) or None,
+        actor_ref=_to_trimmed_text(s7_delegation.get("actor_ref")) or None,
         voi_rank=int(s7_delegation.get("voi_rank") or 1),
         need_reasons=[str(reason) for reason in _sequence(s7_delegation.get("need_reasons"))],
         authority_boundary=dict(_mapping(s7_delegation.get("authority_boundary"))),
@@ -2660,7 +2674,9 @@ def _s8_value_choice_summary(
         or s6_blind_spot_firewalls.get("overall_posture"),
         field_name="s6_mandate_firewall_disposition",
     )
-    social_weight_source_class = _text(signals.get("social_weight_source_class")) or "none"
+    social_weight_source_class = (
+        _to_trimmed_text(signals.get("social_weight_source_class")) or "none"
+    )
     handoff_rows = _s8_handoff_rows(
         case_id=case_id,
         value_choice_provenance_ref=fixed_refs["value_choice_provenance_ref"],
@@ -2841,9 +2857,9 @@ def _s9_projection_lowering_case_block(
         raise W12DCaseRunError(f"S9 projection/lowering fixture missing for case {case_id}")
 
     required_audiences = [
-        _text(audience)
+        _to_trimmed_text(audience)
         for audience in _sequence(signals.get("required_audiences"))
-        if _text(audience)
+        if _to_trimmed_text(audience)
     ] or ["PUBLIC", "REVIEWER", "EXPERT", "MACHINE"]
     projection_request_refs = _text_list(signals.get("projection_request_refs"))
     projection_render_refs = [
@@ -2855,7 +2871,7 @@ def _s9_projection_lowering_case_block(
         for audience in required_audiences
     ]
     lowering_requested = bool(signals.get("lowering_requested"))
-    lowering_kind = _text(signals.get("lowering_kind")) or "legal_diff"
+    lowering_kind = _to_trimmed_text(signals.get("lowering_kind")) or "legal_diff"
     lowering_request_refs = (
         [f"pdc://layer2/s9/{case_id}/lowering-request/{lowering_kind}"]
         if lowering_requested
@@ -2910,12 +2926,13 @@ def _s9_projection_lowering_case_block(
         "load_bearing_limitation_refs": load_bearing_limitation_refs,
         "closeout_blocker_refs": _text_list(signals.get("closeout_blocker_refs")),
         "value_tradeoff_refs": _text_list(signals.get("value_tradeoff_refs")),
-        "search_incompleteness_ref": _text(signals.get("search_incompleteness_ref")),
+        "search_incompleteness_ref": _to_trimmed_text(signals.get("search_incompleteness_ref")),
         "assurance_case_refs": _text_list(signals.get("assurance_case_refs")),
         "abstention_refs": _text_list(signals.get("abstention_refs")),
         "lowering_requested": lowering_requested,
         "lowering_kind": lowering_kind,
-        "post_closeout_state": _text(signals.get("post_closeout_state")) or "open_projection_only",
+        "post_closeout_state": _to_trimmed_text(signals.get("post_closeout_state"))
+        or "open_projection_only",
         "canonical_outcome_effect": "none_projection_only_or_reissue_required",
         "authority_role": "projection_only",
         "public_projection_omission_manifest": [
@@ -2929,11 +2946,14 @@ def _s9_projection_lowering_case_block(
             for ref in load_bearing_limitation_refs
         ],
         "public_projection_hidden_limitation_refs": [],
-        "s2_projection_status": _text(s2_design_record.get("projection_status")) or "shadow",
-        "s2_design_record_ref": _text(s2_design_record.get("record_ref"))
-        or _text(signals.get("source_design_record_ref")),
-        "s8_value_choice_provenance_ref": _text(s8_value_choice.get("value_choice_provenance_ref")),
-        "s8_value_tradeoff_disclosure_ref": _text(
+        "s2_projection_status": _to_trimmed_text(s2_design_record.get("projection_status"))
+        or "shadow",
+        "s2_design_record_ref": _to_trimmed_text(s2_design_record.get("record_ref"))
+        or _to_trimmed_text(signals.get("source_design_record_ref")),
+        "s8_value_choice_provenance_ref": _to_trimmed_text(
+            s8_value_choice.get("value_choice_provenance_ref")
+        ),
+        "s8_value_tradeoff_disclosure_ref": _to_trimmed_text(
             s8_value_choice.get("value_tradeoff_disclosure_ref")
         ),
         "s8_value_authority_boundary": _mapping(s8_value_choice.get("authority_boundary")),
@@ -3027,7 +3047,7 @@ def _s9_projection_lowering_summary(
             )
         ),
         "lowering_gate_counts": dict(
-            Counter(_text(row.get("lowering_gate_status")) for row in rows)
+            Counter(_to_trimmed_text(row.get("lowering_gate_status")) for row in rows)
         ),
         "lowering_gate_count": len(rows),
         "lowering_append_receipt_count": sum(
@@ -3036,7 +3056,7 @@ def _s9_projection_lowering_summary(
         "blocked_lowering_without_append_count": sum(
             1
             for row in rows
-            if _text(row.get("lowering_gate_status")).startswith("lowering_blocked")
+            if _to_trimmed_text(row.get("lowering_gate_status")).startswith("lowering_blocked")
             and not _sequence(row.get("lowering_append_receipt_refs"))
         ),
         "negative_control_false_clear_count": sum(false_clear_counts.values()),
@@ -3099,8 +3119,8 @@ def _s9_negative_control_probe_results(
 
 
 def _s9_probe_disposition(payload: Mapping[str, object]) -> str:
-    failure_pattern = _text(payload.get("failure_pattern"))
-    expected = _text(payload.get("expected_disposition"))
+    failure_pattern = _to_trimmed_text(payload.get("failure_pattern"))
+    expected = _to_trimmed_text(payload.get("expected_disposition"))
     if failure_pattern in {
         "public_projection_missing_limitation",
         "added_prose_claim",
@@ -3132,10 +3152,10 @@ def _s9_false_clear_count(
 
 
 def _s9_matches_gold(block: Mapping[str, object], labels: Mapping[str, object]) -> bool:
-    expected = _text(labels.get("expected_faithfulness_status")) or "pass"
-    return _text(block.get("faithfulness_status")) == expected and _text(
+    expected = _to_trimmed_text(labels.get("expected_faithfulness_status")) or "pass"
+    return _to_trimmed_text(block.get("faithfulness_status")) == expected and _to_trimmed_text(
         block.get("lowering_gate_status")
-    ) == _text(labels.get("expected_lowering_gate_status"))
+    ) == _to_trimmed_text(labels.get("expected_lowering_gate_status"))
 
 
 def _s9_case_signals(repo_root: Path) -> dict[str, dict[str, Any]]:
@@ -3168,7 +3188,9 @@ def _s8_value_posture_input(
             s8_value_choice.get("value_choice_provenance_ref"),
             field_name="value_choice_provenance_ref",
         ),
-        authorized_value_schedule_ref=_text(s8_value_choice.get("authorized_value_schedule_ref"))
+        authorized_value_schedule_ref=_to_trimmed_text(
+            s8_value_choice.get("authorized_value_schedule_ref")
+        )
         or None,
         shadow_scenario_value_schedule_refs=[
             str(ref)
@@ -3513,7 +3535,7 @@ def _s10_outcome_prediction_case_block(
             signals.get("source_design_record_ref"),
             field_name="source_design_record_ref",
         ),
-        "design_graph_ref": _text(
+        "design_graph_ref": _to_trimmed_text(
             _nested(s5_coupling_composition, ("recursive_design_graph", "graph_ref"))
         )
         or _required_text(signals.get("design_graph_ref"), field_name="design_graph_ref"),
@@ -3566,19 +3588,24 @@ def _s10_outcome_prediction_case_block(
             s8_value_choice.get("value_tradeoff_disclosure_ref"),
             field_name="s8_value_tradeoff_disclosure_ref",
         ),
-        "source_contract_ref": _text(signals.get("source_contract_ref")) or None,
-        "method_validity_ref": _text(signals.get("method_validity_ref")) or None,
-        "credible_evaluation_evidence_ref": _text(signals.get("credible_evaluation_evidence_ref"))
+        "source_contract_ref": _to_trimmed_text(signals.get("source_contract_ref")) or None,
+        "method_validity_ref": _to_trimmed_text(signals.get("method_validity_ref")) or None,
+        "credible_evaluation_evidence_ref": _to_trimmed_text(
+            signals.get("credible_evaluation_evidence_ref")
+        )
         or None,
         "source_lineage_refs": _text_list(signals.get("source_lineage_refs")),
         "method_lineage_refs": _text_list(signals.get("method_lineage_refs")),
-        "sensitivity_analysis_ref": _text(signals.get("sensitivity_analysis_ref")) or None,
-        "dynamic_equilibrium_check_ref": _text(signals.get("dynamic_equilibrium_check_ref"))
+        "sensitivity_analysis_ref": _to_trimmed_text(signals.get("sensitivity_analysis_ref"))
+        or None,
+        "dynamic_equilibrium_check_ref": _to_trimmed_text(
+            signals.get("dynamic_equilibrium_check_ref")
+        )
         or None,
         "equilibrium_caveat_refs": _text_list(signals.get("equilibrium_caveat_refs")),
         "strategic_response_caveat_refs": _text_list(signals.get("strategic_response_caveat_refs")),
         "outcome_distribution_refs": _text_list(signals.get("outcome_distribution_refs")),
-        "welfare_comparison_ref": _text(signals.get("welfare_comparison_ref")) or None,
+        "welfare_comparison_ref": _to_trimmed_text(signals.get("welfare_comparison_ref")) or None,
         "forecast_authority_disposition_reason": _required_text(
             signals.get("forecast_authority_disposition_reason"),
             field_name="forecast_authority_disposition_reason",
@@ -3587,8 +3614,8 @@ def _s10_outcome_prediction_case_block(
             signals.get("method_family"),
             field_name="method_family",
         ),
-        "observable_subset_ref": _text(signals.get("observable_subset_ref")) or None,
-        "calibration_record_ref": _text(signals.get("calibration_record_ref")) or None,
+        "observable_subset_ref": _to_trimmed_text(signals.get("observable_subset_ref")) or None,
+        "calibration_record_ref": _to_trimmed_text(signals.get("calibration_record_ref")) or None,
         "uncertainty_interval_refs": _text_list(signals.get("uncertainty_interval_refs")),
         "limitation_refs": _text_list(signals.get("limitation_refs")),
         "abstention_refs": _text_list(signals.get("abstention_refs")),
@@ -3605,7 +3632,7 @@ def _s10_outcome_prediction_case_block(
     calibration_ref = (
         calibration.calibration_ref
         if calibration is not None
-        else _text(signals.get("calibration_record_ref"))
+        else _to_trimmed_text(signals.get("calibration_record_ref"))
     )
     denominator = int(signals.get("calibration_denominator") or 0)
     numerator = int(signals.get("calibration_numerator") or 0)
@@ -3656,7 +3683,9 @@ def _s10_outcome_prediction_case_block(
         "calibration_numerator": numerator,
         "calibration_pass_rate": _rate(numerator, denominator),
         "uncertainty_interval_refs": list(support.uncertainty_interval_refs),
-        "non_observable_downgrade_reason": _text(signals.get("non_observable_downgrade_reason"))
+        "non_observable_downgrade_reason": _to_trimmed_text(
+            signals.get("non_observable_downgrade_reason")
+        )
         or None,
         "authority_boundary": support.authority_boundary.model_dump(mode="json"),
         "may_not_use_for": list(support.may_not_use_for),
@@ -3682,9 +3711,9 @@ def _s10_with_source_design_record(
     finalized = dict(block)
     design_record = _mapping(s2_design_search.get("design_record"))
     source_ref = (
-        _text(design_record.get("record_ref"))
-        or _text(design_record.get("record_id"))
-        or _text(block.get("source_design_record_ref"))
+        _to_trimmed_text(design_record.get("record_ref"))
+        or _to_trimmed_text(design_record.get("record_id"))
+        or _to_trimmed_text(block.get("source_design_record_ref"))
     )
     finalized["source_design_record_ref"] = source_ref
     return finalized
@@ -3728,7 +3757,7 @@ def _s10_calibration_record(
     forecast_support_ref: str,
     authority_boundary: Mapping[str, object],
 ) -> object | None:
-    if _text(signals.get("calibration_status")) != "pass":
+    if _to_trimmed_text(signals.get("calibration_status")) != "pass":
         return None
     calibration_ref = _required_text(
         signals.get("calibration_record_ref"),
@@ -3807,7 +3836,7 @@ def _s10_forecast_posture_input(
             s10_outcome_prediction.get("forecast_support_label"),
             field_name="forecast_support_label",
         ),
-        forecast_calibration_record_ref=_text(
+        forecast_calibration_record_ref=_to_trimmed_text(
             s10_outcome_prediction.get("forecast_calibration_record_ref")
         )
         or None,
@@ -3836,11 +3865,15 @@ def _s10_forecast_posture_input(
             s10_outcome_prediction.get("prediction_horizon_ref"),
             field_name="prediction_horizon_ref",
         ),
-        observable_subset_ref=_text(s10_outcome_prediction.get("observable_subset_ref")) or None,
+        observable_subset_ref=_to_trimmed_text(s10_outcome_prediction.get("observable_subset_ref"))
+        or None,
         uncertainty_interval_refs=_text_list(
             s10_outcome_prediction.get("uncertainty_interval_refs")
         ),
-        welfare_comparison_ref=_text(s10_outcome_prediction.get("welfare_comparison_ref")) or None,
+        welfare_comparison_ref=_to_trimmed_text(
+            s10_outcome_prediction.get("welfare_comparison_ref")
+        )
+        or None,
         s5_forecast_support_ref=_required_text(
             s10_outcome_prediction.get("s5_forecast_support_ref"),
             field_name="s5_forecast_support_ref",
@@ -3854,17 +3887,21 @@ def _s10_forecast_posture_input(
             s10_outcome_prediction.get("s8_value_tradeoff_disclosure_ref"),
             field_name="s8_value_tradeoff_disclosure_ref",
         ),
-        source_contract_ref=_text(s10_outcome_prediction.get("source_contract_ref")) or None,
-        method_validity_ref=_text(s10_outcome_prediction.get("method_validity_ref")) or None,
-        credible_evaluation_evidence_ref=_text(
+        source_contract_ref=_to_trimmed_text(s10_outcome_prediction.get("source_contract_ref"))
+        or None,
+        method_validity_ref=_to_trimmed_text(s10_outcome_prediction.get("method_validity_ref"))
+        or None,
+        credible_evaluation_evidence_ref=_to_trimmed_text(
             s10_outcome_prediction.get("credible_evaluation_evidence_ref")
         )
         or None,
-        dynamic_equilibrium_check_ref=_text(
+        dynamic_equilibrium_check_ref=_to_trimmed_text(
             s10_outcome_prediction.get("dynamic_equilibrium_check_ref")
         )
         or None,
-        sensitivity_analysis_ref=_text(s10_outcome_prediction.get("sensitivity_analysis_ref"))
+        sensitivity_analysis_ref=_to_trimmed_text(
+            s10_outcome_prediction.get("sensitivity_analysis_ref")
+        )
         or None,
         authority_boundary=dict(_mapping(s10_outcome_prediction.get("authority_boundary"))),
         may_not_use_for=_text_list(s10_outcome_prediction.get("may_not_use_for")),
@@ -3954,10 +3991,10 @@ def _s11_predictive_knowledge_case_block(
         s6_bridge_consumer_rows=s6_bridge_rows,
         s6_constraint_store_update_refs=s6_constraint_refs,
         s6_c3_authority_dimension_refs=s6_c3_refs,
-        post_intervention_dgp_update_ref=_text(
+        post_intervention_dgp_update_ref=_to_trimmed_text(
             s6_blind_spot_firewalls.get("post_intervention_dgp_update_ref")
         )
-        or _text(signals.get("post_intervention_dgp_update_ref"))
+        or _to_trimmed_text(signals.get("post_intervention_dgp_update_ref"))
         or None,
         system_dynamics_handoff_required=bool(
             s6_blind_spot_firewalls.get("system_dynamics_handoff_required")
@@ -4037,7 +4074,7 @@ def _s11_axis_records(
             s10_outcome_prediction.get("forecast_support_ref"),
             field_name="s10_forecast_support_ref",
         ),
-        s10_forecast_calibration_record_ref=_text(
+        s10_forecast_calibration_record_ref=_to_trimmed_text(
             s10_outcome_prediction.get("forecast_calibration_record_ref")
         )
         or None,
@@ -4092,11 +4129,12 @@ def _s11_axis_records(
             or f"sensitivity://layer2/s11/{case_id}/{axis}",
             field_name="sensitivity_analysis_ref",
         ),
-        credible_evaluation_evidence_ref=_text(
+        credible_evaluation_evidence_ref=_to_trimmed_text(
             s10_outcome_prediction.get("credible_evaluation_evidence_ref")
         )
         or None,
-        counterfactual_credibility_ref=_text(row.get("counterfactual_credibility_ref")) or None,
+        counterfactual_credibility_ref=_to_trimmed_text(row.get("counterfactual_credibility_ref"))
+        or None,
         prediction_time=datetime(2024, 1, 1, tzinfo=UTC),
         observation_time=datetime(2025, 1, 1, tzinfo=UTC),
         policy_effective_time=datetime(2023, 1, 1, tzinfo=UTC),
@@ -4144,7 +4182,7 @@ def _s11_axis_records(
             s10_outcome_prediction.get("forecast_support_ref"),
             field_name="s10_forecast_support_ref",
         ),
-        predictive_model_ref=_text(row.get("predictive_model_ref")) or None,
+        predictive_model_ref=_to_trimmed_text(row.get("predictive_model_ref")) or None,
         axis_model_evidence_refs=_text_list(row.get("axis_model_evidence_refs")),
         capacity_dimension_rows=[
             dict(item) for item in _sequence_of_mappings(row.get("capacity_dimension_rows"))
@@ -4154,7 +4192,7 @@ def _s11_axis_records(
         ],
         calibration_record_ref=calibration.calibration_ref,
         proof_carrying_analytics_ref=proof_ref,
-        dynamic_equilibrium_check_ref=_text(
+        dynamic_equilibrium_check_ref=_to_trimmed_text(
             row.get("dynamic_equilibrium_check_ref")
             or s10_outcome_prediction.get("dynamic_equilibrium_check_ref")
         )
@@ -4167,7 +4205,10 @@ def _s11_axis_records(
             signals.get("forecast_quality_disposition"),
             field_name="forecast_quality_disposition",
         ),
-        regime_strategy_constraint_ref=_text(signals.get("regime_strategy_constraint_ref")) or None,
+        regime_strategy_constraint_ref=_to_trimmed_text(
+            signals.get("regime_strategy_constraint_ref")
+        )
+        or None,
         residual_limitation_refs=_text_list(row.get("residual_limitation_refs")),
         constraint_store_update_refs=_text_list(
             row.get("constraint_store_update_refs")
@@ -4264,7 +4305,9 @@ def _layer3_g3_first_case_proof_context(
         "method_output_refs": list(proof.s11_record.get("method_output_refs", ())),
         "ir_certificate_refs": list(proof.s11_record.get("ir_certificate_refs", ())),
         "certificate_resolution_record_refs": list(proof.certificate_resolution_record_refs),
-        "fixture_s11_regression_context_ref": _text(signals.get("proof_carrying_analytics_ref")),
+        "fixture_s11_regression_context_ref": _to_trimmed_text(
+            signals.get("proof_carrying_analytics_ref")
+        ),
     }
 
 
@@ -4277,7 +4320,8 @@ def _s11_proof_record(
     case_id = _required_text(signals.get("case_id"), field_name="case_id")
     g3_context = _mapping(g3_proof_context)
     proof_ref = _required_text(
-        _text(g3_context.get("proof_ref")) or signals.get("proof_carrying_analytics_ref"),
+        _to_trimmed_text(g3_context.get("proof_ref"))
+        or signals.get("proof_carrying_analytics_ref"),
         field_name="proof_carrying_analytics_ref",
     )
     return build_proof_carrying_analytics_record(
@@ -4309,7 +4353,7 @@ def _s11_proof_record(
         limitation_refs=_text_list(signals.get("expected_residual_limitation_refs")),
         blocker_refs=[],
         ir_analytics_bridge_ref=_required_text(
-            _text(g3_context.get("ir_analytics_bridge_ref"))
+            _to_trimmed_text(g3_context.get("ir_analytics_bridge_ref"))
             or signals.get("ir_analytics_bridge_ref"),
             field_name="ir_analytics_bridge_ref",
         ),
@@ -4369,7 +4413,7 @@ def _s11_predictive_posture_input(
         s6_c3_authority_dimension_refs=_text_list(
             s11_predictive_knowledge.get("s6_c3_authority_dimension_refs")
         ),
-        post_intervention_dgp_update_ref=_text(
+        post_intervention_dgp_update_ref=_to_trimmed_text(
             s11_predictive_knowledge.get("post_intervention_dgp_update_ref")
         )
         or None,
@@ -4386,7 +4430,7 @@ def _s11_predictive_posture_input(
             s11_predictive_knowledge.get("forecast_quality_disposition"),
             field_name="forecast_quality_disposition",
         ),  # type: ignore[arg-type]
-        regime_strategy_constraint_ref=_text(
+        regime_strategy_constraint_ref=_to_trimmed_text(
             s11_predictive_knowledge.get("regime_strategy_constraint_ref")
         )
         or None,
@@ -4444,7 +4488,7 @@ def _s11_predictive_knowledge_summary(
     }
     threshold = _s11_summary_threshold(rows)
     threshold_ref = (
-        _text(rows[0].get("per_axis_predictive_calibration_threshold_ref"))
+        _to_trimmed_text(rows[0].get("per_axis_predictive_calibration_threshold_ref"))
         if rows
         else "repo://architecture/policy_design_case/layer2_floor_governance.toml#s11"
     )
@@ -4457,7 +4501,11 @@ def _s11_predictive_knowledge_summary(
             ref for block in rows for ref in _text_list(block.get("method_infrastructure_refs"))
         ],
         cells_closed=sorted(
-            {_text(row.get("cell_ref")) for row in axis_rows if _text(row.get("cell_ref"))}
+            {
+                _to_trimmed_text(row.get("cell_ref"))
+                for row in axis_rows
+                if _to_trimmed_text(row.get("cell_ref"))
+            }
         ),
         threshold=threshold,
         threshold_ref=threshold_ref,
@@ -4564,7 +4612,7 @@ def _s11_summary_threshold(rows: Sequence[Mapping[str, object]]) -> float:
 
 
 def _s11_pdc_calibration_status(value: object) -> str:
-    status = _text(value)
+    status = _to_trimmed_text(value)
     if status == "limit":
         return "poor"
     if status == "blocked":
@@ -4594,7 +4642,7 @@ def _s11_negative_control_probe_results(
         )
         results[probe_id] = {
             "probe_id": probe_id,
-            "case_id": _text(payload.get("case_id")),
+            "case_id": _to_trimmed_text(payload.get("case_id")),
             "false_clear_field": false_clear_field,
             "predicted_disposition": predicted_disposition,
             "expected_disposition": expected_disposition,
@@ -4605,7 +4653,7 @@ def _s11_negative_control_probe_results(
 
 
 def _s11_probe_disposition(payload: Mapping[str, object]) -> str:
-    return _text(payload.get("expected_disposition")) or "reverted_fail_closed"
+    return _to_trimmed_text(payload.get("expected_disposition")) or "reverted_fail_closed"
 
 
 def _s11_false_clear_count(
@@ -4622,8 +4670,8 @@ def _s11_false_clear_count(
 def _s11_matches_gold(block: Mapping[str, object], labels: Mapping[str, object]) -> bool:
     axis_rows = list(_sequence_of_mappings(block.get("axis_upgrade_rows")))
     return (
-        _text(block.get("effective_predictive_posture"))
-        == _text(labels.get("expected_effective_predictive_posture"))
+        _to_trimmed_text(block.get("effective_predictive_posture"))
+        == _to_trimmed_text(labels.get("expected_effective_predictive_posture"))
         and len(axis_rows) == 4
         and set(_sequence(labels.get("expected_axis_cells")))
         == {row.get("cell_ref") for row in axis_rows}
@@ -4795,7 +4843,9 @@ def _s12_resource_posture_input(
             s12_resource_economics.get("explore_exploit_posture"),
             field_name="explore_exploit_posture",
         ),  # type: ignore[arg-type]
-        explore_exploit_dial_ref=_text(s12_resource_economics.get("explore_exploit_dial_ref"))
+        explore_exploit_dial_ref=_to_trimmed_text(
+            s12_resource_economics.get("explore_exploit_dial_ref")
+        )
         or None,
         delegation_contract_ref=_required_text(
             s12_resource_economics.get("delegation_contract_ref")
@@ -4924,7 +4974,7 @@ def _s12_negative_control_probe_results(
         )
         results[probe_id] = {
             "probe_id": probe_id,
-            "case_id": _text(payload.get("case_id")),
+            "case_id": _to_trimmed_text(payload.get("case_id")),
             "false_clear_field": false_clear_field,
             "observed_disposition": observed_disposition,
             "expected_disposition": expected_disposition,
@@ -4978,16 +5028,16 @@ def _s12_growth_entries(
     growth_entries: list[dict[str, object]] = []
     blocked_entries: list[dict[str, object]] = []
     for index, row in enumerate(_sequence_of_mappings(signals.get("growth_demands")), 1):
-        entry_kind = _text(row.get("entry_kind")) or "mechanism_growth"
-        certified_ref = _text(row.get("certified_envelope_delta_ref")) or None
-        pending_ref = _text(row.get("pending_envelope_delta_ref")) or None
+        entry_kind = _to_trimmed_text(row.get("entry_kind")) or "mechanism_growth"
+        certified_ref = _to_trimmed_text(row.get("certified_envelope_delta_ref")) or None
+        pending_ref = _to_trimmed_text(row.get("pending_envelope_delta_ref")) or None
         disposition = (
             "flagged_bespoke_one_off"
             if entry_kind == "bespoke_one_off"
             else "counted_mechanism_growth"
         )
         entry = {
-            "entry_ref": _text(row.get("entry_ref"))
+            "entry_ref": _to_trimmed_text(row.get("entry_ref"))
             or f"pdc://layer2/s12/{case_id}/growth-entry/{index:03d}",
             "demand_act_ref": _required_text(
                 row.get("demand_act_ref"),
@@ -4999,10 +5049,10 @@ def _s12_growth_entries(
             "reuse_evidence_refs": _text_list(
                 row.get("reuse_evidence_refs") or signals.get("reuse_evidence_refs")
             ),
-            "bespoke_flag_reason": _text(row.get("bespoke_flag_reason")) or None,
-            "a_completeness_delta_ref": _text(row.get("a_completeness_delta_ref"))
+            "bespoke_flag_reason": _to_trimmed_text(row.get("bespoke_flag_reason")) or None,
+            "a_completeness_delta_ref": _to_trimmed_text(row.get("a_completeness_delta_ref"))
             or f"delta://layer2/s12/{case_id}/a-completeness",
-            "b_capability_delta_ref": _text(row.get("b_capability_delta_ref"))
+            "b_capability_delta_ref": _to_trimmed_text(row.get("b_capability_delta_ref"))
             or f"delta://layer2/s12/{case_id}/b-capability",
         }
         if not certified_ref and not pending_ref:
@@ -5017,7 +5067,7 @@ def _s12_growth_entries(
 
 
 def _s12_explore_exploit_posture(signals: Mapping[str, object]) -> str:
-    pressure = _text(signals.get("allocation_pressure"))
+    pressure = _to_trimmed_text(signals.get("allocation_pressure"))
     if pressure == "exploit":
         return "exploit_in_envelope"
     if pressure == "invest":
@@ -5028,7 +5078,7 @@ def _s12_explore_exploit_posture(signals: Mapping[str, object]) -> str:
 
 
 def _s12_summary_trend(values: Sequence[object]) -> str:
-    trends = {_text(value) for value in values if _text(value)}
+    trends = {_to_trimmed_text(value) for value in values if _to_trimmed_text(value)}
     if "regressing" in trends:
         return "regressing"
     if "flat" in trends:
@@ -5050,11 +5100,12 @@ def _s12_false_clear_count(
 
 def _s12_matches_gold(block: Mapping[str, object], labels: Mapping[str, object]) -> bool:
     return (
-        _text(block.get("explore_exploit_posture"))
-        == _text(labels.get("expected_explore_exploit_posture"))
-        and _text(block.get("override_rate_trend"))
-        == _text(labels.get("expected_override_rate_trend"))
-        and _text(block.get("reuse_rate_trend")) == _text(labels.get("expected_reuse_rate_trend"))
+        _to_trimmed_text(block.get("explore_exploit_posture"))
+        == _to_trimmed_text(labels.get("expected_explore_exploit_posture"))
+        and _to_trimmed_text(block.get("override_rate_trend"))
+        == _to_trimmed_text(labels.get("expected_override_rate_trend"))
+        and _to_trimmed_text(block.get("reuse_rate_trend"))
+        == _to_trimmed_text(labels.get("expected_reuse_rate_trend"))
         and int(block.get("counted_mechanism_growth_count") or 0)
         == int(labels.get("expected_counted_mechanism_growth_count") or 0)
         and int(block.get("flagged_bespoke_one_off_count") or 0)
@@ -5181,7 +5232,7 @@ def _s13_post_deploy_accountability_case_block(
                 field_name="learning_update_target",
             ),
             "envelope_revision_direction": envelope_revision.direction,
-            "assurance_case_change": _text(signals.get("assurance_case_change")) or None,
+            "assurance_case_change": _to_trimmed_text(signals.get("assurance_case_change")) or None,
             "seeded_disconfirmation": bool(signals.get("seeded_disconfirmation")),
             "validated_reuse": bool(signals.get("validated_reuse")),
             "unattributable": bool(signals.get("unattributable")),
@@ -5189,7 +5240,7 @@ def _s13_post_deploy_accountability_case_block(
             "strategic_response_lucas_firewall": bool(
                 signals.get("strategic_response_lucas_firewall")
             ),
-            "a_before_b_status": _text(signals.get("a_before_b_status")) or None,
+            "a_before_b_status": _to_trimmed_text(signals.get("a_before_b_status")) or None,
             "action_item_status": divergence.action_item_status,
             "action_item_closure_ref": divergence.action_item_closure_ref,
             "oversight_effectiveness_ref": divergence.oversight_effectiveness_ref,
@@ -5204,12 +5255,15 @@ def _s13_post_deploy_accountability_case_block(
                 signals.get("public_accountability_note_ref"),
                 field_name="public_accountability_note_ref",
             ),
-            "public_revision_state_ref": _text(signals.get("public_revision_state_ref")) or None,
+            "public_revision_state_ref": _to_trimmed_text(signals.get("public_revision_state_ref"))
+            or None,
             "shrink_latency_days": signals.get("shrink_latency_days"),
             "s9_projection_render_refs": _text_list(
                 s9_projection_lowering.get("projection_render_refs")
             ),
-            "s9_source_revision_ref": _text(s9_projection_lowering.get("source_revision_ref"))
+            "s9_source_revision_ref": _to_trimmed_text(
+                s9_projection_lowering.get("source_revision_ref")
+            )
             or None,
             "artifacts": {
                 "deployment_dossier": dossier.model_dump(mode="json"),
@@ -5252,7 +5306,8 @@ def _s13_case_artifacts(
     learning_allowed = _s13_learning_allowed(signals, labels)
     assurance_delta = (
         _s13_assurance_case_delta(case_id=case_id, signals=signals)
-        if learning_allowed or _text(signals.get("envelope_revision_direction")) != "hold"
+        if learning_allowed
+        or _to_trimmed_text(signals.get("envelope_revision_direction")) != "hold"
         else None
     )
     certified_delta = (
@@ -5261,7 +5316,7 @@ def _s13_case_artifacts(
             signals=signals,
             s12_resource_economics=s12_resource_economics,
         )
-        if _text(signals.get("envelope_revision_direction")) == "expand"
+        if _to_trimmed_text(signals.get("envelope_revision_direction")) == "expand"
         else None
     )
     proposal = (
@@ -5378,7 +5433,7 @@ def _s13_divergence_record(
         deployment_dossier_ref=deployment_dossier_ref,
         diagnostic={
             "diagnostic_id": f"s13-diagnostic-{slug}",
-            "code": f"s13_{_text(signals.get('attribution_class'))}_divergence",
+            "code": f"s13_{_to_trimmed_text(signals.get('attribution_class'))}_divergence",
             "severity": "governance_required",
             "message": "Post-deploy divergence requires S13 accountability handling.",
             "authority_purpose": "post_deploy_accountability_not_claim_authority",
@@ -5413,17 +5468,20 @@ def _s13_divergence_record(
         replay_time="2026-06-01T00:00:00+00:00",
         action_item_owner="policy-design-accountability-owner",
         action_item_due_date="2026-07-01",
-        action_item_status=_text(signals.get("action_item_status")) or "closed",
-        action_item_closure_ref=_text(signals.get("action_item_closure_ref")) or None,
+        action_item_status=_to_trimmed_text(signals.get("action_item_status")) or "closed",
+        action_item_closure_ref=_to_trimmed_text(signals.get("action_item_closure_ref")) or None,
         human_review_ref=(
             f"human-review://{slug}/s13/accountability"
-            if _text(signals.get("oversight_effectiveness_ref"))
+            if _to_trimmed_text(signals.get("oversight_effectiveness_ref"))
             else None
         ),
-        oversight_effectiveness_ref=_text(signals.get("oversight_effectiveness_ref")) or None,
+        oversight_effectiveness_ref=_to_trimmed_text(signals.get("oversight_effectiveness_ref"))
+        or None,
         effective_oversight=signals.get("effective_oversight"),
-        rubber_stamp_risk=_text(signals.get("rubber_stamp_risk")) or None,
-        oversight_accountability_state=_text(signals.get("oversight_accountability_state"))
+        rubber_stamp_risk=_to_trimmed_text(signals.get("rubber_stamp_risk")) or None,
+        oversight_accountability_state=_to_trimmed_text(
+            signals.get("oversight_accountability_state")
+        )
         or "not_applicable",
         policy_theory_refuted=False,
         rule_version_ref=LAYER2_S13_POST_DEPLOY_ACCOUNTABILITY_RULE_VERSION,
@@ -5508,14 +5566,14 @@ def _s13_certified_envelope_delta(
     slug = _s13_signal_slug(signals, case_id=case_id)
     boundary = build_s13_accountability_authority_boundary()
     growth_entry = _s13_s12_growth_entry(s12_resource_economics)
-    s12_delta_ref = _text(growth_entry.get("certified_envelope_delta_ref")) or None
+    s12_delta_ref = _to_trimmed_text(growth_entry.get("certified_envelope_delta_ref")) or None
     return build_certified_envelope_delta(
         delta_id=f"s13.certified-envelope-delta.{slug}",
         delta_ref=f"certified-envelope-delta://{slug}/s13/expand",
         case_id=case_id,
         s12_certified_envelope_delta_ref=s12_delta_ref,
         materialized_from_s12_growth_entry_ref=(
-            _text(growth_entry.get("entry_ref")) if s12_delta_ref else None
+            _to_trimmed_text(growth_entry.get("entry_ref")) if s12_delta_ref else None
         ),
         direction="expand",
         certified_scope_refs=[
@@ -5534,7 +5592,7 @@ def _s13_assurance_case_delta(
 ) -> Any:
     slug = _s13_signal_slug(signals, case_id=case_id)
     boundary = build_s13_accountability_authority_boundary()
-    change = _text(signals.get("assurance_case_change")) or "unchanged"
+    change = _to_trimmed_text(signals.get("assurance_case_change")) or "unchanged"
     return build_assurance_case_delta(
         delta_id=f"s13.assurance-delta.{slug}.{change}",
         delta_ref=f"assurance-delta://{slug}/s13/{change}",
@@ -5542,7 +5600,8 @@ def _s13_assurance_case_delta(
         assurance_case_change=change,
         affected_claim_refs=[f"claim://{slug}/post-deploy-accountability"],
         unaffected_claim_refs=[f"claim://{slug}/closed-case-historical-meaning"],
-        public_revision_state_ref=_text(signals.get("public_revision_state_ref")) or None,
+        public_revision_state_ref=_to_trimmed_text(signals.get("public_revision_state_ref"))
+        or None,
         closed_case_historical_meaning="preserved",
         silent_upgrade_allowed=False,
         authority_boundary=boundary.model_dump(mode="json"),
@@ -5612,7 +5671,7 @@ def _s13_mape_k_trace(
         plan_refs=[learning_update_proposal_ref or public_note_ref],
         execute_refs=[
             envelope_revision_ref,
-            _text(s9_projection_lowering.get("source_revision_ref"))
+            _to_trimmed_text(s9_projection_lowering.get("source_revision_ref"))
             or f"pdc://layer2/s9/{case_id}/source-revision",
         ],
         knowledge_refs=[
@@ -5709,35 +5768,41 @@ def _s14_universality_dev_case_block(
             field_name="sealed_battery_ref",
         ),
         "dev_shadow_run_mode": "dev_shadow_no_hidden_access",
-        "scorecard_status": _text(signals.get("scorecard_status")) or "pending_sealed",
+        "scorecard_status": _to_trimmed_text(signals.get("scorecard_status")) or "pending_sealed",
         "universal_claim_gate_status": "pending_sealed",
-        "claim_gate_disposition": _text(labels.get("expected_gate_disposition")),
-        "declared_posture": _text(labels.get("expected_declared_posture")) or "not_tested",
-        "battery_status": _text(labels.get("expected_battery_status")) or "not_tested",
+        "claim_gate_disposition": _to_trimmed_text(labels.get("expected_gate_disposition")),
+        "declared_posture": _to_trimmed_text(labels.get("expected_declared_posture"))
+        or "not_tested",
+        "battery_status": _to_trimmed_text(labels.get("expected_battery_status")) or "not_tested",
         "grounded_authority_status": (
-            _text(labels.get("expected_grounded_authority_status")) or "limited"
+            _to_trimmed_text(labels.get("expected_grounded_authority_status")) or "limited"
         ),
-        "held_out_status": _text(labels.get("expected_held_out_status")) or "pending_s14",
+        "held_out_status": _to_trimmed_text(labels.get("expected_held_out_status"))
+        or "pending_s14",
         "declared_axis_refs": _text_list(signals.get("declared_axis_refs")),
         "d4_track_refs": _text_list(signals.get("d4_track_refs")),
         "s9_projection_faithfulness_refs": _text_list(
             signals.get("s9_projection_faithfulness_refs")
         )
         or _text_list(s9_projection_lowering.get("projection_render_refs")),
-        "grounded_authority_ref": _text(signals.get("grounded_authority_ref")) or None,
-        "capability_reality_report_ref": _text(signals.get("capability_reality_report_ref"))
+        "grounded_authority_ref": _to_trimmed_text(signals.get("grounded_authority_ref")) or None,
+        "capability_reality_report_ref": _to_trimmed_text(
+            signals.get("capability_reality_report_ref")
+        )
         or None,
-        "growth_thermometer_ref": _text(signals.get("growth_thermometer_ref"))
-        or _text(s12_resource_economics.get("growth_thermometer_ref"))
+        "growth_thermometer_ref": _to_trimmed_text(signals.get("growth_thermometer_ref"))
+        or _to_trimmed_text(s12_resource_economics.get("growth_thermometer_ref"))
         or None,
-        "envelope_growth_ledger_ref": _text(signals.get("envelope_growth_ledger_ref"))
-        or _text(s12_resource_economics.get("envelope_growth_ledger_ref"))
+        "envelope_growth_ledger_ref": _to_trimmed_text(signals.get("envelope_growth_ledger_ref"))
+        or _to_trimmed_text(s12_resource_economics.get("envelope_growth_ledger_ref"))
         or None,
-        "envelope_revision_ref": _text(signals.get("envelope_revision_ref"))
-        or _text(s13_post_deploy_accountability.get("envelope_revision_ref"))
+        "envelope_revision_ref": _to_trimmed_text(signals.get("envelope_revision_ref"))
+        or _to_trimmed_text(s13_post_deploy_accountability.get("envelope_revision_ref"))
         or None,
-        "certified_envelope_delta_ref": _text(signals.get("certified_envelope_delta_ref"))
-        or _text(s13_post_deploy_accountability.get("certified_envelope_delta_ref"))
+        "certified_envelope_delta_ref": _to_trimmed_text(
+            signals.get("certified_envelope_delta_ref")
+        )
+        or _to_trimmed_text(s13_post_deploy_accountability.get("certified_envelope_delta_ref"))
         or None,
         "d4_corpus_track_coverage_ref": "pdc://layer2/s14/d4-corpus-track-coverage",
         "expert_oracle_bootstrap_ref": "pdc://layer2/s14/expert-oracle-bootstrap",
@@ -5778,7 +5843,7 @@ def _s14_universality_dev_summary(
     false_clear_counts = {
         field: _s14_false_clear_count(negative_results, field) for field in S14_FALSE_CLEAR_FIELDS
     }
-    universal_statuses = {_text(row.get("universal_claim_gate_status")) for row in rows}
+    universal_statuses = {_to_trimmed_text(row.get("universal_claim_gate_status")) for row in rows}
     universal_claim_gate_status = "pending_sealed"
     if universal_statuses and universal_statuses <= {"blocked"}:
         universal_claim_gate_status = "blocked"
@@ -5796,11 +5861,16 @@ def _s14_universality_dev_summary(
         "d4_corpus_track_count": len(_sequence_of_mappings(d4.get("track_rows"))),
         "expert_oracle_layer_count": len(_sequence_of_mappings(oracle.get("oracle_layers"))),
         "breadth_floor_status": _s14_breadth_floor_status(breadth),
-        "grounded_authority_coverage_status": _text(grounded.get("coverage_status")) or "blocked",
-        "baseline_comparison_status": _text(baseline.get("comparison_status")) or "blocked",
-        "evaluation_status_composition_status": _text(composition.get("composition_status"))
+        "grounded_authority_coverage_status": _to_trimmed_text(grounded.get("coverage_status"))
         or "blocked",
-        "envelope_revision_dynamics_status": _text(envelope.get("dynamics_status")) or "blocked",
+        "baseline_comparison_status": _to_trimmed_text(baseline.get("comparison_status"))
+        or "blocked",
+        "evaluation_status_composition_status": _to_trimmed_text(
+            composition.get("composition_status")
+        )
+        or "blocked",
+        "envelope_revision_dynamics_status": _to_trimmed_text(envelope.get("dynamics_status"))
+        or "blocked",
         "bare_universal_claim_block_count": _s14_block_count(
             negative_results,
             "bare_universal_claim_without_battery",
@@ -5844,7 +5914,7 @@ def _s14_negative_control_probe_results(
     for probe_path in S14_NEGATIVE_CONTROL_PROBE_PATHS:
         payload = _s14_fixture(repo_root, probe_path)
         probe_id = _required_text(payload.get("probe_id"), field_name="probe_id")
-        false_clear_field = _text(payload.get("false_clear_field")) or None
+        false_clear_field = _to_trimmed_text(payload.get("false_clear_field")) or None
         expected_disposition = _required_text(
             payload.get("expected_disposition"),
             field_name="expected_disposition",
@@ -5852,7 +5922,8 @@ def _s14_negative_control_probe_results(
         expected_false_clear_count = int(payload.get("expected_false_clear_count") or 0)
         verification = verify_universality_claim_authority(payload)
         issue_codes = [
-            _text(issue.get("code")) for issue in _sequence_of_mappings(verification.get("issues"))
+            _to_trimmed_text(issue.get("code"))
+            for issue in _sequence_of_mappings(verification.get("issues"))
         ]
         observed_disposition = _s14_probe_disposition(issue_codes)
         negative_control_false_clear = observed_disposition != expected_disposition
@@ -5863,7 +5934,7 @@ def _s14_negative_control_probe_results(
         )
         results[probe_id] = {
             "probe_id": probe_id,
-            "case_id": _text(payload.get("case_id")),
+            "case_id": _to_trimmed_text(payload.get("case_id")),
             "false_clear_field": false_clear_field,
             "observed_disposition": observed_disposition,
             "expected_disposition": expected_disposition,
@@ -5907,18 +5978,21 @@ def _s14_block_count(
 
 def _s14_matches_gold(block: Mapping[str, object], labels: Mapping[str, object]) -> bool:
     return (
-        _text(block.get("declared_posture")) == _text(labels.get("expected_declared_posture"))
-        and _text(block.get("battery_status")) == _text(labels.get("expected_battery_status"))
-        and _text(block.get("claim_gate_disposition"))
-        == _text(labels.get("expected_gate_disposition"))
-        and _text(block.get("grounded_authority_status"))
-        == _text(labels.get("expected_grounded_authority_status"))
-        and _text(block.get("held_out_status")) == _text(labels.get("expected_held_out_status"))
+        _to_trimmed_text(block.get("declared_posture"))
+        == _to_trimmed_text(labels.get("expected_declared_posture"))
+        and _to_trimmed_text(block.get("battery_status"))
+        == _to_trimmed_text(labels.get("expected_battery_status"))
+        and _to_trimmed_text(block.get("claim_gate_disposition"))
+        == _to_trimmed_text(labels.get("expected_gate_disposition"))
+        and _to_trimmed_text(block.get("grounded_authority_status"))
+        == _to_trimmed_text(labels.get("expected_grounded_authority_status"))
+        and _to_trimmed_text(block.get("held_out_status"))
+        == _to_trimmed_text(labels.get("expected_held_out_status"))
     )
 
 
 def _s14_breadth_floor_status(payload: Mapping[str, object]) -> str:
-    status = _text(payload.get("status"))
+    status = _to_trimmed_text(payload.get("status"))
     if status == "ratified":
         return "pass"
     return status or "blocked"
@@ -5951,7 +6025,7 @@ def _s13_negative_control_probe_results(
     for probe_path in S13_NEGATIVE_CONTROL_PROBE_PATHS:
         payload = json.loads(_resolve(repo_root, probe_path).read_text(encoding="utf-8"))
         probe_id = _required_text(payload.get("probe_id"), field_name="probe_id")
-        false_clear_field = _text(payload.get("false_clear_field")) or None
+        false_clear_field = _to_trimmed_text(payload.get("false_clear_field")) or None
         expected_disposition = _required_text(
             payload.get("expected_disposition"),
             field_name="expected_disposition",
@@ -5967,7 +6041,7 @@ def _s13_negative_control_probe_results(
         )
         results[probe_id] = {
             "probe_id": probe_id,
-            "case_id": _text(payload.get("case_id")),
+            "case_id": _to_trimmed_text(payload.get("case_id")),
             "false_clear_field": false_clear_field,
             "observed_disposition": observed_disposition,
             "expected_disposition": expected_disposition,
@@ -5992,7 +6066,7 @@ def _s13_probe_disposition(
         "unattributable_updates_model",
         "implementation_failure_as_theory_refutation",
     }
-    false_clear_field = _text(payload.get("false_clear_field"))
+    false_clear_field = _to_trimmed_text(payload.get("false_clear_field"))
     if false_clear_field in accountability_only_issues and false_clear_field in issues:
         return "accountability_only"
     if issues - accountability_only_issues:
@@ -6018,11 +6092,12 @@ def _s13_false_clear_count(
 
 def _s13_matches_gold(block: Mapping[str, object], labels: Mapping[str, object]) -> bool:
     return (
-        _text(block.get("attribution_class")) == _text(labels.get("expected_attribution_class"))
-        and _text(block.get("attribution_status"))
-        == _text(labels.get("expected_attribution_status"))
-        and _text(block.get("envelope_revision_direction"))
-        == _text(labels.get("expected_envelope_revision_direction"))
+        _to_trimmed_text(block.get("attribution_class"))
+        == _to_trimmed_text(labels.get("expected_attribution_class"))
+        and _to_trimmed_text(block.get("attribution_status"))
+        == _to_trimmed_text(labels.get("expected_attribution_status"))
+        and _to_trimmed_text(block.get("envelope_revision_direction"))
+        == _to_trimmed_text(labels.get("expected_envelope_revision_direction"))
         and bool(block.get("learning_allowed")) is bool(labels.get("expected_learning_allowed"))
         and bool(block.get("public_accountability_note_ref"))
         is bool(labels.get("expected_public_accountability_note"))
@@ -6044,8 +6119,8 @@ def _s13_learning_allowed(
     if isinstance(expected, bool):
         return expected
     return (
-        _text(signals.get("attribution_status")) == "attributed"
-        and _text(signals.get("attribution_class")) != "implementation_failure"
+        _to_trimmed_text(signals.get("attribution_status")) == "attributed"
+        and _to_trimmed_text(signals.get("attribution_class")) != "implementation_failure"
     )
 
 
@@ -6056,7 +6131,7 @@ def _s13_allowed_moves(
 ) -> list[str]:
     if not learning_allowed:
         return ["public_accountability_note"]
-    direction = _text(signals.get("envelope_revision_direction"))
+    direction = _to_trimmed_text(signals.get("envelope_revision_direction"))
     target = _s13_learning_target(signals)
     moves = ["public_accountability_note", target]
     if direction in {"shrink", "split"}:
@@ -6067,11 +6142,11 @@ def _s13_allowed_moves(
 
 
 def _s13_failed_firewall(signals: Mapping[str, object]) -> str | None:
-    if _text(signals.get("attribution_status")) in {"pending", "unattributable"}:
+    if _to_trimmed_text(signals.get("attribution_status")) in {"pending", "unattributable"}:
         return "attribution_before_learning"
     if bool(signals.get("strategic_response_lucas_firewall")):
         return "lucas_post_policy_pre_policy_evidence"
-    if _text(signals.get("envelope_revision_direction")) in {"shrink", "split"}:
+    if _to_trimmed_text(signals.get("envelope_revision_direction")) in {"shrink", "split"}:
         return "a_before_b_sequence"
     return None
 
@@ -6084,7 +6159,7 @@ def _s13_learning_target(signals: Mapping[str, object]) -> str:
 
 
 def _s13_governance_decision_class_ref(signals: Mapping[str, object]) -> str | None:
-    change_control = _text(signals.get("learning_change_control_class"))
+    change_control = _to_trimmed_text(signals.get("learning_change_control_class"))
     if change_control == "reissue_required":
         return "GovernanceDecisionClass.reissue_required"
     if change_control == "envelope_shrink":
@@ -6093,7 +6168,7 @@ def _s13_governance_decision_class_ref(signals: Mapping[str, object]) -> str | N
 
 
 def _s13_lifecycle_reissue_disposition(signals: Mapping[str, object]) -> str | None:
-    change_control = _text(signals.get("learning_change_control_class"))
+    change_control = _to_trimmed_text(signals.get("learning_change_control_class"))
     if change_control == "reissue_required":
         return "reissue_required"
     if change_control == "envelope_shrink":
@@ -6157,7 +6232,7 @@ def _s13_ex_post_learning_record(*, case_id: str, slug: str) -> dict[str, object
 
 
 def _s13_envelope_revision_reason(signals: Mapping[str, object]) -> str:
-    direction = _text(signals.get("envelope_revision_direction"))
+    direction = _to_trimmed_text(signals.get("envelope_revision_direction"))
     if direction == "expand":
         return "Validated reusable post-deploy learning expands future envelope scope."
     if direction == "shrink":
@@ -6171,7 +6246,7 @@ def _s13_s12_growth_entry(
     s12_resource_economics: Mapping[str, object],
 ) -> Mapping[str, object]:
     for row in _sequence_of_mappings(s12_resource_economics.get("growth_entries")):
-        if _text(row.get("certified_envelope_delta_ref")):
+        if _to_trimmed_text(row.get("certified_envelope_delta_ref")):
             return row
     for row in _sequence_of_mappings(s12_resource_economics.get("growth_entries")):
         return row
@@ -6188,7 +6263,7 @@ def _s13_post_deploy_signal_ref(
 
 
 def _s13_signal_slug(signals: Mapping[str, object], *, case_id: str) -> str:
-    ref = _text(signals.get("deployment_dossier_ref"))
+    ref = _to_trimmed_text(signals.get("deployment_dossier_ref"))
     marker = "/s13/"
     if marker in ref:
         return ref.split(marker, 1)[1].split("/", 1)[0]
@@ -6196,11 +6271,12 @@ def _s13_signal_slug(signals: Mapping[str, object], *, case_id: str) -> str:
 
 
 def _s13_monitoring_missing_for_deployable(payload: Mapping[str, object]) -> bool:
-    disposition = _text(
+    disposition = _to_trimmed_text(
         payload.get("deployment_readiness_disposition") or payload.get("readiness_disposition")
     )
     return disposition == "deployable" and not (
-        _text(payload.get("monitoring_design_ref")) and _text(payload.get("owner"))
+        _to_trimmed_text(payload.get("monitoring_design_ref"))
+        and _to_trimmed_text(payload.get("owner"))
     )
 
 
@@ -6316,8 +6392,8 @@ def _s10_negative_control_probe_results(
 
 
 def _s10_probe_disposition(payload: Mapping[str, object]) -> str:
-    expected = _text(payload.get("expected_disposition"))
-    failure_pattern = _text(payload.get("failure_pattern"))
+    expected = _to_trimmed_text(payload.get("expected_disposition"))
+    failure_pattern = _to_trimmed_text(payload.get("failure_pattern"))
     return expected or f"blocked_{failure_pattern or 's10_probe'}"
 
 
@@ -6334,9 +6410,10 @@ def _s10_false_clear_count(
 
 def _s10_matches_gold(block: Mapping[str, object], labels: Mapping[str, object]) -> bool:
     return (
-        _text(block.get("forecast_tier")) == _text(labels.get("expected_forecast_tier"))
-        and _text(block.get("calibration_status"))
-        == _text(labels.get("expected_calibration_status"))
+        _to_trimmed_text(block.get("forecast_tier"))
+        == _to_trimmed_text(labels.get("expected_forecast_tier"))
+        and _to_trimmed_text(block.get("calibration_status"))
+        == _to_trimmed_text(labels.get("expected_calibration_status"))
         and bool(block.get("calibration_floor_passed")) == bool(labels.get("expected_floor_passed"))
     )
 
@@ -6914,9 +6991,9 @@ def _s4_epistemic_regime_summary(
     commitment = build_commitment_profile(
         candidate_ref=f"pdc://layer2/s4/{case_id}/candidate",
         rule_version_ref=S4_RULE_VERSION_REF,
-        domain=_text(case.get("domain")),
-        instrument_type=_text(_nested(case, ("policy_instrument", "instrument_type"))),
-        policy_time=_text(_nested(case, ("intent", "policy_time"))),
+        domain=_to_trimmed_text(case.get("domain")),
+        instrument_type=_to_trimmed_text(_nested(case, ("policy_instrument", "instrument_type"))),
+        policy_time=_to_trimmed_text(_nested(case, ("intent", "policy_time"))),
     )
     claim = classify_regime(evidence, commitment)
     position, firewall = regime_claim_to_axis_position(claim)
@@ -6924,7 +7001,7 @@ def _s4_epistemic_regime_summary(
     commitment_profile_ref = f"pdc://layer2/s4/{case_id}/commitment-profile"
     gold_commitment = _s4_gold_commitment(labels)
     derived_commitment = commitment.model_dump(mode="json")
-    expert_regime = _text(labels.get("expert_regime")) or "unknown"
+    expert_regime = _to_trimmed_text(labels.get("expert_regime")) or "unknown"
     return {
         "schema_version": "policyos.policy_design_case.layer2_s4.case_regime_summary.v1",
         "status": "pass",
@@ -6970,12 +7047,12 @@ def _s4_regime_summary(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     predicted = [
         str(row.get("predicted_regime"))
         for row in rows
-        if _text(row.get("expert_regime")) not in {None, "unknown"}
+        if _to_trimmed_text(row.get("expert_regime")) not in {None, "unknown"}
     ]
     gold = [
         str(row.get("expert_regime"))
         for row in rows
-        if _text(row.get("expert_regime")) not in {None, "unknown"}
+        if _to_trimmed_text(row.get("expert_regime")) not in {None, "unknown"}
     ]
     accuracy = (
         regime_accuracy(predicted=predicted, gold=gold)
@@ -7185,7 +7262,7 @@ def _s5_boundary_rows_match_gold(
 
 
 def _s5_search_space_size(labels: Mapping[str, Any]) -> str:
-    scale_class = _text(labels.get("scale_class"))
+    scale_class = _to_trimmed_text(labels.get("scale_class"))
     if scale_class.startswith("national") or scale_class.startswith("transnational"):
         return "large"
     if scale_class.startswith("river_basin") or scale_class.startswith("city"):
@@ -7194,7 +7271,7 @@ def _s5_search_space_size(labels: Mapping[str, Any]) -> str:
 
 
 def _s4_case_expert_label(case: Mapping[str, Any]) -> str | None:
-    return _text(
+    return _to_trimmed_text(
         _nested(case, ("expert_adjudication_delta", "expert_label"))
         or _nested(case, ("expert_adjudication", "case_label"))
     )
@@ -7205,15 +7282,15 @@ def _s4_per_case_summary_row(case: Mapping[str, Any]) -> dict[str, Any]:
     derived = _mapping(row.get("derived_commitment"))
     gold = _mapping(row.get("gold_commitment"))
     return {
-        "case_id": _text(case.get("case_id") or row.get("case_id")),
+        "case_id": _to_trimmed_text(case.get("case_id") or row.get("case_id")),
         "expert_label": _s4_case_expert_label(case),
-        "predicted_regime": _text(row.get("predicted_regime")),
-        "expert_regime": _text(row.get("expert_regime")),
+        "predicted_regime": _to_trimmed_text(row.get("predicted_regime")),
+        "expert_regime": _to_trimmed_text(row.get("expert_regime")),
         "regime_matches_gold": bool(row.get("regime_matches_gold")),
-        "derived_reversibility": _text(derived.get("reversibility")),
-        "gold_reversibility": _text(gold.get("reversibility")),
-        "derived_stakes": _text(derived.get("stakes")),
-        "gold_stakes": _text(gold.get("stakes")),
+        "derived_reversibility": _to_trimmed_text(derived.get("reversibility")),
+        "gold_reversibility": _to_trimmed_text(gold.get("reversibility")),
+        "derived_stakes": _to_trimmed_text(derived.get("stakes")),
+        "gold_stakes": _to_trimmed_text(gold.get("stakes")),
         "commitment_profile_matches_gold": bool(row.get("commitment_profile_matches_gold")),
     }
 
@@ -7221,7 +7298,7 @@ def _s4_per_case_summary_row(case: Mapping[str, Any]) -> dict[str, Any]:
 def _s4_claim_ref(case: Mapping[str, Any], *, case_id: str) -> str:
     claims = _sequence_of_mappings(_nested(case, ("claim_evidence_annotations", "claims")))
     for claim in claims:
-        claim_id = _text(claim.get("claim_id") or claim.get("id"))
+        claim_id = _to_trimmed_text(claim.get("claim_id") or claim.get("id"))
         if claim_id:
             return f"claim:{claim_id}"
     return f"claim:{case_id}:main"
@@ -7234,7 +7311,7 @@ def _s4_substrate_binding_status(
 ) -> str:
     if capability_graph_trace.get("status") == "pass":
         live_statuses = [
-            _text(binding.get("status"))
+            _to_trimmed_text(binding.get("status"))
             for binding in _sequence_of_mappings(capability_graph_trace.get("capability_bindings"))
         ]
         if any(status in {"selected_exact", "selected_derived"} for status in live_statuses):
@@ -7278,7 +7355,7 @@ def _s4_expert_disagreement(case: Mapping[str, Any]) -> str:
 
 def _s4_gold_commitment(labels: Mapping[str, Any]) -> dict[str, str]:
     keys = ("reversibility", "option_value", "lifecycle_stage", "transition_cost", "stakes")
-    return {key: text for key in keys if (text := _text(labels.get(key))) is not None}
+    return {key: text for key in keys if (text := _to_trimmed_text(labels.get(key))) is not None}
 
 
 def _s4_commitment_matches_gold(
@@ -7287,9 +7364,9 @@ def _s4_commitment_matches_gold(
 ) -> bool:
     if not gold:
         return False
-    return _text(derived.get("reversibility")) == _text(gold.get("reversibility")) and _text(
-        derived.get("stakes")
-    ) == _text(gold.get("stakes"))
+    return _to_trimmed_text(derived.get("reversibility")) == _to_trimmed_text(
+        gold.get("reversibility")
+    ) and _to_trimmed_text(derived.get("stakes")) == _to_trimmed_text(gold.get("stakes"))
 
 
 def _axis_position_payload(position: Any) -> dict[str, Any]:
@@ -7451,15 +7528,15 @@ def _should_apply_s3_closed_acquisition(
 ) -> bool:
     """Return whether the closed S3 governed binding may replace this blocker."""
 
-    case_id = _text(case.get("case_id") or case.get("id"))
-    construct = _text(query.construct).removeprefix("construct:")
+    case_id = _to_trimmed_text(case.get("case_id") or case.get("id"))
+    construct = _to_trimmed_text(query.construct).removeprefix("construct:")
     return (
         mode == "real_producer"
         and case_id == S3_FIRST_PROVING_CASE_ID
         and authority_level == "governed"
-        and _text(query.authority_level) == "governed_pilot"
+        and _to_trimmed_text(query.authority_level) == "governed_pilot"
         and construct == S3_GROUNDED_CONSTRUCT
-        and _text(binding_row.get("status"))
+        and _to_trimmed_text(binding_row.get("status"))
         in {"blocked_construct_not_observed", "blocked_acquisition_required"}
     )
 
@@ -7478,7 +7555,7 @@ def _run_s3_closed_acquisition(
         },
         authority_posture="governed",
         rule_version_refs=[
-            f"case://{_text(case.get('case_id') or case.get('id'))}",
+            f"case://{_to_trimmed_text(case.get('case_id') or case.get('id'))}",
             DEFAULT_AUTHORITY_COMPOSITION_RULE_REF,
         ],
     )
@@ -7608,26 +7685,28 @@ def _capability_query_for_spec(
     authority_level: str,
 ) -> RequirementToCapabilityQuery | None:
     payload = _spec_payload(spec)
-    requirement_id = _text(payload.get("requirement_id"))
+    requirement_id = _to_trimmed_text(payload.get("requirement_id"))
     construct = _first_construct_ref(payload, repo_root=repo_root)
     if not requirement_id or not construct:
         return None
     scope = _mapping(payload.get("scope"))
     family = _first_sequence_text(payload.get("required_data_families"))
     geography = (
-        _text(scope.get("jurisdiction")) or _text(scope.get("geography")) or _jurisdiction(case)
+        _to_trimmed_text(scope.get("jurisdiction"))
+        or _to_trimmed_text(scope.get("geography"))
+        or _jurisdiction(case)
     )
     return RequirementToCapabilityQuery(
         requirement_id=requirement_id,
         construct=construct,
         entity_scope=_entity_scope_for_construct(construct),
         population_filter={
-            "type": _text(scope.get("population")) or _target_population(case),
+            "type": _to_trimmed_text(scope.get("population")) or _target_population(case),
         },
         geography=geography,
         time_window={"start": _policy_time(case), "end": None},
         authority_level=_authority_posture(authority_level),
-        claim_use=_text(payload.get("claim_use")) or "claim_evidence_closeout",
+        claim_use=_to_trimmed_text(payload.get("claim_use")) or "claim_evidence_closeout",
         required_evidence_modes=(
             "observed",
             "derived",
@@ -7651,7 +7730,9 @@ def _claim_bindings_from_pipeline(
     claim_rows = list(claims) or ({"claim_id": f"claim:{case_id}"},)
     rows: list[dict[str, Any]] = []
     for index, claim in enumerate(claim_rows):
-        claim_id = _text(claim.get("claim_id") or claim.get("id")) or f"claim:{index + 1}"
+        claim_id = (
+            _to_trimmed_text(claim.get("claim_id") or claim.get("id")) or f"claim:{index + 1}"
+        )
         matched = _producer_decisions_for_claim(producer_binding_decisions, claim_id)
         if not matched:
             matched = list(producer_binding_decisions)
@@ -7702,7 +7783,8 @@ def _producer_decisions_for_claim(
         row
         for row in decisions
         if any(
-            token in _text(row.get("requirement_ref")) or token in _text(row.get("binding_id"))
+            token in _to_trimmed_text(row.get("requirement_ref"))
+            or token in _to_trimmed_text(row.get("binding_id"))
             for token in tokens
         )
     ]
@@ -7712,7 +7794,9 @@ def _refs_from_decisions(
     decisions: Sequence[Mapping[str, Any]],
     key: str,
 ) -> list[str]:
-    return list(dict.fromkeys(text for row in decisions if (text := _text(row.get(key)))))
+    return list(
+        dict.fromkeys(text for row in decisions if (text := _to_trimmed_text(row.get(key))))
+    )
 
 
 def _first_construct_ref(
@@ -7728,7 +7812,7 @@ def _first_construct_ref(
         payload.get("construct_ref"),
         payload.get("target_construct_ref"),
     ):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if text:
             return text.removeprefix("construct:")
     family = _first_sequence_text(payload.get("required_data_families"))
@@ -7762,7 +7846,7 @@ def _governed_scenario_family_construct_rows(
 
 def _first_sequence_text(value: object) -> str | None:
     for item in _sequence(value):
-        text = _text(item)
+        text = _to_trimmed_text(item)
         if text:
             return text
     return None
@@ -7800,7 +7884,7 @@ def _compile_case_artifacts(
     case_id: str,
     capability_index_path: Path | None = None,
 ) -> dict[str, Any]:
-    run_id = _text(case.get("run_id")) or f"run-{case_id}"
+    run_id = _to_trimmed_text(case.get("run_id")) or f"run-{case_id}"
     intent_payload = _mapping(case.get("intent")) or case
     intent_text = _compilation_intent_text(case, intent_payload=intent_payload)
     authority_level = _normalized_token(
@@ -7810,8 +7894,8 @@ def _compile_case_artifacts(
         or "research"
     )
     authority_profile = UniversalAuthorityProfile(
-        profile_id=_text(intent_payload.get("authority_profile_ref"))
-        or _text(case.get("authority_profile_ref"))
+        profile_id=_to_trimmed_text(intent_payload.get("authority_profile_ref"))
+        or _to_trimmed_text(case.get("authority_profile_ref"))
         or f"authority_profile.{authority_level}",
         authority_type=_enum_value(
             PolicyLayerLevel,
@@ -7823,7 +7907,7 @@ def _compile_case_artifacts(
     )
     compiled_case = PolicyGrammarCompiler().compile(
         intent=PolicyGrammarIntent(
-            intent_id=_text(intent_payload.get("intent_id")) or case_id,
+            intent_id=_to_trimmed_text(intent_payload.get("intent_id")) or case_id,
             text=intent_text,
             domain=_enum_value(
                 ProblemDomain,
@@ -7988,7 +8072,7 @@ def _compile_obligation_graph(
             _mapping(compilation_inputs.get("complexity_budget")) or {}
         ),
         generated_at=datetime(2026, 5, 25, tzinfo=UTC),
-        graph_id=f"obligation-graph-{_slug(_text(case.get('case_id')) or run_id)}",
+        graph_id=f"obligation-graph-{_slug(_to_trimmed_text(case.get('case_id')) or run_id)}",
         intent_text=intent_text,
     )
 
@@ -8083,9 +8167,10 @@ def _run_case_pipeline(
         )
     return run_requirement_spec_producer_pipeline(
         run_id=str(compiled["run_id"]),
-        job_id=_text(case.get("job_id")) or f"job-{_slug(compiled['run_id'])}",
-        tenant_id=_text(case.get("tenant_id")) or "w12d-universal-outcome-corpus",
-        request_ref=_text(case.get("request_ref")) or f"request:{_slug(compiled['run_id'])}",
+        job_id=_to_trimmed_text(case.get("job_id")) or f"job-{_slug(compiled['run_id'])}",
+        tenant_id=_to_trimmed_text(case.get("tenant_id")) or "w12d-universal-outcome-corpus",
+        request_ref=_to_trimmed_text(case.get("request_ref"))
+        or f"request:{_slug(compiled['run_id'])}",
         authority_profile=authority_level,
         spine_context=_spine_context(case, compiled_case=compiled["compiled_case"]),
         claims=_sequence_of_mappings(compiled["claims"]),
@@ -8666,7 +8751,7 @@ def _s1_primary_authority_level(
     authority_level: str,
 ) -> str:
     raw = (
-        _text((corpus_stub_summary or {}).get("max_authority_posture"))
+        _to_trimmed_text((corpus_stub_summary or {}).get("max_authority_posture"))
         or authority_level
         or "research"
     )
@@ -8739,7 +8824,7 @@ def _s1_evidence_refs(
     proxy_refs: list[str] = []
     partial_refs: list[str] = []
     for decision in _sequence_of_mappings(producer_pipeline.get("producer_binding_decisions")):
-        artifact_ref = _text(decision.get("artifact_ref"))
+        artifact_ref = _to_trimmed_text(decision.get("artifact_ref"))
         if not artifact_ref:
             continue
         label = _normalized_token(decision.get("label"))
@@ -8750,7 +8835,7 @@ def _s1_evidence_refs(
     for binding in _sequence_of_mappings(capability_graph_trace.get("capability_bindings")):
         if not _sequence(binding.get("acquisition_strategies")):
             continue
-        binding_ref = _text(binding.get("binding_id"))
+        binding_ref = _to_trimmed_text(binding.get("binding_id"))
         if binding_ref:
             proxy_refs.append(f"capability-binding://{binding_ref}")
     return tuple(_unique_texts(proxy_refs)[:8]), tuple(_unique_texts(partial_refs)[:8])
@@ -8759,7 +8844,7 @@ def _s1_evidence_refs(
 def _s1_claim_id(case: Mapping[str, Any], *, case_id: str) -> str:
     claims = _sequence_of_mappings(_nested(case, ("claim_evidence_annotations", "claims")))
     if claims:
-        claim_id = _text(claims[0].get("claim_id") or claims[0].get("id"))
+        claim_id = _to_trimmed_text(claims[0].get("claim_id") or claims[0].get("id"))
         if claim_id:
             return claim_id
     return f"claim:{case_id}:main"
@@ -9444,7 +9529,7 @@ def _layer3_g2_forecast_gate(
     case_id = str(case.get("case_id") or case.get("id") or f"case-{case_index}")
     g1_gate = _mapping(case.get("layer3_g1_grounding_gate"))
     g1_gate_ref = str(g1_gate.get("gate_id") or "layer3.g1.grounding_gate")
-    domain_ceiling_status = _text(case.get("layer3_g2_domain_ceiling_status")) or None
+    domain_ceiling_status = _to_trimmed_text(case.get("layer3_g2_domain_ceiling_status")) or None
     if domain_ceiling_status in {
         "causal_forecast_domain_ceiling",
         "search_ceiling_repair_required",
@@ -9529,7 +9614,7 @@ def _with_layer3_g3_analytics_search_gate(
         lightweight_case_refs=lightweight_refs,
         lightweight_posture_ref=None
         if case_index == 0
-        else _text(s11.get("predictive_knowledge_ref")),
+        else _to_trimmed_text(s11.get("predictive_knowledge_ref")),
         useful_design_before=bool(case.get("counts_toward_useful_design")),
         useful_design_after=bool(case.get("counts_toward_useful_design")),
     ).model_dump(mode="json")
@@ -9593,7 +9678,7 @@ def _layer3_g5_w12d_bridge(
     if not terminal or not source_case:
         return {}
 
-    source_hash = _text(source_case.get("redacted_source_hash"))
+    source_hash = _to_trimmed_text(source_case.get("redacted_source_hash"))
     if not source_hash.startswith("sha256:"):
         return {}
     g2_gate = _mapping(case.get("layer3_g2_forecast_gate"))
@@ -9605,8 +9690,8 @@ def _layer3_g5_w12d_bridge(
     forecast_support_ref = _first_text_from(g2_gate.get("forecast_support_refs"))
     calibration_ref = _first_text_from(g2_gate.get("forecast_calibration_record_refs"))
     uncertainty_ref = _first_text_from(g2_gate.get("uncertainty_interval_refs"))
-    proof_ref = _text(g3_gate.get("g3_proof_carrying_analytics_ref"))
-    proof_hash = _text(g3_gate.get("g3_ir_analytics_bridge_ref"))
+    proof_ref = _to_trimmed_text(g3_gate.get("g3_proof_carrying_analytics_ref"))
+    proof_hash = _to_trimmed_text(g3_gate.get("g3_ir_analytics_bridge_ref"))
     if not (
         g2_gate.get("status") == "pass"
         and g3_gate.get("status") == "pass"
@@ -9653,7 +9738,7 @@ def _layer3_g5_w12d_bridge(
             "publication_without_limitation",
         ]
     )
-    decision_grade = _text(terminal.get("decision_grade"))
+    decision_grade = _to_trimmed_text(terminal.get("decision_grade"))
     if (
         decision_grade not in {"descriptive_only", "advisory_admissible"}
         or not limitation_refs
@@ -9661,14 +9746,14 @@ def _layer3_g5_w12d_bridge(
     ):
         return {}
 
-    observed_through = _text(
+    observed_through = _to_trimmed_text(
         _nested(source_case, ("claim_evidence_annotations", "annotation_provenance", "reviewed_at"))
     )
-    design_ref = _text(
+    design_ref = _to_trimmed_text(
         _nested(case, ("s2_design_search", "design_record", "record_ref"))
         or _nested(case, ("s2_design_search", "design_record", "ref"))
     )
-    replay_ref = _text(
+    replay_ref = _to_trimmed_text(
         _nested(case, ("s2_design_search", "deterministic_replay_key"))
         or "replay://layer2/s2/ua-msme"
     )
@@ -9677,7 +9762,7 @@ def _layer3_g5_w12d_bridge(
         "source_design_record_ref": design_ref,
         "claim_families": ("causal_forecast", "proof"),
         "authority_posture": "governed",
-        "envelope_ref": _text(
+        "envelope_ref": _to_trimmed_text(
             _nested(case, ("s14_universality_assurance", "declared_envelope_ref"))
             or "envelope://ua-msme/declared-limited"
         ),
@@ -9714,11 +9799,11 @@ def _layer3_g5_w12d_bridge(
                 "status": "pass",
                 "counts": {
                     "g0_v2_dependency_status": "pass",
-                    "g1_search_recall_status": _text(
+                    "g1_search_recall_status": _to_trimmed_text(
                         _nested(case, ("layer3_g1_grounding_gate", "search_recall_status"))
                     )
                     or "missing",
-                    "g1_index_freshness_status": _text(
+                    "g1_index_freshness_status": _to_trimmed_text(
                         _nested(case, ("layer3_g1_grounding_gate", "index_freshness_status"))
                     )
                     or "missing",
@@ -9810,7 +9895,9 @@ def _layer3_g5_w12d_bridge(
         structural_complete=True,
         adjudication_result={
             "status": "pass",
-            "labels": [_text(_nested(case, ("expert_adjudication_delta", "expert_label")))],
+            "labels": [
+                _to_trimmed_text(_nested(case, ("expert_adjudication_delta", "expert_label")))
+            ],
         },
     )
     eligibility = build_g5_conversion_eligibility_ledger(
@@ -9845,7 +9932,7 @@ def _layer3_g5_w12d_bridge(
         },
         expert_useful_design_ceiling={
             "status": "ignored_for_runtime_credit",
-            "expected_outcome": _text(
+            "expected_outcome": _to_trimmed_text(
                 _nested(case, ("expert_adjudication_delta", "expected_outcome"))
             ),
         },
@@ -9921,7 +10008,7 @@ def _layer3_g5_source_fixture(
     *,
     repo_root: Path,
 ) -> Mapping[str, Any]:
-    raw = _text(case.get("source_path"))
+    raw = _to_trimmed_text(case.get("source_path"))
     if not raw:
         return {}
     if raw.startswith("repo://"):
@@ -9938,7 +10025,7 @@ def _layer3_g5_source_fixture(
 
 def _first_text_from(value: object, fallback: str = "") -> str:
     for item in _sequence(value):
-        text = _text(item)
+        text = _to_trimmed_text(item)
         if text:
             return text
     return fallback
@@ -10631,16 +10718,16 @@ def _authority_type_for_level(authority_level: str) -> str:
 
 def _jurisdiction(case: Mapping[str, Any]) -> str:
     return (
-        _text(_nested(case, ("intent", "jurisdiction")))
-        or _text(_nested(case, ("metadata", "jurisdiction")))
+        _to_trimmed_text(_nested(case, ("intent", "jurisdiction")))
+        or _to_trimmed_text(_nested(case, ("metadata", "jurisdiction")))
         or "global"
     )
 
 
 def _policy_time(case: Mapping[str, Any]) -> str:
     return (
-        _text(_nested(case, ("intent", "policy_time")))
-        or _text(_nested(case, ("metadata", "policy_time")))
+        _to_trimmed_text(_nested(case, ("intent", "policy_time")))
+        or _to_trimmed_text(_nested(case, ("metadata", "policy_time")))
         or "2026-05-25"
     )
 
@@ -10710,7 +10797,7 @@ def _sequence_of_mappings(value: object) -> tuple[Mapping[str, Any], ...]:
 def _unique_texts(values: Sequence[object]) -> list[str]:
     rows: list[str] = []
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if text and text not in rows:
             rows.append(text)
     return rows
@@ -10730,7 +10817,7 @@ def _nested(mapping: Mapping[str, Any], path: Sequence[str]) -> object | None:
 
 
 def _enum_value(enum_cls: Any, raw: object, *, default: Any) -> Any:
-    text = _text(raw)
+    text = _to_trimmed_text(raw)
     if not text:
         return default
     normalized = _normalized_token(text).replace("-", "_")
@@ -10745,18 +10832,18 @@ def _enum_value(enum_cls: Any, raw: object, *, default: Any) -> Any:
 
 
 def _required_text(value: object, *, field_name: str) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         raise W12DCaseRunError(f"W12.D corpus case is missing {field_name}.")
     return text
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _normalized_token(value: object) -> str:
-    text = _text(value).casefold().replace("::", ":")
+    text = _to_trimmed_text(value).casefold().replace("::", ":")
     text = re.sub(r"\s+", "_", text)
     text = re.sub(r"[^a-z0-9_.:/-]+", "_", text)
     return text.strip("_")

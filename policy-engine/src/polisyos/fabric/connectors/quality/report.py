@@ -12,7 +12,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from polisyos.core.canon import content_hash
-from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_probability
+from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_unit_interval
 from polisyos.ir.connectors import QualityTier
 
 if TYPE_CHECKING:
@@ -108,13 +108,13 @@ class CompletenessResult:
     not_applicable_reason: str | None = None
 
     def __post_init__(self) -> None:
-        self.score = ensure_probability(self.score, what="completeness score")
+        self.score = ensure_unit_interval(self.score, what="completeness score")
         self.field_completeness = {
-            field_name: ensure_probability(value, what=f"field completeness {field_name}")
+            field_name: ensure_unit_interval(value, what=f"field completeness {field_name}")
             for field_name, value in self.field_completeness.items()
         }
         self.penalty = ensure_non_negative_finite(self.penalty, what="completeness penalty")
-        self.confidence = ensure_probability(self.confidence, what="completeness confidence")
+        self.confidence = ensure_unit_interval(self.confidence, what="completeness confidence")
         if self.gaps_detected < 0:
             raise ValueError("gaps_detected must be >= 0")
 
@@ -129,7 +129,7 @@ class ConsistencyResult:
     hard_fail: bool = False
 
     def __post_init__(self) -> None:
-        self.score = ensure_probability(self.score, what="consistency score")
+        self.score = ensure_unit_interval(self.score, what="consistency score")
         self.penalty = ensure_non_negative_finite(self.penalty, what="consistency penalty")
 
 
@@ -180,12 +180,12 @@ class DataQualityReport:
     trend_report: QualityTrendReport | None = None
 
     def __post_init__(self) -> None:
-        self.score = ensure_probability(self.score, what="quality score")
-        self.completeness_score = ensure_probability(
+        self.score = ensure_unit_interval(self.score, what="quality score")
+        self.completeness_score = ensure_unit_interval(
             self.completeness_score,
             what="quality completeness_score",
         )
-        self.consistency_score = ensure_probability(
+        self.consistency_score = ensure_unit_interval(
             self.consistency_score,
             what="quality consistency_score",
         )
@@ -198,7 +198,9 @@ class DataQualityReport:
                 what="avg_latency_ms",
             )
         self.component_scores = {
-            str(name): ensure_probability(value, what=f"quality component score {name}", clamp=True)
+            str(name): ensure_unit_interval(
+                value, what=f"quality component score {name}", clamp=True
+            )
             for name, value in self.component_scores.items()
         }
 

@@ -81,7 +81,7 @@ def validate_config_release_deployment_migration_hardening_record(
             )
         ]
 
-    evidence_ref = _text(record.get("evidence_ref") or record.get("cas_ref"))
+    evidence_ref = _to_trimmed_text(record.get("evidence_ref") or record.get("cas_ref"))
     issues: list[ConfigReleaseHardeningIssue] = []
     if record.get("schema_version") != CONFIG_RELEASE_HARDENING_SCHEMA_VERSION:
         issues.append(
@@ -111,7 +111,7 @@ def validate_config_release_deployment_migration_hardening_record(
             )
         )
     for field in ("record_id", "contract_id", "run_id"):
-        if not _text(record.get(field)):
+        if not _to_trimmed_text(record.get(field)):
             issues.append(
                 _issue(
                     "policy_design_config_release_hardening_identity_missing",
@@ -120,7 +120,7 @@ def validate_config_release_deployment_migration_hardening_record(
                     evidence_ref,
                 )
             )
-    if _text(record.get("contract_id")) and (
+    if _to_trimmed_text(record.get("contract_id")) and (
         record.get("contract_id") != CONFIG_RELEASE_HARDENING_CONTRACT_ID
     ):
         issues.append(
@@ -168,7 +168,7 @@ def _pdd_coverage_issues(
     *,
     evidence_ref: str | None,
 ) -> list[ConfigReleaseHardeningIssue]:
-    present = {_text(value) for value in _text_values(record.get("pdd_ids"))}
+    present = {_to_trimmed_text(value) for value in _text_values(record.get("pdd_ids"))}
     missing = [pdd_id for pdd_id in CONFIG_RELEASE_HARDENING_PDD_IDS if pdd_id not in present]
     if not missing:
         return []
@@ -651,17 +651,17 @@ def _text_values(value: object) -> tuple[str, ...]:
 
 
 def _runtime_artifact_ref(value: object) -> bool:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return bool(text and (_SHA_REF_RE.fullmatch(text) or text.startswith("cas://")))
 
 
 def _runtime_event_ref(value: object) -> bool:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return bool(text and (text.startswith("event://") or _runtime_artifact_ref(text)))
 
 
 def _status(value: object) -> str:
-    return _text(value).casefold().replace("-", "_")
+    return _to_trimmed_text(value).casefold().replace("-", "_")
 
 
 def _service_key(value: object) -> str:
@@ -675,7 +675,7 @@ def _int(value: object) -> int:
         return 0
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

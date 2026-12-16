@@ -403,8 +403,8 @@ def _compile_w6c_graph(case: Mapping[str, Any], *, case_id: str) -> ObligationGr
         or "research"
     )
     authority_profile = UniversalAuthorityProfile(
-        profile_id=_text(intent_payload.get("authority_profile_ref"))
-        or _text(case.get("authority_profile_ref"))
+        profile_id=_to_trimmed_text(intent_payload.get("authority_profile_ref"))
+        or _to_trimmed_text(case.get("authority_profile_ref"))
         or f"authority_profile.{authority_level}",
         authority_type=_enum_value(
             PolicyLayerLevel,
@@ -416,7 +416,7 @@ def _compile_w6c_graph(case: Mapping[str, Any], *, case_id: str) -> ObligationGr
     )
     compiled_case = PolicyGrammarCompiler().compile(
         intent=PolicyGrammarIntent(
-            intent_id=_text(intent_payload.get("intent_id")) or case_id,
+            intent_id=_to_trimmed_text(intent_payload.get("intent_id")) or case_id,
             text=intent_text,
             domain=_enum_value(
                 ProblemDomain,
@@ -445,7 +445,7 @@ def _compile_w6c_graph(case: Mapping[str, Any], *, case_id: str) -> ObligationGr
         governed_rules = build_seed_obligation_rule_catalog().rules
 
     return compile_obligation_graph(
-        run_id=_text(case.get("run_id")) or f"run-{case_id}",
+        run_id=_to_trimmed_text(case.get("run_id")) or f"run-{case_id}",
         facets=facet_snapshots_for_obligation_graph(compiled_case),
         governed_rules=governed_rules,
         candidate_sources=_sequence(
@@ -896,25 +896,25 @@ def _rate(numerator: int, denominator: int) -> float:
 
 
 def _required_text(value: object, *, field_name: str) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         raise DomainCoverageInputError(f"{field_name} is required")
     return text
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _normalized_token(value: object) -> str:
-    text = _text(value).casefold().replace("::", ":")
+    text = _to_trimmed_text(value).casefold().replace("::", ":")
     text = re.sub(r"\s+", "_", text)
     text = re.sub(r"[^a-z0-9_.:/-]+", "_", text)
     return text.strip("_")
 
 
 def _slug(value: object) -> str:
-    text = re.sub(r"[^a-zA-Z0-9_.-]+", "-", _text(value))
+    text = re.sub(r"[^a-zA-Z0-9_.-]+", "-", _to_trimmed_text(value))
     return text.strip("-").casefold() or "unknown"
 
 

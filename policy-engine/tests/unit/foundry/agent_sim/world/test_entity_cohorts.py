@@ -12,8 +12,8 @@ from polisyos.fabric.entity_resolution import (
     AdministrativeChange,
     EntityMatchStore,
     EntityRecord,
-    ProbabilisticEntityResolver,
     SimulationSource,
+    WeightedEntityMatchResolver,
     models,
     persist_simulation_source,
     simulation_basis_ref,
@@ -86,7 +86,7 @@ def test_synthetic_change_needs_scoped_evidence(
     store = EntityMatchStore(cas)
     records = _records()
     left, right, other = records
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
     original = resolver.resolve([left, right], min_confidence=0)[0]
     if variant == "translated":
         left.canonical_name = "Aid"

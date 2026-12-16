@@ -13,7 +13,7 @@ import pandas as pd
 
 import polisyos.data_forge.domains.ukraine.builders as _builders
 from polisyos.data_forge.domains.ukraine.adapters import (
-    AgentIdentityResolver,
+    RegistryEntityIdLookup,
     SourceExecutionContext,
     build_default_adapter_registry,
 )
@@ -197,11 +197,11 @@ class UkraineDataOrchestrator:
             / "edr_current"
             / self.config.sources["edr_current"].manifest_name
         )
-        identity_resolver: AgentIdentityResolver | None = None
+        identity_resolver: RegistryEntityIdLookup | None = None
         if edr_manifest_path.exists():
             edr_manifest = load_manifest(edr_manifest_path, NormalizedArtifactManifest)
             edr_frame = pd.read_parquet(edr_manifest.normalized_artifact.path)
-            identity_resolver = AgentIdentityResolver(edr_frame)
+            identity_resolver = RegistryEntityIdLookup(edr_frame)
         ordered_sources = list(stage.required_sources)
         if stage_id == StageId.D0_P0 and "edr_current" in ordered_sources:
             ordered_sources = ["edr_current"] + [
@@ -223,7 +223,7 @@ class UkraineDataOrchestrator:
                 )
                 inputs.append(normalized_manifest.normalized_artifact)
                 if source_id == "edr_current":
-                    identity_resolver = AgentIdentityResolver(
+                    identity_resolver = RegistryEntityIdLookup(
                         pd.read_parquet(normalized_artifact_path)
                     )
                 continue
@@ -255,7 +255,9 @@ class UkraineDataOrchestrator:
             )
             inputs.append(normalized_manifest.normalized_artifact)
             if source_id == "edr_current":
-                identity_resolver = AgentIdentityResolver(pd.read_parquet(normalized_artifact_path))
+                identity_resolver = RegistryEntityIdLookup(
+                    pd.read_parquet(normalized_artifact_path)
+                )
         return inputs, warnings
 
     def _load_stage_manifest(self, stage_id: StageId) -> BuildRunManifest | None:

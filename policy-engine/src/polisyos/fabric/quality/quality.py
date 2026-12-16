@@ -14,7 +14,7 @@ from polisyos.core.observability import get_metrics
 from polisyos.fabric.data_plane.temporal import parse_datetime_utc, utc_age, utc_now
 from polisyos.fabric.numerics.finite import (
     ensure_non_negative_finite,
-    ensure_probability,
+    ensure_unit_interval,
     is_finite_number,
 )
 from polisyos.fabric.quality.safety import quote_sql_identifier, validate_sql_identifier
@@ -154,7 +154,7 @@ class QualityThresholds:
             "outlier_ratio_warning",
         )
         for field_name in probability_fields:
-            ensure_probability(getattr(self, field_name), what=f"threshold {field_name}")
+            ensure_unit_interval(getattr(self, field_name), what=f"threshold {field_name}")
         for field_name in (
             "staleness_excellent",
             "staleness_good",
@@ -235,9 +235,9 @@ class QualityIndicators:
     computation_method: str = "pandas"
 
     def __post_init__(self) -> None:
-        self.missingness = ensure_probability(self.missingness, what="missingness")
-        self.coverage = ensure_probability(self.coverage, what="coverage")
-        self.outlier_ratio = ensure_probability(self.outlier_ratio, what="outlier_ratio")
+        self.missingness = ensure_unit_interval(self.missingness, what="missingness")
+        self.coverage = ensure_unit_interval(self.coverage, what="coverage")
+        self.outlier_ratio = ensure_unit_interval(self.outlier_ratio, what="outlier_ratio")
         self.staleness_days = int(
             ensure_non_negative_finite(self.staleness_days, what="staleness_days")
         )
@@ -357,9 +357,9 @@ class QualityIndicators:
         elif report.freshness_status.cache_age_seconds:
             staleness_days = report.freshness_status.cache_age_seconds // 86400
 
-        missingness = ensure_probability(
+        missingness = ensure_unit_interval(
             1.0
-            - ensure_probability(
+            - ensure_unit_interval(
                 report.completeness_score,
                 what="report completeness_score",
             ),

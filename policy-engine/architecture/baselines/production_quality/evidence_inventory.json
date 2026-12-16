@@ -1995,7 +1995,7 @@
       "status": "runtime_emitted",
       "title": "Scientist policy grounding matrix",
       "validators": [
-        "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix"
+        "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix"
       ]
     },
     {
@@ -3046,7 +3046,7 @@
       "report_id": "scientist.policy_grounding_matrix",
       "status": "runtime_emitted",
       "validators": [
-        "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix"
+        "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix"
       ]
     },
     {
@@ -3321,7 +3321,7 @@
       "report_id": "scientist.policy_grounding_matrix",
       "status": "runtime_emitted",
       "validators": [
-        "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix"
+        "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix"
       ]
     },
     {
@@ -3503,7 +3503,7 @@
     },
     {
       "expected_ref": "quality_evidence/policy_grounding_matrix.json",
-      "id": "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix",
+      "id": "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix",
       "owner_runtime_layer": "scientist_policy_artifacts",
       "source_exists": true,
       "source_path": "src/polisyos/scientist/validation/policy_grounding.py",

@@ -70,7 +70,7 @@ from polisyos.berl.perturbations import (
     PerturbedPoint,
     build_heldout_records,
     perturbation_support_rates,
-    sample_local_perturbations,
+    sample_coordinatewise_uniform_perturbations,
 )
 
 if TYPE_CHECKING:
@@ -214,7 +214,7 @@ class ExplanationOrchestrator:
         )
         effective_cache: dict[tuple[object, ...], _CachedAdapterRun] = {}
         redundancy = self._build_redundancy(request)
-        perturbations = sample_local_perturbations(
+        perturbations = sample_coordinatewise_uniform_perturbations(
             x=request.x,
             feature_names=request.feature_names,
             n=request.n_eval_perturbations,

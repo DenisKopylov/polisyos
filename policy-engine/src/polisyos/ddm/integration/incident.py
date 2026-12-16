@@ -16,7 +16,7 @@ from polisyos.ddm.integration.events import (
 )
 
 
-def build_root_cause_bundle(
+def collect_monitor_incident_evidence(
     *,
     model_id: str,
     model_version: str,

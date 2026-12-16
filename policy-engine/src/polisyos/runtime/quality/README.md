@@ -672,7 +672,7 @@ Boundary notes:
 - `epoch_transition_verification.py` wires the registered run-control epoch-batch
   route to canonical production, origin verification, complete Scientist impact
   enumeration and the existing strict batch owner. Missing configuration retains
-  `NoEpochTransitionVerifier`; the request cannot configure authority. Runtime
+  `UnconfiguredEpochTransitionVerifier`; the request cannot configure authority. Runtime
   dispositions are projected through existing Decision Validity statuses, with
   `reissue` retaining staleness until actual replacement evidence arrives.
 - `epoch_denominator_reconciliation.py` recomputes the distinct Runtime and Scientist

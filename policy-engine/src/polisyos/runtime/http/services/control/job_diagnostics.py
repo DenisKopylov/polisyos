@@ -796,7 +796,7 @@ def _replay_native_model_input_use_n5_result(
     from polisyos.runtime.quality.world_model_record import world_model_artifact_views
 
     from ..acquisition_n5_projection import (
-        n5_numerical_body_payload,
+        build_candidate_simulation_result_payload,
         read_selected_n5_result_manifest,
     )
     from ..model_input_successor_action import (
@@ -994,7 +994,7 @@ def _replay_native_model_input_use_n5_result(
             "native_model_input_use_result_limitations_not_verified"
         )
     body = RunGenericCycleSimulationN5ResultBody.model_validate(
-        n5_numerical_body_payload(
+        build_candidate_simulation_result_payload(
             ref=result_ref,
             manifest=manifest,
             result=resolved.result,

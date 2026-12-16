@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn, Protocol, cast
 
 from pydantic import (
     BaseModel,
@@ -931,22 +931,29 @@ def output_cas_manifest_profiles_from_contract(
     return selected
 
 
-def build_outcome_replay_proof(
+class _OutcomeReplayDigests(NamedTuple):
+    input_hashes: dict[str, str]
+    producer_roots: list[dict[str, Any]]
+    output_hash: str
+    deterministic_input: str
+    deterministic_output: str
+    trace_input: str
+    trace_output: str
+    audit_input: str
+
+
+def _outcome_replay_digests(
     *,
-    case_id: str,
     input_payloads: Mapping[str, Any],
     search_exit_contract: Mapping[str, Any],
     output_cas_refs: Iterable[str],
-    schema_version: Literal[_OUTCOME_REPLAY_V1, _OUTCOME_REPLAY_V2] = _OUTCOME_REPLAY_V2,
-    artifact_store: object | None = None,
-    profile_resolution_required: bool = True,
-    producer_profile_witnesses: Iterable[object] = (),
-    expected_run_id: str | None = None,
-    expected_job_id: str | None = None,
-    require_producer_witness: bool = False,
-) -> OutcomeReplayProof:
-    """Build the F16 A/B/C proof from run inputs and the emitted exit contract."""
+    selected_profiles: list[dict[str, Any]] | None,
+) -> _OutcomeReplayDigests:
+    """Hash A/B/C material without resolving artifacts or issuing a proof.
 
+    Only the v1 audit input omits the profile list. For v2 even an empty
+    selection participates in the hash. Authority checks belong to the issuer.
+    """
     from polisyos.pdc import gy_content_hash
 
     contract = dict(search_exit_contract)
@@ -975,6 +982,41 @@ def build_outcome_replay_proof(
         "terminal_state": contract.get("terminal_state") or {},
         "incompleteness_record": incompleteness,
     }
+    audit_input = {
+        "producer_roots": producer_roots,
+        "output_cas_refs": list(output_cas_refs),
+    }
+    if selected_profiles is not None:
+        audit_input["output_cas_manifest_profiles"] = selected_profiles
+    return _OutcomeReplayDigests(
+        input_hashes=input_hashes,
+        producer_roots=producer_roots,
+        output_hash=gy_content_hash(contract),
+        deterministic_input=gy_content_hash(deterministic_input),
+        deterministic_output=gy_content_hash(deterministic_output),
+        trace_input=gy_content_hash(trace_input),
+        trace_output=gy_content_hash(trace_output),
+        audit_input=gy_content_hash(audit_input),
+    )
+
+
+def build_outcome_replay_proof(
+    *,
+    case_id: str,
+    input_payloads: Mapping[str, Any],
+    search_exit_contract: Mapping[str, Any],
+    output_cas_refs: Iterable[str],
+    schema_version: Literal[_OUTCOME_REPLAY_V1, _OUTCOME_REPLAY_V2] = _OUTCOME_REPLAY_V2,
+    artifact_store: object | None = None,
+    profile_resolution_required: bool = True,
+    producer_profile_witnesses: Iterable[object] = (),
+    expected_run_id: str | None = None,
+    expected_job_id: str | None = None,
+    require_producer_witness: bool = False,
+) -> OutcomeReplayProof:
+    """Build the F16 A/B/C proof from run inputs and the emitted exit contract."""
+
+    contract = dict(search_exit_contract)
     output_profiles = (
         output_cas_manifest_profiles_from_contract(
             contract,
@@ -988,46 +1030,47 @@ def build_outcome_replay_proof(
         if schema_version == _OUTCOME_REPLAY_V2
         else []
     )
-    audit_input = {
-        "producer_roots": producer_roots,
-        "output_cas_refs": list(output_cas_refs),
-    }
-    if schema_version == _OUTCOME_REPLAY_V2:
-        audit_input["output_cas_manifest_profiles"] = [
-            item.model_dump(mode="json") for item in output_profiles
-        ]
-    output_hash = gy_content_hash(contract)
+    digests = _outcome_replay_digests(
+        input_payloads=input_payloads,
+        search_exit_contract=contract,
+        output_cas_refs=output_cas_refs,
+        selected_profiles=(
+            [item.model_dump(mode="json") for item in output_profiles]
+            if schema_version == _OUTCOME_REPLAY_V2
+            else None
+        ),
+    )
     return OutcomeReplayProof(
         schema_version=schema_version,
         case_id=case_id,
         replay_levels=["A", "B", "C"],
-        input_hashes=input_hashes,
-        output_hash=output_hash,
-        producer_roots=producer_roots,
+        input_hashes=digests.input_hashes,
+        output_hash=digests.output_hash,
+        producer_roots=digests.producer_roots,
         output_cas_manifest_profiles=output_profiles,
         level_proofs=[
             OutcomeReplayLevelProof(
                 level="A",
                 replay_kind="deterministic_operation",
-                input_hash=gy_content_hash(deterministic_input),
-                output_hash=gy_content_hash(deterministic_output),
-                producer_roots=producer_roots,
+                input_hash=digests.deterministic_input,
+                output_hash=digests.deterministic_output,
+                producer_roots=digests.producer_roots,
                 status="verified",
             ),
             OutcomeReplayLevelProof(
                 level="B",
                 replay_kind="decision_provenance_trace",
-                input_hash=gy_content_hash(trace_input),
-                output_hash=gy_content_hash(trace_output),
-                producer_roots=producer_roots,
+                input_hash=digests.trace_input,
+                output_hash=digests.trace_output,
+                producer_roots=digests.producer_roots,
                 status="verified",
             ),
             OutcomeReplayLevelProof(
                 level="C",
                 replay_kind="rewalkable_audit_trail",
-                input_hash=gy_content_hash(audit_input),
-                output_hash=output_hash,
-                producer_roots=producer_roots,
+                input_hash=digests.audit_input,
+                output_hash=digests.output_hash,
+                producer_roots=digests.producer_roots,
                 status="verified",
             ),
         ],

@@ -102,7 +102,7 @@ def _archive_map_text(text: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def reference_scan_text(relative: Path, text: str) -> str:
+def filter_live_reference_scan_text(relative: Path, text: str) -> str:
     """Return only text whose references can designate live repository paths.
 
     Args:

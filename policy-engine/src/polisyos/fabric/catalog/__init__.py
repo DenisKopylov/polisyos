@@ -33,7 +33,7 @@ from .semantic import (
     SemanticSearchMatch,
     SemanticVectorMetadata,
 )
-from .source_bindings import SourceBinding, SourceBindingCollection, SourceBindingRegistry
+from .source_bindings import MetricSourceMapping, SourceBindingCollection, SourceBindingRegistry
 from .validate import ContractValidationError, load_contract_collection
 
 __all__ = [
@@ -62,6 +62,7 @@ __all__ = [
     "Granularity",
     "MetricBinding",
     "MetricSearcher",
+    "MetricSourceMapping",
     "PIITier",
     "SearchResponse",
     "SearchResult",
@@ -70,7 +71,6 @@ __all__ = [
     "SemanticDatasetCatalog",
     "SemanticSearchMatch",
     "SemanticVectorMetadata",
-    "SourceBinding",
     "SourceBindingCollection",
     "SourceBindingRegistry",
     "build_semantic_dataset_catalog",

@@ -168,7 +168,7 @@ def _scope_evidence(
     return evidence
 
 
-class ProbabilisticEntityResolver:
+class WeightedEntityMatchResolver:
     """Explainable pairwise resolver that emits candidates, never accepted links."""
 
     def __init__(
@@ -318,4 +318,4 @@ class ProbabilisticEntityResolver:
         )
 
 
-__all__ = ["ProbabilisticEntityResolver"]
+__all__ = ["WeightedEntityMatchResolver"]

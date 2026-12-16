@@ -46,7 +46,7 @@ def summarize_report_outcomes(report: Any) -> dict[str, int]:
     }
 
 
-def suite_overall_status_from_counts(counts: dict[str, Any]) -> str:
+def summarize_suite_execution_status(counts: dict[str, Any]) -> str:
     n_total = int(counts.get("n_total") or 0)
     n_failed = int(counts.get("n_failed") or 0)
     n_errors = int(counts.get("n_errors") or 0)
@@ -67,7 +67,7 @@ def suite_overall_status_from_payload(payload: dict[str, Any]) -> str:
     explicit = str(payload.get("overall_status") or "").strip().lower()
     if explicit:
         return explicit
-    return suite_overall_status_from_counts(payload)
+    return summarize_suite_execution_status(payload)
 
 
 def dataclasses_to_dict(obj: Any) -> Any:
@@ -262,7 +262,7 @@ def build_report_payload(
         "n_skipped": counts["n_skipped"],
         "n_over_budget": counts["n_over_budget"],
         "pass_rate": counts["n_passed"] / counts["n_total"] if counts["n_total"] else 0.0,
-        "overall_status": str(overall_status or suite_overall_status_from_counts(counts)),
+        "overall_status": str(overall_status or summarize_suite_execution_status(counts)),
         "scores": dataclasses_to_dict(report.circuit_scores),
         "cases": cases,
         "blockers": list(blockers)

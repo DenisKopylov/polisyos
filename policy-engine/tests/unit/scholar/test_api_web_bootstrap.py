@@ -35,7 +35,7 @@ from polisyos.scholar import (
 )
 from polisyos.scholar.api import _source_spec_from_snapshot, enrich_topic
 from polisyos.scholar.search.cache import UrlFetchCache
-from polisyos.scholar.search.fetcher import source_id_from_url
+from polisyos.scholar.search.fetcher import local_source_key_from_url_and_content
 from polisyos.scholar.search.models import (
     FetchResult,
     QueryGraph,
@@ -159,7 +159,7 @@ def _bundle_from_cache(cache: UrlFetchCache) -> WebEvidenceBundle:
         source_type="government",
     )
     fetched = cache.put(fetched, raw_bytes=raw_bytes).to_fetch_result()
-    source_id = source_id_from_url(url, fetched.content_sha256)
+    source_id = local_source_key_from_url_and_content(url, fetched.content_sha256)
     brief = ResearchBrief(question="minimum wage effects")
     source = build_source_metadata(
         source_id=source_id,

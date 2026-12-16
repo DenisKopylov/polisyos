@@ -70,14 +70,14 @@ def _changed_builtin_files(merge_base: str) -> list[Path]:
     return paths
 
 
-def _extract_version(source: str) -> str | None:
+def _extract_component_semver(source: str) -> str | None:
     match = _VERSION_RE.search(source)
     if match is None:
         return None
     return match.group("version")
 
 
-def _load_old_file(merge_base: str, path: Path) -> str | None:
+def _load_base_file_text(merge_base: str, path: Path) -> str | None:
     return _try_git(["show", f"{merge_base}:{path.as_posix()}"])
 
 
@@ -100,7 +100,7 @@ def main() -> int:
 
     failures: list[str] = []
     for path in changed_files:
-        old_source = _load_old_file(merge_base, path)
+        old_source = _load_base_file_text(merge_base, path)
         if old_source is None:
             # New file, no version bump requirement.
             continue
@@ -108,8 +108,8 @@ def main() -> int:
             # File deleted/renamed.
             continue
         new_source = path.read_text(encoding="utf-8")
-        old_version = _extract_version(old_source)
-        new_version = _extract_version(new_source)
+        old_version = _extract_component_semver(old_source)
+        new_version = _extract_component_semver(new_source)
         if old_version is None or new_version is None:
             continue
         if old_version == new_version:

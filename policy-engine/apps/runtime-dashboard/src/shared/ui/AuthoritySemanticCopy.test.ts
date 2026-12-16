@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  admitAuthoritySemanticReviewReceipt,
+  requireAcceptedAuthoritySemanticReviewReceipt,
   assertIssuedAuthoritySemanticCopy,
   presentMayNotUseFor,
   presentSemanticCopy,
@@ -33,7 +33,7 @@ describe("AuthoritySemanticCopy", () => {
 
   it("authority copy requires branded semantic receipt", () => {
     expect(() =>
-      admitAuthoritySemanticReviewReceipt({
+      requireAcceptedAuthoritySemanticReviewReceipt({
         contentHash:
           "sha256:28fb42a4a99f4293d47318a3cb821e26c3f83482583bbba7f12459d32db23a07",
         reviewerIdentity: "external-reviewer:policy-language",
@@ -88,9 +88,9 @@ describe("AuthoritySemanticCopy", () => {
       { ...input, reviewerScope: "authority-copy.en.unrelated" },
       { ...input, reviewerVersion: "stale" },
     ]) {
-      expect(() => admitAuthoritySemanticReviewReceipt(mutation)).toThrow(
-        "content-bound",
-      );
+      expect(() =>
+        requireAcceptedAuthoritySemanticReviewReceipt(mutation),
+      ).toThrow("content-bound");
     }
 
     expect(() =>

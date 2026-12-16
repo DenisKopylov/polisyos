@@ -17,7 +17,7 @@ from .passes.cross_graph_evidence_pass import CrossGraphEvidencePass
 from .passes.equity_pass import EquityPass
 from .passes.fabric_trust_gate_pass import FabricTrustGatePass
 from .passes.freshness_pass import FreshnessPass
-from .passes.human_review_pass import HumanReviewRequiredPass
+from .passes.human_review_pass import UnsupportedGraphEdgeReviewRequestPass
 from .passes.incentive_compatibility_pass import IncentiveCompatibilityPass
 from .passes.literature_gate_pass import LiteratureGatePass
 from .passes.normative_arbitration_pass import NormativeArbitrationPass
@@ -133,7 +133,7 @@ def refutation_pass_factory() -> ValidatorPass:
 
 def human_review_required_pass_factory() -> ValidatorPass:
     """Create the pass that blocks automation until human review is recorded."""
-    return HumanReviewRequiredPass()
+    return UnsupportedGraphEdgeReviewRequestPass()
 
 
 def quality_gate_pass_factory() -> ValidatorPass:

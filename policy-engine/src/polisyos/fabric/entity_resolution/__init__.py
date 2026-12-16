@@ -14,7 +14,7 @@ from .models import (
     EntityOverrideEnvelope,
     EntityRecord,
 )
-from .resolver import ProbabilisticEntityResolver
+from .resolver import WeightedEntityMatchResolver
 from .store import EntityMatchStore
 
 __all__ = [
@@ -26,8 +26,8 @@ __all__ = [
     "EntityOverrideAuditRecord",
     "EntityOverrideEnvelope",
     "EntityRecord",
-    "ProbabilisticEntityResolver",
     "SimulationSource",
+    "WeightedEntityMatchResolver",
     "persist_simulation_source",
     "simulation_basis_ref",
 ]

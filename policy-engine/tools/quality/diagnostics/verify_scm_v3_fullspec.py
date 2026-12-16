@@ -129,7 +129,9 @@ _SL_SPECS: tuple[tuple[str, tuple[str, ...], str], ...] = (
 )
 
 
-def _run_base_verification(repo_root: Path, output_dir: Path, timeout_sec: int) -> Path:
+def _run_base_verifier_and_locate_evidence(
+    repo_root: Path, output_dir: Path, timeout_sec: int
+) -> Path:
     argv = (
         "uv",
         "run",
@@ -188,7 +190,7 @@ def _normalize_phase(raw: str) -> str:
     return raw.replace("−", "-").strip().upper()
 
 
-def _parse_dod_items(spec_path: Path) -> list[tuple[str, str]]:
+def _parse_open_dod_checklist_items(spec_path: Path) -> list[tuple[str, str]]:
     lines = spec_path.read_text(encoding="utf-8").splitlines()
     phase = "UNKNOWN"
     rows: list[tuple[str, str]] = []
@@ -208,7 +210,7 @@ def _parse_dod_items(spec_path: Path) -> list[tuple[str, str]]:
     return rows
 
 
-def _required_checks_for_item(phase: str, requirement: str) -> list[str]:
+def _select_checks_for_requirement_text(phase: str, requirement: str) -> list[str]:
     checks = list(_PHASE_CHECKS.get(phase, ("causal_methods_suite",)))
     lowered = requirement.lower()
     if any(token in lowered for token in ("y0", "causaleffect", "symbolic", "12b")):
@@ -223,7 +225,7 @@ def _required_checks_for_item(phase: str, requirement: str) -> list[str]:
     return sorted(set(checks))
 
 
-def _adr_missing(requirement: str, adr_dir: Path) -> str | None:
+def _find_missing_referenced_adr(requirement: str, adr_dir: Path) -> str | None:
     matches = re.findall(r"ADR-(\d{4})", requirement, flags=re.IGNORECASE)
     if not matches:
         return None
@@ -235,7 +237,7 @@ def _adr_missing(requirement: str, adr_dir: Path) -> str | None:
     return None
 
 
-def _row_status(
+def _status_for_required_checks(
     required_checks: list[str],
     checks_index: dict[str, dict[str, object]],
 ) -> tuple[str, str]:
@@ -334,7 +336,7 @@ def main() -> None:
     output_dir = (repo_root / args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    base_evidence_path = _run_base_verification(
+    base_evidence_path = _run_base_verifier_and_locate_evidence(
         repo_root=repo_root,
         output_dir=output_dir,
         timeout_sec=int(args.timeout_sec),
@@ -348,16 +350,16 @@ def main() -> None:
             if label:
                 checks_index[label] = item
 
-    parsed_items = _parse_dod_items(spec_path)
+    parsed_items = _parse_open_dod_checklist_items(spec_path)
     if len(parsed_items) != 162:
         raise RuntimeError(f"Expected 162 DoD items from spec, got {len(parsed_items)}")
 
     adr_dir = repo_root / "docs" / "adr"
     dod_rows: list[DoDRow] = []
     for idx, (phase, requirement) in enumerate(parsed_items, start=1):
-        required_checks = _required_checks_for_item(phase, requirement)
-        status, notes = _row_status(required_checks, checks_index)
-        missing_adr = _adr_missing(requirement, adr_dir)
+        required_checks = _select_checks_for_requirement_text(phase, requirement)
+        status, notes = _status_for_required_checks(required_checks, checks_index)
+        missing_adr = _find_missing_referenced_adr(requirement, adr_dir)
         if missing_adr is not None:
             status = "FAIL"
             notes = f"{notes}; {missing_adr}".strip("; ")
@@ -375,7 +377,7 @@ def main() -> None:
 
     law_rows: list[SummaryRow] = []
     for law_id, checks_needed, note in _LAW_SPECS:
-        status, notes = _row_status(list(checks_needed), checks_index)
+        status, notes = _status_for_required_checks(list(checks_needed), checks_index)
         law_rows.append(
             SummaryRow(
                 id=law_id,
@@ -388,7 +390,7 @@ def main() -> None:
 
     sl_rows: list[SummaryRow] = []
     for layer_id, checks_needed, note in _SL_SPECS:
-        status, notes = _row_status(list(checks_needed), checks_index)
+        status, notes = _status_for_required_checks(list(checks_needed), checks_index)
         sl_rows.append(
             SummaryRow(
                 id=layer_id,

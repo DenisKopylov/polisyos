@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE_ROOT = REPO_ROOT.parent
 
 
-def test_canary_matrix_declares_full_phase_0_4_dimensions() -> None:
+def test_canary_matrix_lists_expected_dimensions_and_128_lane_descriptors() -> None:
     payload = canary_matrix.build_matrix_payload()
 
     assert payload["schema_version"] == "policyos.canary_matrix.v1"

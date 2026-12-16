@@ -198,7 +198,7 @@ def normalize_lex_query_terms(
         "covered": covered_languages,
         "status": "pass" if set(required_languages).issubset(set(covered_languages)) else "fail",
     }
-    resolved_blocker = _text(blocker_code) or None
+    resolved_blocker = _to_trimmed_text(blocker_code) or None
     if candidate_norm_count == 0 and resolved_blocker is None:
         resolved_blocker = "no_relevant_norm_found"
     confidence = 0.93 if {"en", "uk"} <= set(language_tags) else 0.72
@@ -260,20 +260,20 @@ def _normalize_legal_requirement(requirement: Mapping[str, Any]) -> dict[str, An
         [*_text_list(requirement.get("required_facets")), *LEGAL_AUTHORITY_REQUIRED_FACETS]
     )
     return {
-        "requirement_id": _text(requirement.get("requirement_id")),
-        "expected_family": _text(requirement.get("expected_family")),
+        "requirement_id": _to_trimmed_text(requirement.get("requirement_id")),
+        "expected_family": _to_trimmed_text(requirement.get("expected_family")),
         "required_facets": required_facets,
-        "jurisdiction": _text(requirement.get("jurisdiction")),
-        "temporal_scope": _text(requirement.get("temporal_scope")),
+        "jurisdiction": _to_trimmed_text(requirement.get("jurisdiction")),
+        "temporal_scope": _to_trimmed_text(requirement.get("temporal_scope")),
         "authority_scope": _text_list(requirement.get("authority_scope")),
-        "policy_instrument": _text(
+        "policy_instrument": _to_trimmed_text(
             requirement.get("policy_instrument") or requirement.get("instrument_type")
         ),
-        "beneficiary_class": _text(requirement.get("beneficiary_class")),
-        "fiscal_authority": _text(requirement.get("fiscal_authority")),
-        "implementation_agency": _text(requirement.get("implementation_agency")),
-        "producer_owner": _text(requirement.get("producer_owner")),
-        "reader_owner": _text(requirement.get("reader_owner")),
+        "beneficiary_class": _to_trimmed_text(requirement.get("beneficiary_class")),
+        "fiscal_authority": _to_trimmed_text(requirement.get("fiscal_authority")),
+        "implementation_agency": _to_trimmed_text(requirement.get("implementation_agency")),
+        "producer_owner": _to_trimmed_text(requirement.get("producer_owner")),
+        "reader_owner": _to_trimmed_text(requirement.get("reader_owner")),
     }
 
 
@@ -286,9 +286,9 @@ def _expand_terms(
     haystack = " ".join(
         [
             *original_terms,
-            _text(target_context.get("policy_domain")),
-            _text(target_context.get("domain_hint")),
-            *[_text(item.get("expected_family")) for item in legal_requirements],
+            _to_trimmed_text(target_context.get("policy_domain")),
+            _to_trimmed_text(target_context.get("domain_hint")),
+            *[_to_trimmed_text(item.get("expected_family")) for item in legal_requirements],
         ]
     ).casefold()
     expanded: list[str] = []
@@ -306,7 +306,7 @@ def _expand_terms(
                 }
             )
     for requirement in legal_requirements:
-        expected = _text(requirement.get("expected_family"))
+        expected = _to_trimmed_text(requirement.get("expected_family"))
         if not expected:
             continue
         expanded.extend(_FACT_CLASS_EXPANSIONS.get(expected, (expected,)))
@@ -333,9 +333,9 @@ def _jurisdiction_tags(
     scenario_evidence_contract: Mapping[str, object],
 ) -> list[str]:
     values = [
-        _text(target_context.get("jurisdiction") or target_context.get("country")),
+        _to_trimmed_text(target_context.get("jurisdiction") or target_context.get("country")),
         *[
-            _text(item.get("jurisdiction"))
+            _to_trimmed_text(item.get("jurisdiction"))
             for item in _list(scenario_evidence_contract.get("requirements"))
             if isinstance(item, Mapping)
         ],
@@ -352,7 +352,9 @@ def _jurisdiction_tags(
 
 def _is_ukraine_context(target_context: Mapping[str, object]) -> bool:
     return (
-        _text(target_context.get("jurisdiction") or target_context.get("country")).casefold()
+        _to_trimmed_text(
+            target_context.get("jurisdiction") or target_context.get("country")
+        ).casefold()
         in _UKRAINIAN_JURISDICTIONS
     )
 
@@ -365,17 +367,17 @@ def _list(value: object) -> list[object]:
     return list(value) if isinstance(value, list | tuple) else []
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _text_list(value: Sequence[object] | object) -> list[str]:
     if isinstance(value, str):
-        token = _text(value)
+        token = _to_trimmed_text(value)
         return [token] if token else []
     if isinstance(value, list | tuple | set):
-        return [token for item in value if (token := _text(item))]
-    token = _text(value)
+        return [token for item in value if (token := _to_trimmed_text(item))]
+    token = _to_trimmed_text(value)
     return [token] if token else []
 
 
@@ -383,7 +385,7 @@ def _dedupe(values: Sequence[str]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
     for value in values:
-        token = _text(value)
+        token = _to_trimmed_text(value)
         if not token:
             continue
         key = token.casefold()

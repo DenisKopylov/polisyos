@@ -23,7 +23,7 @@ import { useLexGraphStats } from "@/api/hooks/useLexGraphStats";
 import { useSuspenseHealth } from "@/api/hooks/useHealth";
 import {
   getAverageRunDuration,
-  getDecisionQueue,
+  selectRunsWithArtifacts,
   groupRunsByStatus,
   useSuspenseRunsSample,
 } from "@/features/runs";
@@ -89,7 +89,7 @@ function DashboardHeroContent() {
 
   const runs = runsQuery.data?.runs ?? [];
   const artifactBearingRunCount = useMemo(
-    () => getDecisionQueue(runs, runs.length).length,
+    () => selectRunsWithArtifacts(runs, runs.length).length,
     [runs],
   );
   const avgDurationMs = useMemo(() => getAverageRunDuration(runs), [runs]);
@@ -204,7 +204,7 @@ function DashboardActionQueueContent() {
   const { t } = useI18n();
   const runsQuery = useSuspenseRunsSample();
   const runs = runsQuery.data?.runs ?? [];
-  const decisionQueue = getDecisionQueue(runs);
+  const decisionQueue = selectRunsWithArtifacts(runs);
 
   if (decisionQueue.length === 0) {
     return (
@@ -271,7 +271,10 @@ function DashboardNarrativeContent() {
   const indexStatsQuery = useSuspenseDataIndexStats();
   const promotionCandidatesQuery = useSuspenseDataPromotionCandidates();
   const runs = runsQuery.data?.runs ?? [];
-  const artifactBearingRunCount = getDecisionQueue(runs, runs.length).length;
+  const artifactBearingRunCount = selectRunsWithArtifacts(
+    runs,
+    runs.length,
+  ).length;
   const docsAdded = readObservedDocsAddedLastRun(indexStatsQuery.data?.stats);
   const docsAddedLabel =
     docsAdded === null ? t("common.unknown") : formatNumber(docsAdded);

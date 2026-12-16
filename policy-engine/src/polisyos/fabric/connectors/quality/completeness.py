@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 import pandas as pd
 
 from polisyos.common.logger import get_logger
-from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_probability
+from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_unit_interval
 
 from .report import CompletenessResult, RuleViolation
 
@@ -70,7 +70,7 @@ class CompletenessAnalyzer:
     """
 
     def __init__(self, *, confidence: float = 1.0) -> None:
-        self.confidence = ensure_probability(confidence, what="completeness confidence")
+        self.confidence = ensure_unit_interval(confidence, what="completeness confidence")
 
     def analyze(
         self,
@@ -184,7 +184,7 @@ class CompletenessAnalyzer:
             )
             penalty += gap * SEVERITY_WEIGHTS[severity]
 
-        score = ensure_probability(
+        score = ensure_unit_interval(
             avg_completeness - penalty, what="completeness score", clamp=True
         )
         if hard_fail:
@@ -233,7 +233,7 @@ class CompletenessAnalyzer:
             actual_completeness = (
                 0.0 if len(data[field.name]) == 0 else 1.0 - data[field.name].isna().mean()
             )
-            actual_completeness = ensure_probability(
+            actual_completeness = ensure_unit_interval(
                 actual_completeness,
                 what=f"actual completeness {field.name}",
             )
@@ -243,7 +243,7 @@ class CompletenessAnalyzer:
                 continue
 
             expected_completeness = getattr(field, "expected_completeness", 1.0)
-            expected_completeness = ensure_probability(
+            expected_completeness = ensure_unit_interval(
                 expected_completeness,
                 what=f"expected completeness {field.name}",
             )

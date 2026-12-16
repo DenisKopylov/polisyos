@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-def test_run_foundry_ws9_frontier_demo_emits_json_payload() -> None:
+def test_method_demo_reports_proximal_bridge_transformer_fit_and_text_backend() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     script = repo_root / "tools" / "research" / "demos" / "run_foundry_ws9_frontier_demo.py"
     completed = subprocess.run(

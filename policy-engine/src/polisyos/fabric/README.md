@@ -67,6 +67,19 @@ registry; if no provider matches and any registry probe failed, it raises the ty
 provider validates its supplied local registry before issuing HTTP. This does not
 establish external source authority or currentness.
 
+## Migrating internal Python imports
+
+Two imports outside the supported entrypoints have changed. Code using
+`polisyos.fabric.catalog` now imports `MetricSourceMapping` in place of
+`SourceBinding`. The curated JSON keys and schema version remain unchanged.
+Tools that generate JSON Schema directly from `SourceBindingCollection` must
+refresh the nested model title and reference to `#/$defs/MetricSourceMapping`.
+
+In `polisyos.fabric.trust`, use `bounds_from_two_scenario_values` in place of
+`two_pass_compare`. The persisted method label remains `two_pass_compare`.
+The result spans the two supplied scenarios and gives their midpoint.
+No coverage probability follows from that operation.
+
 ## Semantic Groups
 Supported subpackage routes include `polisyos.fabric.api`, `polisyos.fabric.connectors`, `polisyos.fabric.docs`, `polisyos.fabric.ingestion`, and `polisyos.fabric.retrieval`.
 The temporary product evidence-path bridge remains at the documented module route `polisyos.fabric.product_integration` with its existing 2026-11-30 sunset. Registering that route does not add adapter names to the stable root `__all__` or extend the sunset.

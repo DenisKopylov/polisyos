@@ -116,7 +116,7 @@ function assertContentBoundReviewInput(input: ReviewReceiptInput): void {
  * Admits a content-bound competent-review receipt when the registry supplies one.
  * C05b-R2 has zero accepted receipts, so every current candidate fails closed.
  */
-export function admitAuthoritySemanticReviewReceipt(
+export function requireAcceptedAuthoritySemanticReviewReceipt(
   input: ReviewReceiptInput,
 ): AuthoritySemanticReviewReceipt {
   assertContentBoundReviewInput(input);

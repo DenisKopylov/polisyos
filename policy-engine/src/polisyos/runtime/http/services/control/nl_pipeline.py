@@ -2205,7 +2205,7 @@ def _runtime_quality_report_cas_publication_is_admitted(
     )
 
 
-def _runtime_quality_historical_report_materialization_input_is_verified(
+def _verify_historical_report_materialization_input(
     item: InputRef,
     *,
     report_key: str,
@@ -5624,7 +5624,7 @@ class NaturalLanguageRunMixin:
                     contract = runtime_quality_report_owner_contract(report_key, ref_key)
                     if contract is None:
                         return False
-                    return _runtime_quality_historical_report_materialization_input_is_verified(
+                    return _verify_historical_report_materialization_input(
                         candidate,
                         report_key=report_key,
                         ref_key=ref_key,
@@ -12307,7 +12307,7 @@ class NaturalLanguageRunMixin:
                     from polisyos.runtime.quality.semantic_binding import (
                         build_semantic_binding_ledger,
                     )
-                    from polisyos.scholar import build_scholar_spine_evidence_binding
+                    from polisyos.scholar import build_scholar_policy_case_evidence_binding
                     from polisyos.scientist.artifacts.decision_compiler import (
                         DecisionArtifactCompilationError,
                         compile_draft_decision_packet,
@@ -12656,7 +12656,7 @@ class NaturalLanguageRunMixin:
                     selected_variant["decision_artifact_quality_report_ref"] = decision_quality_ref
                     selected_variant["decision_artifact_quality"] = decision_artifact_quality
 
-                    scholar_spine_evidence = build_scholar_spine_evidence_binding(
+                    scholar_spine_evidence = build_scholar_policy_case_evidence_binding(
                         literature_refs=[
                             str(ref)
                             for claim in final_policy_claims

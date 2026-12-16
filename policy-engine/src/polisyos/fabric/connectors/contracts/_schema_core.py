@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.core.canon import content_hash as compute_content_hash
-from polisyos.fabric.numerics.finite import ensure_probability
+from polisyos.fabric.numerics.finite import ensure_unit_interval
 from polisyos.fabric.quality.safety import validate_sql_identifier
 
 from ._schema_field import SCHEMA_ID_PATTERN, FieldSpec, SchemaVersion, make_schema_id
@@ -167,7 +167,7 @@ class DataSchema(BaseModel):
     @field_validator("required_completeness", mode="after")
     @classmethod
     def _validate_required_completeness(cls, value: float) -> float:
-        return ensure_probability(value, what="required_completeness")
+        return ensure_unit_interval(value, what="required_completeness")
 
     @model_validator(mode="after")
     def validate_field_references(self) -> DataSchema:

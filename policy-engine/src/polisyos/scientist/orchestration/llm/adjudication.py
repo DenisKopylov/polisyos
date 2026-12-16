@@ -12,29 +12,29 @@ DISAGREEMENT_CODE = "multi_model_policy_disagreement"
 ADJUDICATION_CODE = "llm_model_variant_adjudication"
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _as_refs(value: object) -> list[str]:
     if isinstance(value, str):
-        return [_text(value)] if _text(value) else []
+        return [_to_trimmed_text(value)] if _to_trimmed_text(value) else []
     if not isinstance(value, list | tuple | set):
         return []
     refs: list[str] = []
     for item in value:
-        ref = _text(item)
+        ref = _to_trimmed_text(item)
         if ref and ref not in refs:
             refs.append(ref)
     return refs
 
 
 def _claim_id(claim: Mapping[str, Any], index: int) -> str:
-    return _text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
+    return _to_trimmed_text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
 
 
 def _claim_text(claim: Mapping[str, Any]) -> str:
-    return _text(claim.get("text") or claim.get("claim") or claim.get("statement"))
+    return _to_trimmed_text(claim.get("text") or claim.get("claim") or claim.get("statement"))
 
 
 def _claim_family(claim: Mapping[str, Any]) -> str:
@@ -45,7 +45,7 @@ def _claim_family(claim: Mapping[str, Any]) -> str:
         or claim.get("type")
         or "recommendation"
     )
-    token = re.sub(r"[^a-z0-9_]+", "_", _text(raw).casefold()).strip("_")
+    token = re.sub(r"[^a-z0-9_]+", "_", _to_trimmed_text(raw).casefold()).strip("_")
     return token or "recommendation"
 
 
@@ -90,7 +90,7 @@ def _claim_evidence_refs(claim: Mapping[str, Any]) -> list[str]:
 def _no_grounding_rationale(claim: Mapping[str, Any]) -> str:
     grounding = claim.get("grounding")
     grounding_map = grounding if isinstance(grounding, Mapping) else {}
-    return _text(
+    return _to_trimmed_text(
         claim.get("no_grounding_rationale")
         or claim.get("grounding_rationale")
         or claim.get("not_grounded_rationale")
@@ -101,7 +101,7 @@ def _no_grounding_rationale(claim: Mapping[str, Any]) -> str:
 def _recommendation_signature(claim: Mapping[str, Any]) -> str | None:
     if _claim_family(claim) != "recommendation" or not _is_major_claim(claim):
         return None
-    action = _text(
+    action = _to_trimmed_text(
         claim.get("policy_action")
         or claim.get("action")
         or claim.get("intervention")
@@ -112,7 +112,7 @@ def _recommendation_signature(claim: Mapping[str, Any]) -> str | None:
 
 
 def _variant_id(variant: Mapping[str, Any], index: int) -> str:
-    return _text(
+    return _to_trimmed_text(
         variant.get("model_variant_id")
         or variant.get("variant_id")
         or variant.get("model")
@@ -129,7 +129,7 @@ def _variant_ref(variant: Mapping[str, Any], index: int) -> dict[str, str]:
         "final_policy_claims_ref",
         "policy_grounding_matrix_ref",
     ):
-        value = _text(variant.get(key))
+        value = _to_trimmed_text(variant.get(key))
         if value:
             ref[key] = value
     return ref
@@ -158,7 +158,7 @@ def _major_recommendation_summaries(claims: list[dict[str, Any]]) -> list[dict[s
             {
                 "claim_id": _claim_id(claim, index),
                 "text": _claim_text(claim),
-                "policy_action": _text(
+                "policy_action": _to_trimmed_text(
                     claim.get("policy_action")
                     or claim.get("action")
                     or claim.get("intervention")
@@ -239,7 +239,7 @@ def build_model_variant_adjudication(
     selected_variant: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Build a stable adjudication packet for persisted LLM model variants."""
-    selected_variant_id = _text(selected_variant.get("model_variant_id"))
+    selected_variant_id = _to_trimmed_text(selected_variant.get("model_variant_id"))
     variant_claims: list[dict[str, Any]] = []
     selected_claims: list[dict[str, Any]] = []
     selected_ref: dict[str, str] = {}

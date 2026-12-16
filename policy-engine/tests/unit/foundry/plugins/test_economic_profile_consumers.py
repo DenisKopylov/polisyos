@@ -210,9 +210,11 @@ def test_matched_zero_employment_regime_preserves_distinct_full_state_and_rng_la
 def test_historical_baseline_preserves_all_entry_population_and_aliases(income, expected) -> None:
     from polisyos.foundry.methods._internal.loss import policy_loss_fn as internal_alias
     from polisyos.foundry.methods.loss import policy_loss_fn as public_alias
-    from polisyos.foundry.plugins.economics.baselines import normalized_income_budget_loss
+    from polisyos.foundry.plugins.economics.baselines import (
+        legacy_normalized_income_and_budget_balance_loss,
+    )
 
-    assert internal_alias is public_alias is normalized_income_budget_loss
+    assert internal_alias is public_alias is legacy_normalized_income_and_budget_balance_loss
     state = GlobalState.empty(n_agents=len(income), n_firms=1)
     state = state.replace(
         agents=state.agents.replace(

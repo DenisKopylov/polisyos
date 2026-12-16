@@ -236,7 +236,7 @@ def build_policy_context_citation_faithfulness_report(
     claim_ids_by_ref = _claim_ids_by_citation_ref(claims)
     evidence: list[dict[str, Any]] = []
     for norm in _mapping_items((normative_evidence or {}).get("applied_norms")):
-        ref_id = _first_text(
+        ref_id = _first_nonempty_text(
             norm.get("norm_id"),
             norm.get("id"),
             norm.get("artifact_id"),
@@ -248,8 +248,8 @@ def build_policy_context_citation_faithfulness_report(
             {
                 "ref_id": ref_id,
                 "source_id": ref_id,
-                "artifact_id": _text(norm.get("artifact_id")),
-                "text": _first_text(
+                "artifact_id": _to_trimmed_text(norm.get("artifact_id")),
+                "text": _first_nonempty_text(
                     norm.get("text"),
                     norm.get("legal_text"),
                     norm.get("summary"),
@@ -267,7 +267,7 @@ def build_policy_context_citation_faithfulness_report(
             }
         )
     for source in _mapping_items((fabric_retrieval_trace or {}).get("selected_sources")):
-        ref_id = _first_text(
+        ref_id = _first_nonempty_text(
             source.get("source_id"),
             source.get("data_snapshot_ref"),
             source.get("artifact_id"),
@@ -280,9 +280,11 @@ def build_policy_context_citation_faithfulness_report(
             {
                 "ref_id": ref_id,
                 "source_id": ref_id,
-                "artifact_id": _text(source.get("artifact_id") or source.get("data_snapshot_ref")),
-                "url": _text(source.get("url")),
-                "text": _first_text(
+                "artifact_id": _to_trimmed_text(
+                    source.get("artifact_id") or source.get("data_snapshot_ref")
+                ),
+                "url": _to_trimmed_text(source.get("url")),
+                "text": _first_nonempty_text(
                     source.get("text"),
                     source.get("snippet"),
                     source.get("summary"),
@@ -319,7 +321,7 @@ def evaluate_span_claim_entailment(
     claim_id = _claim_id(claim, 0)
     claim_text = _claim_text(claim)
     evidence_text = _evidence_text(evidence)
-    evidence_ref = _evidence_ref(evidence) or _text(evidence.get("ref_id")) or "span"
+    evidence_ref = _evidence_ref(evidence) or _to_trimmed_text(evidence.get("ref_id")) or "span"
     support_assessment = _evaluate_claim_support_assessment(
         {
             **dict(claim),
@@ -404,9 +406,11 @@ def build_span_support_replay_manifest(
             request_payload={
                 "claim_id": _claim_id(claim, 0),
                 "claim_text": _claim_text(claim),
-                "span_ref": _evidence_ref(evidence) or _text(evidence.get("ref_id")),
+                "span_ref": _evidence_ref(evidence) or _to_trimmed_text(evidence.get("ref_id")),
                 "span_text_sha256": _fingerprint(_evidence_text(evidence)),
-                "direction": _text(claim.get("direction") or claim.get("claim_direction")),
+                "direction": _to_trimmed_text(
+                    claim.get("direction") or claim.get("claim_direction")
+                ),
             },
             provider_model_metadata={
                 "provider": "test-injected-deterministic-client",
@@ -416,7 +420,9 @@ def build_span_support_replay_manifest(
             prompt_template_fingerprints={
                 "layer3_gy_span_support_judge": _fingerprint(_span_support_system_prompt()),
             },
-            data_refs={"evidence_ref": _evidence_ref(evidence) or _text(evidence.get("ref_id"))},
+            data_refs={
+                "evidence_ref": _evidence_ref(evidence) or _to_trimmed_text(evidence.get("ref_id"))
+            },
             source_refs={"claim_id": _claim_id(claim, 0)},
             run_params={"threshold": SPAN_SUPPORT_CONFIDENCE_THRESHOLD},
             authority_envelopes=[
@@ -559,10 +565,11 @@ async def _run_span_support_agent(
                     {
                         "claim_id": _claim_id(claim, 0),
                         "claim_text": claim_text,
-                        "claim_direction": _text(
+                        "claim_direction": _to_trimmed_text(
                             claim.get("direction") or claim.get("claim_direction")
                         ),
-                        "span_ref": _evidence_ref(evidence) or _text(evidence.get("ref_id")),
+                        "span_ref": _evidence_ref(evidence)
+                        or _to_trimmed_text(evidence.get("ref_id")),
                         "span_text": evidence_text,
                         "instructions": (
                             "Decide whether the span alone entails the claim and its direction. "
@@ -618,9 +625,9 @@ def _span_support_judge_tool() -> dict[str, Any]:
 
 def _extract_span_support_judgment(response: Any) -> dict[str, Any]:
     response_metadata = {
-        "model_id": _text(getattr(response, "model", "")),
-        "provider": _text(getattr(response, "provider", "")),
-        "request_id": _text(getattr(response, "request_id", "")),
+        "model_id": _to_trimmed_text(getattr(response, "model", "")),
+        "provider": _to_trimmed_text(getattr(response, "provider", "")),
+        "request_id": _to_trimmed_text(getattr(response, "request_id", "")),
     }
     for call in _response_tool_calls(response):
         name = _tool_call_name(call)
@@ -630,12 +637,12 @@ def _extract_span_support_judgment(response: Any) -> dict[str, Any]:
         return {
             "decision": _normal_token(arguments.get("decision")),
             "confidence": _as_float(arguments.get("confidence")),
-            "rationale": _text(arguments.get("rationale")),
+            "rationale": _to_trimmed_text(arguments.get("rationale")),
             "raw": arguments,
             "tool_call_used": True,
             **response_metadata,
         }
-    content = _text(getattr(response, "content", ""))
+    content = _to_trimmed_text(getattr(response, "content", ""))
     if content:
         try:
             payload = extract_llm_json_object(content)
@@ -645,7 +652,7 @@ def _extract_span_support_judgment(response: Any) -> dict[str, Any]:
             return {
                 "decision": _normal_token(payload.get("decision")),
                 "confidence": _as_float(payload.get("confidence")),
-                "rationale": _text(payload.get("rationale")),
+                "rationale": _to_trimmed_text(payload.get("rationale")),
                 "raw": dict(payload),
                 "tool_call_used": False,
                 **response_metadata,
@@ -963,7 +970,7 @@ def _index_evidence(
             "artifact_id",
             "url",
         ):
-            value = _text(item.get(key))
+            value = _to_trimmed_text(item.get(key))
             if value:
                 indexed.setdefault(value, item)
     return indexed
@@ -986,16 +993,16 @@ def _claim_ids_by_citation_ref(
     return {ref: sorted(dict.fromkeys(ids)) for ref, ids in output.items()}
 
 
-def _first_text(*values: object) -> str:
+def _first_nonempty_text(*values: object) -> str:
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if text:
             return text
     return ""
 
 
 def _claim_id(claim: Mapping[str, Any], index: int) -> str:
-    return _text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
+    return _to_trimmed_text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
 
 
 def _claim_family(claim: Mapping[str, Any]) -> str:
@@ -1005,7 +1012,7 @@ def _claim_family(claim: Mapping[str, Any]) -> str:
 
 
 def _claim_text(claim: Mapping[str, Any]) -> str:
-    return _text(claim.get("text") or claim.get("claim_text") or claim.get("claim"))
+    return _to_trimmed_text(claim.get("text") or claim.get("claim_text") or claim.get("claim"))
 
 
 def _citation_refs(claim: Mapping[str, Any]) -> list[str]:
@@ -1056,7 +1063,7 @@ def _is_unverifiable(
 
 
 def _evidence_text(evidence: Mapping[str, Any]) -> str:
-    return _text(
+    return _to_trimmed_text(
         evidence.get("text")
         or evidence.get("snippet")
         or evidence.get("quote")
@@ -1066,7 +1073,7 @@ def _evidence_text(evidence: Mapping[str, Any]) -> str:
 
 def _evidence_ref(evidence: Mapping[str, Any]) -> str | None:
     for key in ("ref_id", "citation_ref", "snippet_id", "source_id", "id", "url"):
-        value = _text(evidence.get(key))
+        value = _to_trimmed_text(evidence.get(key))
         if value:
             return value
     return None
@@ -1257,7 +1264,7 @@ def _span_contains_lexical_evidence_cue(evidence_text: str) -> bool:
 
 
 def _normalized_text(value: str) -> str:
-    return re.sub(r"\s+", " ", _text(value).casefold()).strip()
+    return re.sub(r"\s+", " ", _to_trimmed_text(value).casefold()).strip()
 
 
 def _lexical_claim_overlap(claim_text: str, evidence_text: str) -> float:
@@ -1296,9 +1303,9 @@ def _tool_call_name(call: Any) -> str:
     if isinstance(call, Mapping):
         function = call.get("function")
         if isinstance(function, Mapping):
-            return _text(function.get("name"))
-        return _text(call.get("name"))
-    return _text(getattr(call, "name", ""))
+            return _to_trimmed_text(function.get("name"))
+        return _to_trimmed_text(call.get("name"))
+    return _to_trimmed_text(getattr(call, "name", ""))
 
 
 def _tool_call_arguments(call: Any) -> dict[str, Any]:
@@ -1370,7 +1377,7 @@ def _parse_date(value: object) -> date | None:
         return value.date()
     if isinstance(value, date):
         return value
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         return None
     try:
@@ -1383,10 +1390,10 @@ def _as_text_list(value: object) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        return [_text(value)] if _text(value) else []
+        return [_to_trimmed_text(value)] if _to_trimmed_text(value) else []
     if isinstance(value, Mapping):
         for key in ("ref_id", "citation_ref", "source_id", "snippet_id", "id"):
-            ref = _text(value.get(key))
+            ref = _to_trimmed_text(value.get(key))
             if ref:
                 return [ref]
         return []
@@ -1395,7 +1402,7 @@ def _as_text_list(value: object) -> list[str]:
         for item in value:
             refs.extend(_as_text_list(item))
         return refs
-    return [_text(value)] if _text(value) else []
+    return [_to_trimmed_text(value)] if _to_trimmed_text(value) else []
 
 
 def _as_normal_tokens(value: object) -> list[str]:
@@ -1403,11 +1410,11 @@ def _as_normal_tokens(value: object) -> list[str]:
 
 
 def _normal_token(value: object) -> str:
-    token = re.sub(r"[^a-z0-9_]+", "_", _text(value).casefold()).strip("_")
+    token = re.sub(r"[^a-z0-9_]+", "_", _to_trimmed_text(value).casefold()).strip("_")
     return re.sub(r"_+", "_", token)
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

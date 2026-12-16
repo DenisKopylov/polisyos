@@ -35,7 +35,7 @@ from polisyos.fabric.catalog.semantic import (
     SemanticEvaluationBenchmarkPack,
     SemanticEvaluationCase,
 )
-from polisyos.fabric.catalog.source_bindings import SourceBinding
+from polisyos.fabric.catalog.source_bindings import MetricSourceMapping
 from polisyos.fabric.connectors.contracts.schema import (
     DataSchema,
     FieldSpec,
@@ -563,7 +563,7 @@ class TestMetricSearcher:
         searcher = MetricSearcher(
             sample_contracts,
             bindings=[
-                SourceBinding(
+                MetricSourceMapping(
                     metric_id="us.macro.unemployment_rate",
                     connector_id="ilo.ilostat",
                     dataset_id="annual_unemployment",
@@ -619,7 +619,7 @@ class TestMetricSearcher:
         metric_id = sample_contracts[0].metric_id
         original_query = "field canoe saffron compass"
         replacement_query = "specimen herbs lighthouse atlas"
-        original = SourceBinding(
+        original = MetricSourceMapping(
             metric_id=metric_id,
             connector_id="worldbank.wdi",
             dataset_id="NY.GDP.MKTP.CD",
@@ -665,7 +665,7 @@ class TestMetricSearcher:
         self, sample_contracts: list[DataContract]
     ) -> None:
         bindings = [
-            SourceBinding(
+            MetricSourceMapping(
                 metric_id="us.macro.gdp_nominal",
                 connector_id="worldbank.wdi",
                 dataset_id="NY.GDP.MKTP.CD",
@@ -706,7 +706,7 @@ class TestMetricSearcher:
         searcher = MetricSearcher(
             sample_contracts,
             bindings=[
-                SourceBinding(
+                MetricSourceMapping(
                     metric_id="us.macro.gdp_nominal",
                     connector_id="worldbank.wdi",
                     dataset_id="NY.GDP.MKTP.CD",
@@ -757,7 +757,7 @@ class TestMetricSearcher:
         searcher = MetricSearcher(
             sample_contracts,
             bindings=[
-                SourceBinding(
+                MetricSourceMapping(
                     metric_id="us.macro.gdp_nominal",
                     connector_id="worldbank.wdi",
                     dataset_id="NY.GDP.MKTP.CD",
@@ -811,7 +811,7 @@ class TestMetricSearcher:
         searcher = MetricSearcher(
             sample_contracts,
             bindings=[
-                SourceBinding(
+                MetricSourceMapping(
                     metric_id="us.macro.gdp_nominal",
                     connector_id="worldbank.wdi",
                     dataset_id="NY.GDP.MKTP.CD",
@@ -821,7 +821,7 @@ class TestMetricSearcher:
                         "docs_excerpt": "official World Bank GDP indicator documentation",
                     },
                 ),
-                SourceBinding(
+                MetricSourceMapping(
                     metric_id="us.macro.gdp_real",
                     connector_id="worldbank.wdi",
                     dataset_id="NY.GDP.MKTP.KD",

@@ -17,7 +17,7 @@ import {
   isAuthenticatedVerificationRecord,
   isGovernedPublicRecordVerification,
   publicDecisionVerificationUrl,
-  publicVerificationReason,
+  joinPublicVerificationReasonCodes,
   type AuthenticatedGovernedPublicRecord,
   type LocalDataOnlyPublicationView,
   type PublicDecisionVerification,
@@ -594,7 +594,7 @@ export default function PublicDecisionViewerPage() {
             <p className="text-muted-foreground mt-2 text-sm" role="status">
               {t("phase35.viewer.errorBody", {
                 reason: report
-                  ? publicVerificationReason(report.reason_codes)
+                  ? joinPublicVerificationReasonCodes(report.reason_codes)
                   : governed
                     ? "governed_record_verification_not_established"
                     : "verification_request_failed",

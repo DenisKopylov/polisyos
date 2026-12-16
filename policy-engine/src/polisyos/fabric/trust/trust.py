@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.uncertainty import UncertaintyEnvelope
 
 
-def two_pass_compare(
+def bounds_from_two_scenario_values(
     optimistic_value: float,
     pessimistic_value: float,
     *,
@@ -51,7 +51,7 @@ def two_pass_compare_with_envelope(
 ) -> tuple[UncertaintyBounds, UncertaintyEnvelope]:
     """Return deterministic scenario bounds and their trust-envelope projection.
 
-    The bounds are computed by :func:`two_pass_compare` and then mapped by
+    The bounds are computed by :func:`bounds_from_two_scenario_values` and then mapped by
     :func:`envelope_from_trust_bounds`. The envelope's distribution remains
     unknown unless the caller explicitly requests the optional triangular
     assumption; neither result estimates a probability distribution.
@@ -68,7 +68,7 @@ def two_pass_compare_with_envelope(
         A pair containing the deterministic bounds and the envelope derived
         from those bounds.
     """
-    bounds = two_pass_compare(
+    bounds = bounds_from_two_scenario_values(
         optimistic_value=optimistic_value,
         pessimistic_value=pessimistic_value,
         method=method,

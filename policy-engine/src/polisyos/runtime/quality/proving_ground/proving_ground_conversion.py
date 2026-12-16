@@ -35,7 +35,7 @@ from polisyos.runtime.quality.projection_semantics import (
     verify_s14_universality_projection_consumer_contract,
 )
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
-    build_g5_demand_pull_dict_from_data_home,
+    build_case_data_acquisition_request,
     read_layer3_gx_pinned_case_id,
 )
 from polisyos.runtime.quality.proving_ground.status_decision_reducers import (
@@ -3145,7 +3145,7 @@ def build_g5_demand_pull_request_from_gx_data_home(
     """Build a bounded G5 demand-pull attempt record from GX Task 0A data."""
 
     return Layer3G5DemandPullAttemptRecord.model_validate(
-        build_g5_demand_pull_dict_from_data_home(repo_root)
+        build_case_data_acquisition_request(repo_root)
     )
 
 

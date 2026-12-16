@@ -17,7 +17,7 @@ from polisyos.berl.perturbations import (
     PerturbedPoint,
     build_heldout_records,
     perturbation_support_rates,
-    sample_local_perturbations,
+    sample_coordinatewise_uniform_perturbations,
 )
 
 _FIXTURE = Path(__file__).parents[2] / "fixtures" / "berl" / "legacy_pre_move_fqns.pkl"
@@ -123,6 +123,9 @@ def test_old_pickle_module_binding_is_behavioral_not_a_marker() -> None:
 def test_package_import_paths_export_the_real_perturbation_owners() -> None:
     assert perturbations.FeatureConstraint is FeatureConstraint
     assert perturbations.PerturbedPoint is PerturbedPoint
-    assert perturbations.sample_local_perturbations is sample_local_perturbations
+    assert (
+        perturbations.sample_coordinatewise_uniform_perturbations
+        is sample_coordinatewise_uniform_perturbations
+    )
     assert perturbations.build_heldout_records is build_heldout_records
     assert perturbations.perturbation_support_rates is perturbation_support_rates

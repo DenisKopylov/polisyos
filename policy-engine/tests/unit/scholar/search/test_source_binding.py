@@ -9,7 +9,10 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import content_hash
 from polisyos.fabric.entity_resolution import EntityRecord
 from polisyos.scholar.search.cache import UrlFetchCache
-from polisyos.scholar.search.fetcher import _extract_title_and_text, source_id_from_url
+from polisyos.scholar.search.fetcher import (
+    _extract_title_and_text,
+    local_source_key_from_url_and_content,
+)
 from polisyos.scholar.search.jobs import DeepResearchJobManager
 from polisyos.scholar.search.models import (
     FetchResult,
@@ -55,7 +58,7 @@ def _bundle_for_source(
         source_type="government",
     )
     fetched = UrlFetchCache(cas=cas).put(fetched, raw_bytes=raw_bytes).to_fetch_result()
-    source_id = source_id_from_url(url, digest)
+    source_id = local_source_key_from_url_and_content(url, digest)
     hit = WebSearchHit(
         url=url,
         provider="fixture",

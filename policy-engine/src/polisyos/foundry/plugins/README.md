@@ -98,6 +98,14 @@ under `examples/extensions/foundry_method/`.
 | `PolisySimulator`         | High-level run/train/orchestration facade.           |
 | `SimulationConfig`        | Top-level configuration for multi-domain simulation. |
 
+### Reading a training result
+
+Python callers of `TrainingResult.is_qualified_training` must switch to
+`is_native_training_result_projection`. The property checks the status, role,
+policy presence and absence of a failure reason. It does not verify that an
+optimizer ran or that the policy had the predicted effect. The producer must
+supply that evidence separately.
+
 ## Depends On / Depended On By
 
 - Depends on: `polisyos.foundry.agent_sim`, `polisyos.foundry.contracts`, JAX,

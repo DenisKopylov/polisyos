@@ -27,11 +27,20 @@ from polisyos.data_forge.domains.catalog.batch.config import DatasetBatchConfig
 from polisyos.data_forge.domains.catalog.batch.core_sources_ingest import run_core_sources_ingest
 from polisyos.data_forge.domains.catalog.knowledge.registry import DatasetRegistry
 from polisyos.data_forge.domains.catalog.knowledge.variable_alignment import load_seed_alignments
+from polisyos.data_forge.domains.legal.source_relation import (
+    LegalSourceRelationVerificationMissingError,
+)
 from polisyos.data_forge.kernel.quality import evaluate_phase0_quality
+from polisyos.data_forge.kernel.quality.phase0 import Phase0QualityReport
 from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
 from polisyos.fabric.connectors.sources.wvs import WVSConnector
 from polisyos.lex.api import evaluate_transport_constraints
-from polisyos.lex.legal_evaluation.transport_constraints import is_transport_blocked
+from polisyos.lex.legal_evaluation.transport_constraints import (
+    ConstraintSeverity,
+    LegalConstraint,
+    LegalConstraintSet,
+    is_transport_blocked,
+)
 from polisyos.scientist.methods.autotune import ChampionRegistry
 from tests._helpers.academic_claim_evidence import (
     evidence_fixture,
@@ -240,7 +249,9 @@ def _dataset_resolution_quality(
 
 
 @pytest.mark.integration
-def test_phase0_quality_validation_deterministic_e2e(monkeypatch, tmp_path: Path) -> None:
+def test_quality_admission_with_synthetic_sources_and_mocked_dependencies(
+    monkeypatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(
         "polisyos.data_forge.domains.academic.batch.resolve_extract.GonkaMultiKeyPool",
         _DeterministicGonkaClient,
@@ -375,13 +386,35 @@ def test_phase0_quality_validation_deterministic_e2e(monkeypatch, tmp_path: Path
 
     lex_db_path = tmp_path / "lex_kg.duckdb"
     _prepare_lex_db(lex_db_path)
-    constraints = evaluate_transport_constraints(
+    with pytest.raises(LegalSourceRelationVerificationMissingError) as refusal:
+        evaluate_transport_constraints(
+            jurisdiction="UA",
+            policy_domain="tax_policy",
+            policy_spec={"retroactive": True},
+            legal_kg_db_path=lex_db_path,
+        )
+
+    assert refusal.value.refusal.code == "legal_source_relation_verification_not_established"
+    assert refusal.value.refusal.status == "verification_missing"
+
+    # Test the quality gate with an explicit synthetic input. No rule was
+    # admitted from the unverified graph above.
+    constraints = LegalConstraintSet(
         jurisdiction="UA",
         policy_domain="tax_policy",
-        policy_spec={"retroactive": True},
-        legal_kg_db_path=lex_db_path,
+        hard_constraints=[
+            LegalConstraint(
+                constraint_id="fixture:retroactive",
+                description="Block the synthetic retroactive change.",
+                jurisdiction="UA",
+                legal_source="fixture:quality-gate",
+                severity=ConstraintSeverity.HARD,
+                affects_mechanism=True,
+            )
+        ],
     )
     assert constraints.hard_constraints
+    assert is_transport_blocked(constraints)
 
     with duckdb.connect(str(academic_config.db_path), read_only=True) as con:
         article_count = int(
@@ -420,18 +453,25 @@ def test_phase0_quality_validation_deterministic_e2e(monkeypatch, tmp_path: Path
         )
     )
 
-    report = evaluate_phase0_quality(
-        article_count=article_count,
-        claims_count=claims_count,
-        parameters_count=parameters_count,
-        canonical_claim_variable_pct=canonical_claim_variable_pct,
-        alignment_seed_parity_pct=_alignment_seed_parity_pct(),
-        hard_constraints_present=bool(constraints.hard_constraints),
-        hard_constraint_block_signal=is_transport_blocked(constraints),
-        dataset_coverage_pct=dataset_coverage_pct,
-        proxy_share_pct=proxy_share_pct,
-        temporal_extrapolation_share_pct=temporal_extrapolation_share_pct,
-    )
+    def evaluate_with_block_signal(blocked: bool) -> Phase0QualityReport:
+        return evaluate_phase0_quality(
+            hard_constraint_block_signal=blocked,
+            article_count=article_count,
+            claims_count=claims_count,
+            parameters_count=parameters_count,
+            canonical_claim_variable_pct=canonical_claim_variable_pct,
+            alignment_seed_parity_pct=_alignment_seed_parity_pct(),
+            hard_constraints_present=bool(constraints.hard_constraints),
+            dataset_coverage_pct=dataset_coverage_pct,
+            proxy_share_pct=proxy_share_pct,
+            temporal_extrapolation_share_pct=temporal_extrapolation_share_pct,
+        )
 
+    refused = evaluate_with_block_signal(False)
+    assert not refused.passed
+    assert {
+        check.name for check in refused.checks if not check.passed and check.severity == "critical"
+    } == {"hard_constraint_block_signal"}
+    report = evaluate_with_block_signal(is_transport_blocked(constraints))
     assert report.passed is True
     assert all(check.passed for check in report.checks if check.severity == "critical")

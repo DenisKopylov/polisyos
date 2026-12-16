@@ -651,7 +651,7 @@ class _RecordedProductionRecomputation:
         self.__sources: list[bytes] = []
         self.__s1: list[tuple[bytes, bytes]] = []
         self.__admissions: list[tuple[dict[str, Any], bytes]] = []
-        self.__replays: list[tuple[dict[str, Any], bytes]] = []
+        self.__replays: list[tuple[object, bytes, bytes]] = []
         self.__completed = False
 
     @contextlib.contextmanager
@@ -697,12 +697,17 @@ class _RecordedProductionRecomputation:
             return result
 
         def observe_replay(**kwargs: Any) -> Any:
+            # The projected replay has no store. Only the replay over the
+            # restored CAS can witness the original producer's execution.
+            store = kwargs.get("artifact_store")
+            if store is None:
+                return replay(**kwargs)
+            arguments = serialize_loop_artifact(
+                {key: value for key, value in kwargs.items() if key != "artifact_store"}
+            )
             result = replay(**kwargs)
             self.__replays.append(
-                (
-                    json.loads(serialize_loop_artifact(kwargs)),
-                    serialize_loop_artifact(result.model_dump(mode="json")),
-                )
+                (store, arguments, serialize_loop_artifact(result.model_dump(mode="json")))
             )
             return result
 
@@ -749,20 +754,33 @@ class _RecordedProductionRecomputation:
             raise LoopFamilyCustodyError(
                 "production_recorded_source_s1_execution_missing_or_drifted"
             )
-        raw_replay = serialize_loop_artifact(payloads[OUTCOME_REPLAY_PATH]["replay_proof"])
-        expected_outputs = [
-            ref for ref in proof["output_cas_refs"] if ref != proof["output_replay_proof_ref"]
-        ]
-        matches = [
-            (inputs, output)
-            for inputs, output in self.__replays
-            if serialize_loop_artifact(inputs["search_exit_contract"])
-            == serialize_loop_artifact(outcome["search_exit_contract"])
-            and inputs["output_cas_refs"] == expected_outputs
-            and set(inputs["input_payloads"]) == set(proof["input_artifacts"])
-            and output == raw_replay
-        ]
-        if not matches or any(output != raw_replay for _, output in matches):
+        from polisyos.core.canon import from_canonical_bytes
+
+        store = context["store"]
+        if (
+            type(store) is not _RecordedProductionCAS
+            or len(self.__replays) != 1
+            or self.__replays[0][0] is not store
+        ):
+            raise LoopFamilyCustodyError("production_recorded_replay_store_mismatch")
+        _, observed, output = self.__replays[0]
+        recorded = payloads[OUTCOME_REPLAY_PATH]
+        expected = {
+            "case_id": recorded["case_id"],
+            "input_payloads": {
+                ref: from_canonical_bytes(store.get_bytes(ref)) for ref in proof["input_artifacts"]
+            },
+            "search_exit_contract": outcome["search_exit_contract"],
+            "output_cas_refs": [
+                ref for ref in proof["output_cas_refs"] if ref != proof["output_replay_proof_ref"]
+            ],
+            "schema_version": recorded["replay_proof"]["schema_version"],
+            "expected_run_id": proof["run_id"],
+            "expected_job_id": proof["job_id"],
+        }
+        if observed != serialize_loop_artifact(expected) or output != serialize_loop_artifact(
+            context["typed_replay"].model_dump(mode="json")
+        ):
             raise LoopFamilyCustodyError("production_recorded_replay_execution_missing_or_drifted")
         return _VerifiedRecordedProductionRefusalReadback(
             payloads, semantics, context["typed"], issuer=_RECORDED_PRODUCTION_ISSUER
@@ -1427,7 +1445,7 @@ def _validate_pre_gx_family_members(
         raise LoopFamilyCustodyError("live_loop_family_member_invalid:" + json.dumps(issues))
 
 
-def freeze_pre_gx_output_family(
+def capture_admitted_output_family(
     payloads: dict[str, dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
     """Return only the exact sealed basis; never reread the mutable caller after admission.
@@ -1449,7 +1467,7 @@ def validate_pre_gx_output_family(
 ) -> None:
     """Report a refused live basis without minting admission for caller-authored JSON."""
     try:
-        freeze_pre_gx_output_family(payloads)
+        capture_admitted_output_family(payloads)
     except (ValueError, TypeError, KeyError) as error:
         issues.append({"code": "layer3_gy_pre_gx_family_custody_failed", "reason": str(error)})
 
@@ -2041,7 +2059,7 @@ class _GXExecutionResult:
     def _checked_snapshot(self, family: _VerifiedLoopFamily) -> dict[str, Any]:
         if family is not self.__family:
             raise LoopFamilyCustodyError("post_gx_result_from_different_family_invocation")
-        if serialize_loop_artifact(freeze_pre_gx_output_family(family)) != self.__basis:
+        if serialize_loop_artifact(capture_admitted_output_family(family)) != self.__basis:
             raise LoopFamilyCustodyError("post_gx_family_changed_during_verification")
         return json.loads(self.__result)
 
@@ -2107,7 +2125,7 @@ def _attach_post_gx_result(
     if type(result) is not _GXExecutionResult:
         raise LoopFamilyCustodyError("post_gx_result_not_actual_owner_execution")
     packet = result._checked_snapshot(family)
-    frozen = freeze_pre_gx_output_family(family)
+    frozen = capture_admitted_output_family(family)
     raw_verification = packet.get("verification")
     if raw_verification is None:
         status, verification = "fail", None
@@ -2812,7 +2830,7 @@ def _run_full_gx_on_new_artifacts(
     """Check the exact current family through the unchanged full GX owner."""
     root = root.resolve()
     gx, data_owner = _gx_current_owner()
-    inputs = freeze_pre_gx_output_family(payloads)
+    inputs = capture_admitted_output_family(payloads)
     strangle = _LoopGXStrangleMeasurement(root)
     before = _gx_input_snapshot(root, gx, data_owner)
     temporary_root = root / "_build/gy-gaps/tmp"
@@ -3379,6 +3397,46 @@ def _j_actual_gx_semantics(
     }
 
 
+def _j_replay_projection(
+    *,
+    replay: dict[str, Any],
+    input_payloads: dict[str, Any],
+    contract: dict[str, Any],
+    output_refs: list[str],
+    references: dict[str, str],
+) -> dict[str, Any]:
+    """Compare a verified replay without creating another authority-bearing DTO."""
+    from polisyos.runtime.quality.authority import _outcome_replay_digests
+
+    projected = _j_reference_projection(replay, references)
+    digests = _outcome_replay_digests(
+        input_payloads=input_payloads,
+        search_exit_contract=contract,
+        output_cas_refs=output_refs,
+        selected_profiles=(
+            None
+            if replay["schema_version"] == "policyos.runtime.outcome_replay_proof.v1"
+            else projected["output_cas_manifest_profiles"]
+        ),
+    )
+    projected["input_hashes"] = {
+        ref: "semantic:" + digest for ref, digest in digests.input_hashes.items()
+    }
+    projected["output_hash"] = "semantic:" + digests.output_hash
+    for level, (source, result) in zip(
+        projected["level_proofs"],
+        (
+            (digests.deterministic_input, digests.deterministic_output),
+            (digests.trace_input, digests.trace_output),
+            (digests.audit_input, digests.output_hash),
+        ),
+        strict=True,
+    ):
+        level["input_hash"] = "semantic:" + source
+        level["output_hash"] = "semantic:" + result
+    return projected
+
+
 def _recompute_j_family_semantics(
     *, payloads: dict[str, dict[str, Any]], repo_root: Path, catalog: Any
 ) -> tuple[dict[str, Any], dict[str, str], dict[bytes, Any], dict[str, Any]]:
@@ -3399,6 +3457,29 @@ def _recompute_j_family_semantics(
     packet, store, _candidates = _restore_j_recorded_evidence(
         outcome=outcome, replay_artifact=replay, repo_root=repo_root
     )
+    contract = outcome["search_exit_contract"]
+    proof = outcome["production_loop_run_proof"]
+    # The recorded GET is independent evidence of the selected view. Bind it
+    # to the raw replay before projecting any of its clock-dependent digests.
+    current_readback = proof["schema_version"] == "policyos.policy_design_case.layer3_gy_loop.v2"
+    if (
+        current_readback
+        or replay["replay_proof"]["schema_version"] == "policyos.runtime.outcome_replay_proof.v2"
+    ):
+        readback = outcome["http_receipts"].get("readback")
+        index = outcome.get("artifacts_index")
+        chain_issues = _selected_output_profile_chain_issues(
+            contract,
+            proof,
+            replay["replay_proof"],
+            readback if isinstance(readback, dict) else None,
+            index if isinstance(index, dict) else None,
+            artifact_store=store,
+        )
+        if chain_issues:
+            raise LoopFamilyCustodyError(
+                "production_recorded_profile_chain_drift:" + json.dumps(chain_issues)
+            )
     admission = resolve_production_case_admission(
         store=store,
         receipt_ref=packet["admission_ref"],
@@ -3415,7 +3496,6 @@ def _recompute_j_family_semantics(
     raw_admission = from_canonical_bytes(store.get_bytes(packet["admission_ref"]))
     if admission.model_dump(mode="json") != raw_admission:
         raise LoopFamilyCustodyError("production_recorded_admission_shape_drift")
-    contract = outcome["search_exit_contract"]
     typed = WorkspaceSearchExitContract.model_validate(contract)
     if typed.model_dump(mode="json") != contract:
         raise LoopFamilyCustodyError("production_recorded_search_exit_shape_drift")
@@ -3442,7 +3522,6 @@ def _recompute_j_family_semantics(
             schema=schema,
             schema_version=output_schema_version,
         )
-    proof = outcome["production_loop_run_proof"]
     typed_proof = ProductionLoopRunProof.model_validate(proof)
     typed_replay = OutcomeReplayProof.model_validate(replay["replay_proof"])
     if not _runtime_proof_shape_matches_history(typed_proof, proof, by_alias=True) or not (
@@ -3456,7 +3535,8 @@ def _recompute_j_family_semantics(
             "production_recorded_packet_invalid:" + json.dumps(packet_issues)
         )
     if (
-        outcome["output_hash"] != typed_replay.output_hash
+        outcome["input_hashes"] != typed_replay.input_hashes
+        or outcome["output_hash"] != typed_replay.output_hash
         or outcome["production_case_outcome"]["final_run_hash"] != typed_replay.output_hash
         or outcome["production_case_outcome"]["input_artifact_ref"] != packet["request_ref"]
         or outcome["production_case_outcome"]["outcome_kind"] != contract["terminal_state"]["kind"]
@@ -3537,19 +3617,18 @@ def _recompute_j_family_semantics(
                 "operational_coordinate": "actual_source_and_s1_check"
             }
         if ref == proof["output_replay_proof_ref"]:
-            body = build_outcome_replay_proof(
-                case_id=replay["case_id"],
+            # Raw proof, store, selected profiles and every original digest
+            # were checked above. A semantic address is deliberately not a
+            # PDC artifact reference. Never feed it back into a proof issuer.
+            body = _j_replay_projection(
+                replay=body,
                 input_payloads={
-                    references.get(item, item): visit(item, pending)
-                    for item in proof["input_artifacts"]
+                    references[item]: visit(item, pending) for item in proof["input_artifacts"]
                 },
-                search_exit_contract=visit(proof["output_search_exit_contract_ref"], pending),
-                output_cas_refs=[
-                    references[item] for item in proof["output_cas_refs"] if item != ref
-                ],
-                schema_version=typed_replay.schema_version,
-                profile_resolution_required=False,
-            ).model_dump(mode="json")
+                contract=visit(proof["output_search_exit_contract_ref"], pending),
+                output_refs=[references[item] for item in proof["output_cas_refs"] if item != ref],
+                references=references,
+            )
         normalized = _j_reference_projection(body, references)
         digest = "semantic:" + _gx_digest(serialize_loop_artifact(normalized))
         references[ref] = digest
@@ -3568,12 +3647,15 @@ def _recompute_j_family_semantics(
         outcome["production_loop_run_proof_ref"]
     ]
     frame[OUTCOME_REPLAY_PATH]["replay_proof"] = projected[proof["output_replay_proof_ref"]]
-    frame[OUTCOME_RUN_PATH]["output_hash"] = frame[OUTCOME_REPLAY_PATH]["replay_proof"][
-        "output_hash"
-    ]
-    frame[OUTCOME_RUN_PATH]["production_case_outcome"]["final_run_hash"] = frame[
-        OUTCOME_REPLAY_PATH
-    ]["replay_proof"]["output_hash"]
+    compared = frame[OUTCOME_REPLAY_PATH]["replay_proof"]
+    run = frame[OUTCOME_RUN_PATH]
+    run["input_hashes"] = compared["input_hashes"]
+    run["output_hash"] = compared["output_hash"]
+    run["production_case_outcome"]["final_run_hash"] = compared["output_hash"]
+    if current_readback:
+        run["http_receipts"]["readback"]["observed_search_exit_contract_hash"] = compared[
+            "output_hash"
+        ]
     evidence = frame[OUTCOME_RUN_PATH]["recorded_production_evidence"]
     evidence["additional_payloads"] = {
         ref: projected[ref] for ref in evidence["additional_payloads"]
@@ -3622,7 +3704,17 @@ def _recompute_j_family_semantics(
             normalized.pop("gx_validator_status", None)
             normalized.pop("gx_validation", None)
         values[serialize_loop_artifact(raw)] = normalized
-    return frame, references, values, {"raw_admission": raw_admission, "typed": typed}
+    return (
+        frame,
+        references,
+        values,
+        {
+            "raw_admission": raw_admission,
+            "typed": typed,
+            "typed_replay": typed_replay,
+            "store": store,
+        },
+    )
 
 
 def _j_normalize_verified_values(

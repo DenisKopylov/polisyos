@@ -581,7 +581,10 @@ def test_scholar_raw_source_binding_survives_fresh_cas_read_and_rejects_invented
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.core.canon import content_hash, from_canonical_bytes
     from polisyos.scholar.search.cache import UrlFetchCache
-    from polisyos.scholar.search.fetcher import _extract_title_and_text, source_id_from_url
+    from polisyos.scholar.search.fetcher import (
+        _extract_title_and_text,
+        local_source_key_from_url_and_content,
+    )
     from polisyos.scholar.search.models import (
         FetchResult,
         QueryGraph,
@@ -620,7 +623,7 @@ def test_scholar_raw_source_binding_survives_fresh_cas_read_and_rejects_invented
         source_type="government",
     )
     fetched = UrlFetchCache(cas=writer).put(fetched, raw_bytes=raw_bytes).to_fetch_result()
-    source_id = source_id_from_url(url, raw_digest)
+    source_id = local_source_key_from_url_and_content(url, raw_digest)
     hit = WebSearchHit(
         url=url,
         provider="fixture",

@@ -50,7 +50,7 @@ class MethodValidityRequirementCompiler:
         return MethodValidityRequirementArtifact(
             run_id=normalized_run_id,
             requirements=requirements,
-            requirement_graph_ref=_text(requirement_graph_ref) or None,
+            requirement_graph_ref=_to_trimmed_text(requirement_graph_ref) or None,
             runtime_event_ref=f"event://method-requirement/{_slug(normalized_run_id)}",
             authority_boundary=method_requirement_authority_boundary(),
             metadata={
@@ -134,9 +134,9 @@ class MethodValidityRequirementCompiler:
             baseline_refs=_string_list(claim.get("baseline_refs")),
             alternative_refs=_string_list(claim.get("alternative_refs")),
             source_precondition_refs=[
-                _text(precondition.get("precondition_id"))
+                _to_trimmed_text(precondition.get("precondition_id"))
                 for precondition in _precondition_rows(claim)
-                if _text(precondition.get("precondition_id"))
+                if _to_trimmed_text(precondition.get("precondition_id"))
             ],
             requires_ir_analytics=identification_class
             in {
@@ -154,9 +154,9 @@ class MethodValidityRequirementCompiler:
             requires_negative_certificate=identification_class
             is MethodIdentificationClass.NEGATIVE_CERTIFICATE,
             metadata={
-                "claim_type": _text(claim.get("claim_type")),
-                "claim_family": _text(claim.get("claim_family")),
-                "claim_use": _text(claim.get("claim_use")),
+                "claim_type": _to_trimmed_text(claim.get("claim_type")),
+                "claim_family": _to_trimmed_text(claim.get("claim_family")),
+                "claim_use": _to_trimmed_text(claim.get("claim_use")),
                 "source": "claim_method_need_preconditions",
                 "source_facet_contexts": source_facet_contexts,
                 "explicit_identification_mode_facets": explicit_mode_facets,
@@ -242,8 +242,8 @@ def write_method_validity_requirement_artifact(
 def _claim_requires_method_requirement(claim: Mapping[str, Any]) -> bool:
     if _method_needs(claim):
         return True
-    claim_type = _text(claim.get("claim_type")).casefold()
-    claim_family = _text(claim.get("claim_family")).casefold()
+    claim_type = _to_trimmed_text(claim.get("claim_type")).casefold()
+    claim_family = _to_trimmed_text(claim.get("claim_family")).casefold()
     return claim_type in {
         "causal",
         "distributional",
@@ -283,14 +283,14 @@ def _precondition_rows(claim: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def _method_needs(claim: Mapping[str, Any]) -> list[str]:
     needs = [
-        _text(row.get("method_need"))
+        _to_trimmed_text(row.get("method_need"))
         for row in _precondition_rows(claim)
-        if _text(row.get("method_need"))
+        if _to_trimmed_text(row.get("method_need"))
     ]
     if needs:
         return _dedupe(needs)
-    claim_type = _text(claim.get("claim_type")).casefold()
-    family = _text(claim.get("claim_family")).casefold()
+    claim_type = _to_trimmed_text(claim.get("claim_type")).casefold()
+    family = _to_trimmed_text(claim.get("claim_family")).casefold()
     inferred: list[str] = []
     if claim_type == "causal" or family == "causal":
         inferred.append("causal_identification")
@@ -317,9 +317,9 @@ def _explicit_identification_mode_facets(
     output: list[dict[str, str]] = []
     seen: dict[str, str] = {}
     contexts_by_ref = {
-        _text(context.get("facet_ref")): context
+        _to_trimmed_text(context.get("facet_ref")): context
         for context in source_facet_contexts
-        if _text(context.get("facet_ref"))
+        if _to_trimmed_text(context.get("facet_ref"))
     }
     for precondition in _precondition_rows(claim):
         metadata = precondition.get("metadata")
@@ -347,7 +347,7 @@ def _explicit_identification_mode_facets(
             context = contexts_by_ref.get(facet_ref)
             origin, rule_ref, source_class = _mode_binding_context(facet, context)
             if context is not None:
-                context_value = _text(context.get("value"))
+                context_value = _to_trimmed_text(context.get("value"))
                 if context_value and context_value != mode.value:
                     raise ValueError("method_requirement_identification_mode_binding_mismatch")
             if source_class in {"llm_candidate", "llm_critic", "llm_drafter"}:
@@ -385,7 +385,7 @@ def _explicit_identification_mode_facets(
     }
     output_by_ref = {row["facet_ref"]: row for row in output}
     for context in source_facet_contexts:
-        if _text(context.get("facet_type")) != "method_need":
+        if _to_trimmed_text(context.get("facet_type")) != "method_need":
             continue
         facet_ref = _required_text(context.get("facet_ref"), field_name="facet_ref")
         origin, rule_ref, source_class = _mode_binding_context({}, context)
@@ -433,25 +433,25 @@ def _mode_binding_context(
     """Resolve mode origin from the linked typed context and reconcile its binding."""
 
     context_metadata: Mapping[str, Any] = {}
-    source_class = _text(binding.get("source_class"))
+    source_class = _to_trimmed_text(binding.get("source_class"))
     if context is not None:
         context_metadata_value = context.get("metadata")
         if not isinstance(context_metadata_value, Mapping):
             raise ValueError("method_requirement_source_facet_context_invalid")
         context_metadata = context_metadata_value
-        context_source_class = _text(context.get("source_class"))
+        context_source_class = _to_trimmed_text(context.get("source_class"))
         if context_source_class:
             if source_class and source_class != context_source_class:
                 raise ValueError("method_requirement_identification_mode_source_mismatch")
             source_class = context_source_class
 
-    binding_rule_ref = _text(binding.get("derivation_rule_ref"))
-    context_rule_ref = _text(context_metadata.get("derivation_rule_ref"))
+    binding_rule_ref = _to_trimmed_text(binding.get("derivation_rule_ref"))
+    context_rule_ref = _to_trimmed_text(context_metadata.get("derivation_rule_ref"))
     if binding_rule_ref and context_rule_ref and binding_rule_ref != context_rule_ref:
         raise ValueError("method_requirement_identification_mode_rule_mismatch")
     rule_ref = context_rule_ref or binding_rule_ref
-    binding_origin = _text(binding.get("identification_mode_origin"))
-    context_origin = _text(context_metadata.get("identification_mode_origin"))
+    binding_origin = _to_trimmed_text(binding.get("identification_mode_origin"))
+    context_origin = _to_trimmed_text(context_metadata.get("identification_mode_origin"))
     if binding_origin and context_origin and binding_origin != context_origin:
         raise ValueError("method_requirement_identification_mode_origin_mismatch")
     supplied_origin = context_origin or binding_origin
@@ -474,8 +474,8 @@ def _mode_binding_context(
         # Historical direct typed precondition fixtures have no grammar provenance.
         # Their mode is a caller constraint, not identification evidence.
         origin = "declared_constraint"
-    mode_value = _text(context.get("value")) if context is not None else ""
-    mode_value = mode_value or _text(binding.get("identification_mode"))
+    mode_value = _to_trimmed_text(context.get("value")) if context is not None else ""
+    mode_value = mode_value or _to_trimmed_text(binding.get("identification_mode"))
     if origin == "default_point" and mode_value != IdentificationMode.POINT_IDENTIFIED.value:
         raise ValueError("method_requirement_identification_mode_origin_value_mismatch")
     if origin == "inferred_sequential" and mode_value != IdentificationMode.SEQUENTIAL.value:
@@ -503,13 +503,13 @@ def _source_facet_contexts(claim: Mapping[str, Any]) -> list[dict[str, Any]]:
         if facet_ref not in claim_facet_refs:
             raise ValueError("method_requirement_source_facet_context_unlinked")
         copied = dict(row)
-        if _text(copied.get("facet_type")) == "method_need":
+        if _to_trimmed_text(copied.get("facet_type")) == "method_need":
             metadata = copied.get("metadata")
             if not isinstance(metadata, Mapping):
                 raise ValueError("method_requirement_source_facet_context_invalid")
             copied_metadata = dict(metadata)
             origin, _, _ = _mode_binding_context({}, copied)
-            supplied_origin = _text(copied_metadata.get("identification_mode_origin"))
+            supplied_origin = _to_trimmed_text(copied_metadata.get("identification_mode_origin"))
             if supplied_origin and supplied_origin != origin:
                 raise ValueError("method_requirement_identification_mode_origin_mismatch")
             copied_metadata["identification_mode_origin"] = origin
@@ -525,15 +525,15 @@ def _identification_mode_limitations(
 
     limitations: list[dict[str, str]] = []
     for context in source_facet_contexts:
-        if _text(context.get("facet_type")) != "method_need":
+        if _to_trimmed_text(context.get("facet_type")) != "method_need":
             continue
         origin, rule_ref, _ = _mode_binding_context({}, context)
         if origin != "not_established":
             continue
         limitation = {
             "code": "identification_mode_origin_not_established",
-            "facet_ref": _text(context.get("facet_ref")),
-            "identification_mode": _text(context.get("value")),
+            "facet_ref": _to_trimmed_text(context.get("facet_ref")),
+            "identification_mode": _to_trimmed_text(context.get("value")),
             "origin": origin,
         }
         if rule_ref:
@@ -561,7 +561,7 @@ def _claim_tokens(claim: Mapping[str, Any], method_needs: Sequence[str]) -> set[
             values.extend(("strategic_response", strategic_response))
     tokens: set[str] = set()
     for value in values:
-        text = _text(value).casefold()
+        text = _to_trimmed_text(value).casefold()
         if not text:
             continue
         tokens.add(text)
@@ -575,7 +575,7 @@ def _identification_class(
     tokens: set[str],
     explicit_modes: set[str],
 ) -> MethodIdentificationClass:
-    support_status = _text(claim.get("support_status")).casefold()
+    support_status = _to_trimmed_text(claim.get("support_status")).casefold()
     if "negative_certificate" in method_needs or support_status == "refuted":
         return MethodIdentificationClass.NEGATIVE_CERTIFICATE
     if IdentificationMode.BOUNDS_ONLY.value in explicit_modes:
@@ -710,27 +710,27 @@ def _method_expectations(
 
 
 def _required_text(value: object, *, field_name: str) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         raise ValueError(f"{field_name} is required")
     return text
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
 def _string_list(value: object) -> list[str]:
     if not isinstance(value, Sequence) or isinstance(value, str | bytes | bytearray):
         return []
-    return _dedupe(_text(item) for item in value)
+    return _dedupe(_to_trimmed_text(item) for item in value)
 
 
 def _dedupe(values: Iterable[object]) -> list[str]:
     seen: set[str] = set()
     output: list[str] = []
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)

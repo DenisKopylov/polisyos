@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 
 from polisyos.common.logger import get_logger
 
-from ._ordering import latest_object_by_subject as _latest_object_by_subject
+from ._ordering import (
+    select_latest_fact_value_by_transaction_time as _select_latest_fact_value_by_transaction_time,
+)
 
 logger = get_logger(__name__)
 
@@ -84,7 +86,9 @@ def latest_object_by_subject(
     predicate_id: str,
 ) -> dict[str, str]:
     """Return the latest non-empty object value for each requested fact subject."""
-    return _latest_object_by_subject(facts, subject_ids=subject_ids, predicate_id=predicate_id)
+    return _select_latest_fact_value_by_transaction_time(
+        facts, subject_ids=subject_ids, predicate_id=predicate_id
+    )
 
 
 def to_epoch_seconds(value: datetime) -> float:

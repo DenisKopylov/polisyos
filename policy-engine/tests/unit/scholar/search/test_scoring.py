@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from polisyos.scholar.search import lexical_match_score, search_spam_penalty
 from polisyos.scholar.search.models import FetchResult, WebSearchHit
 from polisyos.scholar.search.scoring import (
     build_source_metadata,
@@ -180,3 +181,20 @@ def test_anti_seo_penalty_keeps_spam_below_clean_equal_rank_source() -> None:
     assert clean_source.anti_seo_score == 0.0
     assert spam_source.anti_seo_score > clean_source.anti_seo_score
     assert source_rank_key(clean_source) < source_rank_key(spam_source)
+    serialized = spam_source.model_dump(mode="json")
+    assert serialized["anti_seo_score"] == search_spam_penalty(
+        str(spam_hit.url), title=spam_fetch.title or spam_hit.title, text=spam_fetch.text
+    )
+    assert "search_spam_penalty" not in serialized
+
+
+def test_high_lexical_match_can_still_describe_an_opposite_effect() -> None:
+    """An overlap score must coexist with the independent conflict signal."""
+    claim = "The district expects an increase in employment after the policy change."
+    contrary = "The district expects a decrease in employment after the policy change."
+
+    assert lexical_match_score(claim, contrary) > 0.5
+    assert lexical_match_score(claim, "Product labeling rules.") == 0.0
+    conflict, reason = detect_conflict_score(claim, [claim, contrary])
+    assert conflict > 0.0
+    assert reason is not None

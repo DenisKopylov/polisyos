@@ -208,7 +208,12 @@ def build_scholar_capability_requirement_bindings(
         (_scholar_binding_rank(binding), index, binding) for index, binding in enumerate(bindings)
     ]
     ranked_bindings.sort(
-        key=lambda row: (row[0], _capability_ref(row[2]), _text(row[2].get("binding_id")), row[1])
+        key=lambda row: (
+            row[0],
+            _capability_ref(row[2]),
+            _to_trimmed_text(row[2].get("binding_id")),
+            row[1],
+        )
     )
     support_links: list[dict[str, Any]] = []
     blockers: list[dict[str, Any]] = []
@@ -275,7 +280,8 @@ def build_scholar_capability_requirement_bindings(
             continue
         if len(selected_matches) > 1:
             selected_refs = sorted(
-                _text(binding.get("selected_capability_ref")) for _, binding in selected_matches
+                _to_trimmed_text(binding.get("selected_capability_ref"))
+                for _, binding in selected_matches
             )
             blockers.append(
                 {
@@ -719,10 +725,10 @@ def _scholar_support_link_from_capability(
             "claim_id": requirement.claim_id,
             "claim_text": requirement.claim_text,
             "capability_ref": capability_ref,
-            "construct_ref": _text(binding.get("construct_ref")),
-            "capability_index_ref": _text(binding.get("capability_index_ref")),
-            "construct_registry_ref": _text(binding.get("construct_registry_ref")),
-            "authority_composition_rule_ref": _text(
+            "construct_ref": _to_trimmed_text(binding.get("construct_ref")),
+            "capability_index_ref": _to_trimmed_text(binding.get("capability_index_ref")),
+            "construct_registry_ref": _to_trimmed_text(binding.get("construct_registry_ref")),
+            "authority_composition_rule_ref": _to_trimmed_text(
                 binding.get("authority_composition_rule_ref") or binding.get("rule_version_ref")
             ),
             "authority_envelope_result": "limited" if degraded else "advisory",
@@ -731,7 +737,7 @@ def _scholar_support_link_from_capability(
             "transport_score": transport_score,
             "transport_score_state": transport_issue or "valid",
             "authority_degradation_reason": degradation_reason,
-            "capability_binding_status": _text(binding.get("status")),
+            "capability_binding_status": _to_trimmed_text(binding.get("status")),
             "capability_authority_envelope_result": binding.get("authority_envelope_result"),
             "capability_satisfies_claim_evidence": binding.get("satisfies_claim_evidence"),
             "ac_skg_edge_refs": _text_list(metadata.get("ac_skg_edge_refs")),
@@ -777,7 +783,7 @@ def _scholar_binding_match_kind(
     requirement: ScholarSupportRequirementSpec,
 ) -> Literal["exact", "construct", "scope_conflict"] | None:
     modalities = {item.casefold() for item in _text_list(binding.get("modality"))}
-    mode = _text(binding.get("evidence_mode")).casefold()
+    mode = _to_trimmed_text(binding.get("evidence_mode")).casefold()
     metadata = _mapping(binding.get("metadata"))
     if not (
         "scholar_claim" in modalities
@@ -785,8 +791,8 @@ def _scholar_binding_match_kind(
         or metadata.get("ac_skg_edge_refs")
     ):
         return None
-    binding_requirement_id = _text(binding.get("requirement_id"))
-    direct_claim_id = _text(binding.get("claim_id"))
+    binding_requirement_id = _to_trimmed_text(binding.get("requirement_id"))
+    direct_claim_id = _to_trimmed_text(binding.get("claim_id"))
     target_claim_ids = set(_text_list(binding.get("target_claim_ids")))
     requirement_matches = binding_requirement_id == requirement.requirement_id
     direct_claim_matches = direct_claim_id == requirement.claim_id
@@ -827,7 +833,7 @@ def _scholar_binding_match_kind(
 
 
 def _canonical_reference_id(value: object, *, prefixes: tuple[str, ...]) -> str:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     for prefix in prefixes:
         if text.startswith(prefix):
             return text[len(prefix) :].strip()
@@ -835,13 +841,15 @@ def _canonical_reference_id(value: object, *, prefixes: tuple[str, ...]) -> str:
 
 
 def _scholar_binding_is_selected(binding: Mapping[str, Any]) -> bool:
-    return _text(binding.get("status")) in _SCHOLAR_SELECTED_CAPABILITY_STATUSES and bool(
-        _text(binding.get("selected_capability_ref"))
+    return _to_trimmed_text(
+        binding.get("status")
+    ) in _SCHOLAR_SELECTED_CAPABILITY_STATUSES and bool(
+        _to_trimmed_text(binding.get("selected_capability_ref"))
     )
 
 
 def _capability_authority_issue(binding: Mapping[str, Any]) -> str | None:
-    status = _text(binding.get("status"))
+    status = _to_trimmed_text(binding.get("status"))
     if status not in _SCHOLAR_SUPPORTED_CAPABILITY_STATUSES:
         return "capability_status_not_admissible"
     if "authority_envelope_result" not in binding:
@@ -865,7 +873,7 @@ def _capability_authority_issue(binding: Mapping[str, Any]) -> str | None:
 
 
 def _capability_ref(binding: Mapping[str, Any]) -> str:
-    return _text(binding.get("selected_capability_ref") or binding.get("capability_ref"))
+    return _to_trimmed_text(binding.get("selected_capability_ref") or binding.get("capability_ref"))
 
 
 def _rejected_alternative_refs(binding: Mapping[str, Any]) -> set[str]:
@@ -921,7 +929,7 @@ def _text_list(value: object) -> list[str]:
     return result
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

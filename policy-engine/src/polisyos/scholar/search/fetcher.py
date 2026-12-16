@@ -208,7 +208,9 @@ def find_in_page(
     """Return stable text spans around a pattern from one fetched page."""
     query_terms = [token for token in re.findall(r"[\w'-]+", pattern) if token]
     return compress_page_to_snippets(
-        source_id=source_id_from_url(fetch_result.final_url, fetch_result.content_sha256),
+        source_id=local_source_key_from_url_and_content(
+            fetch_result.final_url, fetch_result.content_sha256
+        ),
         url=str(fetch_result.url),
         text=fetch_result.text,
         query_node_id=query_node_id,
@@ -253,7 +255,7 @@ async def fetch_and_find_in_page(
     return fetched, snippets
 
 
-def source_id_from_url(url: str, content_sha256: str | None = None) -> str:
+def local_source_key_from_url_and_content(url: str, content_sha256: str | None = None) -> str:
     payload = f"{url}|{content_sha256 or ''}".encode()
     return f"src.{hashlib.sha256(payload).hexdigest()[:24]}"
 
@@ -379,5 +381,5 @@ __all__ = [
     "fetch_and_find_in_page",
     "fetch_open_page",
     "find_in_page",
-    "source_id_from_url",
+    "local_source_key_from_url_and_content",
 ]

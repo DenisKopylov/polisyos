@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from polisyos.fabric.numerics.finite import ensure_probability
+from polisyos.fabric.numerics.finite import ensure_unit_interval
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -42,7 +42,7 @@ class SourceScorecardMetric(BaseModel):
     @field_validator("score", mode="before")
     @classmethod
     def _validate_score(cls, value: object) -> float:
-        return ensure_probability(value, what="score")
+        return ensure_unit_interval(value, what="score")
 
 
 class SourceScorecard(BaseModel):

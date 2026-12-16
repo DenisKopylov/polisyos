@@ -201,7 +201,7 @@ def test_missing_required_serious_profile_ref_fails_with_owner_phase_and_command
             "producer": "runtime Scientist final-policy grounding emitter",
             "first_missing_producer": "runtime Scientist final-policy grounding emitter",
             "validators": [
-                "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix",
+                "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix",
             ],
         }
     ]

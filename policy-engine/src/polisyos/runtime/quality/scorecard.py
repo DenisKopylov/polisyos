@@ -243,7 +243,7 @@ from polisyos.runtime.quality.tenant_cas_approval_governance import (
     policy_design_pass1b_hardening_scorecard_gates,
 )
 from polisyos.scientist.validation.policy_grounding import (
-    normalize_policy_grounding_matrix,
+    recompute_policy_grounding_matrix,
 )
 
 SECURITY_REPORT_INTAKE_KEY = "security_assurance_report_intake"
@@ -1189,7 +1189,7 @@ def normalize_quality_evidence(
         )
     policy_grounding_matrix = normalized.get("policy_grounding_matrix")
     if isinstance(policy_grounding_matrix, dict):
-        normalized["policy_grounding_matrix"] = normalize_policy_grounding_matrix(
+        normalized["policy_grounding_matrix"] = recompute_policy_grounding_matrix(
             policy_grounding_matrix,
             normative_evidence=(
                 normalized["normative_evidence"]

@@ -176,7 +176,7 @@ def test_quality_status_pass_in_bundle_files_cannot_satisfy_readiness_runtime_re
                     "producer": "runtime Scientist final-policy grounding emitter",
                     "first_missing_producer": None,
                     "validators": [
-                        "polisyos.scientist.validation.policy_grounding.normalize_policy_grounding_matrix"
+                        "polisyos.scientist.validation.policy_grounding.recompute_policy_grounding_matrix"
                     ],
                 }
             ],

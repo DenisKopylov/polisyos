@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 from polisyos.fabric.numerics.finite import (
     ensure_finite_float,
     ensure_non_negative_finite,
-    ensure_probability,
+    ensure_unit_interval,
     is_finite_number,
 )
 
@@ -145,7 +145,7 @@ def _top_values(series: pd.Series, *, limit: int) -> tuple[TopValue, ...]:
         TopValue(
             value=str(value),
             count=int(count),
-            ratio=ensure_probability(count / total, what=f"top value ratio {value}", clamp=True),
+            ratio=ensure_unit_interval(count / total, what=f"top value ratio {value}", clamp=True),
         )
         for value, count in value_counts.items()
     )
@@ -181,7 +181,7 @@ class TopValue:
     ratio: float
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "ratio", ensure_probability(self.ratio, what="top value ratio"))
+        object.__setattr__(self, "ratio", ensure_unit_interval(self.ratio, what="top value ratio"))
         if self.count < 0:
             raise ValueError("count must be >= 0")
 
@@ -225,12 +225,12 @@ class ColumnProfile:
         object.__setattr__(
             self,
             "null_rate",
-            ensure_probability(self.null_rate, what=f"{self.column_name} null_rate"),
+            ensure_unit_interval(self.null_rate, what=f"{self.column_name} null_rate"),
         )
         object.__setattr__(
             self,
             "cardinality_ratio",
-            ensure_probability(
+            ensure_unit_interval(
                 self.cardinality_ratio,
                 what=f"{self.column_name} cardinality_ratio",
                 clamp=True,
@@ -239,7 +239,7 @@ class ColumnProfile:
         object.__setattr__(
             self,
             "type_stability",
-            ensure_probability(self.type_stability, what=f"{self.column_name} type_stability"),
+            ensure_unit_interval(self.type_stability, what=f"{self.column_name} type_stability"),
         )
         if self.non_null_count < 0:
             raise ValueError("non_null_count must be >= 0")
@@ -257,7 +257,7 @@ class ColumnProfile:
 
     @property
     def profile_score(self) -> float:
-        return ensure_probability(
+        return ensure_unit_interval(
             ((1.0 - self.null_rate) + self.type_stability) / 2.0,
             what=f"{self.column_name} profile_score",
             clamp=True,
@@ -296,7 +296,7 @@ class DatasetProfile:
     def profile_score(self) -> float:
         if not self.column_profiles:
             return 1.0
-        return ensure_probability(
+        return ensure_unit_interval(
             sum(profile.profile_score for profile in self.column_profiles.values())
             / len(self.column_profiles),
             what="dataset profile_score",
@@ -330,7 +330,7 @@ class AnomalyFinding:
         object.__setattr__(
             self,
             "anomaly_rate",
-            ensure_probability(self.anomaly_rate, what=f"{self.column_name} anomaly_rate"),
+            ensure_unit_interval(self.anomaly_rate, what=f"{self.column_name} anomaly_rate"),
         )
         if self.threshold is not None:
             object.__setattr__(
@@ -363,7 +363,7 @@ class AnomalyReport:
     def overall_anomaly_rate(self) -> float:
         if not self.findings:
             return 0.0
-        return ensure_probability(
+        return ensure_unit_interval(
             max(finding.anomaly_rate for finding in self.findings),
             what="overall anomaly rate",
             clamp=True,
@@ -371,7 +371,7 @@ class AnomalyReport:
 
     @property
     def score(self) -> float:
-        return ensure_probability(
+        return ensure_unit_interval(
             1.0 - self.overall_anomaly_rate,
             what="anomaly score",
             clamp=True,
@@ -405,7 +405,7 @@ class DriftFinding:
         object.__setattr__(
             self,
             "drift_score",
-            ensure_probability(
+            ensure_unit_interval(
                 self.drift_score, what=f"{self.column_name} drift_score", clamp=True
             ),
         )
@@ -413,7 +413,7 @@ class DriftFinding:
             object.__setattr__(
                 self,
                 "p_value",
-                ensure_probability(self.p_value, what=f"{self.column_name} drift p_value"),
+                ensure_unit_interval(self.p_value, what=f"{self.column_name} drift p_value"),
             )
 
     def to_dict(self) -> dict[str, Any]:
@@ -437,7 +437,7 @@ class DriftReport:
     def score(self) -> float:
         if not self.findings:
             return 1.0
-        return ensure_probability(
+        return ensure_unit_interval(
             1.0 - max(finding.drift_score for finding in self.findings),
             what="drift score",
             clamp=True,
@@ -549,7 +549,7 @@ class QualityContractResult:
     def score(self) -> float:
         if self.evaluated_rules <= 0:
             return 1.0
-        return ensure_probability(
+        return ensure_unit_interval(
             1.0 - (self.failed_rules / self.evaluated_rules),
             what="quality contract score",
             clamp=True,
@@ -597,20 +597,20 @@ class QualityTrendPoint:
     tier: str | int | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "score", ensure_probability(self.score, what="trend score"))
+        object.__setattr__(self, "score", ensure_unit_interval(self.score, what="trend score"))
         if self.row_count < 0:
             raise ValueError("row_count must be >= 0")
         if self.completeness_score is not None:
             object.__setattr__(
                 self,
                 "completeness_score",
-                ensure_probability(self.completeness_score, what="trend completeness_score"),
+                ensure_unit_interval(self.completeness_score, what="trend completeness_score"),
             )
         if self.consistency_score is not None:
             object.__setattr__(
                 self,
                 "consistency_score",
-                ensure_probability(self.consistency_score, what="trend consistency_score"),
+                ensure_unit_interval(self.consistency_score, what="trend consistency_score"),
             )
 
     @classmethod

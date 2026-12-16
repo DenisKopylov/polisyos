@@ -23,7 +23,7 @@ resolve across the Fabric layer.
 | `DataContract`               | Canonical metric contract.                  |
 | `DataContractRegistry`       | Registry for contract records.              |
 | `MetricBinding`              | Hash-locked metric binding.                 |
-| `SourceBinding`              | Curated source binding.                     |
+| `MetricSourceMapping`              | Curated source binding.                     |
 | `SourceBindingRegistry`      | Registry for source bindings.               |
 | `FastLaneResolutionPolicy`   | Candidate and fallback output limits.      |
 | `FastLaneResolver`           | Deterministic resolver for metric requests. |

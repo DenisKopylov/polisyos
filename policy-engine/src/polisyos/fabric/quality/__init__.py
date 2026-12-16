@@ -38,7 +38,7 @@ from .quality import (  # noqa: F401
     compute_quality_from_duckdb,
     compute_quality_indicators,
     ensure_non_negative_finite,
-    ensure_probability,
+    ensure_unit_interval,
     get_cached_quality_indicators,
     is_finite_number,
     logger,

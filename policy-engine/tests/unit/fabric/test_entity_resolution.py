@@ -17,7 +17,7 @@ from polisyos.fabric.entity_resolution import (
     EntityMatchCandidate,
     EntityMatchStore,
     EntityRecord,
-    ProbabilisticEntityResolver,
+    WeightedEntityMatchResolver,
 )
 from polisyos.fabric.world.materialize import (
     WorldGraphEdgeRecord,
@@ -40,7 +40,7 @@ from polisyos.fabric.world.materialize import (
 
 
 def test_probabilistic_entity_resolution_is_explainable_and_reversible(tmp_path: Path) -> None:
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
     records = [
         EntityRecord(
             entity_id="wb:usa",
@@ -117,7 +117,7 @@ def test_probabilistic_entity_resolution_is_explainable_and_reversible(tmp_path:
 def test_entity_store_rejects_same_bytes_foreign_kind_and_schema_views(tmp_path: Path) -> None:
     cas = FileSystemCAS(tmp_path / "cas")
     store = EntityMatchStore(cas)
-    candidate = ProbabilisticEntityResolver().resolve(
+    candidate = WeightedEntityMatchResolver().resolve(
         [
             EntityRecord(
                 entity_id="wb:usa",
@@ -181,7 +181,7 @@ def test_entity_store_rejects_same_bytes_foreign_kind_and_schema_views(tmp_path:
 
 
 def test_entity_override_cannot_accept_without_merge_governance(tmp_path: Path) -> None:
-    candidate = ProbabilisticEntityResolver().resolve(
+    candidate = WeightedEntityMatchResolver().resolve(
         [
             EntityRecord(
                 entity_id="wb:usa",
@@ -521,7 +521,7 @@ def test_entity_resolver_uses_nfc_unicode_tokens_and_preserves_original_records(
         territory="UA",
     )
 
-    candidate = ProbabilisticEntityResolver().resolve(
+    candidate = WeightedEntityMatchResolver().resolve(
         [left, right],
         min_confidence=0.5,
     )[0]
@@ -564,7 +564,7 @@ def test_entity_resolver_recomputes_scores_but_keeps_translation_stable_match_id
         territory="UA",
         identifiers={"program_ref": "stable-17"},
     )
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
     original = resolver.resolve([left, right], min_confidence=0.5)[0]
     translated_left = left.model_copy(
         update={"canonical_name": "Підтримка громади", "name_locale": "uk"}
@@ -597,7 +597,7 @@ def test_entity_resolver_uses_custom_threshold_when_recomputing_candidates() -> 
             identifiers={"registry_id": "shared"},
         ),
     ]
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
 
     ordinary = resolver.resolve(records, min_confidence=0.5)
     strict = resolver.resolve(records, min_confidence=0.91)
@@ -627,7 +627,7 @@ def test_entity_resolver_keeps_cross_territory_similarity_as_unaccepted_candidat
         identifiers={"program_id": "p-17"},
     )
 
-    candidate = ProbabilisticEntityResolver().resolve(
+    candidate = WeightedEntityMatchResolver().resolve(
         [left, right],
         min_confidence=0.5,
     )[0]
@@ -661,7 +661,7 @@ def test_entity_resolver_emits_scope_limits_for_unknown_territory() -> None:
         ),
     ]
 
-    candidate = ProbabilisticEntityResolver().resolve(
+    candidate = WeightedEntityMatchResolver().resolve(
         records,
         min_confidence=0.5,
     )[0]
@@ -691,7 +691,7 @@ def test_entity_resolver_allows_same_source_id_in_distinct_namespaces() -> None:
         ),
     ]
 
-    candidates = ProbabilisticEntityResolver().resolve(records, min_confidence=0.5)
+    candidates = WeightedEntityMatchResolver().resolve(records, min_confidence=0.5)
 
     assert len(candidates) == 1
     assert candidates[0].left_record == records[0]
@@ -713,7 +713,7 @@ def test_entity_resolver_rejects_duplicate_scopes() -> None:
     )
 
     with pytest.raises(ValueError, match="duplicate scopes"):
-        ProbabilisticEntityResolver().resolve([record, same_scope])
+        WeightedEntityMatchResolver().resolve([record, same_scope])
 
 
 def test_entity_resolver_uses_inclusive_validity_overlap_and_scoped_ids() -> None:
@@ -735,7 +735,7 @@ def test_entity_resolver_uses_inclusive_validity_overlap_and_scoped_ids() -> Non
         valid_from=date(2026, 5, 31),
         valid_until=date(2026, 12, 31),
     )
-    resolver = ProbabilisticEntityResolver()
+    resolver = WeightedEntityMatchResolver()
 
     overlapping = resolver.resolve([left, right], min_confidence=0.5)[0]
     right_after = EntityRecord.model_validate(
@@ -827,7 +827,7 @@ def test_high_similarity_score_is_never_an_accepted_match() -> None:
         attributes={"area": "urban", "cohort": "youth"},
     )
 
-    candidate = ProbabilisticEntityResolver().resolve(
+    candidate = WeightedEntityMatchResolver().resolve(
         [left, right],
         min_confidence=0.5,
     )[0]

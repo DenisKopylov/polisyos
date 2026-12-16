@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from .cache import CachedPageRecord, UrlFetchCache
-from .fetcher import fetch_and_find_in_page, fetch_open_page, find_in_page, source_id_from_url
+from .fetcher import (
+    fetch_and_find_in_page,
+    fetch_open_page,
+    find_in_page,
+    local_source_key_from_url_and_content,
+)
 from .jobs import DeepResearchJobManager
 from .models import (
     ClaimSupportLink,
@@ -42,13 +47,13 @@ from .providers import (
 )
 from .public_indexes import CheckNewsHit, CheckNewsSearchProvider, PublicIndexSearchProvider
 from .scoring import (
-    anti_seo_score,
     build_source_metadata,
     compress_page_to_snippets,
     detect_conflict_score,
     detect_duplicate_source_id,
-    lexical_support_score,
+    lexical_match_score,
     score_search_hit,
+    search_spam_penalty,
     source_rank_key,
 )
 from .security import (
@@ -98,7 +103,6 @@ __all__ = [
     "WebSearchHit",
     "WebSearchProvider",
     "WikipediaOpenSearchProvider",
-    "anti_seo_score",
     "apply_adaptive_query_reformulation",
     "build_research_brief",
     "build_source_metadata",
@@ -109,12 +113,13 @@ __all__ = [
     "fetch_and_find_in_page",
     "fetch_open_page",
     "find_in_page",
-    "lexical_support_score",
+    "lexical_match_score",
+    "local_source_key_from_url_and_content",
     "plan_query_graph",
     "reconstruct_openalex_abstract",
     "sanitize_untrusted_text",
     "score_search_hit",
-    "source_id_from_url",
+    "search_spam_penalty",
     "source_rank_key",
     "validate_content_type",
     "validate_fetch_url",

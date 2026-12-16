@@ -112,7 +112,7 @@ class SourceAdapter(Protocol):
         snapshot: SourceSnapshotManifest,
         ctx: SourceExecutionContext,
         *,
-        identity_resolver: AgentIdentityResolver | None = None,
+        identity_resolver: RegistryEntityIdLookup | None = None,
     ) -> NormalizedArtifactManifest:
         """Produce the normalized parquet output for one source."""
 
@@ -124,7 +124,7 @@ class SourceAdapter(Protocol):
         """Validate one normalized artifact manifest."""
 
 
-class AgentIdentityResolver:
+class RegistryEntityIdLookup:
     """Resolve only direct agent IDs and explicitly named registry identities."""
 
     def __init__(self, registry_frame: pd.DataFrame) -> None:
@@ -257,7 +257,7 @@ class TabularSourceAdapter:
         snapshot: SourceSnapshotManifest,
         ctx: SourceExecutionContext,
         *,
-        identity_resolver: AgentIdentityResolver | None = None,
+        identity_resolver: RegistryEntityIdLookup | None = None,
     ) -> NormalizedArtifactManifest:
         if not snapshot.raw_artifacts:
             raise ValueError(f"Source snapshot for {source.source_id} has no raw artifacts")
@@ -2185,7 +2185,7 @@ def build_default_adapter_registry() -> dict[str, SourceAdapter]:
 
 
 __all__ = [
-    "AgentIdentityResolver",
+    "RegistryEntityIdLookup",
     "SourceAdapter",
     "SourceExecutionContext",
     "TabularSourceAdapter",

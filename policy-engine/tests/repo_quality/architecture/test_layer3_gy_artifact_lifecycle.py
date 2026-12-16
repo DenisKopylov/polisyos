@@ -2992,7 +2992,7 @@ def test_gy_l_accepted_input_uses_only_the_frozen_family(gy_l_complete_live_popu
 
     try:
         with patch.object(owner._VerifiedLoopFamily, "_checked_snapshot", mutate_after_check):
-            accepted = owner.freeze_pre_gx_output_family(family)
+            accepted = owner.capture_admitted_output_family(family)
         assert accepted[owner.PROOFS_PATH] == original
         assert family[owner.PROOFS_PATH] != original
     finally:
@@ -3046,7 +3046,7 @@ def test_gy_l_actual_post_gx_admission_binds_the_entire_emitted_family(
     owner = check_layer3_gy_loop_artifacts
     family, _, _ = gy_l_complete_live_population
     outcome = family[owner.OUTCOME_RUN_PATH]
-    basis = owner.freeze_pre_gx_output_family(family)
+    basis = owner.capture_admitted_output_family(family)
     verification = outcome["gx_validation"]
     assert verification is not None
     assert set(verification["input_artifact_hashes"]) == set(owner.declared_outputs())

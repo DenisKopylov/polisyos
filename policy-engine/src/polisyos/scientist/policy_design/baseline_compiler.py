@@ -282,8 +282,10 @@ class BaselineComparisonCompiler:
             option_ref = _option_ref(row, item.selected_option_ref)
             if option_ref not in buckets:
                 continue
-            candidate_ref = _text(row.get("candidate_ref") or row.get("source_contract_ref"))
-            status = _text(row.get("binding_status") or row.get("status")).casefold()
+            candidate_ref = _to_trimmed_text(
+                row.get("candidate_ref") or row.get("source_contract_ref")
+            )
+            status = _to_trimmed_text(row.get("binding_status") or row.get("status")).casefold()
             if candidate_ref:
                 producer_refs.add("fabric_source_contract")
             if status == "selected" and candidate_ref:
@@ -318,7 +320,9 @@ class BaselineComparisonCompiler:
             option_ref = _option_ref(row, item.selected_option_ref)
             if option_ref not in buckets:
                 continue
-            ref = _text(row.get("support_ref") or row.get("source_id") or row.get("link_id"))
+            ref = _to_trimmed_text(
+                row.get("support_ref") or row.get("source_id") or row.get("link_id")
+            )
             if not ref:
                 continue
             producer_refs.add("scholar_support")
@@ -358,7 +362,7 @@ class BaselineComparisonCompiler:
                 row,
                 ("method_output_refs", "method_output_ref", "result_refs", "result_ref"),
             )
-            method_id = _text(row.get("method_id"))
+            method_id = _to_trimmed_text(row.get("method_id"))
             if method_id:
                 method_refs.add(method_id)
             method_refs.update(output_refs)
@@ -706,13 +710,13 @@ def _rows(payload: Mapping[str, Any], *keys: str) -> list[Mapping[str, Any]]:
 
 
 def _claim_matches(row: Mapping[str, Any], claim_id: str) -> bool:
-    row_claim_id = _text(row.get("claim_id"))
+    row_claim_id = _to_trimmed_text(row.get("claim_id"))
     return not row_claim_id or row_claim_id == claim_id
 
 
 def _option_ref(row: Mapping[str, Any], default: str) -> str:
     return (
-        _text(
+        _to_trimmed_text(
             row.get("option_ref")
             or row.get("selected_option_ref")
             or row.get("baseline_ref")
@@ -738,7 +742,7 @@ def _refs_from_value(value: object) -> set[str]:
         return {text for item in value.values() for text in _refs_from_value(item)}
     if isinstance(value, Iterable):
         return {text for item in value for text in _refs_from_value(item)}
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return {text} if text else set()
 
 
@@ -753,7 +757,7 @@ def _dedupe_strings(values: Iterable[str]) -> list[str]:
     seen: set[str] = set()
     output: list[str] = []
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         seen.add(text)
@@ -775,7 +779,7 @@ def _digest(payload: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

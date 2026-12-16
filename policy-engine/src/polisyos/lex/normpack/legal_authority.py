@@ -188,7 +188,7 @@ def build_legal_authority_report(
         splits.extend(claim_result["splits"])
         issues.extend(claim_result["issues"])
 
-    status = _status_from_issues(issues)
+    status = _worst_issue_status(issues)
     selected_norm_refs = _dedupe(
         [ref for anchor in anchors for ref in _as_text_list(anchor.get("selected_norm_refs"))]
     )
@@ -316,13 +316,13 @@ def _evaluate_claim(
                 )
                 evaluations.append(selected)
             records.append(selected)
-            record_ref = _text(selected.get("legal_authority_record_id"))
+            record_ref = _to_trimmed_text(selected.get("legal_authority_record_id"))
             if record_ref:
                 legal_authority_record_refs.append(record_ref)
             selected_issues = _mapping_list(selected.get("issues"))
             issues.extend(selected_issues)
             grade = _legal_grade(selected)
-            norm_ref = _text(selected.get("norm_ref"))
+            norm_ref = _to_trimmed_text(selected.get("norm_ref"))
             if grade in {"admissible", "proxy_with_limitation", "contested"}:
                 authority_type_selected = True
                 if norm_ref:
@@ -333,16 +333,16 @@ def _evaluate_claim(
                     rejected_norm_refs.append(norm_ref)
                 if grade in {"context_only", "blocked"} and norm_ref:
                     context_only_norm_refs.append(norm_ref)
-                blocker_ref = _text(selected.get("blocker_ref"))
+                blocker_ref = _to_trimmed_text(selected.get("blocker_ref"))
                 if blocker_ref:
                     legal_authority_blocker_refs.append(blocker_ref)
-                segment_ref = _text(selected.get("claim_segment_ref"))
+                segment_ref = _to_trimmed_text(selected.get("claim_segment_ref"))
                 if segment_ref:
                     blocked_segment_refs.append(segment_ref)
             for rejected in evaluations:
                 if rejected is selected:
                     continue
-                rejected_ref = _text(rejected.get("norm_ref"))
+                rejected_ref = _to_trimmed_text(rejected.get("norm_ref"))
                 rejected_grade = _legal_grade(rejected)
                 if rejected_ref and rejected_ref not in selected_norm_refs:
                     rejected_norm_refs.append(rejected_ref)
@@ -473,11 +473,11 @@ def _evaluate_norm_for_segment(
             reason_code="legal_authority_llm_candidate_not_authority",
         )
     for field_name in ("norm_version_ref", "source_provenance_ref"):
-        if not _text(norm_for_segment.get(field_name)):
+        if not _to_trimmed_text(norm_for_segment.get(field_name)):
             missing.append(field_name)
 
     claim_jurisdiction = requirement.jurisdiction or _claim_jurisdiction(claim, target_context)
-    norm_jurisdiction = _text(norm_for_segment.get("jurisdiction"))
+    norm_jurisdiction = _to_trimmed_text(norm_for_segment.get("jurisdiction"))
     fallback = _fallback_resolution(
         from_jurisdiction=claim_jurisdiction,
         to_jurisdiction=norm_jurisdiction,
@@ -527,7 +527,7 @@ def _evaluate_norm_for_segment(
             )
         )
 
-    norm_actor_ref = _text(
+    norm_actor_ref = _to_trimmed_text(
         norm_for_segment.get("competent_actor_ref")
         or norm_for_segment.get("competent_authority")
         or norm_for_segment.get("competence")
@@ -540,13 +540,13 @@ def _evaluate_norm_for_segment(
         missing.append("instrument_types")
     if _norm_hierarchy_depth(norm_for_segment) < requirement.required_hierarchy_depth:
         missing.append("hierarchy_depth")
-    if authority_type in {"implementing", "delegating", "enabling"} and not _text(
+    if authority_type in {"implementing", "delegating", "enabling"} and not _to_trimmed_text(
         norm_for_segment.get("implementation_authority_ref")
         or norm_for_segment.get("implementation_authority")
     ):
         missing.append("implementation_authority_ref")
     elif authority_type in {"implementing", "delegating", "enabling"}:
-        norm_implementation_ref = _text(
+        norm_implementation_ref = _to_trimmed_text(
             norm_for_segment.get("implementation_authority_ref")
             or norm_for_segment.get("implementation_authority")
         )
@@ -555,12 +555,12 @@ def _evaluate_norm_for_segment(
             and norm_implementation_ref not in requirement.required_implementation_authority_refs
         ):
             missing.append("implementation_authority_ref_mismatch")
-    if authority_type == "funding" and not _text(
+    if authority_type == "funding" and not _to_trimmed_text(
         norm_for_segment.get("fiscal_authority_ref") or norm_for_segment.get("fiscal_authority")
     ):
         missing.append("fiscal_authority_ref")
     elif authority_type == "funding":
-        norm_fiscal_ref = _text(
+        norm_fiscal_ref = _to_trimmed_text(
             norm_for_segment.get("fiscal_authority_ref") or norm_for_segment.get("fiscal_authority")
         )
         if requirement.required_fiscal_authority_refs and norm_fiscal_ref not in (
@@ -571,7 +571,7 @@ def _evaluate_norm_for_segment(
         missing.append("legal_effective_window")
     elif not _segment_within_norm_window(segment, norm_for_segment):
         missing.append("legal_effective_window_overlap")
-    if _text(norm_for_segment.get("source_authority")) == "":
+    if _to_trimmed_text(norm_for_segment.get("source_authority")) == "":
         missing.append("source_authority")
     if missing:
         issues.append(
@@ -592,9 +592,9 @@ def _evaluate_norm_for_segment(
             )
         )
 
-    conflict_state = _text(norm_for_segment.get("conflict_state")).casefold()
-    preemption_state = _text(norm_for_segment.get("preemption_state")).casefold()
-    supersession_state = _text(norm_for_segment.get("supersession_state")).casefold()
+    conflict_state = _to_trimmed_text(norm_for_segment.get("conflict_state")).casefold()
+    preemption_state = _to_trimmed_text(norm_for_segment.get("preemption_state")).casefold()
+    supersession_state = _to_trimmed_text(norm_for_segment.get("supersession_state")).casefold()
     if supersession_state in {"superseded", "blocked"} or conflict_state in {
         "blocked",
         "conflict",
@@ -662,8 +662,8 @@ def _authority_record(
     reason_code: str,
 ) -> dict[str, Any]:
     norm_id = _norm_id(norm)
-    start = _text(segment.get("start")) or _text(norm.get("effective_from"))
-    end = _text(segment.get("end")) or None
+    start = _to_trimmed_text(segment.get("start")) or _to_trimmed_text(norm.get("effective_from"))
+    end = _to_trimmed_text(segment.get("end")) or None
     segment_ref = _segment_ref(claim_id, authority_type, start, end)
     record_id = _record_ref(claim_id, authority_type, norm_id, start, end)
     legacy_grade = _legacy_grade(legal_admissibility_grade)
@@ -673,48 +673,51 @@ def _authority_record(
         "schema_version": LEGAL_AUTHORITY_RECORD_SCHEMA_VERSION,
         "legal_authority_record_id": record_id,
         "legal_requirement_ref": requirement.requirement_id,
-        "claim_ref": _text(claim.get("claim_ref")) or claim_id,
+        "claim_ref": _to_trimmed_text(claim.get("claim_ref")) or claim_id,
         "claim_id": claim_id,
         "claim_segment_ref": segment_ref,
         "norm_ref": norm_id,
-        "norm_version_ref": _text(norm.get("norm_version_ref")),
-        "source_provenance_ref": _text(norm.get("source_provenance_ref")),
-        "jurisdiction": _text(norm.get("jurisdiction")),
-        "jurisdiction_fallback_policy_ref": _text(fallback.get("policy_ref")),
+        "norm_version_ref": _to_trimmed_text(norm.get("norm_version_ref")),
+        "source_provenance_ref": _to_trimmed_text(norm.get("source_provenance_ref")),
+        "jurisdiction": _to_trimmed_text(norm.get("jurisdiction")),
+        "jurisdiction_fallback_policy_ref": _to_trimmed_text(fallback.get("policy_ref")),
         "fallback_path": _as_text_list(fallback.get("path")),
-        "fallback_disposition": _text(fallback.get("disposition")) or "none",
+        "fallback_disposition": _to_trimmed_text(fallback.get("disposition")) or "none",
         "required_hierarchy_depth": requirement.required_hierarchy_depth,
-        "authority_basis": _text(norm.get("authority_basis"))
-        or _text(norm.get("source_authority")),
+        "authority_basis": _to_trimmed_text(norm.get("authority_basis"))
+        or _to_trimmed_text(norm.get("source_authority")),
         "authority_type": authority_type,
         "authority_types": [authority_type],
-        "competent_actor_ref": _text(
+        "competent_actor_ref": _to_trimmed_text(
             norm.get("competent_actor_ref")
             or norm.get("competent_authority")
             or norm.get("competence")
         ),
-        "hierarchy_position": _text(norm.get("hierarchy_position") or norm.get("authority_level")),
+        "hierarchy_position": _to_trimmed_text(
+            norm.get("hierarchy_position") or norm.get("authority_level")
+        ),
         "instrument_types": _as_text_list(norm.get("instrument_types"))
         or _as_text_list(norm.get("policy_instrument")),
-        "implementation_authority_ref": _text(
+        "implementation_authority_ref": _to_trimmed_text(
             norm.get("implementation_authority_ref") or norm.get("implementation_authority")
         ),
-        "fiscal_authority_ref": _text(
+        "fiscal_authority_ref": _to_trimmed_text(
             norm.get("fiscal_authority_ref") or norm.get("fiscal_authority")
         ),
-        "legal_as_of": _text(norm.get("legal_as_of")) or _text(norm.get("as_of")),
+        "legal_as_of": _to_trimmed_text(norm.get("legal_as_of"))
+        or _to_trimmed_text(norm.get("as_of")),
         "legal_effective_window": _legal_effective_window(norm),
         "policy_effective_window": _window_payload(
             claim.get("policy_effective_window") or claim.get("implementation_period")
         ),
         "implementation_period": _window_payload(claim.get("implementation_period")),
         "fiscal_period": _window_payload(claim.get("fiscal_period")),
-        "publication_time": _text(claim.get("publication_time")),
-        "replay_time": _text(claim.get("replay_time")),
-        "preemption_state": _text(norm.get("preemption_state")) or "not_assessed",
-        "conflict_state": _text(norm.get("conflict_state")) or "clear",
-        "supersession_state": _text(norm.get("supersession_state")) or "current",
-        "contestability_or_appeal_ref": _text(
+        "publication_time": _to_trimmed_text(claim.get("publication_time")),
+        "replay_time": _to_trimmed_text(claim.get("replay_time")),
+        "preemption_state": _to_trimmed_text(norm.get("preemption_state")) or "not_assessed",
+        "conflict_state": _to_trimmed_text(norm.get("conflict_state")) or "clear",
+        "supersession_state": _to_trimmed_text(norm.get("supersession_state")) or "current",
+        "contestability_or_appeal_ref": _to_trimmed_text(
             norm.get("contestability_or_appeal_ref") or norm.get("appeal_ref")
         ),
         "legal_admissibility_grade": legal_admissibility_grade,
@@ -730,8 +733,9 @@ def _authority_record(
         "limitation_ref": f"legal-authority-limitation:{record_id}"
         if legal_admissibility_grade == "proxy_with_limitation"
         else None,
-        "rule_version_ref": _text(norm.get("rule_version_ref")) or LEGAL_AUTHORITY_RULE_VERSION,
-        "authority_profile_ref": _text(
+        "rule_version_ref": _to_trimmed_text(norm.get("rule_version_ref"))
+        or LEGAL_AUTHORITY_RULE_VERSION,
+        "authority_profile_ref": _to_trimmed_text(
             claim.get("authority_profile_ref") or claim.get("authority_profile")
         ),
         "producer_artifact_ref": producer_artifact_ref,
@@ -741,11 +745,11 @@ def _authority_record(
         "scope_predicates": requirement.scope_predicates.model_dump(mode="json"),
         "reason_code": reason_code,
         "issues": [dict(issue) for issue in issues],
-        "capability_ref": _text(norm.get("capability_ref")),
-        "construct_ref": _text(norm.get("construct_ref")),
-        "capability_index_ref": _text(norm.get("capability_index_ref")),
-        "construct_registry_ref": _text(norm.get("construct_registry_ref")),
-        "authority_composition_rule_ref": _text(
+        "capability_ref": _to_trimmed_text(norm.get("capability_ref")),
+        "construct_ref": _to_trimmed_text(norm.get("construct_ref")),
+        "capability_index_ref": _to_trimmed_text(norm.get("capability_index_ref")),
+        "construct_registry_ref": _to_trimmed_text(norm.get("construct_registry_ref")),
+        "authority_composition_rule_ref": _to_trimmed_text(
             norm.get("authority_composition_rule_ref") or norm.get("rule_version_ref")
         ),
         "lex_normative_fact_refs": _as_text_list(norm.get("lex_normative_fact_refs")),
@@ -780,7 +784,9 @@ def _blocked_record_without_norm(
         norm={
             "norm_id": None,
             "jurisdiction": requirement.jurisdiction or _claim_jurisdiction(claim, target_context),
-            "legal_as_of": _text(target_context.get("as_of") or target_context.get("as_of_iso")),
+            "legal_as_of": _to_trimmed_text(
+                target_context.get("as_of") or target_context.get("as_of_iso")
+            ),
             "rule_version_ref": LEGAL_AUTHORITY_RULE_VERSION,
         },
         requirement=requirement,
@@ -802,20 +808,20 @@ def _claim_window_split(
     segment: Mapping[str, str | None],
     selected: Mapping[str, Any],
 ) -> dict[str, Any]:
-    start = _text(segment.get("start"))
-    end = _text(segment.get("end"))
+    start = _to_trimmed_text(segment.get("start"))
+    end = _to_trimmed_text(segment.get("end"))
     return {
         "schema_version": LEGAL_WINDOW_SPLIT_SCHEMA_VERSION,
         "claim_segment_ref": _segment_ref(claim_id, authority_type, start, end),
-        "split_reason": _text(segment.get("split_reason")) or "legal_competence_window",
+        "split_reason": _to_trimmed_text(segment.get("split_reason")) or "legal_competence_window",
         "source_claim_ref": claim_id,
         "legal_window_start": start,
         "legal_window_end": end,
         "legal_segment_disposition": _legal_grade(selected),
-        "segment_disposition": _text(selected.get("admissibility_grade")),
+        "segment_disposition": _to_trimmed_text(selected.get("admissibility_grade")),
         "segment_authority_types": [authority_type],
-        "segment_blocker_ref": _text(selected.get("blocker_ref")),
-        "segment_limitation_ref": _text(selected.get("limitation_ref")),
+        "segment_blocker_ref": _to_trimmed_text(selected.get("blocker_ref")),
+        "segment_limitation_ref": _to_trimmed_text(selected.get("limitation_ref")),
         "rejoin_policy": "preserve_weakest_segment_disposition",
     }
 
@@ -889,7 +895,7 @@ def _claim_requires_legal_authority(
             return True
     if _as_text_list(claim.get("required_authority_types") or claim.get("authority_types")):
         return True
-    profile = _text(
+    profile = _to_trimmed_text(
         claim.get("authority_profile")
         or claim.get("requested_authority_level")
         or target_context.get("authority_profile")
@@ -929,7 +935,7 @@ def _claim_segments(
             or target_context.get("implementation_period")
             or target_context.get("policy_effective_window")
         )
-    default_start = claim_window.get("start") or _text(target_context.get("as_of"))
+    default_start = claim_window.get("start") or _to_trimmed_text(target_context.get("as_of"))
     default_end = claim_window.get("end")
     for norm in candidate_norms:
         windows = _mapping_list(norm.get("competence_windows"))
@@ -937,8 +943,8 @@ def _claim_segments(
             continue
         segments: list[dict[str, str | None]] = []
         for window in windows:
-            start = _text(window.get("start") or window.get("legal_window_start"))
-            end = _text(window.get("end") or window.get("legal_window_end"))
+            start = _to_trimmed_text(window.get("start") or window.get("legal_window_start"))
+            end = _to_trimmed_text(window.get("end") or window.get("legal_window_end"))
             segments.append(
                 {
                     "start": _max_date_text(default_start, start),
@@ -973,7 +979,7 @@ def _select_authority_evaluation(
         evaluations,
         key=lambda record: (
             order.get(_legal_grade(record), 99),
-            _text(record.get("norm_ref")),
+            _to_trimmed_text(record.get("norm_ref")),
         ),
     )[0]
 
@@ -988,14 +994,14 @@ def _fallback_resolution(
 ) -> dict[str, Any]:
     if not from_jurisdiction or not to_jurisdiction or from_jurisdiction == to_jurisdiction:
         return {"disposition": "none", "path": []}
-    instrument = _first_text(
+    instrument = _first_nonempty_text(
         claim.get("policy_instrument"),
         claim.get("instrument_type"),
     )
     for rule in _mapping_list(config.get("rules")):
-        if _text(rule.get("from_jurisdiction")) != from_jurisdiction:
+        if _to_trimmed_text(rule.get("from_jurisdiction")) != from_jurisdiction:
             continue
-        if _text(rule.get("to_jurisdiction")) != to_jurisdiction:
+        if _to_trimmed_text(rule.get("to_jurisdiction")) != to_jurisdiction:
             continue
         allowed_types = set(_as_text_list(rule.get("authority_types")))
         if allowed_types and authority_type not in allowed_types:
@@ -1003,10 +1009,14 @@ def _fallback_resolution(
         allowed_instruments = set(_as_text_list(rule.get("instrument_types")))
         if allowed_instruments and instrument and instrument not in allowed_instruments:
             continue
-        if _text(rule.get("disposition")).casefold() not in {"allowed", "configured", "pass"}:
+        if _to_trimmed_text(rule.get("disposition")).casefold() not in {
+            "allowed",
+            "configured",
+            "pass",
+        }:
             continue
         return {
-            "policy_ref": _text(rule.get("policy_ref") or config.get("config_ref")),
+            "policy_ref": _to_trimmed_text(rule.get("policy_ref") or config.get("config_ref")),
             "path": [from_jurisdiction, to_jurisdiction],
             "disposition": "configured",
             "blocked": False,
@@ -1023,11 +1033,11 @@ def _window_override(
     segment: Mapping[str, str | None],
 ) -> dict[str, Any]:
     windows = _mapping_list(norm.get("competence_windows"))
-    start = _text(segment.get("start"))
-    end = _text(segment.get("end"))
+    start = _to_trimmed_text(segment.get("start"))
+    end = _to_trimmed_text(segment.get("end"))
     for window in windows:
-        window_start = _text(window.get("start") or window.get("legal_window_start"))
-        window_end = _text(window.get("end") or window.get("legal_window_end"))
+        window_start = _to_trimmed_text(window.get("start") or window.get("legal_window_start"))
+        window_end = _to_trimmed_text(window.get("end") or window.get("legal_window_end"))
         if window_start == start and window_end == end:
             return dict(window)
         if _windows_overlap(
@@ -1044,7 +1054,9 @@ def _instrument_matches(
     *,
     requirement: LegalAuthorityRequirementSpec,
 ) -> bool:
-    claim_instrument = _first_text(claim.get("policy_instrument"), claim.get("instrument_type"))
+    claim_instrument = _first_nonempty_text(
+        claim.get("policy_instrument"), claim.get("instrument_type")
+    )
     required_instruments = set(requirement.required_instrument_classes)
     if not claim_instrument and not required_instruments:
         return True
@@ -1058,7 +1070,7 @@ def _instrument_matches(
 
 def _has_effective_window(norm: Mapping[str, Any]) -> bool:
     window = _legal_effective_window(norm)
-    return bool(window.get("start") or _text(norm.get("effective_from")))
+    return bool(window.get("start") or _to_trimmed_text(norm.get("effective_from")))
 
 
 def _segment_within_norm_window(
@@ -1066,10 +1078,12 @@ def _segment_within_norm_window(
     norm: Mapping[str, Any],
 ) -> bool:
     effective = _legal_effective_window(norm)
-    effective_start = _parse_date(effective.get("start") or _text(norm.get("effective_from")))
-    effective_end = _parse_date(effective.get("end") or _text(norm.get("effective_to")))
-    segment_start = _parse_date(_text(segment.get("start")))
-    segment_end = _parse_date(_text(segment.get("end")))
+    effective_start = _parse_date(
+        effective.get("start") or _to_trimmed_text(norm.get("effective_from"))
+    )
+    effective_end = _parse_date(effective.get("end") or _to_trimmed_text(norm.get("effective_to")))
+    segment_start = _parse_date(_to_trimmed_text(segment.get("start")))
+    segment_end = _parse_date(_to_trimmed_text(segment.get("end")))
     if effective_start and segment_end and segment_end < effective_start:
         return False
     return not (effective_end and segment_start and segment_start > effective_end)
@@ -1088,15 +1102,17 @@ def _legal_effective_window(norm: Mapping[str, Any]) -> dict[str, str | None]:
 def _window_payload(value: object) -> dict[str, str | None]:
     if isinstance(value, Mapping):
         return {
-            "start": _text(value.get("start") or value.get("valid_from") or value.get("from")),
-            "end": _text(value.get("end") or value.get("valid_to") or value.get("to")),
+            "start": _to_trimmed_text(
+                value.get("start") or value.get("valid_from") or value.get("from")
+            ),
+            "end": _to_trimmed_text(value.get("end") or value.get("valid_to") or value.get("to")),
         }
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text:
         return {"start": None, "end": None}
     if "/" in text:
         start, end = text.split("/", 1)
-        return {"start": _text(start), "end": _text(end)}
+        return {"start": _to_trimmed_text(start), "end": _to_trimmed_text(end)}
     return {"start": text, "end": None}
 
 
@@ -1151,11 +1167,11 @@ def _anchor_reason_code(grade: str) -> str:
 
 def _primary_reason_code(issues: Sequence[Mapping[str, Any]], missing: Sequence[str]) -> str:
     for issue in issues:
-        code = _text(issue.get("code"))
+        code = _to_trimmed_text(issue.get("code"))
         if code == "legal_authority_type_not_carried_by_norm":
             return code
     for issue in issues:
-        code = _text(issue.get("code"))
+        code = _to_trimmed_text(issue.get("code"))
         if code:
             return code
     if missing:
@@ -1167,7 +1183,7 @@ def _claim_jurisdiction(
     claim: Mapping[str, Any],
     target_context: Mapping[str, Any],
 ) -> str:
-    return _first_text(
+    return _first_nonempty_text(
         claim.get("jurisdiction"),
         claim.get("jurisdiction_norm"),
         target_context.get("jurisdiction"),
@@ -1185,11 +1201,13 @@ def _no_anchor_rationale(claim: Mapping[str, Any]) -> str | None:
 
 
 def _is_llm_candidate(norm: Mapping[str, Any]) -> bool:
-    provenance = _text(norm.get("provenance_kind") or norm.get("source_class")).casefold()
+    provenance = _to_trimmed_text(
+        norm.get("provenance_kind") or norm.get("source_class")
+    ).casefold()
     return (
         provenance in _LLM_PROVENANCE_KINDS
-        or _text(norm.get("norm_id")).startswith("llm-")
-        or _text(norm.get("norm_id")).startswith("llm:")
+        or _to_trimmed_text(norm.get("norm_id")).startswith("llm-")
+        or _to_trimmed_text(norm.get("norm_id")).startswith("llm:")
     )
 
 
@@ -1202,11 +1220,11 @@ def _norms_from_capability_bindings(
         if not _lex_capability(binding):
             continue
         metadata = _mapping(binding.get("metadata"))
-        capability_ref = _text(
+        capability_ref = _to_trimmed_text(
             binding.get("selected_capability_ref") or binding.get("capability_ref")
         )
         norm_ref = (
-            _text(metadata.get("norm_ref"))
+            _to_trimmed_text(metadata.get("norm_ref"))
             or _first_text_from_assets(binding.get("source_assets"))
             or capability_ref
         )
@@ -1222,44 +1240,47 @@ def _norms_from_capability_bindings(
         norms.append(
             {
                 "norm_id": norm_ref,
-                "norm_version_ref": _text(metadata.get("norm_version_ref"))
+                "norm_version_ref": _to_trimmed_text(metadata.get("norm_version_ref"))
                 or f"{norm_ref}@capability",
-                "source_provenance_ref": _text(metadata.get("source_provenance_ref"))
+                "source_provenance_ref": _to_trimmed_text(metadata.get("source_provenance_ref"))
                 or _first_ref(metadata.get("lex_normative_fact_refs"))
                 or capability_ref,
-                "jurisdiction": _text(metadata.get("jurisdiction"))
-                or _text(binding.get("geography"))
+                "jurisdiction": _to_trimmed_text(metadata.get("jurisdiction"))
+                or _to_trimmed_text(binding.get("geography"))
                 or "UA",
                 "authority_types": _as_text_list(metadata.get("authority_types"))
                 or ["implementing"],
-                "competent_actor_ref": _text(metadata.get("competent_actor_ref")),
+                "competent_actor_ref": _to_trimmed_text(metadata.get("competent_actor_ref")),
                 "instrument_types": _as_text_list(metadata.get("instrument_types")),
-                "implementation_authority_ref": _text(metadata.get("implementation_authority_ref")),
-                "fiscal_authority_ref": _text(metadata.get("fiscal_authority_ref")),
-                "hierarchy_position": _text(metadata.get("hierarchy_position"))
-                or _text(metadata.get("authority_level")),
+                "implementation_authority_ref": _to_trimmed_text(
+                    metadata.get("implementation_authority_ref")
+                ),
+                "fiscal_authority_ref": _to_trimmed_text(metadata.get("fiscal_authority_ref")),
+                "hierarchy_position": _to_trimmed_text(metadata.get("hierarchy_position"))
+                or _to_trimmed_text(metadata.get("authority_level")),
                 "hierarchy_depth": metadata.get("hierarchy_depth"),
-                "source_authority": _text(metadata.get("source_authority"))
-                or _text(metadata.get("authority_basis")),
-                "authority_basis": _text(metadata.get("authority_basis"))
-                or _text(metadata.get("source_authority")),
+                "source_authority": _to_trimmed_text(metadata.get("source_authority"))
+                or _to_trimmed_text(metadata.get("authority_basis")),
+                "authority_basis": _to_trimmed_text(metadata.get("authority_basis"))
+                or _to_trimmed_text(metadata.get("source_authority")),
                 "effective_from": effective_window.get("start"),
                 "effective_to": effective_window.get("end"),
                 "legal_effective_window": effective_window,
-                "legal_as_of": _text(metadata.get("legal_as_of")),
-                "preemption_state": _text(metadata.get("preemption_state")) or "clear",
-                "conflict_state": _text(metadata.get("conflict_state")) or "clear",
-                "supersession_state": _text(metadata.get("supersession_state")) or "current",
-                "rule_version_ref": _text(
+                "legal_as_of": _to_trimmed_text(metadata.get("legal_as_of")),
+                "preemption_state": _to_trimmed_text(metadata.get("preemption_state")) or "clear",
+                "conflict_state": _to_trimmed_text(metadata.get("conflict_state")) or "clear",
+                "supersession_state": _to_trimmed_text(metadata.get("supersession_state"))
+                or "current",
+                "rule_version_ref": _to_trimmed_text(
                     binding.get("authority_composition_rule_ref") or binding.get("rule_version_ref")
                 )
                 or LEGAL_AUTHORITY_RULE_VERSION,
                 "provenance_kind": "deterministic_producer",
                 "capability_ref": capability_ref,
-                "construct_ref": _text(binding.get("construct_ref")),
-                "capability_index_ref": _text(binding.get("capability_index_ref")),
-                "construct_registry_ref": _text(binding.get("construct_registry_ref")),
-                "authority_composition_rule_ref": _text(
+                "construct_ref": _to_trimmed_text(binding.get("construct_ref")),
+                "capability_index_ref": _to_trimmed_text(binding.get("capability_index_ref")),
+                "construct_registry_ref": _to_trimmed_text(binding.get("construct_registry_ref")),
+                "authority_composition_rule_ref": _to_trimmed_text(
                     binding.get("authority_composition_rule_ref") or binding.get("rule_version_ref")
                 ),
                 "lex_normative_fact_refs": _as_text_list(metadata.get("lex_normative_fact_refs")),
@@ -1276,7 +1297,7 @@ def _norms_from_capability_bindings(
 
 def _lex_capability(binding: Mapping[str, Any]) -> bool:
     modalities = {item.casefold() for item in _as_text_list(binding.get("modality"))}
-    mode = _text(binding.get("evidence_mode")).casefold()
+    mode = _to_trimmed_text(binding.get("evidence_mode")).casefold()
     metadata = _mapping(binding.get("metadata"))
     if "lex_norm" in modalities:
         return True
@@ -1312,7 +1333,7 @@ def _first_ref(value: object) -> str:
 
 def _first_text_from_assets(value: object) -> str:
     for asset in _mapping_list(value):
-        ref = _text(asset.get("ref"))
+        ref = _to_trimmed_text(asset.get("ref"))
         if ref:
             return ref
     return ""
@@ -1340,11 +1361,11 @@ def _segment_ref(
 
 
 def _norm_id(norm: Mapping[str, Any]) -> str:
-    return _text(norm.get("norm_id") or norm.get("id") or norm.get("artifact_id"))
+    return _to_trimmed_text(norm.get("norm_id") or norm.get("id") or norm.get("artifact_id"))
 
 
 def _claim_id(claim: Mapping[str, Any], index: int) -> str:
-    return _text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
+    return _to_trimmed_text(claim.get("claim_id") or claim.get("id") or f"claim_{index + 1}")
 
 
 def _stable_ref(payload: Mapping[str, Any]) -> str:
@@ -1375,7 +1396,7 @@ def _authority_envelope() -> dict[str, tuple[str, ...] | str]:
     }
 
 
-def _status_from_issues(issues: Sequence[Mapping[str, Any]]) -> str:
+def _worst_issue_status(issues: Sequence[Mapping[str, Any]]) -> str:
     if any(issue.get("severity") == "fail" for issue in issues):
         return "fail"
     if any(issue.get("severity") == "warn" for issue in issues):
@@ -1401,7 +1422,7 @@ def _legal_requirement_specs(
     if not claims:
         return ()
     return compile_legal_authority_requirements(
-        run_id=_text(target_context.get("run_id")) or "lex-legal-authority",
+        run_id=_to_trimmed_text(target_context.get("run_id")) or "lex-legal-authority",
         target_context=target_context,
         claims=claims,
         jurisdiction_fallback_config=jurisdiction_fallback_config,
@@ -1431,10 +1452,10 @@ def _claim_from_requirement(requirement: LegalAuthorityRequirementSpec) -> dict[
 
 
 def _legal_grade(record: Mapping[str, Any]) -> str:
-    grade = _text(record.get("legal_admissibility_grade"))
+    grade = _to_trimmed_text(record.get("legal_admissibility_grade"))
     if grade:
         return grade
-    return _modern_grade(_text(record.get("admissibility_grade")))
+    return _modern_grade(_to_trimmed_text(record.get("admissibility_grade")))
 
 
 def _modern_grade(legacy_grade: str) -> str:
@@ -1501,7 +1522,9 @@ def _norm_hierarchy_depth(norm: Mapping[str, Any]) -> int:
             return int(explicit)
     except (TypeError, ValueError):
         pass
-    hierarchy = _text(norm.get("hierarchy_position") or norm.get("authority_level")).casefold()
+    hierarchy = _to_trimmed_text(
+        norm.get("hierarchy_position") or norm.get("authority_level")
+    ).casefold()
     if hierarchy in {"local", "municipal", "regional", "oblast"}:
         return 2
     if hierarchy in {"national", "statute", "constitutional", "constitution"}:
@@ -1513,10 +1536,10 @@ def _windows_overlap(
     left: Mapping[str, str | None],
     right: Mapping[str, str | None],
 ) -> bool:
-    left_start = _parse_date(_text(left.get("start")))
-    left_end = _parse_date(_text(left.get("end")))
-    right_start = _parse_date(_text(right.get("start")))
-    right_end = _parse_date(_text(right.get("end")))
+    left_start = _parse_date(_to_trimmed_text(left.get("start")))
+    left_end = _parse_date(_to_trimmed_text(left.get("end")))
+    right_start = _parse_date(_to_trimmed_text(right.get("start")))
+    right_end = _parse_date(_to_trimmed_text(right.get("end")))
     if left_start and right_end and left_start > right_end:
         return False
     return not (right_start and left_end and right_start > left_end)
@@ -1532,7 +1555,7 @@ def _mapping_list(value: object) -> list[dict[str, Any]]:
 
 def _as_text_list(value: object) -> list[str]:
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return [text] if text else []
     if isinstance(value, Mapping):
         refs: list[str] = []
@@ -1551,7 +1574,7 @@ def _dedupe(values: Sequence[str]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if not text or text in seen:
             continue
         result.append(text)
@@ -1559,20 +1582,20 @@ def _dedupe(values: Sequence[str]) -> list[str]:
     return result
 
 
-def _first_text(*values: object) -> str:
+def _first_nonempty_text(*values: object) -> str:
     for value in values:
-        text = _text(value)
+        text = _to_trimmed_text(value)
         if text:
             return text
     return ""
 
 
 def _optional_text(value: object) -> str | None:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return text or None
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

@@ -1,0 +1,36 @@
+id = "2026-12-16-scholar-evidence-names"
+title = "Clarify Scholar source matching and candidate evidence"
+type = "changed"
+component = "scholar"
+owner = "team-polisyos"
+summary = "The experimental Python helpers describe local source identity, token overlap, search penalties and policy case evidence. A lexical match leaves the truth of a claim open."
+evidence = [
+  "tests/unit/scholar/search/test_scoring.py",
+  "tests/unit/scholar/search/test_source_binding.py",
+  "tests/unit/scholar/_impl/test_spine.py",
+  "tests/unit/runtime/quality/test_wave10_producer_spine_interfaces.py",
+]
+compatibility = "Breaking import changes for experimental Scholar callers. Persisted source keys, score fields and HTTP schemas retain their meanings."
+change_class = "python-public-api"
+surface_classification = "public_experimental: polisyos.scholar and polisyos.scholar.search"
+migration = "Update all four imports together using the Scholar migration table. The old spellings are unavailable."
+api = "The helper signatures and return types stay the same."
+limitations = "The local source key does not prove independence, and a high token overlap does not authorize a claim."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/scholar/README.md"]
+runbook_docs = []
+
+[[compatibility_change]]
+id = "scholar-evidence-helper-imports"
+change_class = "python-public-api"
+impact = "breaking"
+surface = "public_experimental: polisyos.scholar and polisyos.scholar.search"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "Migrate experimental Scholar imports to the policy case binding, local source key, lexical match and search spam penalty helpers."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/scholar/README.md"]
+runbook_docs = []

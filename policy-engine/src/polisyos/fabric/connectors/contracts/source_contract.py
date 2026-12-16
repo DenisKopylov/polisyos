@@ -9,7 +9,7 @@ from typing import Any, ClassVar, Final, Literal, Protocol, overload
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 from polisyos.core.canon import content_hash as compute_content_hash
-from polisyos.fabric.numerics.finite import ensure_probability
+from polisyos.fabric.numerics.finite import ensure_unit_interval
 from polisyos.fabric.quality.processing_guarantees import (
     ProcessingGuarantee,
     ProcessingGuaranteeContract,
@@ -255,7 +255,7 @@ class SourceContractQuality(BaseModel):
     @field_validator("min_quality_score", mode="before")
     @classmethod
     def _validate_min_quality_score(cls, value: object) -> float:
-        return ensure_probability(value, what="min_quality_score")
+        return ensure_unit_interval(value, what="min_quality_score")
 
 
 class SourceContractSLA(BaseModel):

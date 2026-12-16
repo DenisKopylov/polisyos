@@ -24,12 +24,12 @@ from polisyos.foundry.plugins.economics.mechanisms import (
     TransferMechanism,
 )
 from polisyos.foundry.plugins.economics.objectives import (
-    GDPObjective,
-    GiniObjective,
-    RawlsianWelfare,
-    SocialWelfareObjective,
+    MaximinUtilityObjective,
+    TotalActiveIncomeObjective,
     UnemploymentObjective,
     UtilitarianWelfare,
+    WealthGiniObjective,
+    WeightedSocialWelfareObjective,
 )
 from polisyos.foundry.plugins.economics.rewards import EconomicReward
 from polisyos.foundry.plugins.economics.state import EconomicState
@@ -94,12 +94,12 @@ class EconomicsPlugin(DomainPlugin[EconomicState]):
 
     def get_objectives(self) -> dict[str, ObjectiveProtocol[EconomicState]]:
         objectives: dict[str, ObjectiveProtocol[EconomicState]] = {
-            "gdp": GDPObjective(),
-            "gini": GiniObjective(),
+            "gdp": TotalActiveIncomeObjective(),
+            "gini": WealthGiniObjective(),
             "unemployment": UnemploymentObjective(),
-            "social_welfare": SocialWelfareObjective(),
+            "social_welfare": WeightedSocialWelfareObjective(),
             "utilitarian": UtilitarianWelfare(),
-            "rawlsian": RawlsianWelfare(),
+            "rawlsian": MaximinUtilityObjective(),
         }
         objectives.update(self._custom_objectives)
         return objectives

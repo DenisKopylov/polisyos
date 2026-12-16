@@ -397,7 +397,7 @@ export function isAuthenticatedVerificationRecord(
 }
 
 /** Unknown server text cannot add an authority claim to a public error. */
-export function publicVerificationReason(
+export function joinPublicVerificationReasonCodes(
   reasonCodes: VerificationReport["reason_codes"],
 ): string {
   return reasonCodes.join(", ") || "verification_not_established";

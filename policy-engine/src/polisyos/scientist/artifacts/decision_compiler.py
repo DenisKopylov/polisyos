@@ -379,8 +379,8 @@ def compile_public_decision_artifact(
         decision_context["public_export_status"] = "blocked"
     artifact = {
         "schema_version": DECISION_ARTIFACT_SCHEMA_VERSION,
-        "run_id": _text(run_id) or "unknown",
-        "title": _text(title) or "Public policy decision artifact",
+        "run_id": _to_trimmed_text(run_id) or "unknown",
+        "title": _to_trimmed_text(title) or "Public policy decision artifact",
         "decision_context": decision_context,
         "recommendations": recommendations,
         "supporting_claims": supporting_claims,
@@ -514,7 +514,7 @@ def compile_publishable_decision_artifact(
             policy_design_case=policy_design_case,
             surface="final_artifact",
             source_payload=artifact,
-            source_ref=_text(artifact.get("refs", {}).get("decision_artifact_ref"))
+            source_ref=_to_trimmed_text(artifact.get("refs", {}).get("decision_artifact_ref"))
             if isinstance(artifact.get("refs"), Mapping)
             else None,
         )
@@ -575,7 +575,9 @@ def compile_publishable_decision_artifact(
                     policy_design_case=policy_design_case,
                     surface="final_artifact",
                     source_payload=blocked_artifact,
-                    source_ref=_text(blocked_artifact.get("refs", {}).get("decision_artifact_ref"))
+                    source_ref=_to_trimmed_text(
+                        blocked_artifact.get("refs", {}).get("decision_artifact_ref")
+                    )
                     if isinstance(blocked_artifact.get("refs"), Mapping)
                     else None,
                 )
@@ -611,7 +613,9 @@ def _compile_policy_design_claim_contract(
     runtime_authority: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     major_claims = [
-        dict(claim) for claim in final_claims if isinstance(claim, Mapping) and _is_major(claim)
+        dict(claim)
+        for claim in final_claims
+        if isinstance(claim, Mapping) and _is_major_claim(claim)
     ]
     issues: list[dict[str, Any]] = []
     normalized_claims: list[dict[str, Any]] = []
@@ -723,7 +727,9 @@ def _policy_design_claim_registry_rows(
         if isinstance(row, Mapping)
     )
     return {
-        claim_id: row for row in rows if (claim_id := _text(row.get("claim_id") or row.get("id")))
+        claim_id: row
+        for row in rows
+        if (claim_id := _to_trimmed_text(row.get("claim_id") or row.get("id")))
     }
 
 
@@ -738,17 +744,17 @@ def _policy_design_claim_from_registry(
     issues: list[dict[str, Any]] = []
     normalized = dict(claim)
 
-    assurance_node_id = _text(
+    assurance_node_id = _to_trimmed_text(
         row.get("assurance_node_id") or row.get("claim_node_id") or row.get("node_id")
     )
     claim_ref = _safe_ref(row.get("claim_ref") or row.get("cas_ref"))
-    runtime_event_ref = _text(
+    runtime_event_ref = _to_trimmed_text(
         row.get("runtime_event_ref") or (runtime_authority or {}).get("runtime_event_ref")
     )
-    authority_role = _text(
+    authority_role = _to_trimmed_text(
         row.get("authority_role") or (runtime_authority or {}).get("authority_role")
     )
-    provenance_kind = _text(
+    provenance_kind = _to_trimmed_text(
         row.get("provenance_kind") or (runtime_authority or {}).get("provenance_kind")
     )
 
@@ -861,7 +867,7 @@ def _policy_design_claim_from_registry(
             "cas_ref": claim_ref,
             "runtime_event_ref": runtime_event_ref,
             "diagnostic_event_ref": runtime_event_ref,
-            "run_id": _text(run_id) or "unknown",
+            "run_id": _to_trimmed_text(run_id) or "unknown",
             "runtime_authority_envelope": {
                 "authority_role": authority_role,
                 "provenance_kind": provenance_kind,
@@ -905,7 +911,7 @@ def _registry_selected_producer_refs(row: Mapping[str, Any]) -> dict[str, list[s
 
 
 def _claim_uses_prose_backfill(claim: Mapping[str, Any]) -> bool:
-    return any(_text(claim.get(key)) for key in _PDC_CLAIM_PROSE_BACKFILL_KEYS)
+    return any(_to_trimmed_text(claim.get(key)) for key in _PDC_CLAIM_PROSE_BACKFILL_KEYS)
 
 
 def _runtime_artifact_ref(value: object) -> bool:
@@ -922,7 +928,7 @@ def _runtime_artifact_ref(value: object) -> bool:
 
 
 def _runtime_event_ref(value: object) -> bool:
-    text = _text(value)
+    text = _to_trimmed_text(value)
     return bool(text) and (text.startswith("event://") or _runtime_artifact_ref(text))
 
 
@@ -953,7 +959,7 @@ def _build_claim_evidence_contract(
     statements: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
     claims = [dict(claim) for claim in final_claims if isinstance(claim, Mapping)]
-    if not any(_is_major(claim) for claim in claims):
+    if not any(_is_major_claim(claim) for claim in claims):
         issues.append(
             _compiler_issue(
                 code="publishable_artifact_major_claims_missing",
@@ -968,7 +974,7 @@ def _build_claim_evidence_contract(
         )
     for claim in claims:
         claim_id = _claim_id(claim)
-        if _is_major(claim):
+        if _is_major_claim(claim):
             scope = _claim_statement_scope(claim)
             _append_statement_contract(
                 statements,
@@ -994,7 +1000,9 @@ def _build_claim_evidence_contract(
                     )
         for field, statement_type in _NESTED_STATEMENT_FIELDS.items():
             for index, statement in enumerate(_nested_statements(claim.get(field))):
-                statement_scope = _text(statement.get("statement_scope")) or statement_type
+                statement_scope = (
+                    _to_trimmed_text(statement.get("statement_scope")) or statement_type
+                )
                 _append_statement_contract(
                     statements,
                     issues,
@@ -1004,7 +1012,7 @@ def _build_claim_evidence_contract(
                     text=_statement_text(statement),
                     evidence_refs=_evidence_refs_from_value(statement),
                     typed_blockers=_typed_blockers_from_value(statement),
-                    statement_id=_text(statement.get("statement_id"))
+                    statement_id=_to_trimmed_text(statement.get("statement_id"))
                     or f"{claim_id}:{field}:{index}",
                 )
     contract = {
@@ -1060,7 +1068,7 @@ def _append_statement_contract(
         "statement_id": statement_id or f"{claim_id}:{statement_scope}",
         "statement_scope": statement_scope,
         "statement_type": statement_type,
-        "has_text": bool(_text(text)),
+        "has_text": bool(_to_trimmed_text(text)),
         "evidence_refs": evidence,
         "typed_blockers": blockers,
     }
@@ -1240,7 +1248,7 @@ def _compile_recommendation(claim: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "claim_id": _claim_id(claim),
         "claim_family": _claim_family(claim),
-        "major": _is_major(claim),
+        "major": _is_major_claim(claim),
         "text": _claim_text(claim),
         "citation_refs": _refs_from_claim(claim),
         "support_refs": _support_refs_from_claim(claim),
@@ -1252,7 +1260,7 @@ def _compile_supporting_claim(claim: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "claim_id": _claim_id(claim),
         "claim_family": _claim_family(claim),
-        "major": _is_major(claim),
+        "major": _is_major_claim(claim),
         "text": _claim_text(claim),
         "citation_refs": _refs_from_claim(claim),
         "support_refs": _support_refs_from_claim(claim),
@@ -1294,7 +1302,7 @@ def _public_approval_summary(
 ) -> dict[str, Any]:
     if isinstance(approval_state, Mapping):
         return _sanitize_public_payload(dict(approval_state))
-    return {"state": _text(approval_state) or "missing"}
+    return {"state": _to_trimmed_text(approval_state) or "missing"}
 
 
 def _performance_warnings(
@@ -1318,7 +1326,7 @@ def _performance_warnings(
     deduped: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for warning in warnings:
-        key = (_text(warning.get("code")), _text(warning.get("message")))
+        key = (_to_trimmed_text(warning.get("code")), _to_trimmed_text(warning.get("message")))
         if key in seen:
             continue
         seen.add(key)
@@ -1341,7 +1349,7 @@ def _source_truth_conflicts(quality_scorecard: Mapping[str, Any] | None) -> list
 def _warning_payload(value: Mapping[str, Any] | str | object) -> dict[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
-    return {"code": "performance_warning", "message": _text(value)}
+    return {"code": "performance_warning", "message": _to_trimmed_text(value)}
 
 
 def _collect_refs(
@@ -1383,7 +1391,7 @@ def _refs_from_mapping(payload: Mapping[str, Any] | None) -> dict[str, str]:
 
 
 def _normalize_ref_key(key: object) -> str | None:
-    text = _text(key)
+    text = _to_trimmed_text(key)
     if not text:
         return None
     if text in _REF_KEYS:
@@ -1403,7 +1411,7 @@ def _safe_ref(value: object) -> str | None:
         return None
     if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
         return None
-    text = _text(value)
+    text = _to_trimmed_text(value)
     if not text or _is_forbidden_value(text):
         return None
     return text
@@ -1412,12 +1420,12 @@ def _safe_ref(value: object) -> str | None:
 def _section_text(claim: Mapping[str, Any], section: str) -> str:
     for key in _SECTION_ALIASES[section]:
         if key in claim:
-            return _text(claim.get(key))
+            return _to_trimmed_text(claim.get(key))
     return ""
 
 
 def _claim_id(claim: Mapping[str, Any]) -> str:
-    return _text(claim.get("claim_id") or claim.get("id") or "claim")
+    return _to_trimmed_text(claim.get("claim_id") or claim.get("id") or "claim")
 
 
 def _claim_family(claim: Mapping[str, Any]) -> str:
@@ -1427,19 +1435,19 @@ def _claim_family(claim: Mapping[str, Any]) -> str:
         or claim.get("claim_type")
         or claim.get("type")
     )
-    token = _text(raw).casefold().replace("-", "_").replace(" ", "_")
+    token = _to_trimmed_text(raw).casefold().replace("-", "_").replace(" ", "_")
     return token or "recommendation"
 
 
 def _claim_text(claim: Mapping[str, Any]) -> str:
-    return _text(claim.get("text") or claim.get("claim") or claim.get("statement"))
+    return _to_trimmed_text(claim.get("text") or claim.get("claim") or claim.get("statement"))
 
 
 def _is_recommendation_claim(claim: Mapping[str, Any]) -> bool:
     return _claim_family(claim) in _RECOMMENDATION_FAMILIES
 
 
-def _is_major(claim: Mapping[str, Any]) -> bool:
+def _is_major_claim(claim: Mapping[str, Any]) -> bool:
     value = claim.get("major")
     if value is None:
         return True
@@ -1559,20 +1567,22 @@ def _nested_statements(value: object) -> list[dict[str, Any]]:
     if isinstance(value, Mapping):
         return [dict(value)]
     if isinstance(value, str):
-        return [{"text": _text(value)}]
+        return [{"text": _to_trimmed_text(value)}]
     if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
         statements: list[dict[str, Any]] = []
         for item in value:
             if isinstance(item, Mapping):
                 statements.append(dict(item))
-            elif _text(item):
-                statements.append({"text": _text(item)})
+            elif _to_trimmed_text(item):
+                statements.append({"text": _to_trimmed_text(item)})
         return statements
     return []
 
 
 def _statement_text(statement: Mapping[str, Any]) -> str:
-    return _text(statement.get("text") or statement.get("statement") or statement.get("claim"))
+    return _to_trimmed_text(
+        statement.get("text") or statement.get("statement") or statement.get("claim")
+    )
 
 
 def _evidence_refs_from_value(value: object) -> list[str]:
@@ -1625,7 +1635,7 @@ def _typed_blockers_from_value(value: object) -> list[dict[str, Any]]:
 
 def _is_typed_blocker(value: Mapping[str, Any]) -> bool:
     return bool(
-        _text(
+        _to_trimmed_text(
             value.get("blocker_type")
             or value.get("type")
             or value.get("code")
@@ -1635,7 +1645,7 @@ def _is_typed_blocker(value: Mapping[str, Any]) -> bool:
 
 
 def _blocker_scope_matches(blocker: Mapping[str, Any], scope: str) -> bool:
-    raw_scope = _text(
+    raw_scope = _to_trimmed_text(
         blocker.get("statement_scope")
         or blocker.get("scope")
         or blocker.get("section")
@@ -1648,14 +1658,14 @@ def _dedupe_blockers(blockers: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     deduped: list[dict[str, Any]] = []
     seen: set[str] = set()
     for blocker in blockers:
-        key = _text(
+        key = _to_trimmed_text(
             blocker.get("blocker_type")
             or blocker.get("type")
             or blocker.get("code")
             or blocker.get("reason_code")
         )
-        scope = _text(blocker.get("statement_scope") or blocker.get("scope"))
-        fingerprint = f"{scope}:{key}:{_text(blocker.get('reason'))}"
+        scope = _to_trimmed_text(blocker.get("statement_scope") or blocker.get("scope"))
+        fingerprint = f"{scope}:{key}:{_to_trimmed_text(blocker.get('reason'))}"
         if fingerprint in seen:
             continue
         seen.add(fingerprint)
@@ -1703,7 +1713,7 @@ def _report_issue_codes(report: Mapping[str, Any] | None) -> list[str]:
     for issue in raw_issues:
         if not isinstance(issue, Mapping):
             continue
-        code = _text(issue.get("code") or issue.get("reason_code"))
+        code = _to_trimmed_text(issue.get("code") or issue.get("reason_code"))
         if code:
             codes.append(code)
     return _dedupe_preserving_order(codes)
@@ -1722,7 +1732,7 @@ def _scorecard_blocking_codes(scorecard: Mapping[str, Any] | None) -> list[str]:
     for failure in raw_failures:
         if not isinstance(failure, Mapping):
             continue
-        code = _text(failure.get("code") or failure.get("gate"))
+        code = _to_trimmed_text(failure.get("code") or failure.get("gate"))
         if code:
             codes.append(code)
     return _dedupe_preserving_order(codes)
@@ -1749,7 +1759,8 @@ def _quality_layer_gate_issues(
         if not isinstance(failure, Mapping):
             continue
         haystack = " ".join(
-            _text(failure.get(key)).casefold() for key in ("gate", "code", "layer", "phase")
+            _to_trimmed_text(failure.get(key)).casefold()
+            for key in ("gate", "code", "layer", "phase")
         )
         if layer_token not in haystack:
             continue
@@ -1757,7 +1768,7 @@ def _quality_layer_gate_issues(
             _compiler_issue(
                 code=code,
                 statement_scope="artifact_gate",
-                upstream_issue_codes=[_text(failure.get("code") or failure.get("gate"))],
+                upstream_issue_codes=[_to_trimmed_text(failure.get("code") or failure.get("gate"))],
                 message=message,
                 next_action=next_action,
             )
@@ -1808,9 +1819,9 @@ def _dedupe_issues(issues: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     seen: set[tuple[str, str, str]] = set()
     for issue in issues:
         key = (
-            _text(issue.get("code")),
-            _text(issue.get("claim_id")),
-            _text(issue.get("statement_scope")),
+            _to_trimmed_text(issue.get("code")),
+            _to_trimmed_text(issue.get("claim_id")),
+            _to_trimmed_text(issue.get("statement_scope")),
         )
         if key in seen:
             continue
@@ -1823,11 +1834,15 @@ def _as_text_list(value: object) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        text = _text(value)
+        text = _to_trimmed_text(value)
         return [text] if text and not _is_forbidden_value(text) else []
     if isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
-        return [text for item in value if (text := _text(item)) and not _is_forbidden_value(text)]
-    text = _text(value)
+        return [
+            text
+            for item in value
+            if (text := _to_trimmed_text(item)) and not _is_forbidden_value(text)
+        ]
+    text = _to_trimmed_text(value)
     return [text] if text and not _is_forbidden_value(text) else []
 
 
@@ -1845,19 +1860,19 @@ def _dedupe_preserving_order(values: Sequence[str]) -> list[str]:
 def _report_status(report: Mapping[str, Any] | None) -> str:
     if not isinstance(report, Mapping):
         return "missing"
-    return _text(report.get("status") or report.get("quality_status") or "present")
+    return _to_trimmed_text(report.get("status") or report.get("quality_status") or "present")
 
 
 def _scorecard_quality_status(scorecard: Mapping[str, Any] | None) -> str:
     if not isinstance(scorecard, Mapping):
         return "missing"
-    return _text(scorecard.get("quality_status") or scorecard.get("status") or "present")
+    return _to_trimmed_text(scorecard.get("quality_status") or scorecard.get("status") or "present")
 
 
 def _scorecard_performance_status(scorecard: Mapping[str, Any] | None) -> str:
     if not isinstance(scorecard, Mapping):
         return "missing"
-    return _text(scorecard.get("performance_status") or "unknown")
+    return _to_trimmed_text(scorecard.get("performance_status") or "unknown")
 
 
 def _approval_state(
@@ -1866,18 +1881,18 @@ def _approval_state(
 ) -> str:
     if isinstance(approval_state, Mapping):
         return (
-            _text(
+            _to_trimmed_text(
                 approval_state.get("state")
                 or approval_state.get("approval_state")
                 or approval_state.get("decision")
             )
             or "present"
         )
-    explicit = _text(approval_state)
+    explicit = _to_trimmed_text(approval_state)
     if explicit:
         return explicit
     if isinstance(scorecard, Mapping):
-        return _text(scorecard.get("approval_state")) or "missing"
+        return _to_trimmed_text(scorecard.get("approval_state")) or "missing"
     return "missing"
 
 
@@ -1885,8 +1900,8 @@ def _sanitize_public_payload(value: object) -> object:
     if isinstance(value, Mapping):
         sanitized: dict[str, Any] = {}
         for key, item in value.items():
-            key_text = _text(key)
-            if _is_forbidden_key(key_text):
+            key_text = _to_trimmed_text(key)
+            if _is_field_forbidden_in_public_output(key_text):
                 continue
             sanitized_value = _sanitize_public_payload(item)
             if sanitized_value is not None:
@@ -1903,7 +1918,7 @@ def _sanitize_public_payload(value: object) -> object:
     return value
 
 
-def _is_forbidden_key(key: str) -> bool:
+def _is_field_forbidden_in_public_output(key: str) -> bool:
     lowered = key.casefold()
     return any(token in lowered for token in PUBLIC_FORBIDDEN_KEY_TOKENS)
 
@@ -1924,7 +1939,7 @@ def _is_forbidden_value(value: str) -> bool:
     return any(token in lowered for token in forbidden_value_tokens)
 
 
-def _text(value: object) -> str:
+def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 

@@ -6,6 +6,7 @@ import hashlib
 import json
 import socket
 from datetime import UTC, datetime
+from http.client import HTTPMessage
 from pathlib import Path
 from typing import Literal
 
@@ -30,7 +31,7 @@ from polisyos.scholar.discover.http_fetch import fetch_url
 from polisyos.scholar.discover.manual import normalize_seed_sources
 from polisyos.scholar.orchestrator.errors import ScholarAcquireError
 from polisyos.scholar.search.cache import UrlFetchCache
-from polisyos.scholar.search.fetcher import fetch_open_page, source_id_from_url
+from polisyos.scholar.search.fetcher import fetch_open_page, local_source_key_from_url_and_content
 from polisyos.scholar.search.models import (
     FetchResult,
     QueryGraph,
@@ -79,7 +80,13 @@ class _FakeResponse:
     def __init__(self, body: bytes, *, content_type: str = "text/plain") -> None:
         self._body = body
         self.url = SOURCE_URL
-        self.headers = {"Content-Type": content_type, "ETag": "fixture-v1"}
+        self.headers = HTTPMessage()
+        self.headers["Content-Type"] = content_type
+        self.headers["ETag"] = "fixture-v1"
+        self.headers["Content-Length"] = str(len(body))
+
+    def getcode(self) -> int:
+        return 200
 
     def read(self, limit: int) -> bytes:
         return self._body[:limit]
@@ -112,7 +119,7 @@ def _source(fetch: FetchResult) -> SourceMetadata:
         source_type=fetch.source_type,
     )
     return build_source_metadata(
-        source_id=source_id_from_url(fetch.final_url, fetch.content_sha256),
+        source_id=local_source_key_from_url_and_content(fetch.final_url, fetch.content_sha256),
         hit=hit,
         fetch=fetch,
     )
@@ -217,8 +224,8 @@ def _assert_redirected_source_identity(
     payload_sha256: str,
 ) -> str:
     """Pin source identity to final URL for this redirected fetch."""
-    expected_source_id = source_id_from_url(FINAL_URL, payload_sha256)
-    requested_url_source_id = source_id_from_url(SOURCE_URL, payload_sha256)
+    expected_source_id = local_source_key_from_url_and_content(FINAL_URL, payload_sha256)
+    requested_url_source_id = local_source_key_from_url_and_content(SOURCE_URL, payload_sha256)
 
     assert FINAL_URL != SOURCE_URL
     assert expected_source_id != requested_url_source_id

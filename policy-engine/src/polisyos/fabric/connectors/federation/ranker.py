@@ -18,7 +18,7 @@ from polisyos.fabric.connectors.federation.types import (
     RankingWeights,
 )
 from polisyos.fabric.data_plane.temporal import utc_now
-from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_probability
+from polisyos.fabric.numerics.finite import ensure_non_negative_finite, ensure_unit_interval
 from polisyos.ir.connectors import ConnectorMetadataSpec, TrustLevel
 
 if TYPE_CHECKING:
@@ -135,7 +135,7 @@ class SourceRanker:
             "freshness": freshness_score,
             "latency": latency_score,
         }
-        total_score = ensure_probability(
+        total_score = ensure_unit_interval(
             self._scorer.score(component_scores).score,
             what="source relevance score",
         )
@@ -167,7 +167,7 @@ class SourceRanker:
         if completeness is None:
             return 0.5
         try:
-            return ensure_probability(
+            return ensure_unit_interval(
                 completeness,
                 what="source completeness score",
                 clamp=True,
@@ -209,7 +209,7 @@ class SourceRanker:
         if max_staleness is not None and age_hours > max_staleness.total_seconds() / 3600.0:
             return 0.0
 
-        return ensure_probability(
+        return ensure_unit_interval(
             0.5 ** (age_hours / 24.0),
             what="source freshness score",
         )
@@ -232,7 +232,7 @@ class SourceRanker:
         except ValueError:
             return 0.5
         latency_score = 1.0 / (1.0 + latency_ms / 100.0)
-        return ensure_probability(latency_score, what="source latency score")
+        return ensure_unit_interval(latency_score, what="source latency score")
 
     def _is_stale(
         self,

@@ -4135,8 +4135,8 @@
                 "path": "src/polisyos/core/contracts/memory_influence.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 18026,
-                "sha256": "ce5ff1aac80db9554c673a8ecb59183c796be189ccfdf4db2f6487eb139bf3ee"
+                "bytes": 18260,
+                "sha256": "a616df3664dd968d637e7e59417dee3bde249c38e69d60fd3a6a0377112df36d"
               }
             ],
             "unresolved_by_construction": [
@@ -10560,8 +10560,8 @@
                 "path": "src/polisyos/participation_requirement/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 51014,
-                "sha256": "39139cc21cf9805fb7dc78a19e7f405dca0ba474bd6428e13992362ec4ffcce9"
+                "bytes": 67361,
+                "sha256": "ea59547b39b1bba10204b30c9cbdd72ea3e4dcc595245f8d1bfb9c82621915d3"
               },
               {
                 "path": "src/polisyos/participation_requirement",
@@ -23679,7 +23679,7 @@
         "WebEvidenceBundle",
         "build_scholar_academic_evidence_report",
         "build_scholar_academic_evidence_report_from_web_bundle",
-        "build_scholar_spine_evidence_binding",
+        "build_scholar_policy_case_evidence_binding",
         "enrich_topic",
         "normalize_scholar_academic_evidence_report",
         "persist_knowledge_bundle_payload",
@@ -23722,7 +23722,7 @@
             "WebEvidenceBundle",
             "build_scholar_academic_evidence_report",
             "build_scholar_academic_evidence_report_from_web_bundle",
-            "build_scholar_spine_evidence_binding",
+            "build_scholar_policy_case_evidence_binding",
             "enrich_topic",
             "normalize_scholar_academic_evidence_report",
             "persist_knowledge_bundle_payload",
@@ -23756,8 +23756,8 @@
                 "path": "src/polisyos/scholar/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 6077,
-                "sha256": "a4c4e669bc512ecb4d9ce357626bd5274e347a50db162fc588fa35257e65eae4"
+                "bytes": 6107,
+                "sha256": "affabb853644523af64ae18c92e6c97b03477ebc6a5cb85a57647311d2047231"
               },
               {
                 "path": "src/polisyos/scholar",
@@ -23855,7 +23855,6 @@
             "WebSearchHit",
             "WebSearchProvider",
             "WikipediaOpenSearchProvider",
-            "anti_seo_score",
             "apply_adaptive_query_reformulation",
             "build_research_brief",
             "build_source_metadata",
@@ -23866,12 +23865,13 @@
             "fetch_and_find_in_page",
             "fetch_open_page",
             "find_in_page",
-            "lexical_support_score",
+            "lexical_match_score",
+            "local_source_key_from_url_and_content",
             "plan_query_graph",
             "reconstruct_openalex_abstract",
             "sanitize_untrusted_text",
             "score_search_hit",
-            "source_id_from_url",
+            "search_spam_penalty",
             "source_rank_key",
             "validate_content_type",
             "validate_fetch_url",
@@ -23902,8 +23902,8 @@
                 "path": "src/polisyos/scholar/search/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3201,
-                "sha256": "ac200c0264f0474eecf61795b1487614d1affabb119a087378401b6d921c0a21"
+                "bytes": 3266,
+                "sha256": "df5240130ed8905bc984a72ba4d061e00cb1726c02358f9597ed4f64d52c67e9"
               },
               {
                 "path": "src/polisyos/scholar/search",
@@ -23916,6 +23916,12 @@
                 "operation": "is_dir",
                 "status": "present",
                 "result": false
+              },
+              {
+                "path": "src/polisyos/scholar/search/_scoped_retrieval.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               },
               {
                 "path": "src/polisyos/scholar/search/cache.py",
@@ -23955,6 +23961,12 @@
               },
               {
                 "path": "src/polisyos/scholar/search/public_indexes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/scoped.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

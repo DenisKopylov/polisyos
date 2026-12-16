@@ -317,7 +317,7 @@ def optimal_instrument_selection(
     )
 
 
-def minimum_cost_identification(
+def propose_identification_experiment(
     graph: CausalGraphModel,
     treatment: str,
     outcome: str,
@@ -392,7 +392,7 @@ def minimum_cost_identification(
         )
         if result.status == IdentificationStatus.IDENTIFIED:
             _logger.debug(
-                "minimum_cost_identification: single intervention %r (cost=%.2f) sufficient.",
+                "propose_identification_experiment: single intervention %r (cost=%.2f) sufficient.",
                 var,
                 cost,
             )
@@ -419,7 +419,7 @@ def minimum_cost_identification(
         )
         if result.status == IdentificationStatus.IDENTIFIED:
             _logger.debug(
-                "minimum_cost_identification: pair %r (cost=%.2f) sufficient.",
+                "propose_identification_experiment: pair %r (cost=%.2f) sufficient.",
                 pair,
                 pair_cost,
             )
@@ -856,7 +856,7 @@ class CausalExperimentDesigner:
 
         if mode == "minimum_cost":
             available: dict[str, float] = dict(params.get("available_interventions", {}))
-            plan = minimum_cost_identification(graph, treatment, outcome, available)
+            plan = propose_identification_experiment(graph, treatment, outcome, available)
             return {"design_result": plan.model_dump()}
 
         if mode == "adaptive":
@@ -906,7 +906,7 @@ __all__ = [
     "adaptive_bayesian_experiment",
     "adaptive_experiment",
     "d_optimal_design",
-    "minimum_cost_identification",
+    "propose_identification_experiment",
     "optimal_adjustment_set",
     "optimal_instrument_selection",
 ]

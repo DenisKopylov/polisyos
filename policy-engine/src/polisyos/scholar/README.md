@@ -140,10 +140,25 @@ exhaustion. Provider exceptions and caller cancellation keep their distinct sema
 
 The root facade exports `SourceSnippet`, `WebEvidenceBundle`, `validate_source_snippet_spans`, and `validate_web_evidence_source_binding`. The same Scholar validators remain the evidence-admissibility predicates used by Scientist consumers; moving their imports does not replace exact source-byte and span verification with shape checks.
 
+## Migrating experimental Python imports
+
+The table records the retired spellings for migration. Update the imports and
+calls together. The first helper is exported by `polisyos.scholar`, and the
+other three are exported by `polisyos.scholar.search`.
+
+| Former import | Current import | What it establishes |
+| --- | --- | --- |
+| `build_scholar_spine_evidence_binding` | `build_scholar_policy_case_evidence_binding` | Builds candidate references from supplied case context. Verification is separate. |
+| `source_id_from_url` | `local_source_key_from_url_and_content` | Derives a local key from the URL and optional content hash. Distinct keys can share an underlying source. |
+| `lexical_support_score` | `lexical_match_score` | Measures overlap between two sets of tokens. A contradictory passage can still share most words. |
+| `anti_seo_score` | `search_spam_penalty` | Reduces ranking for signs of spam. The serialized source field remains `anti_seo_score`. |
+
+Existing source identifiers, stored metadata and authority rules are unchanged.
+A match alone cannot verify a claim.
+
 ## Python Import Compatibility
 
-The supported Python entrypoint is `polisyos.scholar`; its existing 30 root exports retain
-their names and object bindings. The six former private module paths
+The two experimental entrypoints now use the helper names above. The six former private module paths
 (`polisyos.scholar.errors`, `.freshness`, `.freshness_store`, `.policies`, `.provenance`, and
 `.types`) and their 13 class-definition FQNs are retired and unsupported. No compatibility
 modules remain at those paths. The moved class identities are `ScholarError`,

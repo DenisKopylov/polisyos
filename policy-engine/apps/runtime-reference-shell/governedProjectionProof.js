@@ -11,7 +11,7 @@
  * @param {ProjectionCatalogClient} client Shared generated runtime API client.
  * @returns {Promise<AvailableProof | UnavailableProof>} Proof result for shell rendering.
  */
-export async function verifyGovernedProjectionCatalog(client) {
+export async function checkGovernedProjectionCatalogAvailability(client) {
   try {
     const catalog = await client.listGovernedProjections();
     return {

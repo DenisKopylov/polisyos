@@ -1287,7 +1287,9 @@ def test_lazy_exports_resolve_to_their_typed_owners() -> None:
         assert getattr(integration, name) is owner
 
     assert integration.build_incident_payload is incident.build_incident_payload
-    assert integration.build_root_cause_bundle is incident.build_root_cause_bundle
+    assert (
+        integration.collect_monitor_incident_evidence is incident.collect_monitor_incident_evidence
+    )
     assert integration.build_model_registry_record is model_registry.build_model_registry_record
     assert integration.evaluate_registry_gate is model_registry.evaluate_registry_gate
 

@@ -640,6 +640,10 @@ def test_honest_cli_supports_unified_benchmark_contract(tmp_path: Path, monkeypa
     honest_cli = importlib.import_module("benchmarks.honest_comparison.run_honest_benchmark")
     metrics = importlib.import_module("benchmarks.honest_comparison.metrics")
     aggregated_metrics = metrics.AggregatedMetrics
+    requested = honest_cli.nuisance_config_for_tier(honest_cli.FairnessTier.B)
+    assert requested is not None
+    check = honest_cli.check_requested_config_constraints({"policyos_tmle": requested})
+    manifest = json.loads(check.manifest_json)
 
     raw_result = {
         "metrics": {
@@ -667,7 +671,8 @@ def test_honest_cli_supports_unified_benchmark_contract(tmp_path: Path, monkeypa
                 )
             ]
         },
-        "pairwise": {},
+        "pairwise": {"best_effort": [{"p_value": 0.3}]},
+        "fairness_manifests": {"best_effort": manifest},
         "env": {"python_version": "test"},
     }
 
@@ -691,3 +696,79 @@ def test_honest_cli_supports_unified_benchmark_contract(tmp_path: Path, monkeypa
     assert payload["suite_id"] == "honest_comparison"
     assert payload["overall_status"] == "passed"
     assert payload["cases"]
+
+    assert payload["public_claim_eligible"] is False
+    assert payload["fairness_manifests"] == {"best_effort": manifest}
+    assert payload["fairness_manifests"] != raw_result["pairwise"]
+
+    for manifests in (None, {"best_effort": {**manifest, "method_digests": {}}}):
+        raw_result["fairness_manifests"] = manifests
+        assert honest_cli.main() == 0
+        rejected = json.loads(out.read_bytes())
+        assert rejected["overall_status"] == "failed"
+        assert rejected["n_failed"] == 1
+        assert rejected["fairness_manifests"] == {}
+        assert rejected["public_claim_eligible"] is False
+
+
+def test_honest_requested_settings_reach_native_and_unified_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare actual baseline runs, then change only the requested configuration."""
+    from benchmarks.honest_comparison import run_honest_benchmark as cli
+    from benchmarks.honest_comparison import runner
+    from benchmarks.honest_comparison.adapters.baseline import NaiveDiffMeans, OLSBaseline
+    from benchmarks.honest_comparison.config import (
+        BenchmarkConfig,
+        FairnessTier,
+        nuisance_config_for_tier,
+    )
+    from benchmarks.honest_comparison.fairness_audit import check_requested_config_constraints
+
+    methods = [NaiveDiffMeans(), OLSBaseline()]
+    monkeypatch.setattr(runner, "build_method_registry", lambda: methods)
+    monkeypatch.setattr(runner, "DGP_REGISTRY", {"linear": runner.DGP_REGISTRY["linear"]})
+    cfg = BenchmarkConfig(smoke=True)
+    path = tmp_path / "native.json"
+    result = runner.run_benchmark(cfg, output_path=path)
+    native = json.loads(path.read_bytes())
+
+    def project() -> dict[str, object]:
+        return cli._benchmark_payload(
+            mode=cli.BenchmarkMode.SMOKE,
+            cfg=cfg,
+            raw_result=result,
+            raw_output_path=path,
+            quiet=True,
+        )
+
+    tier = FairnessTier.B.value
+    manifests = native["fairness_manifests"]
+    assert manifests == result["fairness_manifests"] == project()["fairness_manifests"]
+    assert manifests[tier]["scope"] == "requested_configuration_only"
+    assert set(manifests[tier]["method_digests"]) == {method.name for method in methods}
+    assert native["pairwise_tests"] != manifests
+    assert project()["overall_status"] == "passed"
+
+    requested = nuisance_config_for_tier(FairnessTier.B)
+    assert requested is not None
+    differing = check_requested_config_constraints(
+        {methods[0].name: requested, methods[1].name: {**requested, "cv_folds": 3}}
+    )
+    assert not differing.passed
+    assert differing.violations[0].startswith("CV folds mismatch")
+    result["fairness_manifests"] = {tier: json.loads(differing.manifest_json)}
+    assert project()["overall_status"] == "failed"
+    result["fairness_manifests"] = manifests
+    for row in result["metrics"][tier]:
+        row.ate_rmse = float("nan")
+        row.failure_rate = 1.0
+        row.n_failed = row.n_replications
+    failed = project()
+    assert failed["overall_status"] == "failed"
+    assert failed["fairness_manifests"] == manifests
+    result["metrics"] = {}
+    assert project()["overall_status"] == "failed"
+
+    cfg = BenchmarkConfig(tiers=(FairnessTier.C,))
+    assert project()["overall_status"] == "skipped"

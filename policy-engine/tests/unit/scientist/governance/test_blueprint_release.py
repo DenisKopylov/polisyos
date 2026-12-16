@@ -1169,7 +1169,7 @@ def test_verified_ukraine_d5_release_none_without_trace_never_approves(
     assert "scientist_postflight_outcome_not_established" in report.notes
 
 
-def test_verified_ukraine_d5_release_blocks_manifest_with_error_finding(
+def test_ukraine_release_keeps_error_manifest_unqualified(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

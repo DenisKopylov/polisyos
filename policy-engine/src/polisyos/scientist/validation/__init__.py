@@ -78,7 +78,7 @@ __all__ = [
     "load_source_verification_report",
     "load_verified_policy_report",
     "normalize_decision_artifact_quality_report",
-    "normalize_policy_grounding_matrix",
+    "recompute_policy_grounding_matrix",
     "persist_ic_certificate",
     "persist_ic_conformance_report",
     "persist_ic_negative_certificate",
@@ -257,9 +257,9 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.scientist.validation.decision_artifact_quality",
         "normalize_decision_artifact_quality_report",
     ),
-    "normalize_policy_grounding_matrix": (
+    "recompute_policy_grounding_matrix": (
         "polisyos.scientist.validation.policy_grounding",
-        "normalize_policy_grounding_matrix",
+        "recompute_policy_grounding_matrix",
     ),
     "LegalCandidatePack": (
         "polisyos.scientist.validation.policy_verified.models",

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-class SourceBinding(BaseModel):
+class MetricSourceMapping(BaseModel):
     """Single curated binding for one metric/source pair."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -74,7 +74,7 @@ class SourceBindingCollection(BaseModel):
     schema_version: str = "1.0"
     generated_at: str | None = None
     generated_by: str | None = None
-    bindings: list[SourceBinding] = Field(default_factory=list)
+    bindings: list[MetricSourceMapping] = Field(default_factory=list)
 
 
 class SourceBindingRegistry:
@@ -92,8 +92,8 @@ class SourceBindingRegistry:
         self.curated_dir = curated_dir
         self.bindings_path = curated_dir / filename
         self._strict = strict
-        self._bindings: list[SourceBinding] = []
-        self._by_metric: dict[str, list[SourceBinding]] = {}
+        self._bindings: list[MetricSourceMapping] = []
+        self._by_metric: dict[str, list[MetricSourceMapping]] = {}
         self._raw_size_bytes = 0
         self._lock = threading.RLock()
         self._load()
@@ -124,7 +124,7 @@ class SourceBindingRegistry:
                 item.dataset_id,
             ),
         )
-        by_metric: dict[str, list[SourceBinding]] = {}
+        by_metric: dict[str, list[MetricSourceMapping]] = {}
         for binding in bindings:
             by_metric.setdefault(binding.metric_id, []).append(binding)
         with self._lock:
@@ -136,7 +136,7 @@ class SourceBindingRegistry:
             self.bindings_path,
         )
 
-    def all_bindings(self) -> list[SourceBinding]:
+    def all_bindings(self) -> list[MetricSourceMapping]:
         with self._lock:
             return list(self._bindings)
 
@@ -146,7 +146,7 @@ class SourceBindingRegistry:
 
     def bindings_for_metric(
         self, metric_id: str, *, geography: str | None = None
-    ) -> list[SourceBinding]:
+    ) -> list[MetricSourceMapping]:
         with self._lock:
             bindings = list(self._by_metric.get(metric_id, []))
         if geography is None:
@@ -159,15 +159,15 @@ class SourceBindingRegistry:
         *,
         geography: str | None = None,
         limit: int = 50,
-    ) -> list[SourceBinding]:
+    ) -> list[MetricSourceMapping]:
         query = metric_query.strip().lower()
         if not query:
             return []
 
-        result: list[SourceBinding] = []
+        result: list[MetricSourceMapping] = []
         seen: set[tuple[str, str, str]] = set()
 
-        def _append(bindings: Iterable[SourceBinding]) -> None:
+        def _append(bindings: Iterable[MetricSourceMapping]) -> None:
             for binding in bindings:
                 key = (binding.metric_id, binding.connector_id, binding.dataset_id)
                 if key in seen:
@@ -206,7 +206,7 @@ class SourceBindingRegistry:
 
         return result[:limit]
 
-    def upsert(self, binding: SourceBinding) -> None:
+    def upsert(self, binding: MetricSourceMapping) -> None:
         """Insert or replace a binding in memory."""
         key = (binding.metric_id, binding.connector_id, binding.dataset_id)
         with self._lock:
@@ -226,7 +226,7 @@ class SourceBindingRegistry:
                     item.dataset_id,
                 ),
             )
-            by_metric: dict[str, list[SourceBinding]] = {}
+            by_metric: dict[str, list[MetricSourceMapping]] = {}
             for item in self._bindings:
                 by_metric.setdefault(item.metric_id, []).append(item)
             self._by_metric = by_metric

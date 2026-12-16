@@ -502,11 +502,11 @@ def test_registered_migration_command_runs_the_canonical_policy_ir_path(tmp_path
 def test_current_helper_matrix_preserves_identity_normalized_dump_and_tuple() -> None:
     """No-op identity, model identity and normalized conversion remain distinct."""
     from polisyos.ir.migrations.policy_ir import migrate_policy_ir_identity
-    from polisyos.ir.migrations.trinity_migration import split_to_bundle
+    from polisyos.ir.migrations.trinity_migration import as_problem_policy_model_bundle
 
     payload = _canonical_trinity_payload()
     bundle = TrinityBundle.model_validate(payload)
-    assert split_to_bundle(bundle) is bundle
+    assert as_problem_policy_model_bundle(bundle) is bundle
     assert load_policy(bundle) is bundle
     loaded, report = load_trinity_bundle(bundle)
     assert loaded is bundle

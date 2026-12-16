@@ -154,12 +154,12 @@ from polisyos.runtime.http.resource_binding import (
 )
 from polisyos.runtime.http.response_policies import add_run_link_relations
 from polisyos.runtime.http.services.acquisition_n5_projection import (
-    SelectedN5ScopeNotEstablishedError,
+    CandidateSimulationScopeNotEstablishedError,
     build_candidate_n5_result_body,
     read_selected_n5_result_manifest,
 )
 from polisyos.runtime.http.services.acquisition_n5_projection import (
-    n5_numerical_body_payload as _n5_numerical_body_payload,
+    build_candidate_simulation_result_payload as _build_candidate_simulation_result_payload,
 )
 from polisyos.runtime.http.services.artifact_inspector import (
     INSPECTOR_MANIFEST_MAX_BYTES,
@@ -1384,7 +1384,7 @@ def _native_generic_acquisition_history_entry(
         store, completed.n5_result_ref, tenant_id=tenant_id, cell_id=cell_id
     )
     result_body = RunGenericCycleSimulationN5ResultBody.model_validate(
-        _n5_numerical_body_payload(
+        _build_candidate_simulation_result_payload(
             ref=completed.n5_result_ref,
             manifest=result_manifest,
             result=verified.result.result,
@@ -5519,7 +5519,7 @@ def _generic_selected_result_manifest(
             tenant_id=tenant_id,
             cell_id=cell_id,
         )
-    except SelectedN5ScopeNotEstablishedError as exc:
+    except CandidateSimulationScopeNotEstablishedError as exc:
         raise _GenericSelectedScopeNotEstablishedError(str(exc)) from exc
 
 
@@ -6810,7 +6810,7 @@ def _generic_cycle_simulation_projection(
                     else:
                         try:
                             result_body = RunGenericCycleSimulationN5ResultBody.model_validate(
-                                _n5_numerical_body_payload(
+                                _build_candidate_simulation_result_payload(
                                     ref=execution.result_ref,
                                     manifest=result_manifest,
                                     result=resolved_result,
@@ -7680,7 +7680,7 @@ def _model_input_use_n5_successor_projection(
     )
     from polisyos.runtime.http.services.acquisition_action_service import AcquisitionActionService
     from polisyos.runtime.http.services.acquisition_n5_projection import (
-        n5_numerical_body_payload,
+        build_candidate_simulation_result_payload,
         read_selected_n5_result_manifest,
     )
     from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
@@ -8040,7 +8040,7 @@ def _model_input_use_n5_successor_projection(
                 blocked_source=blocked_source,
             )
         body = RunGenericCycleSimulationN5ResultBody.model_validate(
-            n5_numerical_body_payload(
+            build_candidate_simulation_result_payload(
                 ref=selected_result_ref,
                 manifest=result_manifest,
                 result=resolved.result,

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tools.lib.document_references import reference_scan_text
+from tools.lib.document_references import filter_live_reference_scan_text
 from tools.lib.fs import write_scoped_report_text
 from tools.lib.imports import ensure_repo_import_roots
 
@@ -1107,7 +1107,7 @@ def _collect_frontend_mentions(repo_root: Path) -> list[str]:
         path = repo_root / rel_path
         if path.suffix not in TEXT_SUFFIXES:
             continue
-        text = reference_scan_text(Path(rel_path), _read_text(path))
+        text = filter_live_reference_scan_text(Path(rel_path), _read_text(path))
         if "frontend/" in text or "`frontend`" in text or "frontend path" in text.lower():
             paths.append(rel_path)
     return paths

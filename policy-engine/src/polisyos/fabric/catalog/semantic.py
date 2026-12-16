@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from polisyos.fabric.connectors.profiles import SourceProfileRegistry
 
     from .contract import DataContract
-    from .source_bindings import SourceBinding
+    from .source_bindings import MetricSourceMapping
 
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -248,7 +248,7 @@ def _canonical_contract_payload(contract: DataContract) -> dict[str, object]:
 
 
 def _resolve_profile_payloads(
-    bindings: Sequence[SourceBinding],
+    bindings: Sequence[MetricSourceMapping],
     *,
     source_profiles: SourceProfileRegistry | None = None,
 ) -> dict[str, dict[str, object]]:
@@ -269,7 +269,7 @@ def _resolve_profile_payloads(
 
 
 def _canonical_binding_payload(
-    bindings: Sequence[SourceBinding],
+    bindings: Sequence[MetricSourceMapping],
     *,
     profile_payloads: dict[str, dict[str, object]],
 ) -> list[dict[str, object]]:
@@ -288,7 +288,7 @@ def _canonical_binding_payload(
     return payload
 
 
-def _metric_fingerprint(contract: DataContract, bindings: Sequence[SourceBinding]) -> str:
+def _metric_fingerprint(contract: DataContract, bindings: Sequence[MetricSourceMapping]) -> str:
     profile_payloads = _resolve_profile_payloads(bindings)
     payload = {
         "contract": _canonical_contract_payload(contract),
@@ -339,7 +339,9 @@ def _cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
     )
 
 
-def _binding_profile_context(bindings: Sequence[SourceBinding]) -> dict[str, dict[str, object]]:
+def _binding_profile_context(
+    bindings: Sequence[MetricSourceMapping],
+) -> dict[str, dict[str, object]]:
     return _resolve_profile_payloads(bindings)
 
 
@@ -378,7 +380,7 @@ def _profile_capability_tokens(profile_payload: dict[str, object]) -> list[str]:
     return capability_bits
 
 
-def _enriched_metric_text(contract: DataContract, bindings: Sequence[SourceBinding]) -> str:
+def _enriched_metric_text(contract: DataContract, bindings: Sequence[MetricSourceMapping]) -> str:
     lines = [
         contract.metric_id,
         contract.display_name,
@@ -437,7 +439,7 @@ class SemanticCatalogIndex:
     def __init__(
         self,
         contracts: Sequence[DataContract],
-        bindings: Sequence[SourceBinding] | None = None,
+        bindings: Sequence[MetricSourceMapping] | None = None,
         *,
         embedding_model: str = "hashing-bow-v1",
         dimensions: int = 96,
@@ -445,7 +447,7 @@ class SemanticCatalogIndex:
         self._embedding_model = embedding_model
         self._dimensions = max(16, dimensions)
         self._documents: dict[str, SemanticCatalogDocument] = {}
-        self._bindings_by_metric: dict[str, list[SourceBinding]] = defaultdict(list)
+        self._bindings_by_metric: dict[str, list[MetricSourceMapping]] = defaultdict(list)
         self.refresh(contracts, bindings or [])
 
     @property
@@ -458,11 +460,11 @@ class SemanticCatalogIndex:
     def refresh(
         self,
         contracts: Sequence[DataContract],
-        bindings: Sequence[SourceBinding] | None = None,
+        bindings: Sequence[MetricSourceMapping] | None = None,
     ) -> list[str]:
         """Rebuild only stale metric documents and return invalidated metric ids."""
 
-        current_bindings: dict[str, list[SourceBinding]] = defaultdict(list)
+        current_bindings: dict[str, list[MetricSourceMapping]] = defaultdict(list)
         for binding in bindings or []:
             current_bindings[binding.metric_id].append(binding)
         self._bindings_by_metric = current_bindings
@@ -573,7 +575,7 @@ class SemanticCatalogIndex:
     def _build_document(
         self,
         contract: DataContract,
-        bindings: Sequence[SourceBinding],
+        bindings: Sequence[MetricSourceMapping],
         *,
         fingerprint: str,
     ) -> SemanticCatalogDocument:

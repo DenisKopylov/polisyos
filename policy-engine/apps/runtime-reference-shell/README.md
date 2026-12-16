@@ -4,7 +4,7 @@
 
 `runtime-reference-shell` is a static diagnostics UI for Runtime API v1. It is
 useful when you need a fast manual read-path check without starting the full
-dashboard toolchain: serve three static files, point them at a runtime base URL,
+dashboard toolchain. Serve the shell and shared client, set the runtime base URL,
 and inspect runs, timelines, node debug payloads, and artifact responses.
 
 This package is intentionally narrow. It is not the product UI and it does not
@@ -16,7 +16,8 @@ cover the dashboard's full control-plane surface.
   [`index.html`](index.html)
 
 - Browser logic and API bindings:
-  [`app.js`](app.js)
+  [`app.js`](app.js), [node duration display](nodeGraphPresentation.js), and
+  [projection checks](governedProjectionProof.js)
 
 - Styling and responsive layout:
   [`styles.css`](styles.css)
@@ -58,8 +59,16 @@ cover the dashboard's full control-plane surface.
 - `corepack pnpm --filter @polisyos/runtime-reference-shell run check:architecture`
   `smoke-tested 2026-04-23`
 
-- `cd apps/runtime-reference-shell && python3 -m http.server 4173`
-  `smoke-tested 2026-04-17`
+- From `policy-engine/`, serve the shell and shared client under their original
+  relative paths. The temporary directory contains only the static files.
+
+  ```sh
+  static_root=$(mktemp -d) &&
+    mkdir -p "$static_root/apps/runtime-reference-shell" "$static_root/packages/runtime-api-client" &&
+    cp apps/runtime-reference-shell/index.html apps/runtime-reference-shell/styles.css apps/runtime-reference-shell/*.js "$static_root/apps/runtime-reference-shell/" &&
+    cp packages/runtime-api-client/canonicalRuntimeApiClient.js "$static_root/packages/runtime-api-client/" &&
+    python3 -m http.server 4173 --bind 127.0.0.1 --directory "$static_root"
+  ```
 
 - Launch the Runtime API with the local command documented in
   [`../README.md`](../README.md)
@@ -79,10 +88,11 @@ cover the dashboard's full control-plane surface.
 - `corepack pnpm --filter @polisyos/runtime-reference-shell run check:architecture`
   `smoke-tested 2026-04-23`
 
-- `curl -I http://127.0.0.1:4173/index.html`
-  `smoke-tested 2026-04-17 while the local shell server was running`
+- Check both `curl -I http://127.0.0.1:4173/apps/runtime-reference-shell/index.html`
+  and `curl -I http://127.0.0.1:4173/packages/runtime-api-client/canonicalRuntimeApiClient.js`
+  while the static server is running.
 
-- Open `http://127.0.0.1:4173`, set `API Base URL`, and load `Run List`
+- Open `http://127.0.0.1:4173/apps/runtime-reference-shell/`, set `API Base URL`, and load `Run List`
   `conceptual/manual`
 
 - After Runtime API changes, re-run the generated client checks in

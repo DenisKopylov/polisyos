@@ -2927,8 +2927,19 @@ def test_workspace_loop_actual_production_case_intake_runs_as_candidate_a_spec_g
     assert progress["authority_result"] == "repair_required"
     assert progress["approval_projection"]["eligible"] is False
     assert progress["quality_scorecard"]["quality_status"] == "fail"
-    assert any(
-        gate["code"] == "a_spec_gap" for gate in progress["quality_scorecard"]["quality_gates"]
+    a_spec_gap_gate = next(
+        gate
+        for gate in progress["quality_scorecard"]["quality_gates"]
+        if gate["code"] == "a_spec_gap"
+    )
+    assert a_spec_gap_gate["status"] == "fail"
+    assert a_spec_gap_gate["blocking"] is True
+    assert a_spec_gap_gate["message"] == (
+        "Required method specification or verifier evidence is missing; "
+        "the result remains candidate-only."
+    )
+    assert a_spec_gap_gate["next_action"] == (
+        "Supply the specification or verification named by the search exit, then rerun the search."
     )
     assert progress["search_exit_contract"]["terminal_state"]["kind"] == "a_spec_gap"
     assert progress["search_exit_contract"]["authority_boundary"] is None

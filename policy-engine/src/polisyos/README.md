@@ -1,4 +1,6 @@
-# Polisyos Package
+<a id="polisyos-package"></a>
+
+# PolicyOS Python package (polisyos)
 
 - Owner: team-platform
 - Purpose: canonical import root for product modules and public facades exposed by the PolicyOS engine.

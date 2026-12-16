@@ -4,6 +4,7 @@ import json
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from polisyos_tests_runtime_http_conftest import build_runtime_api_env
@@ -756,3 +757,42 @@ def test_live_control_queue_age_uses_dispatch_eligibility_before_completion(
     finally:
         close_runtime_api_env(env)
     assert queue_age() == []
+
+
+def test_operability_dashboard_labels_disclose_metric_scope() -> None:
+    product_root = Path(__file__).resolve().parents[4]
+    runtime_path = product_root / "ops/observability/grafana/dashboards/runtime-operability.json"
+    foundry_path = product_root / "ops/observability/grafana/dashboards/foundry-hpc.json"
+    runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
+    foundry = json.loads(foundry_path.read_text(encoding="utf-8"))
+    runtime_panels = {panel["id"]: panel for panel in runtime["panels"]}
+    foundry_panels = {panel["id"]: panel for panel in foundry["panels"]}
+
+    errors = runtime_panels[2]
+    assert errors["title"] == "HTTP 4xx/5xx error responses per second"
+    assert "5xx responses divided by all API requests" in errors["description"]
+    assert errors["targets"][0]["expr"] == (
+        'sum by (route) (rate(polisyos_runtime_api_errors_total{env="$environment"}[5m]))'
+    )
+
+    streams = runtime_panels[6]
+    assert streams["title"] == "Maximum of last-reported stream counts by endpoint"
+    assert "another tenant replaces that count" in streams["description"]
+    assert "tenant maximum and a cross-tenant total cannot be derived" in streams["description"]
+    assert streams["targets"][0]["expr"] == (
+        'max by (endpoint) (polisyos_runtime_live_streams_current{env="$environment"})'
+    )
+
+    queue = runtime_panels[7]
+    assert queue["title"] == "Queue dispatch lag and oldest eligible job age"
+    assert queue["fieldConfig"]["defaults"]["unit"] == "s"
+    assert "creation to worker execution" in queue["targets"][0]["legendFormat"]
+    assert "Oldest eligible job age" in queue["targets"][1]["legendFormat"]
+    assert "polisyos_control_plane_job_queue_lag_seconds_bucket" in (queue["targets"][0]["expr"])
+    assert "polisyos_control_plane_queue_oldest_age_seconds" in queue["targets"][1]["expr"]
+
+    calibration = foundry_panels[7]
+    assert calibration["title"] == "Calibration loss and gradient L2 norm"
+    assert "does not determine convergence" in calibration["description"]
+    assert calibration["targets"][0]["expr"] == "polisyos_calibration_loss"
+    assert calibration["targets"][1]["expr"] == "polisyos_calibration_grad_norm"

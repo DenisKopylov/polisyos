@@ -25,6 +25,7 @@ from benchmarks.honest_comparison.metrics import (
     pairwise_wilcoxon,
 )
 from benchmarks.honest_comparison.reporting import (
+    _display_interval_metrics,
     build_json_report,
     build_markdown_table,
     build_tier_comparison_table,
@@ -217,8 +218,10 @@ def environment_snapshot() -> dict[str, Any]:
 
 def run_benchmark(cfg: BenchmarkConfig, output_path: Path | None = None) -> dict[str, Any]:
     """Execute the full benchmark."""
-    logger.info("=== Honest Head-to-Head Benchmark ===")
-    logger.info(f"Config: smoke={cfg.smoke}, tiers={[t.value for t in cfg.effective_tiers()]}")
+    logger.info("=== Causal Estimator Comparison ===")
+    logger.info(
+        f"Config: smoke={cfg.smoke}, comparison_profiles={[t.value for t in cfg.effective_tiers()]}"
+    )
 
     env_snap = environment_snapshot()
     logger.info(f"Python: {env_snap['python_version']}")
@@ -233,7 +236,7 @@ def run_benchmark(cfg: BenchmarkConfig, output_path: Path | None = None) -> dict
 
     for tier in cfg.effective_tiers():
         tier_key = tier.value
-        logger.info(f"\n--- Tier {tier_key} ---")
+        logger.info(f"\n--- Comparison profile {tier_key} ---")
         shared_config = nuisance_config_for_tier(tier)
 
         # Compare requested settings before the adapters run.
@@ -248,7 +251,11 @@ def run_benchmark(cfg: BenchmarkConfig, output_path: Path | None = None) -> dict
                     "Requested configuration mismatch for %s: %s", tier_key, audit.violations
                 )
                 continue
-            logger.info("Requested configuration constraints satisfied for %s", tier_key)
+            logger.info(
+                "Requested configuration equality passed for supplied method inputs in %s; "
+                "adapter-applied settings are not verified",
+                tier_key,
+            )
 
         tier_metrics: list[AggregatedMetrics] = []
 
@@ -294,9 +301,12 @@ def run_benchmark(cfg: BenchmarkConfig, output_path: Path | None = None) -> dict
                     tier_metrics.append(agg)
 
                     status = "OK" if agg.failure_rate < 1.0 else "ALL_FAILED"
+                    coverage_display, _ = _display_interval_metrics(
+                        method.name, agg.ci_coverage, agg.ci_width_mean
+                    )
                     logger.info(
                         f"    {method.name}: RMSE={agg.ate_rmse:.4f}, "
-                        f"Cov={agg.ci_coverage:.3f}, "
+                        f"empirical_interval_coverage={coverage_display}, "
                         f"Time={agg.wall_time_mean:.2f}s [{status}]"
                     )
 
@@ -320,14 +330,18 @@ def run_benchmark(cfg: BenchmarkConfig, output_path: Path | None = None) -> dict
 
         # Markdown report
         md_path = output_path.with_suffix(".md")
-        md_lines = ["# Honest Head-to-Head Benchmark Results\n"]
+        md_lines = [
+            "# Causal Estimator Comparison Results\n",
+            "Synthetic scenarios. Configuration checks compare requested input fields only; "
+            "they do not establish settings actually applied by each adapter.\n",
+        ]
         for tier_key, metrics_list in all_metrics.items():
             dataset_names = sorted({m.dataset_name for m in metrics_list})
             for ds in dataset_names:
                 md_lines.append(build_markdown_table(metrics_list, tier_key, ds))
 
         if len(all_metrics) > 1:
-            md_lines.append("\n# Tier Comparison\n")
+            md_lines.append("\n# Method Ranks Across Comparison Profiles\n")
             all_ds = sorted({m.dataset_name for ml in all_metrics.values() for m in ml})
             for ds in all_ds:
                 md_lines.append(build_tier_comparison_table(all_metrics, ds))

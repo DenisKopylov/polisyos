@@ -204,7 +204,7 @@ function DashboardActionQueueContent() {
   const { t } = useI18n();
   const runsQuery = useSuspenseRunsSample();
   const runs = runsQuery.data?.runs ?? [];
-  const decisionQueue = selectRunsWithArtifacts(runs);
+  const decisionQueue = selectRunsWithArtifacts(runs, 4);
 
   if (decisionQueue.length === 0) {
     return (
@@ -221,8 +221,12 @@ function DashboardActionQueueContent() {
   }
 
   return (
-    <div className="space-y-3">
-      {decisionQueue.slice(0, 4).map((run) => (
+    <div
+      className="space-y-3"
+      role="group"
+      aria-label={t("pages.dashboard.actionQueueTitle")}
+    >
+      {decisionQueue.map((run) => (
         <PrefetchLink
           key={run.run_id}
           prefetch="intent"

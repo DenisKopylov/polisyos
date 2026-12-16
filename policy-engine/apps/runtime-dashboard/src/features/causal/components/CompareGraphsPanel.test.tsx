@@ -5,8 +5,8 @@ import { renderWithProviders } from "@/test/render";
 import { createCausalDraftIdentificationDisplay } from "../types";
 import { CompareGraphsPanel } from "./CompareGraphsPanel";
 
-vi.mock("./CausalGraphCanvas", () => ({
-  CausalGraphCanvas: () => <div data-testid="causal-graph-canvas" />,
+vi.mock("./CausalGraphSvg", () => ({
+  CausalGraphSvg: () => <div data-testid="causal-graph-canvas" />,
 }));
 
 function graph(
@@ -63,6 +63,14 @@ describe("CompareGraphsPanel", () => {
     expect(screen.getByText('"mediator"')).toBeInTheDocument();
     expect(screen.getByText(/source:/)).toBeInTheDocument();
     expect(screen.getByText(/target:/)).toBeInTheDocument();
+    expect(screen.getByText("3 fields changed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Diff view" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByRole("button", { name: "Side by side" }),
+    ).toHaveAttribute("aria-pressed", "false");
   });
 
   it("ignores nested object key order and reports an empty graph set separately", () => {

@@ -62,6 +62,7 @@ from polisyos.scientist.validation.policy_verified import (
     LegalCandidatePack,
     LegalRetrievalStatus,
     LegalSourcePack,
+    PolicyEvidenceLink,
     PolicyOption,
     PolicyOptionSet,
     PolicyRequestFrame,
@@ -79,6 +80,7 @@ from polisyos.scientist.validation.policy_verified import (
 )
 from polisyos.scientist.validation.policy_verified.service import (
     _build_legal_toolkit,
+    _format_evidence_details,
     _load_cross_graph_profile,
     _load_research_intent,
     _maybe_verify_with_llm,
@@ -999,6 +1001,32 @@ def test_llm_claims_remain_candidate_gaps_and_preserve_unresolved_gaps_and_calls
         for gap in report.unresolved_critical_gaps
     )
 
+    frame = PolicyRequestFrame(
+        request_id="req-bound",
+        policy_question="Чи потрібна ліцензія?",
+        jurisdiction="UA",
+    )
+    option_set = draft_policy_option_set(
+        ExperimentState(run_id="R_policy_verified_llm_candidate_options"),
+        frame,
+        report,
+    )
+    projected = build_verified_policy_report(
+        ExperimentState(run_id="R_policy_verified_llm_candidate_projection"),
+        frame,
+        report,
+        option_set,
+    )
+
+    assert option_set.verified_options == []
+    assert [option.title for option in option_set.hypothesis_options] == ["Policy option draft"]
+    assert projected.verified_legal_basis == []
+    assert projected.executive_summary == (
+        "Source review found 0 quote-attributed legal claims for 'Чи потрібна ліцензія?'. "
+        "0 source-grounded option(s) and 1 draft option(s) needing legal evidence were prepared."
+    )
+    assert "Scientist verified" not in projected.executive_summary
+
 
 def test_unverified_report_drafts_only_hypothesis_option() -> None:
     frame = PolicyRequestFrame(
@@ -1093,24 +1121,85 @@ def test_verified_policy_report_projects_named_limits_and_full_basis() -> None:
         option_set,
     )
 
-    assert projected.verified_legal_basis == claims
-    assert projected.verified_findings == [
-        f"Requirement {index} [стаття {index}]" for index in range(30)
-    ]
-    assert projected.constraints_and_timing == [
+    assert "0 quote-attributed legal claims" in projected.executive_summary
+    assert "0 source-grounded option(s) and 1 draft option(s)" in projected.executive_summary
+    # Historical formatting retains its limits. These values cannot be
+    # reissued in a newly built report.
+    findings, constraints, citations = _format_evidence_details(report, option_set)
+    assert report.verified_claims == claims
+    assert findings == [f"Requirement {index} [стаття {index}]" for index in range(30)]
+    assert constraints == [
         *[f"constraint-{index}" for index in range(12)],
         *[f"threshold-{index}" for index in range(8)],
     ]
-    assert projected.citation_appendix == sorted(
-        f"стаття {index} [doc-1:art:{index}]" for index in range(31)
-    )
-    assert projected.unresolved_critical_gaps == [gap]
+    assert citations == sorted(f"стаття {index} [doc-1:art:{index}]" for index in range(31))
+    assert not projected.verified_legal_basis
+    assert not projected.verified_findings
+    assert not projected.constraints_and_timing
+    assert not projected.citation_appendix
+    assert projected.unresolved_critical_gaps == report.for_current_use().unresolved_critical_gaps
+    assert len(projected.unresolved_critical_gaps) == 32
     assert projected.missing_evidence == [
         gap.description,
+        *[f"Claim claim-{i} lacks verified support from doc-1 at art:{i}." for i in range(31)],
         "Evidence source 'legal' is unavailable (missing_path).",
     ]
     assert projected.source_statuses == report.source_statuses
     assert projected.needs_expert_review is True
+
+
+def test_historical_quote_and_matching_link_cannot_count_as_current_support() -> None:
+    report = SourceVerificationReport(
+        request_id="req-old",
+        schema_version="1.0",
+        verified_claims=[
+            VerifiedLegalClaim(
+                claim_id="claim-old",
+                bundle_id="bundle-1",
+                doc_id="doc-1",
+                version_id="v-1",
+                anchor="art:1",
+                citation_label="стаття 1",
+                claim_type="obligation",
+                claim_text="A license is required.",
+                quote="Потрібна ліцензія.",
+                supports_policy_option_ids=["verified_option_1"],
+            )
+        ],
+    )
+    option = PolicyOption(
+        option_id="verified_option_1",
+        title="Verified policy option",
+        summary="Licensing",
+        evidence_links=[PolicyEvidenceLink(option_id="verified_option_1", claim_id="claim-old")],
+    )
+    state = ExperimentState(run_id="R_historical_option")
+    frame = PolicyRequestFrame(
+        request_id=report.request_id, policy_question="Licensing", jurisdiction="UA"
+    )
+    options = PolicyOptionSet(request_id=report.request_id, verified_options=[option])
+    projected = build_verified_policy_report(state, frame, report, options)
+    assert "0 quote-attributed legal claims" in projected.executive_summary
+    assert "0 source-grounded option(s) and 1 draft option(s)" in projected.executive_summary
+    assert report.verified_claims[0].quote == "Потрібна ліцензія."
+    assert option.title == "Verified policy option"
+    current = draft_policy_option_set(state, frame, report)
+    assert not current.verified_options
+    assert projected.policy_options == current.hypothesis_options
+    assert projected.intervention_legal_basis_map == {"hypothesis_option_1": []}
+    assert not projected.verified_legal_basis and not projected.citation_appendix
+    assert not projected.verified_findings
+    assert projected.needs_expert_review
+    assert len(projected.unresolved_critical_gaps) == 1
+    assert "Verified policy option" not in projected.model_dump_json()
+    assert not report.unresolved_critical_gaps
+    for bad_report, bad_options in [
+        (report.model_copy(update={"request_id": "another"}), current),
+        (report, current.model_copy(update={"request_id": "another"})),
+    ]:
+        with pytest.raises(ValueError, match="policy_report_request_mismatch"):
+            build_verified_policy_report(state, frame, bad_report, bad_options)
+    assert [draft.title for draft in current.hypothesis_options] == ["Policy option draft"]
 
 
 def test_retry_cannot_downgrade_an_unresolved_critical_gap() -> None:

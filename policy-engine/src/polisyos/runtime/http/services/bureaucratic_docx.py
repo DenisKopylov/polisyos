@@ -16,6 +16,10 @@ from pydantic import ValidationError
 
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.contracts.bureaucratic import BureaucraticEditableDocx
+from polisyos.runtime.http.services.bureaucratic_rendering import (
+    _block_origin_label,
+    _document_presentation,
+)
 from polisyos.runtime.http.services.citation_language import read_declared_language
 
 if TYPE_CHECKING:
@@ -34,6 +38,11 @@ _DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 _WORD_PART_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml"
 _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _RELS_MIME = "application/vnd.openxmlformats-package.relationships+xml"
+_CUSTOM_PROPERTIES = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
+_CUSTOM_PROPERTY_TYPES = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
+_CUSTOM_PROPERTIES_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.custom-properties+xml"
+)
 
 
 class BureaucraticDocxUnavailableError(ValueError):
@@ -156,6 +165,7 @@ def _block_paragraphs(
         paragraphs.append(
             _paragraph(_text(heading), style="Heading1" if block.level == 1 else "Heading2")
         )
+    paragraphs.append(_paragraph(_text(_block_origin_label(block, language))))
     if block.text:
         citation_language = (
             read_declared_language(block.metadata.get("citation_language"))
@@ -177,6 +187,27 @@ def _block_paragraphs(
     for child in block.children:
         paragraphs.extend(_block_paragraphs(child, links, language=language))
     return paragraphs
+
+
+def _custom_properties(document: BureaucraticDocument, presentation: dict[str, str]) -> str:
+    values = (
+        ("PolicyOSDocumentStatus", document.status),
+        ("PolicyOSSourceManifestProfileStatus", presentation["profile_status"]),
+        ("PolicyOSSourceManifestProfileRaw", presentation["profile_raw"]),
+        ("PolicyOSTemplateReviewStatus", document.template.legal_review_status),
+        ("PolicyOSDocumentLanguage", document.language),
+        ("PolicyOSTemplateLocale", document.template.locale),
+        ("PolicyOSJurisdiction", document.jurisdiction),
+    )
+    properties = "".join(
+        f'<property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" '
+        f'pid="{index}" name="{_xml(name)}"><vt:lpwstr>{_xml(value)}</vt:lpwstr></property>'
+        for index, (name, value) in enumerate(values, start=2)
+    )
+    return (
+        f'<Properties xmlns="{_CUSTOM_PROPERTIES}" xmlns:vt="{_CUSTOM_PROPERTY_TYPES}">'
+        f"{properties}</Properties>"
+    )
 
 
 def _styles(language: str) -> str:
@@ -205,16 +236,28 @@ def render_editable_policy_draft_docx(document: BureaucraticDocument) -> Bureauc
     links: dict[str, int] = {}
     draft_notice = document.metadata.get("draft_notice")
     notice = draft_notice if isinstance(draft_notice, str) else document.watermark
+    presentation = _document_presentation(document)
+    fact_pairs = (
+        ("document_status_label", "document_status_value"),
+        ("profile_label", "profile_display"),
+        ("template_review_label", "template_review_value"),
+        ("document_language_label", "document_language_value"),
+        ("template_language_label", "template_language_value"),
+        ("jurisdiction_label", "jurisdiction_value"),
+    )
     body = [
         _paragraph(_text(document.title), style="Title"),
         _paragraph(_text(notice)),
-        _paragraph(_text(f"{document.id} / {document.status}")),
-        _paragraph(_text(f"{document.template.id} / {document.template.version}")),
-        _paragraph(_text(document.template.legal_review_status)),
+        *(
+            _paragraph(_text(f"{presentation[label]}: {presentation[value]}"))
+            for label, value in fact_pairs
+        ),
+        _paragraph(_text(f"{document.id} / {document.template.id} / {document.template.version}")),
     ]
-    profile = document.metadata.get("source_manifest_profile_sha256")
-    if isinstance(profile, str):
-        body.append(_paragraph(_text(f"{document.packet_id} / {profile}")))
+    source = document.packet_id
+    if presentation["profile_status"] == "reported":
+        source = f"{source} / {presentation['profile_raw']}"
+    body.append(_paragraph(_text(source)))
     for block in (*document.blocks, *document.annexes):
         body.extend(_block_paragraphs(block, links, language=document.language))
     relationship_links = "".join(
@@ -227,6 +270,8 @@ def render_editable_policy_draft_docx(document: BureaucraticDocument) -> Bureauc
             f'<Types xmlns="{_CONTENT_TYPES}">'
             f'<Default Extension="rels" ContentType="{_RELS_MIME}"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/docProps/custom.xml" '
+            f'ContentType="{_CUSTOM_PROPERTIES_CONTENT_TYPE}"/>'
             '<Override PartName="/word/document.xml" '
             f'ContentType="{_WORD_PART_TYPE}.document.main+xml"/>'
             f'<Override PartName="/word/styles.xml" ContentType="{_WORD_PART_TYPE}.styles+xml"/>'
@@ -235,8 +280,11 @@ def render_editable_policy_draft_docx(document: BureaucraticDocument) -> Bureauc
         ),
         "_rels/.rels": (
             f'<Relationships xmlns="{_PACKAGE_REL}"><Relationship Id="rId1" '
-            f'Type="{_OFFICE_REL}/officeDocument" Target="word/document.xml"/></Relationships>'
+            f'Type="{_OFFICE_REL}/officeDocument" Target="word/document.xml"/>'
+            f'<Relationship Id="rId2" Type="{_OFFICE_REL}/custom-properties" '
+            'Target="docProps/custom.xml"/></Relationships>'
         ),
+        "docProps/custom.xml": _custom_properties(document, presentation),
         "word/document.xml": (
             f'<w:document xmlns:w="{_WORD}" xmlns:r="{_OFFICE_REL}"><w:body>'
             + "".join(body)

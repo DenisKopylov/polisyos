@@ -1465,6 +1465,10 @@ describe("OverviewTab", () => {
       bodyScope.getByTestId("time-semantics-epoch-status"),
     ).toHaveTextContent("not established");
     expect(bodyScope.getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "Time not established",
+    );
+    expect(bodyScope.getByTestId("time-semantics-as-of")).toHaveAttribute(
+      "data-raw-value",
       "epoch_projection_not_established",
     );
     for (const axis of [
@@ -2772,7 +2776,7 @@ describe("OverviewTab", () => {
       "overview-generic-acquisition-history-native-blocked",
     );
     expect(entry).toHaveTextContent(
-      "The generation cycle (N6) deferred the calculation because the remaining budget was not enough for simulation (N5). No numerical result was produced.",
+      "The generation cycle (N6) deferred the calculation because the remaining budget was not enough for simulation (N5). No numerical result was produced for this continuation.",
     );
     expect(entry).toHaveTextContent("budget_exhausted_for_next_level");
     expect(
@@ -3028,9 +3032,9 @@ describe("OverviewTab", () => {
       "Selected relationship: joint_components; composition: authored_candidate",
     );
     expect(authored).toHaveTextContent("child refinement: not_established");
-    expect(authored).toHaveTextContent("Original source atoms (N4):");
+    expect(authored).toHaveTextContent("Original proposed interventions ·");
     expect(authored).toHaveTextContent(
-      "Derived simulation component atoms (N5): atom_aaaaaaaaaaaaaaaa",
+      "Interventions derived for this scenario · atom_aaaaaaaaaaaaaaaa",
     );
     expect(authored).toHaveTextContent(
       "authored_candidate_coupling_not_established",
@@ -3199,7 +3203,7 @@ describe("OverviewTab", () => {
       },
       state: "no_blockers_reported",
       source: "report",
-      message: "The report lists no blocking issues.",
+      message: "No governance blockers reported",
     },
     {
       name: "blocks when the same report lists one blocker",
@@ -4099,14 +4103,14 @@ describe("current candidate basis surface", () => {
     expect(
       within(view).getByTestId("overview-candidate-basis-historical"),
     ).toHaveTextContent(
-      "Earlier candidate in the decision group. N9 confirmation on record for this candidate? Yes. Recorded value value_ready (high). value://old-accepted",
+      "Earlier candidate in the decision group. N9 certification status for this candidate · Yes. Recorded value value_ready (high). value://old-accepted",
     );
     const effective = within(view).getByTestId(
       "overview-candidate-basis-effective",
     );
     expect(effective).toHaveTextContent("value_pending_n8");
     expect(effective).toHaveTextContent(
-      "N9 confirmation on record for this candidate? No.",
+      "N9 certification status for this candidate · No.",
     );
     expect(effective).not.toHaveTextContent("value://old-accepted");
     expect(view).toHaveTextContent(

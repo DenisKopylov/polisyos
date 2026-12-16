@@ -1,5 +1,6 @@
 import { RuntimeApiClient } from "../../packages/runtime-api-client/canonicalRuntimeApiClient.js";
 import { checkGovernedProjectionCatalogAvailability } from "./governedProjectionProof.js";
+import { formatNodeDuration } from "./nodeGraphPresentation.js";
 
 /**
  * @template {typeof HTMLElement} T
@@ -220,7 +221,7 @@ function renderTimelineEvents(events) {
     row.insertCell().textContent = event.timestamp;
     row.insertCell().textContent = event.phase;
     row.insertCell().textContent = event.event;
-    row.insertCell().textContent = String(event.error_count ?? 0);
+    row.insertCell().textContent = String(event.error_count ?? "-");
   }
 }
 
@@ -243,7 +244,7 @@ function renderNodeGraph(nodes) {
       document.createElement("br"),
       `status=${node.status || "unknown"}`,
       document.createElement("br"),
-      `duration=${node.duration_ms ?? 0}ms`,
+      formatNodeDuration(node),
     );
     elements.nodeGraph.append(chip);
   }

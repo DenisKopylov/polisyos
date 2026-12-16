@@ -142,7 +142,15 @@ def test_compilation_without_trinity(execution_context, minimal_state):
             }
         }
     )
-    outcome = CompileCrossGraphEvidenceNode().execute(execution_context, state)
+    node = CompileCrossGraphEvidenceNode()
+    assert (
+        str(node.spec.metadata.component_id) == "scientist.node_compile_cross_graph_evidence@1.0.0"
+    )
+    assert (
+        node.spec.metadata.display_name
+        == "Assess evidence needs across data, law, and academic research"
+    )
+    outcome = node.execute(execution_context, state)
     assert outcome.status == "ok"
     assert ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF in outcome.state.artifacts_index
     summary = outcome.state.params.get("cross_graph_evidence_summary")

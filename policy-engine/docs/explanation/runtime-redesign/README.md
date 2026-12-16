@@ -1,4 +1,6 @@
-# PolisyOS Atlas Control Room
+<a id="polisyos-atlas-control-room"></a>
+
+# PolicyOS Atlas Control Room
 
 Frontend redesign concept for `runtime-dashboard`.
 

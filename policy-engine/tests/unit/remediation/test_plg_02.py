@@ -129,7 +129,7 @@ def test_cmd_train_reports_unsupported_labor_market_profile_as_bridge_pending(
     assert result.loss_history == []
     assert result.artifact is None
     assert result.artifact_refs is None
-    assert "Training complete!" not in output
+    assert "Training result status: trained." not in output
     assert "PPO loss:" not in output
     assert "Final loss:" not in output
     assert "Artifact:" not in output
@@ -179,6 +179,6 @@ def test_real_cli_process_distinguishes_unsupported_training_from_usage(
     else:
         assert "training_composite_profile_unsupported" in completed.stdout
         assert "bridge_pending" in completed.stdout
-        assert "Training complete!" not in completed.stdout
+        assert "Training result status: trained." not in completed.stdout
         assert "PPO loss:" not in completed.stdout
     assert not output.exists()

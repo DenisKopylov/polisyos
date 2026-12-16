@@ -4,6 +4,8 @@ import {
   useMemo,
   useRef,
   useEffect,
+  useId,
+  useLayoutEffect,
   type Dispatch,
   type PointerEvent as ReactPointerEvent,
   type SetStateAction,
@@ -26,7 +28,7 @@ import { CausalNode } from "./CausalNode";
 import { CausalEdge } from "./CausalEdge";
 import { CausalGraphControls } from "./CausalGraphControls";
 
-type CausalGraphCanvasProps = {
+type CausalGraphSvgProps = {
   nodes: CausalNodeData[];
   edges: CausalEdgeData[];
   initialLayout?: LayoutAlgorithm;
@@ -51,7 +53,11 @@ const MIN_SCALE = 0.15;
 const MAX_SCALE = 3;
 const ZOOM_STEP = 0.15;
 
-export function CausalGraphCanvas({
+function causalNodeTreeItemId(treeId: string, nodeId: string): string {
+  return treeId + "-node-" + encodeURIComponent(nodeId);
+}
+
+export function CausalGraphSvg({
   nodes,
   edges,
   initialLayout = "hierarchical",
@@ -70,9 +76,10 @@ export function CausalGraphCanvas({
   onNodeSelect,
   onEdgeSelect,
   className,
-}: CausalGraphCanvasProps) {
+}: CausalGraphSvgProps) {
   const { t } = useI18n();
   const svgRef = useRef<SVGSVGElement>(null);
+  const treeId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [internalLayout, setInternalLayout] =
@@ -160,6 +167,37 @@ export function CausalGraphCanvas({
     () => computeLayout(activeLayout, nodes, edges),
     [activeLayout, nodes, edges],
   );
+  const visibleNodes = useMemo(() => {
+    const seen = new Set<string>();
+    return nodes.filter((node) => {
+      if (seen.has(node.id) || !layoutResult.positions.has(node.id)) {
+        return false;
+      }
+      seen.add(node.id);
+      return true;
+    });
+  }, [layoutResult.positions, nodes]);
+  const visibleNodeIds = useMemo(
+    () => visibleNodes.map((node) => node.id),
+    [visibleNodes],
+  );
+  const activeNode = visibleNodes.find(
+    (node) => node.id === interaction.focusedNodeId,
+  );
+  const activeDescendantId = activeNode
+    ? causalNodeTreeItemId(treeId, activeNode.id)
+    : undefined;
+
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    for (const element of svg.querySelectorAll<SVGGElement>("[data-node-id]")) {
+      const nodeId = element.getAttribute("data-node-id");
+      if (nodeId !== null && visibleNodeIds.includes(nodeId)) {
+        element.id = causalNodeTreeItemId(treeId, nodeId);
+      }
+    }
+  }, [treeId, visibleNodeIds]);
 
   // Derived sets for overlays
   const adjustmentSetIds = useMemo(
@@ -252,6 +290,7 @@ export function CausalGraphCanvas({
         ...prev,
         selectedNodeId: next,
         selectedEdgeId: null,
+        focusedNodeId: id,
       }));
       onNodeSelect?.(next);
     },
@@ -296,32 +335,42 @@ export function CausalGraphCanvas({
   // ---- Keyboard ----
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      const nodeIds = nodes.map((n) => n.id);
-      const focusedIdx = nodeIds.indexOf(interaction.focusedNodeId ?? "");
+      const focusedIdx = visibleNodeIds.indexOf(
+        interaction.focusedNodeId ?? "",
+      );
 
       switch (e.key) {
         case "ArrowRight":
         case "ArrowDown": {
           e.preventDefault();
-          const next = focusedIdx < nodeIds.length - 1 ? focusedIdx + 1 : 0;
+          const next =
+            focusedIdx < visibleNodeIds.length - 1 ? focusedIdx + 1 : 0;
           updateInteraction((prev) => ({
             ...prev,
-            focusedNodeId: nodeIds[next],
+            focusedNodeId: visibleNodeIds[next] ?? null,
           }));
           break;
         }
         case "ArrowLeft":
         case "ArrowUp": {
           e.preventDefault();
-          const prev = focusedIdx > 0 ? focusedIdx - 1 : nodeIds.length - 1;
-          updateInteraction((p) => ({ ...p, focusedNodeId: nodeIds[prev] }));
+          const previous =
+            focusedIdx > 0 ? focusedIdx - 1 : visibleNodeIds.length - 1;
+          updateInteraction((p) => ({
+            ...p,
+            focusedNodeId: visibleNodeIds[previous] ?? null,
+          }));
           break;
         }
         case "Enter":
         case " ": {
           e.preventDefault();
-          if (interaction.focusedNodeId)
+          if (
+            interaction.focusedNodeId &&
+            visibleNodeIds.includes(interaction.focusedNodeId)
+          ) {
             handleNodeClick(interaction.focusedNodeId);
+          }
           break;
         }
         case "Escape": {
@@ -347,7 +396,7 @@ export function CausalGraphCanvas({
       }
     },
     [
-      nodes,
+      visibleNodeIds,
       interaction.focusedNodeId,
       handleNodeClick,
       onNodeSelect,
@@ -433,7 +482,11 @@ export function CausalGraphCanvas({
           className="absolute inset-0"
           style={{ touchAction: "none" }}
           role="tree"
-          aria-label={`Causal graph with ${nodes.length} nodes and ${edges.length} edges`}
+          aria-activedescendant={activeDescendantId}
+          aria-label={t("causal.canvas.svgAccessibleName", {
+            count: nodes.length,
+            edges: edges.length,
+          })}
           tabIndex={0}
           onWheel={handleWheel}
           onPointerDown={handlePointerDown}
@@ -467,7 +520,7 @@ export function CausalGraphCanvas({
             })}
 
             {/* Nodes */}
-            {nodes.map((node) => {
+            {visibleNodes.map((node) => {
               const pos = layoutResult.positions.get(node.id);
               if (!pos) return null;
               return (

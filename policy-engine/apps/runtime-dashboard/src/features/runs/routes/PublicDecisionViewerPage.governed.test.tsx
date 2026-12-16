@@ -345,7 +345,10 @@ describe("governed public record viewer", () => {
       );
       expect(
         within(timeSemantics).getByTestId("time-semantics-as-of"),
-      ).toHaveTextContent("epoch_projection_not_established");
+      ).toHaveTextContent("Time not established");
+      expect(
+        within(timeSemantics).getByTestId("time-semantics-as-of"),
+      ).toHaveAttribute("data-raw-value", "epoch_projection_not_established");
       expect(
         within(timeSemantics).getByTestId("time-semantics-epoch"),
       ).toHaveTextContent("Epoch not established");

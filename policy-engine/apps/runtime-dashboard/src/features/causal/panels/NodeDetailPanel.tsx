@@ -1,7 +1,7 @@
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
 import { Card } from "@polisyos/atlas-ui";
-import { ConfidenceGauge, GradedErrorBar } from "@/shared/charts";
+import { GradedErrorBar } from "@/shared/charts";
 
 import type { CausalNodeData, CausalEdgeData } from "../types";
 import { NODE_COLORS } from "../types";
@@ -61,22 +61,22 @@ export function NodeDetailPanel({
       )}
 
       {/* Effect estimate */}
-      {node.estimate != null && node.ci && (
+      {(node.estimate != null || node.ci) && (
         <div className="space-y-2">
           <p className="text-muted text-xs font-semibold uppercase">
             {t("causal.nodeDetail.effectEstimate")}
           </p>
-          <div className="flex items-center gap-4">
-            <ConfidenceGauge
-              value={Math.min(Math.abs(node.estimate), 1)}
-              label={t("causal.nodeDetail.effect")}
-              size={64}
-            />
-            <div>
-              <p className="font-mono text-lg font-bold">
-                {node.estimate >= 0 ? "+" : ""}
-                {node.estimate.toFixed(4)}
-              </p>
+          {node.estimate != null && (
+            <p
+              className="font-mono text-lg font-bold"
+              data-testid="causal-node-effect-estimate"
+            >
+              {node.estimate >= 0 ? "+" : ""}
+              {node.estimate.toFixed(4)}
+            </p>
+          )}
+          {node.ci && (
+            <>
               <p className="text-muted text-xs">
                 {t("causal.nodeDetail.confidenceInterval", {
                   level: node.ci.level,
@@ -84,28 +84,11 @@ export function NodeDetailPanel({
                   upper: node.ci.upper.toFixed(4),
                 })}
               </p>
-            </div>
-          </div>
-          <GradedErrorBar
-            estimate={node.estimate}
-            bands={[
-              {
-                level: 0.95,
-                lower: node.ci.lower,
-                upper: node.ci.upper,
-              },
-              {
-                level: 0.8,
-                lower: node.ci.lower * 1.1,
-                upper: node.ci.upper * 1.1,
-              },
-              {
-                level: 0.5,
-                lower: node.ci.lower * 1.3,
-                upper: node.ci.upper * 1.3,
-              },
-            ]}
-          />
+              {node.estimate != null && (
+                <GradedErrorBar estimate={node.estimate} bands={[node.ci]} />
+              )}
+            </>
+          )}
         </div>
       )}
 

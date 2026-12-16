@@ -15,6 +15,7 @@ import {
   formatIcuRichMessage,
   type MessageValues,
 } from "./messages/icu-messages";
+import governanceCopy from "./messages/governance-copy.json" with { type: "json" };
 import type { ProductLocale } from "./locale";
 import {
   isProductLocale,
@@ -93,14 +94,23 @@ function createI18nContextValue(
 ): I18nContextValue {
   const catalog = catalogs[locale];
 
+  function message(path: string): string {
+    const candidate = readPathValue(catalog, path);
+    // A translation alone cannot change the claim made by these read-only
+    // projections. Pin the complete ICU source before formatting text or ARIA.
+    if (Object.hasOwn(governanceCopy, path)) {
+      const expected =
+        governanceCopy[path as keyof typeof governanceCopy][locale];
+      if (candidate !== expected) return expected;
+    }
+    return candidate ?? readPathValue(authoredCatalog, path) ?? path;
+  }
+
   return {
     locale,
     setLocale,
     t: (path, vars, options) => {
-      const translated =
-        readPathValue(catalog, path) ??
-        readPathValue(authoredCatalog, path) ??
-        path;
+      const translated = message(path);
       return applyLocaleTypography(
         formatIcuMessage(translated, locale, vars),
         locale,
@@ -108,10 +118,7 @@ function createI18nContextValue(
       );
     },
     rich: (path, vars, options) => {
-      const translated =
-        readPathValue(catalog, path) ??
-        readPathValue(authoredCatalog, path) ??
-        path;
+      const translated = message(path);
       return applyTypographyToReactNode(
         formatIcuRichMessage(translated, locale, vars) as ReactNode,
         locale,

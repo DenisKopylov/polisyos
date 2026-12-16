@@ -437,6 +437,77 @@ describe("DashboardPage", () => {
     );
   });
 
+  it("shows the first four artifact-bearing runs in returned sample order", () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    useSuspenseRunsSampleMock.mockReturnValue({
+      data: {
+        page: { count: 6, total: 10, next_cursor: "more" },
+        runs: [
+          {
+            duration_ms: 1_000,
+            root_artifact_count: 1,
+            run_id: "first-artifact",
+            status: "running",
+          },
+          {
+            duration_ms: 900,
+            root_artifact_count: 0,
+            run_id: "blocked-without-artifact",
+            status: "blocked_preflight",
+          },
+          {
+            duration_ms: 2_000,
+            root_artifact_count: 1,
+            run_id: "second-artifact",
+            status: "completed",
+          },
+          {
+            duration_ms: 3_000,
+            root_artifact_count: 1,
+            run_id: "third-artifact",
+            status: "future_status",
+          },
+          {
+            duration_ms: 4_000,
+            root_artifact_count: 1,
+            run_id: "fourth-artifact",
+            status: "completed",
+          },
+          {
+            duration_ms: 5_000,
+            root_artifact_count: 1,
+            run_id: "fifth-artifact",
+            status: "completed",
+          },
+        ],
+      },
+    });
+
+    renderDashboard();
+
+    const widget = screen.getByRole("group", {
+      name: en.pages.dashboard.actionQueueTitle,
+    });
+    expect(
+      screen.getByRole("heading", {
+        level: 2,
+        name: en.pages.dashboard.actionQueueHeading,
+      }),
+    ).toBeVisible();
+    expect(
+      within(widget)
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href")),
+    ).toEqual([
+      "/runs/first-artifact/overview",
+      "/runs/second-artifact/overview",
+      "/runs/third-artifact/overview",
+      "/runs/fourth-artifact/overview",
+    ]);
+    expect(within(widget).queryByText("blocked-without-artifact")).toBeNull();
+    expect(within(widget).queryByText("fifth-artifact")).toBeNull();
+  });
+
   it.each([
     {
       name: "a cold index",

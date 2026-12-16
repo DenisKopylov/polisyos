@@ -118,7 +118,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 - Notes: Shared helper boundary for config, logging, serialization, and migrations.
 - Summary: Expose side-effect-sensitive common helpers behind a lazy package facade.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -371,7 +371,7 @@ timestamps
 - Notes: Cross-layer contracts, CAS, registry, observability, and security primitives.
 - Summary: Expose the stable Core platform surface with lazy package imports.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -2568,7 +2568,7 @@ security
 - Notes: Primary compatibility boundary for policy, governance, analytics, and observation contracts; api.py owns public-surface helper metadata.
 - Summary: Expose the stable IR contract surface through a lazy package facade.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -4910,7 +4910,7 @@ transportability_proof_review_grade
 ## `polisyos.obligation_rules`
 
 - Classification: `internal`
-- Supported entrypoints: `polisyos.obligation_rules`
+- Registered internal import paths: `polisyos.obligation_rules`
 - Facade policy: expected `eager_exports`, observed `eager_exports`
 - Owner: `team-policyos-runtime`
 - README: `src/polisyos/obligation_rules/README.md`
@@ -4918,7 +4918,7 @@ transportability_proof_review_grade
 - Notes: Wave 6 governed obligation rule catalog for universal Policy Design Case compilation; internal until W6-W8 external surfaces graduate.
 - Summary: Governed obligation rule catalog public module.
 
-### Resolved supported entrypoints
+### Registered internal import paths
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -4991,7 +4991,7 @@ select_governed_rules
 ## `polisyos.obligation_graph`
 
 - Classification: `internal`
-- Supported entrypoints: `polisyos.obligation_graph`
+- Registered internal import paths: `polisyos.obligation_graph`
 - Facade policy: expected `eager_exports`, observed `eager_exports`
 - Owner: `team-policyos-runtime`
 - README: `src/polisyos/obligation_graph/README.md`
@@ -4999,7 +4999,7 @@ select_governed_rules
 - Notes: Wave 6.C obligation graph compiler and ledger contracts; internal until graph audit and runtime projection surfaces graduate.
 - Summary: W6.C obligation graph compiler and ledger contracts.
 
-### Resolved supported entrypoints
+### Registered internal import paths
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -5068,7 +5068,7 @@ write_obligation_graph_artifact
 ## `polisyos.method_requirement`
 
 - Classification: `internal`
-- Supported entrypoints: `polisyos.method_requirement`
+- Registered internal import paths: `polisyos.method_requirement`
 - Facade policy: expected `eager_exports`, observed `eager_exports`
 - Owner: `team-policyos-runtime`
 - README: `src/polisyos/method_requirement/README.md`
@@ -5076,7 +5076,7 @@ write_obligation_graph_artifact
 - Notes: Wave 7.C method validity requirement compiler consumed by Foundry selection and IR analytics bridges; internal until W7-W8 external surfaces graduate.
 - Summary: Method validity requirement compiler for universal Policy Design Cases.
 
-### Resolved supported entrypoints
+### Registered internal import paths
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -5133,7 +5133,7 @@ write_method_validity_requirement_artifact
 ## `polisyos.participation_requirement`
 
 - Classification: `internal`
-- Supported entrypoints: `polisyos.participation_requirement`
+- Registered internal import paths: `polisyos.participation_requirement`
 - Facade policy: expected `eager_exports`, observed `eager_exports`
 - Owner: `team-policyos-runtime`
 - README: `src/polisyos/participation_requirement/README.md`
@@ -5141,7 +5141,7 @@ write_method_validity_requirement_artifact
 - Notes: Wave 7.E participation provenance requirement compiler and claim-use ceiling evaluator; internal until W7-W8 external surfaces graduate.
 - Summary: Participation provenance requirement compiler and consumer enforcement.
 
-### Resolved supported entrypoints
+### Registered internal import paths
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -5224,7 +5224,7 @@ write_participation_requirement_bundle
 - Notes: Connector-backed ingestion, world queries, and catalog surfaces.
 - Summary: Stable Fabric facade for connector ingestion, world-query, and catalog APIs.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -6047,7 +6047,7 @@ world
 - Notes: Stable compile/execute facade over the compute and method stack. Phase 6 keeps root public exports in polisyos.foundry.api and narrow public subpackages. Import compatibility applies only to paths with explicit architecture/shims.toml records; unlisted private FQNs remain internal by default.
 - Summary: Expose the stable Foundry compile/execute entrypoints behind lazy imports.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -7213,7 +7213,7 @@ validate_source_bound_gcm_spec
 - Notes: Workflow orchestration and policy-verified artifact facades, including typed legal retrieval status on candidate packs.
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -8694,7 +8694,7 @@ tool_contract_default_blockers
 ## `polisyos.evidence`
 
 - Classification: `internal`
-- Supported entrypoints: `polisyos.evidence`
+- Registered internal import paths: `polisyos.evidence`
 - Facade policy: expected `eager_exports`, observed `eager_exports`
 - Owner: `team-policyos-runtime`
 - README: `src/polisyos/evidence/README.md`
@@ -8702,7 +8702,7 @@ tool_contract_default_blockers
 - Notes: Wave 8 internal portfolio evidence records for Policy Design Case graph compilation; not a stable public API.
 - Summary: Cross-producer evidence graph artifacts for PolicyOS.
 
-### Resolved supported entrypoints
+### Registered internal import paths
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -8779,7 +8779,7 @@ validate_effective_independence_graph_record
 - Notes: Replay and runtime-facing contracts. HTTP subpackages stay internal unless separately documented.
 - Summary: Expose replay/runtime contracts without importing heavy implementations eagerly.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -8828,7 +8828,7 @@ verify_replay
 ## `polisyos.runtime.quality`
 
 - Classification: `public_experimental`
-- Supported entrypoints: `polisyos.runtime.quality`
+- Experimental entrypoints: `polisyos.runtime.quality`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/runtime/quality/README.md`
@@ -8836,7 +8836,7 @@ verify_replay
 - Notes: Experimental runtime-quality contract facade; compatibility changes require an explicit release fragment and inventory review.
 - Summary: Expose runtime-quality contracts without importing unrelated owners eagerly.
 
-### Resolved supported entrypoints
+### Experimental entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -10829,7 +10829,7 @@ write_authority_envelope_json_schema
 - Notes: Stable runtime Lex facade for NormPack assembly, legal evaluation, simulator, interventions, and read-only legal knowledge APIs. Offline legal preprocessing is owned by polisyos.data_forge.domains.legal.
 - Summary: Stable Lex facade for runtime legal evaluation, NormPack assembly, and interventions.
 
-### Resolved supported entrypoints
+### Supported entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -11035,7 +11035,7 @@ run_legal_benchmark
 ## `polisyos.scholar`
 
 - Classification: `public_experimental`
-- Supported entrypoints: `polisyos.scholar`, `polisyos.scholar.search`
+- Experimental entrypoints: `polisyos.scholar`, `polisyos.scholar.search`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/scholar/README.md`
@@ -11043,7 +11043,7 @@ run_legal_benchmark
 - Notes: Topic enrichment service facade; API is user-facing but still evolving.
 - Summary: Expose Scholar enrichment entrypoints and contracts via lazy imports.
 
-### Resolved supported entrypoints
+### Experimental entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -11202,7 +11202,7 @@ validate_web_evidence_source_binding
 ## `polisyos.data_forge`
 
 - Classification: `public_experimental`
-- Supported entrypoints: `polisyos.data_forge`, `polisyos.data_forge.read_api`, `polisyos.data_forge.read_api.academic`, `polisyos.data_forge.read_api.catalog`, `polisyos.data_forge.read_api.legal`, `polisyos.data_forge.read_api.ukraine`
+- Experimental entrypoints: `polisyos.data_forge`, `polisyos.data_forge.read_api`, `polisyos.data_forge.read_api.academic`, `polisyos.data_forge.read_api.catalog`, `polisyos.data_forge.read_api.legal`, `polisyos.data_forge.read_api.ukraine`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-data-forge`
 - README: `src/polisyos/data_forge/README.md`
@@ -11210,7 +11210,7 @@ validate_web_evidence_source_binding
 - Notes: Experimental asset-centric build-time Data Forge facade. The top-level package lazily exports build-time artifact, asset, schema, snapshot, provenance, quality, and migration-test contracts; read_api is the only runtime import surface and includes the explicit Legal runtime-material and Ukraine source-snapshot and demographic reader facades.
 - Summary: Data Forge public facade for build-time artifact contracts and read APIs.
 
-### Resolved supported entrypoints
+### Experimental entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -11875,7 +11875,7 @@ write_snapshot_provenance_manifest
 ## `polisyos.berl`
 
 - Classification: `public_experimental`
-- Supported entrypoints: `polisyos.berl`
+- Experimental entrypoints: `polisyos.berl`
 - Facade policy: expected `eager_exports`, observed `eager_exports`
 - Owner: `team-scientist`
 - README: `src/polisyos/berl/README.md`
@@ -11883,7 +11883,7 @@ write_snapshot_provenance_manifest
 - Notes: Active Bounded Explanation Reliability Layer facade for Scientist validation and explanation reliability evidence. API is experimental.
 - Summary: Bounded Explanation Reliability Layer public API.
 
-### Resolved supported entrypoints
+### Experimental entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -11944,7 +11944,7 @@ validate_persisted_explanation_bundle_payload
 ## `polisyos.calibration`
 
 - Classification: `public_experimental`
-- Supported entrypoints: `polisyos.calibration`
+- Experimental entrypoints: `polisyos.calibration`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-scientist`
 - README: `src/polisyos/calibration/README.md`
@@ -11952,7 +11952,7 @@ validate_persisted_explanation_bundle_payload
 - Notes: Canonical shared calibration diagnostics, recalibration, and validation-report API. Foundry and DDM calibration contexts remain package-specific.
 - Summary: Calibration diagnostics public entrypoints.
 
-### Resolved supported entrypoints
+### Experimental entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -12033,7 +12033,7 @@ to_validation_report
 ## `polisyos.ddm`
 
 - Classification: `internal`
-- Supported entrypoints: `polisyos.ddm`
+- Registered internal import paths: `polisyos.ddm`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-scientist`
 - README: `src/polisyos/ddm/README.md`
@@ -12041,7 +12041,7 @@ to_validation_report
 - Notes: Canonical unversioned drift/degradation monitor surface. It is registered to prevent accidental deep-import promotion, not as a stable public API.
 - Summary: Drift-and-Degradation Monitor for Phase 5 Problem 15.7.
 
-### Resolved supported entrypoints
+### Registered internal import paths
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
@@ -12108,7 +12108,7 @@ paired_binary_shift
 ## `polisyos.foundry.agent_sim.world`
 
 - Classification: `public_experimental`
-- Supported entrypoints: `polisyos.foundry.agent_sim.world`
+- Experimental entrypoints: `polisyos.foundry.agent_sim.world`
 - Facade policy: expected `eager_exports`, observed `eager_exports`
 - Owner: `team-foundry`
 - README: `src/polisyos/foundry/agent_sim/world/README.md`
@@ -12116,7 +12116,7 @@ paired_binary_shift
 - Notes: Truth-centric synthetic world generation and evaluation surface under the Foundry agent simulation owner.
 - Summary: Synthetic-world family with truth-centric generation and evaluation.
 
-### Resolved supported entrypoints
+### Experimental entrypoints
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |

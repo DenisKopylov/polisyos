@@ -1,8 +1,10 @@
-# polisyos.berl
+<a id="polisyosberl"></a>
+
+# Reliability and limits of forecast explanations (BERL)
 
 - Last updated: 2026-10-22
 
-Bounded Explanation Reliability Layer package for explanation bundles,
+The `polisyos.berl` package (Bounded Explanation Reliability Layer) provides explanation bundles,
 validation thresholds, empirical reliability bounds, and local infidelity
 diagnostics.
 

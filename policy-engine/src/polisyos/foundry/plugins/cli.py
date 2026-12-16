@@ -1,4 +1,4 @@
-"""Public plugins cli module API."""
+"""Plugin command-line interface."""
 
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ def cmd_train(args: argparse.Namespace) -> int:
             _write(f"  Detail: {reason.message}")
         return 1
 
-    _write("\nTraining complete!")
+    _write("\nTraining result status: trained.")
     if result.loss_history:
         _write(f"  PPO loss: {result.loss_history[-1]:.4f}")
     if result.artifact is not None:

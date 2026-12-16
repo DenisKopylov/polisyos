@@ -7065,14 +7065,20 @@ def render_public_surface_markdown(inventory: list[PackageInventory]) -> str:
             f"| `{item.module}` | `{item.classification}` | `{item.facade_mode_observed}` | {_export_count_display(item.export_count, item.known_export_count)} | `{item.owner}` | `{readme_rel}` |"
         )
 
+    entrypoint_labels = {
+        "internal": "Registered internal import paths",
+        "public_experimental": "Experimental entrypoints",
+        "public_stable": "Supported entrypoints",
+    }
     for item in inventory:
+        entrypoint_label = entrypoint_labels[item.classification]
         lines.extend(
             [
                 "",
                 f"## `{item.module}`",
                 "",
                 f"- Classification: `{item.classification}`",
-                f"- Supported entrypoints: {', '.join(f'`{entry}`' for entry in item.supported_entrypoints)}",
+                f"- {entrypoint_label}: {', '.join(f'`{entry}`' for entry in item.supported_entrypoints)}",
                 f"- Facade policy: expected `{item.facade_mode_expected}`, observed `{item.facade_mode_observed}`",
                 f"- Owner: `{item.owner}`",
                 f"- README: `{item.readme}`",
@@ -7085,7 +7091,7 @@ def render_public_surface_markdown(inventory: list[PackageInventory]) -> str:
         lines.extend(
             [
                 "",
-                "### Resolved supported entrypoints",
+                f"### {entrypoint_label}",
                 "",
                 "| Entrypoint | Source | Facade | Exports |",
                 "| --- | --- | --- | ---: |",

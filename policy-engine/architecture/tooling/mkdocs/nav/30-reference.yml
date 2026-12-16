@@ -124,8 +124,8 @@
           - Workspace Contract: reference/frontend/workspace-contract.md
       - Brand:
           - brand/README.md
-          - Atlas Design System: brand/ATLAS_DESIGN_SYSTEM.md
-          - Atlas v4 Adoption: brand/ATLAS_V4_ADOPTION.md
+          - Atlas v4 visual baseline, 29 April 2026: brand/ATLAS_DESIGN_SYSTEM.md
+          - Atlas v4 adoption record, 29 April 2026: brand/ATLAS_V4_ADOPTION.md
       - CLI: reference/cli.md
       - Tools: reference/tools.md
       - Schemas: reference/schemas.md

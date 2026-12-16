@@ -141,6 +141,9 @@ def test_phase6_5_new_adr_files_require_an_index_topic_row(
         + "\n",
         encoding="utf-8",
     )
+    display_title_config = tmp_path / "tools" / "quality" / "validation" / "adr_display_titles.toml"
+    display_title_config.parent.mkdir(parents=True, exist_ok=True)
+    display_title_config.write_text("schema_version = 1\nbinding = []\n", encoding="utf-8")
     monkeypatch.setattr(generate_adr_index, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(generate_adr_index, "ADR_DIR", adr_root)
 
@@ -157,34 +160,262 @@ def test_phase6_5_by_topic_is_fresh_against_index_toml() -> None:
 
 
 def test_rendered_adr_tables_keep_literal_pipe_titles_in_one_cell() -> None:
-    entries, _ = generate_adr_index._entries(generate_adr_index.DEFAULT_TOML)
-    indexed_entries = {
-        entry.id: entry
-        for entry in generate_adr_index.load_index_entries(generate_adr_index.DEFAULT_TOML)
-    }
-    rendered_toml_entries = tomllib.loads(generate_adr_index.render_toml(entries))["adr"]
-    rendered_toml_titles = {entry["id"]: entry["title"] for entry in rendered_toml_entries}
-    pipe_title_entries = [entry for entry in entries if "|" in entry.title]
-    assert pipe_title_entries
+    display_title = "Displayed | title"
+    entry = generate_adr_index.AdrEntry(
+        id="0001",
+        title="Source | title",
+        status="proposed",
+        topic="schemas",
+        package="repository",
+        path="docs/adr/0001-source-title.md",
+        supersedes=(),
+        superseded_by=(),
+        related=(),
+        display_title=display_title,
+    )
+    rendered_toml = tomllib.loads(generate_adr_index.render_toml([entry]))["adr"][0]
+    assert rendered_toml["title"] == entry.title
+    assert rendered_toml["display_title"] == entry.display_title
 
+    expected_title = entry.display_title.replace("|", r"\|")
+    for rendered, expected_columns, title_column in (
+        (generate_adr_index.render_index([entry]), 6, 4),
+        (generate_adr_index.render_by_topic([entry]), 5, 3),
+    ):
+        row = next(
+            split_markdown_table_row(line)
+            for line in rendered.splitlines()
+            if line.startswith("|")
+            and split_markdown_table_row(line)[0].strip().startswith("[0001](")
+        )
+        assert len(row) == expected_columns
+        assert re.sub(r"\\([\\|])", r"\1", row[title_column].strip()) == display_title
+        assert row[title_column].strip() == expected_title
+
+
+def test_approved_adr_display_titles_bind_to_exact_sources_and_preserve_links() -> None:
+    entries, _ = generate_adr_index._entries(generate_adr_index.DEFAULT_TOML)
+    by_path = {entry.path: entry for entry in entries}
+    bindings = generate_adr_index.load_display_title_bindings()
+    assert len(bindings) == 77
+    assert len({binding.adr_id for binding in bindings.values()}) == len(bindings)
+    assert {entry.path for entry in entries if entry.display_title is not None} == set(bindings)
+
+    toml_rows = {
+        row["path"]: row for row in tomllib.loads(generate_adr_index.render_toml(entries))["adr"]
+    }
     rendered_index = generate_adr_index.render_index(entries)
     rendered_by_topic = generate_adr_index.render_by_topic(entries)
-    for entry in pipe_title_entries:
-        assert indexed_entries[entry.id].title == rendered_toml_titles[entry.id] == entry.title
-        expected_title = entry.title.replace("|", r"\|")
-        for rendered, expected_columns, title_column in (
-            (rendered_index, 6, 4),
-            (rendered_by_topic, 5, 3),
+    for path, binding in bindings.items():
+        entry = by_path[path]
+        source = (generate_adr_index.REPO_ROOT / path).read_text(encoding="utf-8")
+        source_heading = next(
+            (line.strip() for line in source.splitlines() if line.startswith("# ")), ""
+        )
+        assert entry.id == binding.adr_id
+        assert source_heading == binding.heading
+        assert entry.display_title == binding.display_title
+        assert toml_rows[path]["id"] == binding.adr_id
+        assert toml_rows[path]["title"] == entry.title
+        assert toml_rows[path]["display_title"] == binding.display_title
+
+        for rendered, title_column in (
+            (rendered_index, 4),
+            (rendered_by_topic, 3),
         ):
             row = next(
                 split_markdown_table_row(line)
                 for line in rendered.splitlines()
                 if line.startswith("|")
-                and split_markdown_table_row(line)[0].strip().startswith(f"[{entry.id}](")
+                and split_markdown_table_row(line)[0].strip().startswith(f"[{binding.adr_id}](")
             )
-            assert len(row) == expected_columns
-            assert re.sub(r"\\([\\|])", r"\1", row[title_column].strip()) == entry.title
-            assert row[title_column].strip() == expected_title
+            assert (
+                row[0].strip()
+                == f"[{binding.adr_id}]({(generate_adr_index.REPO_ROOT / path).name})"
+            )
+            expected_cell = generate_adr_index._escape_markdown_table_cell(binding.display_title)
+            if binding.scope_note is not None:
+                expected_note = generate_adr_index._escape_markdown_table_cell(binding.scope_note)
+                expected_cell += "<br>_" + expected_note + "_"
+            assert row[title_column].strip() == expected_cell
+
+
+def test_approved_adr_scope_notes_are_bound_and_rendered_without_replacing_source_titles() -> None:
+    expected_notes = {
+        "docs/adr/0037-law-l-edges-without-evidence-support.md": (
+            "Unsupported edges trigger a warning in STANDARD and "
+            "block the governance check in STRICT."
+        ),
+        "docs/adr/0040-max-transport-confidence-evidence-weight.md": (
+            "Exclude transport confidence below 0.3 and maximize the product among eligible parameters."
+        ),
+        "docs/adr/0105-trinity-linking-validation-policy.md": "Applies to Trinity bundle composition.",
+    }
+    bindings = generate_adr_index.load_display_title_bindings()
+    assert {
+        path: binding.scope_note
+        for path, binding in bindings.items()
+        if binding.scope_note is not None
+    } == expected_notes
+    crosswalk_path = generate_adr_index.REPO_ROOT / generate_adr_index.DISPLAY_TITLE_BINDINGS_PATH
+    unapproved_field = crosswalk_path.read_text(encoding="utf-8").replace(
+        "scope_note = ", "unreviewed_note = ", 1
+    )
+    with pytest.raises(ValueError, match="must contain exactly"):
+        generate_adr_index.parse_display_title_bindings(unapproved_field)
+
+    entries, _ = generate_adr_index._entries(generate_adr_index.DEFAULT_TOML)
+    by_path = {entry.path: entry for entry in entries}
+    rendered_tables = (
+        (generate_adr_index.render_index(entries), 4),
+        (generate_adr_index.render_by_topic(entries), 3),
+    )
+    toml_rows = {
+        row["path"]: row for row in tomllib.loads(generate_adr_index.render_toml(entries))["adr"]
+    }
+    for path, note in expected_notes.items():
+        entry = by_path[path]
+        binding = bindings[path]
+        assert entry.scope_note == note
+        assert entry.display_title == binding.display_title
+        assert toml_rows[path]["title"] == entry.title
+        assert toml_rows[path]["display_title"] == binding.display_title
+        assert "scope_note" not in toml_rows[path]
+        expected_cell = (
+            generate_adr_index._escape_markdown_table_cell(binding.display_title)
+            + "<br>_"
+            + generate_adr_index._escape_markdown_table_cell(note)
+            + "_"
+        )
+        for rendered, title_column in rendered_tables:
+            row = next(
+                split_markdown_table_row(line)
+                for line in rendered.splitlines()
+                if line.startswith("|")
+                and split_markdown_table_row(line)[0].strip().startswith(f"[{binding.adr_id}](")
+            )
+            assert row[title_column].strip() == expected_cell
+
+
+def test_display_title_crosswalk_rejects_a_mismatched_h1_digest() -> None:
+    text = """schema_version = 1
+
+[[binding]]
+path = "docs/adr/0001-source.md"
+id = "0001"
+heading = "# ADR-0001: Source"
+heading_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+display_title = "Source caption"
+"""
+    with pytest.raises(ValueError, match="heading digest does not match"):
+        generate_adr_index.parse_display_title_bindings(text)
+
+
+def test_adr_display_title_bindings_reject_stale_ids_and_headings() -> None:
+    bindings = generate_adr_index.load_display_title_bindings()
+    legacy_path = "docs/adr/ADR-004-policy-surface-removal.md"
+    legacy = bindings[legacy_path]
+    assert legacy.adr_id == "ADR-004"
+    assert (
+        generate_adr_index.display_title_for_source(
+            legacy_path, legacy.adr_id, legacy.heading + "\n", bindings
+        )
+        == legacy.display_title
+    )
+    with pytest.raises(ValueError, match="stale ADR display-title binding"):
+        generate_adr_index.display_title_for_source(legacy_path, "0004", legacy.heading, bindings)
+    with pytest.raises(ValueError, match="stale ADR display-title binding"):
+        generate_adr_index.display_title_for_source(
+            legacy_path, legacy.adr_id, legacy.heading + " changed", bindings
+        )
+
+    time_path = "docs/adr/ADR-044-time-as-primitive.md"
+    time_binding = bindings[time_path]
+    assert time_binding.adr_id == "ADR-044"
+    with pytest.raises(ValueError, match="stale ADR display-title binding"):
+        generate_adr_index.display_title_for_source(
+            time_path, "0044", time_binding.heading, bindings
+        )
+
+
+def test_adr_display_title_sources_must_remain_selected_and_future_rows_stay_unlabeled() -> None:
+    bindings = generate_adr_index.load_display_title_bindings()
+    selected = set(bindings)
+    generate_adr_index.validate_display_title_source_paths(selected, bindings)
+    missing = next(iter(selected))
+    with pytest.raises(ValueError, match="sources are missing"):
+        generate_adr_index.validate_display_title_source_paths(selected - {missing}, bindings)
+    assert (
+        generate_adr_index.display_title_for_source(
+            "docs/adr/9999-future-decision.md",
+            "9999",
+            "# ADR-9999: Future Decision\n",
+            bindings,
+        )
+        is None
+    )
+
+
+def test_index_rejects_stale_adr_display_title_metadata(tmp_path: Path) -> None:
+    index = tmp_path / "index.toml"
+    index.write_text(
+        "\n".join(
+            (
+                "[adr_index]",
+                "schema_version = 1",
+                'generated_on = "source-controlled"',
+                'source = "docs/adr"',
+                "",
+                "[[adr]]",
+                'id = "0001"',
+                'title = "Source title stays intact"',
+                'display_title = "A stale caption"',
+                'status = "proposed"',
+                'topic = "schemas"',
+                'package = "repository"',
+                'path = "docs/adr/0001-remove-legacy-foundry-engine.md"',
+                "supersedes = []",
+                "superseded_by = []",
+                "related = []",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="stale ADR display_title"):
+        generate_adr_index.load_index_entries(index)
+    generated_inputs = generate_adr_index._index_entries_by_path(index)
+    assert generated_inputs["docs/adr/0001-remove-legacy-foundry-engine.md"].display_title is None
+
+
+def test_unapproved_adr_display_title_metadata_is_rejected(tmp_path: Path) -> None:
+    index = tmp_path / "index.toml"
+    index.write_text(
+        "\n".join(
+            (
+                "[adr_index]",
+                "schema_version = 1",
+                'generated_on = "source-controlled"',
+                'source = "docs/adr"',
+                "",
+                "[[adr]]",
+                'id = "9999"',
+                'title = "Future title"',
+                'display_title = "Unapproved caption"',
+                'status = "proposed"',
+                'topic = "schemas"',
+                'package = "repository"',
+                'path = "docs/adr/9999-future-decision.md"',
+                "supersedes = []",
+                "superseded_by = []",
+                "related = []",
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="no approved source binding"):
+        generate_adr_index.load_index_entries(index)
 
 
 def test_adr_link_escapes_pipe_in_table_label_and_destination() -> None:
@@ -216,6 +447,9 @@ def _entries_from_documents(
 ) -> dict[str, generate_adr_index.AdrEntry]:
     adr_root = tmp_path / "docs" / "adr"
     adr_root.mkdir(parents=True)
+    display_title_config = tmp_path / "tools" / "quality" / "validation" / "adr_display_titles.toml"
+    display_title_config.parent.mkdir(parents=True, exist_ok=True)
+    display_title_config.write_text("schema_version = 1\nbinding = []\n", encoding="utf-8")
     index_lines = [
         "[adr_index]",
         "schema_version = 1",
@@ -381,6 +615,9 @@ def _generator_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tu
         encoding="utf-8",
     )
     (adr_root / "README.md").write_text("# ADR routing\n", encoding="utf-8")
+    display_title_config = tmp_path / "tools" / "quality" / "validation" / "adr_display_titles.toml"
+    display_title_config.parent.mkdir(parents=True, exist_ok=True)
+    display_title_config.write_text("schema_version = 1\nbinding = []\n", encoding="utf-8")
     index = adr_root / "index.toml"
     index.write_text(
         "\n".join(
@@ -413,6 +650,7 @@ def _generator_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tu
             "docs/adr/0001-sample-policy.md",
             "docs/adr/README.md",
             "docs/adr/index.toml",
+            "tools/quality/validation/adr_display_titles.toml",
         ],
         cwd=tmp_path,
         check=True,
@@ -463,6 +701,7 @@ def test_main_receipt_reports_tracked_inputs_and_untracked_outside_selector(
         if item.get("operation") == "read_text" and item.get("status") == "read"
     }
     assert "docs/adr/0001-sample-policy.md" in read_paths
+    assert "tools/quality/validation/adr_display_titles.toml" in read_paths
     assert "docs/adr/0002-untracked.md" not in read_paths
     stale_report = generate_adr_index.DEFAULT_STALE_REPORT.read_text(encoding="utf-8")
     assert writer_receipt["source_inventory"]["sha256"] in stale_report

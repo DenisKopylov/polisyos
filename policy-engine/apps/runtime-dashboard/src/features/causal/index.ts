@@ -27,8 +27,8 @@ export {
 
 // Components
 export {
-  CausalGraphCanvas,
-  CausalGraphCanvasLarge,
+  CausalGraphSvg,
+  CausalGraphCanvas2D,
   CausalNode,
   CausalEdge,
   CausalGraphControls,
@@ -42,7 +42,11 @@ export {
 export type { InterferencePattern } from "./components";
 
 // Panels
-export { NodeDetailPanel, EdgeDetailPanel, PathAnalysisPanel } from "./panels";
+export {
+  NodeDetailPanel,
+  EdgeDetailPanel,
+  DirectedPathPreview,
+} from "./panels";
 export type { CausalPath } from "./panels";
 
 // Layouts

@@ -1,4 +1,6 @@
-# Onboarding: Domain / Policy Reader
+<a id="onboarding-domain-policy-reader"></a>
+
+# Read a policy case in the local runtime
 
 Related explanation: [Trinity](../../explanation/trinity.md),
 [Governance Model](../../explanation/governance-model.md),
@@ -11,7 +13,7 @@ decision artifacts without diving deeply into implementation details.
 
 ## Inputs
 
-- the minimal backend-only bootstrap path;
+- a local runtime prepared in advance or set up with the commands below
 - a policy question or completed run to examine;
 - readiness to start with documentation, APIs, and artifacts rather than source
   code.
@@ -24,7 +26,14 @@ After this onboarding, you should be able to:
 - follow an initial policy-analysis walkthrough;
 - explain which Lex/Scientist surfaces handle evidence and governance.
 
-## Canonical Commands
+<a id="canonical-commands"></a>
+
+## Local Technical Setup
+
+> These commands bootstrap a local Python
+> runtime profile and install the repository's pre-commit hook unless `--skip-hooks`
+> is supplied. If a runtime is already prepared for you, continue to [Read In This
+> Order](#read-in-this-order) without running bootstrap again.
 
 ```bash
 cd policy-engine

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""CLI entrypoint for the honest head-to-head benchmark."""
+"""CLI entrypoint for the causal estimator comparison."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from benchmarks.honest_comparison.config import (
 )
 from benchmarks.honest_comparison.fairness_audit import check_requested_config_constraints
 from benchmarks.honest_comparison.metrics import AggregatedMetrics
+from benchmarks.honest_comparison.reporting import interpretation_notes_for_methods
 from benchmarks.honest_comparison.runner import run_benchmark
 from benchmarks.reporting import build_preflight, build_report_payload, print_preflight
 from benchmarks.runtime import BenchmarkMode, resolve_mode, resolve_tier
@@ -76,7 +77,7 @@ def _synthetic_report(raw_metrics: dict[str, list[AggregatedMetrics]]) -> Benchm
                     sum(row.wall_time_mean for row in rows if not math.isnan(row.wall_time_mean))
                 ),
                 memory_delta_mb=0.0,
-                error_msg=None if valid_rows else "all honest comparison rows failed",
+                error_msg=None if valid_rows else "all comparison rows failed",
                 result_payload={
                     "tier": tier_name,
                     "dataset_name": dataset_name,
@@ -196,6 +197,9 @@ def _benchmark_payload(
         public_claim_eligible=False,
         extra={
             "fairness_manifests": manifests,
+            "interpretation_notes": interpretation_notes_for_methods(
+                row.method_name for metrics in raw_result["metrics"].values() for row in metrics
+            ),
             "native_environment": raw_result.get("env", {}),
             "native_output_path": str(raw_output_path) if raw_output_path else None,
             "method_profile": "honest_head_to_head",
@@ -205,9 +209,16 @@ def _benchmark_payload(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Honest head-to-head benchmark: PolicyOS vs open-source causal inference"
+        description=(
+            "Compare PolicyOS and open-source causal estimators on synthetic scenarios. "
+            "Requested configuration checks do not verify settings applied by adapters."
+        )
     )
-    parser.add_argument("--smoke", action="store_true", help="Smoke test: K=3, n=500, Tier B only")
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Smoke test: K=3, n=500, comparison profile B only",
+    )
     parser.add_argument("--output", type=str, default=None, help="Native JSON output path")
     parser.add_argument(
         "--json", type=str, default=None, help="Unified benchmark payload output path"
@@ -215,7 +226,10 @@ def main() -> int:
     parser.add_argument("--quiet", action="store_true", help="Suppress unified JSON stdout")
     parser.add_argument("--mode", choices=[mode.value for mode in BenchmarkMode], default=None)
     parser.add_argument(
-        "--tiers", type=str, default=None, help="Comma-separated tiers to run (A,B,C)"
+        "--tiers",
+        type=str,
+        default=None,
+        help="Comma-separated comparison profiles to run (A,B,C)",
     )
     parser.add_argument("--k", type=int, default=None, help="Override number of replications")
     parser.add_argument(

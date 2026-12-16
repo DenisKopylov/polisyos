@@ -39,7 +39,7 @@
     "product_release_note": "not_applicable_private_verification_tooling_does_not_claim_changed_product_behavior",
     "readme": {
       "path": "policy-engine/tools/quality/validation/q2_composite/README.md",
-      "sha256": "b41913d89859405791c8b570a2792e9c2a100ca827795d7fb4e8ac1220917993"
+      "sha256": "c225a514dc76f08a6341a337d5ff4bb0664d83b1cecb1676fb48eb8e204adec9"
     }
   },
   "limits": [
@@ -140,9 +140,9 @@
         "sha256": "0d6185477bc4f79d90a4a4adf0c5ac5713ceb217ef5e62e43a58aeb69f17a20e"
       },
       {
-        "bytes": 40061,
+        "bytes": 40052,
         "path": "policy-engine/tools/quality/validation/q2_composite/q2_composite_cli.py",
-        "sha256": "eab418d3369b528036cf3fd7d04ca615af0e0e09c34c89dde61df6edbd5cfb6e"
+        "sha256": "751186f9e9cba7a9a7f0a8e90b19792eea172976fe28db5094578d1de40bfc50"
       },
       {
         "bytes": 11957,
@@ -176,7 +176,7 @@
       }
     ],
     "set_digest_algorithm": "sha256(concat(sorted(utf8(path) + NUL + ascii(sha256(file_bytes)) + LF)))",
-    "sorted_path_sha256_digest": "616cc17474fcfa9769c360d5d9980c27a1315c25795581ede5eccdc329493bb7"
+    "sorted_path_sha256_digest": "ae1aa0d776312633e4f3a5f0cf6a01a521e4c397112f8852c5bf79b32088cc99"
   },
   "upstream": {
     "r6": {

@@ -11,7 +11,7 @@ const s2DesignSearchInputSchema = z.record(z.string(), z.unknown());
 export const DESIGN_SEARCH_INPUT_PARAMETER = "layer2_s2_design_search_input";
 const DESIGN_WORKSPACE_BASE_RUN_PARAM = "design_workspace_base_run";
 export const DESIGN_SEARCH_INPUT_ERROR =
-  "pages.artifacts.simulation.viewer.invalidPayload";
+  "pages.composer.policySearchObjectError";
 
 const workflowArtifactIdSchema = z
   .string()

@@ -1,6 +1,10 @@
 import { useState, type PropsWithChildren } from "react";
 import { matchPath, useLocation } from "react-router-dom";
 
+import {
+  resolveScenarioInventory,
+  scenarioInventoryMessageKey,
+} from "@/api/hooks/scenarioInventory";
 import { useRunScenarios } from "@/api/hooks/useScenarioCapabilities";
 import { AppMobileNav } from "@/app/layout/AppMobileNav";
 import { ConnectedTemporalScrubber } from "@/app/layout/ConnectedTemporalScrubber";
@@ -30,15 +34,15 @@ function CounterfactualShellRail({ runId }: { runId: string }) {
   const { t } = useI18n();
   const counterfactual = useMaybeCounterfactual();
   const scenariosQuery = useRunScenarios(runId);
-  const scenarios = scenariosQuery.data?.scenarios ?? [];
+  const { inventoryState, scenarios } = resolveScenarioInventory(
+    runId,
+    scenariosQuery,
+  );
   const firstScenarioId = scenarios[0]?.id ?? null;
-  const disabledReason = scenariosQuery.isLoading
-    ? t("shared.ui.counterfactual.loadingScenarios")
-    : scenariosQuery.isError
-      ? t("shared.ui.counterfactual.scenarioLoadError")
-      : scenarios.length === 0
-        ? t("shared.ui.counterfactual.noScenarioSupport")
-        : null;
+  const disabledReason =
+    inventoryState.kind === "available"
+      ? null
+      : t(scenarioInventoryMessageKey(inventoryState));
 
   const handleModeChange = (mode: CounterfactualMode) => {
     if (!counterfactual) {
@@ -57,7 +61,7 @@ function CounterfactualShellRail({ runId }: { runId: string }) {
       data-testid="counterfactual-shell-rail"
     >
       <CounterfactualModeSwitch
-        disabled={scenariosQuery.isLoading || scenarios.length === 0}
+        disabled={inventoryState.kind !== "available"}
         value={counterfactual?.mode ?? "actual"}
         onChange={handleModeChange}
       />

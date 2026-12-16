@@ -1,0 +1,30 @@
+{
+  "pages.runs.report.humanDecision.review.title": {
+    "en": "Review effectiveness",
+    "uk": "Ефективність перевірки"
+  },
+  "panels.governance.blockerStatus.reportUnavailable": {
+    "en": "The report is unavailable. It is unknown whether anything blocks the decision.",
+    "uk": "Звіт недоступний. Невідомо, чи є перешкоди для рішення."
+  },
+  "panels.governance.blockerStatus.countNotReported": {
+    "en": "The number of blocking issues in the report is unknown.",
+    "uk": "Кількість перешкод для рішення у звіті невідома."
+  },
+  "panels.governance.blockerStatus.packetCountNotReported": {
+    "en": "The decision packet gives no count of blocking issues.",
+    "uk": "У пакеті рішення не вказано кількість перешкод."
+  },
+  "panels.governance.blockerStatus.noBlockersReported": {
+    "en": "No governance blockers reported",
+    "uk": "У звіті не зазначено перешкод для рішення"
+  },
+  "panels.governance.blockerStatus.blocked": {
+    "en": "Blocking issues in the report · {count}",
+    "uk": "Перешкоди для рішення у звіті · {count}"
+  },
+  "panels.governance.blockerStatus.blockedFromPacket": {
+    "en": "Blocking issues in the decision packet · {count}",
+    "uk": "Перешкоди в пакеті рішення · {count}"
+  }
+}

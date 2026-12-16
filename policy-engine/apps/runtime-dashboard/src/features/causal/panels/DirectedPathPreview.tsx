@@ -16,7 +16,7 @@ export type CausalPath = {
   blocked?: boolean;
 };
 
-type PathAnalysisPanelProps = {
+type DirectedPathPreviewProps = {
   nodes: CausalNodeData[];
   paths: CausalPath[];
   selectedPathId?: string | null;
@@ -27,14 +27,14 @@ type PathAnalysisPanelProps = {
 
 const STRUCTURAL_PATH_COLOR = "var(--chart-primary)";
 
-export function PathAnalysisPanel({
+export function DirectedPathPreview({
   nodes,
   paths,
   selectedPathId,
   onPathSelect,
   onClose,
   className,
-}: PathAnalysisPanelProps) {
+}: DirectedPathPreviewProps) {
   const { t } = useI18n();
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const pathTypeLabels: Record<CausalPath["type"], string> = {
@@ -86,6 +86,7 @@ export function PathAnalysisPanel({
                     } as CSSProperties)
                   : undefined
               }
+              aria-pressed={isSelected}
               onClick={() => onPathSelect?.(isSelected ? null : path.id)}
             >
               <div className="flex items-center justify-between gap-2">

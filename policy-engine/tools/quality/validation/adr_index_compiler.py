@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import tomllib
 from collections import Counter, defaultdict
@@ -271,6 +272,123 @@ class AdrEntry:
     supersedes: tuple[str, ...]
     superseded_by: tuple[str, ...]
     related: tuple[str, ...]
+    display_title: str | None = None
+    scope_note: str | None = None
+
+
+@dataclass(frozen=True)
+class AdrDisplayTitleBinding:
+    """Bind one public ADR caption to its canonical source identity."""
+
+    adr_id: str
+    heading: str
+    heading_sha256: str
+    display_title: str
+    scope_note: str | None = None
+
+
+def parse_display_title_bindings(text: str) -> dict[str, AdrDisplayTitleBinding]:
+    """Parse and validate the source-bound ADR display-title crosswalk."""
+    data = tomllib.loads(text)
+    if set(data) != {"schema_version", "binding"} or data.get("schema_version") != 1:
+        raise ValueError(
+            "ADR display-title crosswalk must contain schema_version = 1 and binding rows."
+        )
+    rows = data.get("binding")
+    if not isinstance(rows, list):
+        raise ValueError("ADR display-title crosswalk binding rows must be an array of tables.")
+
+    bindings: dict[str, AdrDisplayTitleBinding] = {}
+    seen_ids: set[str] = set()
+    required_fields = ("path", "id", "heading", "heading_sha256", "display_title")
+    required = set(required_fields)
+    allowed = (required, required | {"scope_note"})
+    for row_number, row in enumerate(rows, start=1):
+        if not isinstance(row, dict) or set(row) not in allowed:
+            raise ValueError(
+                f"ADR display-title binding #{row_number} must contain exactly "
+                "path, id, heading, heading_sha256, and display_title, with optional scope_note."
+            )
+        values: dict[str, str] = {}
+        for field in required_fields:
+            value = row[field]
+            if not isinstance(value, str) or not value or value != value.strip():
+                raise ValueError(f"ADR display-title binding #{row_number} has invalid {field}.")
+            values[field] = value
+        path = values["path"]
+        adr_id = values["id"]
+        heading = values["heading"]
+        heading_sha256 = values["heading_sha256"]
+        display_title = values["display_title"]
+        scope_note: str | None = None
+        if "scope_note" in row:
+            raw_scope_note = row["scope_note"]
+            if (
+                not isinstance(raw_scope_note, str)
+                or not raw_scope_note
+                or raw_scope_note != raw_scope_note.strip()
+                or "\n" in raw_scope_note
+                or "\r" in raw_scope_note
+            ):
+                raise ValueError(f"ADR display-title binding #{row_number} has invalid scope_note.")
+            scope_note = raw_scope_note
+        if not path.startswith("docs/adr/") or not heading.startswith("# "):
+            raise ValueError(f"ADR display-title binding #{row_number} has an invalid path or H1.")
+        if (
+            re.fullmatch(r"[0-9a-f]{64}", heading_sha256) is None
+            or hashlib.sha256(heading.encode("utf-8")).hexdigest() != heading_sha256
+        ):
+            raise ValueError(
+                f"{path}: ADR display-title binding heading digest does not match its H1."
+            )
+        if "\n" in display_title or "\r" in display_title:
+            raise ValueError(f"{path}: ADR display_title must be a single-line caption.")
+        if path in bindings:
+            raise ValueError(f"{path}: duplicate ADR display-title binding.")
+        if adr_id in seen_ids:
+            raise ValueError(f"{path}: duplicate ADR display-title id {adr_id!r}.")
+        bindings[path] = AdrDisplayTitleBinding(
+            adr_id=adr_id,
+            heading=heading,
+            heading_sha256=heading_sha256,
+            display_title=display_title,
+            scope_note=scope_note,
+        )
+        seen_ids.add(adr_id)
+    return bindings
+
+
+def display_title_for_source(
+    path: str, adr_id: str, text: str, bindings: dict[str, AdrDisplayTitleBinding]
+) -> str | None:
+    """Return an approved display caption only for its exact ADR source identity."""
+    binding = bindings.get(path)
+    if binding is None:
+        return None
+    heading = next((line.strip() for line in text.splitlines() if line.startswith("# ")), "")
+    heading_sha256 = hashlib.sha256(heading.encode("utf-8")).hexdigest()
+    if (
+        adr_id != binding.adr_id
+        or heading != binding.heading
+        or heading_sha256 != binding.heading_sha256
+    ):
+        raise ValueError(
+            f"{path}: stale ADR display-title binding; expected full id "
+            f"{binding.adr_id!r} and exact H1 {binding.heading!r}."
+        )
+    return binding.display_title
+
+
+def validate_display_title_source_paths(
+    selected_paths: set[str], bindings: dict[str, AdrDisplayTitleBinding]
+) -> None:
+    """Reject an inventory that omits any approved display-title source."""
+    missing = sorted(set(bindings) - selected_paths)
+    if missing:
+        raise ValueError(
+            "approved ADR display-title sources are missing from the selected inventory: "
+            + ", ".join(missing)
+        )
 
 
 @dataclass(frozen=True)
@@ -443,7 +561,13 @@ def _normalize_topic(
     )
 
 
-def load_index_entries(path: Path, *, allow_legacy_topics: bool = False) -> list[AdrEntry]:
+def load_index_entries(
+    path: Path,
+    *,
+    allow_legacy_topics: bool = False,
+    display_title_bindings: dict[str, AdrDisplayTitleBinding] | None = None,
+    validate_display_titles: bool = True,
+) -> list[AdrEntry]:
     data = tomllib.loads(measured_read_text(path, encoding="utf-8"))
 
     rows = data.get("adr", [])
@@ -463,6 +587,28 @@ def load_index_entries(path: Path, *, allow_legacy_topics: bool = False) -> list
         raw_topic = str(row.get("topic", ""))
         package = _required_string(row, "package", row_number)
         adr_path = _required_string(row, "path", row_number)
+        raw_display_title = row.get("display_title")
+        display_title: str | None = None
+        scope_note: str | None = None
+        if validate_display_titles and raw_display_title is not None:
+            if not isinstance(raw_display_title, str) or not raw_display_title.strip():
+                raise ValueError(f"{adr_path}: ADR row display_title must be a non-empty string.")
+            if display_title_bindings is None:
+                raise ValueError(
+                    f"{adr_path}: ADR display_title cannot be verified without bindings."
+                )
+            display_title = raw_display_title.strip()
+            binding = display_title_bindings.get(adr_path)
+            if binding is None:
+                raise ValueError(
+                    f"{adr_path}: ADR row display_title has no approved source binding."
+                )
+            if adr_id != binding.adr_id or display_title != binding.display_title:
+                raise ValueError(
+                    f"{adr_path}: stale ADR display_title; expected full id "
+                    f"{binding.adr_id!r} and caption {binding.display_title!r}."
+                )
+            scope_note = binding.scope_note
 
         if adr_id in seen_ids:
             raise ValueError(f"{adr_path}: duplicate ADR id `{adr_id}`.")
@@ -485,6 +631,8 @@ def load_index_entries(path: Path, *, allow_legacy_topics: bool = False) -> list
                 ),
                 package=package,
                 path=adr_path,
+                display_title=display_title,
+                scope_note=scope_note,
                 supersedes=_string_array(row, "supersedes", row_number),
                 superseded_by=_string_array(row, "superseded_by", row_number),
                 related=_string_array(row, "related", row_number),
@@ -614,7 +762,7 @@ def _escape_markdown_table_cell(value: str) -> str:
 def render_toml(entries: list[AdrEntry], *, generated_on: str = DEFAULT_GENERATED_ON) -> str:
     lines = [
         "# Generated by tools/quality/validation/generate_adr_index.py.",
-        "# Edit ADR Markdown files, then regenerate this index.",
+        "# Edit ADR Markdown and approved display-title bindings, then regenerate this index.",
         "",
         "[adr_index]",
         "schema_version = 1",
@@ -623,11 +771,15 @@ def render_toml(entries: list[AdrEntry], *, generated_on: str = DEFAULT_GENERATE
         "",
     ]
     for entry in entries:
-        lines.extend(
+        row = [
+            "[[adr]]",
+            f"id = {_toml_string(entry.id)}",
+            f"title = {_toml_string(entry.title)}",
+        ]
+        if entry.display_title is not None:
+            row.append(f"display_title = {_toml_string(entry.display_title)}")
+        row.extend(
             [
-                "[[adr]]",
-                f"id = {_toml_string(entry.id)}",
-                f"title = {_toml_string(entry.title)}",
                 f"status = {_toml_string(entry.status)}",
                 f"topic = {_toml_string(entry.topic)}",
                 f"package = {_toml_string(entry.package)}",
@@ -638,6 +790,7 @@ def render_toml(entries: list[AdrEntry], *, generated_on: str = DEFAULT_GENERATE
                 "",
             ]
         )
+        lines.extend(row)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -658,7 +811,16 @@ def _table(entries: list[AdrEntry], *, include_topic: bool) -> list[str]:
         row = [_link(entry), f"`{entry.status}`"]
         if include_topic:
             row.append(f"`{entry.topic}`")
-        row.extend([f"`{entry.package}`", _escape_markdown_table_cell(entry.title), related])
+        title_cell = _escape_markdown_table_cell(entry.display_title or entry.title)
+        if entry.scope_note is not None:
+            title_cell += "<br>_" + _escape_markdown_table_cell(entry.scope_note) + "_"
+        row.extend(
+            [
+                f"`{entry.package}`",
+                title_cell,
+                related,
+            ]
+        )
         lines.append("| " + " | ".join(row) + " |")
     return lines
 

@@ -2777,7 +2777,11 @@ describe("LaunchRunPage", () => {
         },
       );
       fireEvent.change(
-        screen.getByLabelText(`pages.composer.paramValue ${row}`),
+        screen.getByLabelText(
+          key === "layer2_s2_design_search_input"
+            ? "pages.composer.policySearchObjectField"
+            : "pages.composer.paramValue " + String(row),
+        ),
         {
           target: { value },
         },
@@ -2791,15 +2795,21 @@ describe("LaunchRunPage", () => {
     );
     const launchButton = screen.getByTestId("composer-launch-workflow");
     await waitFor(() => expect(launchButton).toBeDisabled());
-    expect(screen.getByText(/layer2_s2_design_search_input/)).toHaveRole(
-      "alert",
-    );
+    expect(
+      screen.getByText("pages.composer.policySearchObjectError"),
+    ).toHaveRole("alert");
 
     await appendParam(3, "layer2_s2_design_search_input", "[]");
-    const payload = screen.getByLabelText("pages.composer.paramValue 3");
+    const payload = screen.getByLabelText(
+      "pages.composer.policySearchObjectField",
+    );
+    expect(payload).toHaveAttribute(
+      "placeholder",
+      "pages.composer.policySearchObjectPlaceholder",
+    );
     expect(payload).toHaveAttribute("aria-invalid", "true");
     expect(payload).toHaveAccessibleDescription(
-      /layer2_s2_design_search_input/,
+      "pages.composer.policySearchObjectError",
     );
     expect(launchButton).toBeDisabled();
     await user.click(launchButton);

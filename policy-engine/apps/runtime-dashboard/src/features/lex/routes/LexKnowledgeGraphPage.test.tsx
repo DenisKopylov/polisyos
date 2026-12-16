@@ -388,6 +388,64 @@ describe("LexKnowledgeGraphPage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("labels extracted source claims and qualifies extraction confidence", () => {
+    const quotedClaim = 'Source wording: "may" remains unchanged.';
+    useLexSearchMock.mockReturnValue({
+      data: {
+        query: "annual leave",
+        results: [
+          {
+            confidence: 0.91,
+            doc_name: "Directive",
+            fact_id: "fact-quoted",
+            fact_text: quotedClaim,
+            norm_type: "obligation",
+            object_name: "employees",
+            predicate: "may take",
+            provision_citation: "Article 17",
+            subject_name: "employee",
+          },
+        ],
+        search_mode: "vector",
+        search_status: "executed",
+        total: 1,
+        vector_refusal_code: null,
+        legal_relation_refusal: null,
+      },
+      error: null,
+      isPending: false,
+      mutate: vi.fn(),
+      variables: { output_dir: "data/lex_knowledge", query: "annual leave" },
+    });
+
+    renderLexPage("annual leave");
+
+    expect(
+      screen.getByRole("button", {
+        name: "pages.lex.downloadExtractedClaimsTableCsv",
+      }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", {
+        name: "pages.lex.downloadLegalSearchSourceDetailsJson",
+      }),
+    ).toBeEnabled();
+    expect(
+      screen.getByText("pages.lex.columns.extractedClaim"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("pages.lex.columns.extractionConfidence"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("lex-extraction-confidence-note"),
+    ).toHaveAttribute("role", "note");
+    expect(
+      screen.getByText("pages.lex.extractionConfidenceNotice"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(quotedClaim)).toBeInTheDocument();
+    expect(screen.getByText("0.91")).toBeInTheDocument();
+  });
+
   it("shows legal relation verification refusal separately from an empty search", () => {
     useLexSearchMock.mockReturnValue({
       data: {
@@ -478,11 +536,23 @@ describe("LexKnowledgeGraphPage", () => {
     try {
       renderLexPage("annual leave");
       expect(
-        screen.queryByRole("button", { name: "common.exportCsv" }),
+        screen.queryByRole("button", {
+          name: "pages.lex.downloadExtractedClaimsTableCsv",
+        }),
       ).not.toBeInTheDocument();
+      expect(screen.getByTestId("lex-csv-export-refusal")).toHaveTextContent(
+        "pages.lex.csvRefusalNotice",
+      );
+      expect(
+        screen.getByRole("button", {
+          name: "pages.lex.downloadLegalSearchSourceDetailsJson",
+        }),
+      ).toBeEnabled();
 
       await user.click(
-        screen.getByRole("button", { name: "common.exportJson" }),
+        screen.getByRole("button", {
+          name: "pages.lex.downloadLegalSearchSourceDetailsJson",
+        }),
       );
 
       expect(click).toHaveBeenCalledTimes(1);
@@ -689,7 +759,9 @@ describe("LexKnowledgeGraphPage", () => {
     renderLexPage("transportability");
     expect(screen.getByText("Transport rules apply.")).toBeVisible();
     expect(
-      screen.getByRole("button", { name: "common.exportJson" }),
+      screen.getByRole("button", {
+        name: "pages.lex.downloadLegalSearchSourceDetailsJson",
+      }),
     ).toBeVisible();
 
     fireEvent.change(screen.getByLabelText("pages.lex.outputDirectory"), {
@@ -703,7 +775,9 @@ describe("LexKnowledgeGraphPage", () => {
       screen.queryByTestId("lex-search-result-mode"),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "common.exportJson" }),
+      screen.queryByRole("button", {
+        name: "pages.lex.downloadLegalSearchSourceDetailsJson",
+      }),
     ).not.toBeInTheDocument();
   });
 });

@@ -130,7 +130,8 @@
     },
     {
       "id": 7,
-      "title": "Calibration Convergence",
+      "title": "Calibration loss and gradient L2 norm",
+      "description": "Shows recorded loss and gradient norm values. This panel does not determine convergence or show the convergence reason.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
       "targets": [
@@ -140,7 +141,7 @@
         },
         {
           "expr": "polisyos_calibration_grad_norm",
-          "legendFormat": "Grad Norm"
+          "legendFormat": "Gradient L2 norm"
         }
       ]
     }

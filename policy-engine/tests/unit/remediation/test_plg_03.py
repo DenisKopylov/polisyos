@@ -1983,7 +1983,7 @@ def test_cli_reports_optimizer_loss_and_artifact_without_reward_alias(
     )
 
     output = capsys.readouterr().out
-    assert "Training complete!" in output
+    assert "Training result status: trained." in output
     assert "Final loss:" not in output
     assert training_calls == ["real_train"]
     assert len(observed_results) == 1

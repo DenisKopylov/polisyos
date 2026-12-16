@@ -642,7 +642,9 @@ def test_honest_cli_supports_unified_benchmark_contract(tmp_path: Path, monkeypa
     aggregated_metrics = metrics.AggregatedMetrics
     requested = honest_cli.nuisance_config_for_tier(honest_cli.FairnessTier.B)
     assert requested is not None
-    check = honest_cli.check_requested_config_constraints({"policyos_tmle": requested})
+    check = honest_cli.check_requested_config_constraints(
+        {"policyos_tmle": requested, "Raw_DoWhy_Linear": requested}
+    )
     manifest = json.loads(check.manifest_json)
 
     raw_result = {
@@ -675,6 +677,29 @@ def test_honest_cli_supports_unified_benchmark_contract(tmp_path: Path, monkeypa
         "fairness_manifests": {"best_effort": manifest},
         "env": {"python_version": "test"},
     }
+    raw_result["metrics"]["best_effort"].append(
+        aggregated_metrics(
+            method_name="Raw_DoWhy_Linear",
+            dataset_name="lalonde_n500",
+            tier="best_effort",
+            n_replications=3,
+            n_failed=0,
+            ate_bias=0.1,
+            ate_bias_se=0.0,
+            ate_rmse=0.3,
+            ate_rmse_se=0.0,
+            ci_coverage=0.5,
+            ci_coverage_se=0.25,
+            ci_width_mean=3.92,
+            pehe=None,
+            pehe_se=None,
+            wall_time_mean=0.1,
+            wall_time_p95=0.1,
+            failure_rate=0.0,
+            per_rep_ate_error=[],
+            per_rep_sq_error=[],
+        )
+    )
 
     monkeypatch.setattr(honest_cli, "run_benchmark", lambda cfg, output_path=None: raw_result)
     out = tmp_path / "honest.json"
@@ -698,6 +723,33 @@ def test_honest_cli_supports_unified_benchmark_contract(tmp_path: Path, monkeypa
     assert payload["cases"]
 
     assert payload["public_claim_eligible"] is False
+    assert any("requested input fields only" in note for note in payload["interpretation_notes"])
+    assert any(
+        "Raw_DoWhy" in note and "ci_coverage_se" in note and "unverified" in note
+        for note in payload["interpretation_notes"]
+    )
+    raw_case = next(
+        case for case in payload["cases"] if case["case_id"] == "best_effort::lalonde_n500"
+    )
+    raw_row = next(
+        row
+        for row in raw_case["result_payload"]["rows"]
+        if row["method_name"] == "Raw_DoWhy_Linear"
+    )
+    assert raw_row["ci_coverage"] == 0.5
+    assert raw_row["ci_coverage_se"] == 0.25
+    assert raw_row["ci_width_mean"] == 3.92
+    aggregate_json = json.dumps(payload["aggregate_metrics"])
+    assert not any(
+        field in aggregate_json for field in ("ci_coverage", "ci_coverage_se", "ci_width_mean")
+    )
+    registry = importlib.import_module("benchmarks.suite_registry")
+    suite = next(
+        spec for spec in registry.all_suite_specs() if spec.suite_id == "honest_comparison"
+    )
+    assert suite.suite_id == "honest_comparison"
+    assert suite.label == "Causal estimator comparison on synthetic data"
+    assert "ci_coverage" not in suite.primary_metrics
     assert payload["fairness_manifests"] == {"best_effort": manifest}
     assert payload["fairness_manifests"] != raw_result["pairwise"]
 
@@ -772,3 +824,86 @@ def test_honest_requested_settings_reach_native_and_unified_reports(
 
     cfg = BenchmarkConfig(tiers=(FairnessTier.C,))
     assert project()["overall_status"] == "skipped"
+
+
+def test_honest_report_withholds_unverified_raw_dowhy_interval_values() -> None:
+    from benchmarks.honest_comparison.metrics import AggregatedMetrics
+    from benchmarks.honest_comparison.reporting import (
+        build_json_report,
+        build_latex_table,
+        build_markdown_table,
+    )
+
+    raw_dowhy = AggregatedMetrics(
+        method_name="Raw_DoWhy_Linear",
+        dataset_name="linear_n500",
+        tier="B",
+        n_replications=3,
+        n_failed=0,
+        ate_bias=0.1,
+        ate_bias_se=0.0,
+        ate_rmse=0.3,
+        ate_rmse_se=0.0,
+        ci_coverage=0.5,
+        ci_coverage_se=0.0,
+        ci_width_mean=3.92,
+        pehe=None,
+        pehe_se=None,
+        wall_time_mean=0.1,
+        wall_time_p95=0.1,
+        failure_rate=0.0,
+        per_rep_ate_error=[],
+        per_rep_sq_error=[],
+    )
+    baseline = AggregatedMetrics(
+        method_name="OLS_Baseline",
+        dataset_name="linear_n500",
+        tier="B",
+        n_replications=3,
+        n_failed=0,
+        ate_bias=0.05,
+        ate_bias_se=0.0,
+        ate_rmse=0.2,
+        ate_rmse_se=0.0,
+        ci_coverage=0.9,
+        ci_coverage_se=0.0,
+        ci_width_mean=0.5,
+        pehe=None,
+        pehe_se=None,
+        wall_time_mean=0.05,
+        wall_time_p95=0.05,
+        failure_rate=0.0,
+        per_rep_ate_error=[],
+        per_rep_sq_error=[],
+    )
+    rows = [raw_dowhy, baseline]
+    markdown = build_markdown_table(rows, "B", "linear_n500")
+    raw_line = next(line for line in markdown.splitlines() if "Raw_DoWhy_Linear" in line)
+    baseline_line = next(line for line in markdown.splitlines() if "OLS_Baseline" in line)
+    assert "Comparison profile B" in markdown
+    assert "not verified" in raw_line
+    assert "0.900" in baseline_line and "0.500" in baseline_line
+    assert "ATE +/- 1.96" in markdown
+    assert "native JSON" in markdown and "legacy numeric fields" in markdown
+
+    latex = build_latex_table(rows, "B", "linear_n500")
+    raw_latex_row = next(line for line in latex.splitlines() if r"Raw\_DoWhy\_Linear &" in line)
+    assert "not verified" in raw_latex_row
+    assert "ATE +/- 1.96" in latex
+
+    native = json.loads(
+        build_json_report(
+            {"B": rows},
+            {"B": []},
+            {"B": json.dumps({"scope": "requested_configuration_only", "passed": True})},
+            {},
+        )
+    )
+    assert native["benchmark"] == "honest_head_to_head"
+    assert native["fairness_manifests"]["B"]["scope"] == "requested_configuration_only"
+    assert native["results"]["B"][0]["ci_coverage"] == 0.5
+    assert native["results"]["B"][0]["ci_coverage_se"] == 0.0
+    assert any(
+        "Raw_DoWhy_Linear" in note and "ci_coverage_se" in note and "unverified" in note
+        for note in native["interpretation_notes"]
+    )

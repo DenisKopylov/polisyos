@@ -436,6 +436,10 @@ describe("acquisition decision-root time semantics", () => {
         semantics.getByTestId("time-semantics-epoch-status"),
       ).toHaveTextContent("not established");
       expect(semantics.getByTestId("time-semantics-as-of")).toHaveTextContent(
+        "Time not established",
+      );
+      expect(semantics.getByTestId("time-semantics-as-of")).toHaveAttribute(
+        "data-raw-value",
         "epoch_projection_not_established",
       );
       expect(gate).not.toHaveTextContent(enclosingAsOf);
@@ -477,7 +481,7 @@ describe("acquisition decision-root time semantics", () => {
       ).toHaveTextContent("current");
       expect(
         within(semantics).getByTestId("time-semantics-validity"),
-      ).toHaveTextContent("active");
+      ).toHaveTextContent("Active");
       rerender(tree(epoch("revalidation_required"), build()));
       const movedRoot = screen.getByTestId(rootTestId);
       const movedSemantics = within(movedRoot).getByTestId(semanticsTestId);
@@ -492,7 +496,7 @@ describe("acquisition decision-root time semantics", () => {
       ).toHaveTextContent("revalidation required");
       expect(
         within(movedSemantics).getByTestId("time-semantics-validity"),
-      ).toHaveTextContent("review_required");
+      ).toHaveTextContent("Review required");
       expect(
         within(movedSemantics).getByTestId("time-semantics-revalidation"),
       ).toHaveTextContent("required");
@@ -594,7 +598,7 @@ describe("acquisition decision-root time semantics", () => {
       }
 
       const unestablished = {
-        "as-of": "epoch_projection_not_established",
+        "as-of": "Time not established",
         epoch: "Epoch not established",
         "epoch-status": "not established",
         validity: "not established",

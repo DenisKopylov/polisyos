@@ -253,6 +253,10 @@ it("keeps the mounted workflow and time scope while lineage admission changes", 
   );
   expect(owner.getByTestId("epoch-staleness-view")).toBe(epochSurface);
   expect(epoch.getByTestId("time-semantics-as-of")).toHaveTextContent(
+    "Time not established by the owner",
+  );
+  expect(epoch.getByTestId("time-semantics-as-of")).toHaveAttribute(
+    "data-raw-value",
     "owner_time_not_established",
   );
   expect(epoch.getByTestId("time-semantics-valid-at")).toHaveTextContent(

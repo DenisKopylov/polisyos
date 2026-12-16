@@ -32,7 +32,8 @@
     },
     {
       "id": 2,
-      "title": "Runtime Error Rate",
+      "title": "HTTP 4xx/5xx error responses per second",
+      "description": "Counts HTTP status >=400 responses by route using a five-minute rate. The Runtime SLO is a different measure: 5xx responses divided by all API requests.",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
       "targets": [
@@ -80,7 +81,8 @@
     },
     {
       "id": 6,
-      "title": "Active Live Streams",
+      "title": "Maximum of last-reported stream counts by endpoint",
+      "description": "Each instance reports the latest count from one tenant for an endpoint. A later update from another tenant replaces that count. The chart shows the largest of these samples across instances. A tenant maximum and a cross-tenant total cannot be derived from this series.",
       "type": "timeseries",
       "gridPos": { "h": 6, "w": 6, "x": 12, "y": 8 },
       "targets": [
@@ -92,19 +94,21 @@
     },
     {
       "id": 7,
-      "title": "Control Queue Wait",
+      "title": "Queue dispatch lag and oldest eligible job age",
+      "description": "The first series is the five-minute p95 from job creation to worker execution for dispatched jobs, grouped by job kind. The second is the current age of the oldest job eligible for a worker lease on each instance.",
       "type": "timeseries",
       "gridPos": { "h": 6, "w": 6, "x": 18, "y": 8 },
       "targets": [
         {
           "expr": "histogram_quantile(0.95, sum by (le, job_kind) (rate(polisyos_control_plane_job_queue_lag_seconds_bucket{env=\"$environment\"}[5m])))",
-          "legendFormat": "Dispatched p95 ({{job_kind}})"
+          "legendFormat": "Job creation to worker execution p95 (5m, {{job_kind}})"
         },
         {
           "expr": "polisyos_control_plane_queue_oldest_age_seconds{env=\"$environment\"}",
-          "legendFormat": "Oldest eligible ({{instance}})"
+          "legendFormat": "Oldest eligible job age ({{instance}})"
         }
-      ]
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
     },
     {
       "id": 8,

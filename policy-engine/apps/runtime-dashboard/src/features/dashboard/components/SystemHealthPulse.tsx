@@ -68,7 +68,7 @@ export function SystemHealthPulse({
       ? "down"
       : checks.some((c) => c.status.label === "degraded")
         ? "degraded"
-        : checks.every((c) => c.status.label === "healthy")
+        : checks.length > 0 && checks.every((c) => c.status.label === "healthy")
           ? "healthy"
           : "unknown",
   );
@@ -80,6 +80,7 @@ export function SystemHealthPulse({
         <span
           className="relative flex size-3"
           data-authority-purpose={overallStatus.authorityPurpose}
+          data-health-state={overallStatus.label}
           data-testid="system-health-overall"
           aria-label={t("features.dashboard.systemHealth.aria", {
             status: statusLabel(overallStatus),

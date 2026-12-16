@@ -331,16 +331,16 @@ describe("ConfidenceLedgerRiskSpend", () => {
     );
     expect(
       temporalOwner.getByTestId("time-semantics-payload-as-of"),
-    ).toHaveTextContent("unknown");
+    ).toHaveTextContent("epochChrome.valueUnknown");
     expect(
       temporalOwner.getByTestId("time-semantics-source-as-of"),
-    ).toHaveTextContent("unknown");
+    ).toHaveTextContent("epochChrome.valueUnknown");
     expect(
       temporalOwner.getByTestId("time-semantics-observed-at"),
-    ).toHaveTextContent("unknown");
+    ).toHaveTextContent("epochChrome.valueUnknown");
     expect(
       temporalOwner.getByTestId("time-semantics-source-state"),
-    ).toHaveTextContent("unknown");
+    ).toHaveTextContent("epochChrome.valueUnknown");
     expect(temporalOwner.getByTestId("time-semantics-epoch")).toHaveTextContent(
       "epochChrome.notEstablished",
     );

@@ -362,12 +362,53 @@ describe("layout surfaces", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it.each([
+    [{ run_id: "run-1", scenarios: [] }, "noScenarioSupport"],
+    [{ run_id: "run-1" }, "scenarioLoadError"],
+    [{ run_id: "run-2", scenarios: [] }, "scenarioLoadError"],
+    [
+      {
+        run_id: "run-1",
+        scenarios: [{ baseline_run_id: "run-2", id: "foreign" }],
+      },
+      "scenarioLoadError",
+    ],
+  ] as const)(
+    "keeps an unavailable scenario out of shell controls for %o",
+    (data, reason) => {
+      useRunScenariosMock.mockReturnValueOnce({
+        data,
+        isPending: false,
+        isError: false,
+      });
+      renderWithRouter(
+        <AppShell>
+          <div>Run detail</div>
+        </AppShell>,
+        "/runs/run-1/overview",
+      );
+      expect(
+        screen.getByRole("option", {
+          name: "shared.ui.counterfactual." + reason,
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("combobox", {
+          name: "shared.ui.counterfactual.scenario",
+        }),
+      ).toBeDisabled();
+      expect(setCounterfactualScenarioIdMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows counterfactual controls on concrete run routes", async () => {
     const user = userEvent.setup();
     useRunScenariosMock.mockReturnValueOnce({
       data: {
+        run_id: "run-1",
         scenarios: [
           {
+            baseline_run_id: "run-1",
             id: "scn-1",
             policy_question: "Rate cut",
             status: "computed",

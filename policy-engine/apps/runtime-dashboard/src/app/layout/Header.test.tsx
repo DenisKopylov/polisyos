@@ -1,9 +1,16 @@
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-const { useRunsSampleMock, useMaybeAuthzMock } = vi.hoisted(() => ({
+const {
+  useRunsSampleMock,
+  useMaybeAuthzMock,
+  useFeatureFlagsMock,
+  useInterfaceModeMock,
+} = vi.hoisted(() => ({
   useRunsSampleMock: vi.fn(),
   useMaybeAuthzMock: vi.fn(),
+  useFeatureFlagsMock: vi.fn(),
+  useInterfaceModeMock: vi.fn(),
 }));
 
 vi.mock("@/features/runs", () => ({
@@ -28,10 +35,10 @@ vi.mock("@/app/authz/AuthzProvider", () => ({
   useMaybeAuthz: () => useMaybeAuthzMock(),
 }));
 vi.mock("@/app/providers/FeatureFlagProvider", () => ({
-  useFeatureFlags: () => ({ flags: { enableAtlasV2: false } }),
+  useFeatureFlags: () => useFeatureFlagsMock(),
 }));
 vi.mock("@/app/providers/InterfaceModeProvider", () => ({
-  useInterfaceMode: () => ({ isClerk: false, mode: "analyst" }),
+  useInterfaceMode: () => useInterfaceModeMock(),
 }));
 vi.mock("@/app/providers/ThemeProvider", () => ({
   useTheme: () => ({ theme: "light", toggleTheme: vi.fn() }),
@@ -78,6 +85,8 @@ beforeEach(() => {
     status: "loading",
     user: undefined,
   });
+  useFeatureFlagsMock.mockReturnValue({ flags: { enableAtlasV2: false } });
+  useInterfaceModeMock.mockReturnValue({ isClerk: false, mode: "analyst" });
 });
 
 function renderHeader() {
@@ -114,6 +123,35 @@ function expectReviewEpochNonreceipt() {
 }
 
 describe("Header", () => {
+  it("uses separate analyst and case-preparation workspace labels", () => {
+    useRunsSampleMock.mockReturnValue({ data: undefined });
+    useFeatureFlagsMock.mockReturnValue({
+      flags: { enableAtlasV2: true },
+    });
+    useInterfaceModeMock.mockReturnValue({
+      isClerk: false,
+      mode: "analyst",
+    });
+
+    const view = renderHeader();
+    expect(screen.getByText("shell.header.analystShell")).toBeVisible();
+
+    useInterfaceModeMock.mockReturnValue({
+      isClerk: true,
+      mode: "clerk",
+    });
+    view.rerender(
+      <MemoryRouter initialEntries={["/runs"]}>
+        <Header />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("shell.header.shellLite")).toBeVisible();
+    expect(
+      screen.queryByText("shell.header.analystShell"),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows only roles from the currently verified user identity", () => {
     useRunsSampleMock.mockReturnValue({ data: undefined });
     useMaybeAuthzMock.mockReturnValue({

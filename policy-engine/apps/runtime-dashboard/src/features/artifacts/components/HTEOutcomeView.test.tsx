@@ -53,6 +53,7 @@ describe("HTEOutcomeView", () => {
     expect(screen.getByTestId("hte-outcome-point-value")).toHaveTextContent(
       "0.25",
     );
+    expect(screen.getByText("Point estimate")).toBeInTheDocument();
     expect(screen.getByText("Point estimate only")).toBeInTheDocument();
     expect(screen.getByText("Candidate result")).toBeInTheDocument();
     expect(screen.getByTestId("hte-outcome")).toHaveTextContent(

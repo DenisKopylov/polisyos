@@ -995,9 +995,13 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
         if terminal_kind == SearchTerminalKind.A_SPEC_GAP:
             code = SearchTerminalKind.A_SPEC_GAP.value
             message = (
-                "The loop reached an A-specification/verifier gap; Ring-2 authority is withheld."
+                "Required method specification or verifier evidence is missing; "
+                "the result remains candidate-only."
             )
-            next_action = "Resolve the A-specification/verifier gap named by the search exit."
+            next_action = (
+                "Supply the specification or verification named by the search exit, "
+                "then rerun the search."
+            )
         elif terminal_kind == "acquisition_required":
             code = "acquisition_required"
             message = (

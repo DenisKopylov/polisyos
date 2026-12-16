@@ -131,6 +131,10 @@ export function ConversationHistorySearch({
         </div>
       </div>
 
+      <p role="note" className="text-xs text-[var(--slate)]">
+        {t("clerk.localHistoryNotice")}
+      </p>
+
       {/* Search */}
       <Input
         value={searchQuery}

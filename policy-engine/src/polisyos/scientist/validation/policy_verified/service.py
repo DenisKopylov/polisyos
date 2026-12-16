@@ -490,7 +490,7 @@ def draft_policy_option_set(
         verified_options.append(
             PolicyOption(
                 option_id="verified_option_1",
-                title="Verified policy option",
+                title="Policy option draft",
                 summary=frame.policy_question,
                 intervention_outline={
                     "policy_question": frame.policy_question,
@@ -512,7 +512,7 @@ def draft_policy_option_set(
         hypothesis_options.append(
             PolicyOption(
                 option_id="hypothesis_option_1",
-                title="Hypothesis-driven revision option",
+                title="Policy option draft",
                 summary="Exploratory option that requires additional legal verification before adoption.",
                 intervention_outline={
                     "policy_question": frame.policy_question,
@@ -544,13 +544,10 @@ def formalize_policy_option_set(
     return TrinityBundleRef.model_validate(existing_ref.model_dump())
 
 
-def build_verified_policy_report(
-    state: ExperimentState,
-    frame: PolicyRequestFrame,
-    report: SourceVerificationReport,
-    option_set: PolicyOptionSet,
-) -> VerifiedPolicyReport:
-    """Build verified policy report."""
+def _format_evidence_details(
+    report: SourceVerificationReport, option_set: PolicyOptionSet
+) -> tuple[list[str], list[str], list[str]]:
+    """Format bounded excerpts and the full citation appendix of the supplied record."""
     constraints_and_timing = []
     for option in option_set.verified_options:
         constraints_and_timing.extend(option.constraints)
@@ -560,6 +557,39 @@ def build_verified_policy_report(
         _format_verified_finding(claim)
         for claim in report.verified_claims[:_VERIFIED_FINDINGS_LIMIT]
     ]
+    citation_appendix = sorted(
+        {
+            f"{claim.citation_label} [{claim.doc_id}:{claim.anchor}]"
+            for claim in report.verified_claims
+            if claim.citation_label or claim.anchor
+        }
+    )
+    return (
+        verified_findings,
+        constraints_and_timing[:_CONSTRAINTS_AND_TIMING_LIMIT],
+        citation_appendix,
+    )
+
+
+def build_verified_policy_report(
+    state: ExperimentState,
+    frame: PolicyRequestFrame,
+    report: SourceVerificationReport,
+    option_set: PolicyOptionSet,
+) -> VerifiedPolicyReport:
+    """Build every section from the same request-bound, current evidence."""
+    if report.request_id != frame.request_id or option_set.request_id != frame.request_id:
+        raise ValueError("policy_report_request_mismatch")
+    report = report.for_current_use()
+    # A cached option cannot restore authority lost by its underlying evidence.
+    if option_set.verified_options or any(
+        not option.hypothesis_basis or option.legal_basis_refs or option.evidence_links
+        for option in option_set.hypothesis_options
+    ):
+        option_set = draft_policy_option_set(state, frame, report)
+    verified_findings, constraints_and_timing, citation_appendix = _format_evidence_details(
+        report, option_set
+    )
     intervention_legal_basis_map = {
         option.option_id: list(option.legal_basis_refs)
         for option in [*option_set.verified_options, *option_set.hypothesis_options]
@@ -578,24 +608,28 @@ def build_verified_policy_report(
         missing_evidence.append(
             f"Evidence source '{source_name}' is unavailable ({source_status.status.value})."
         )
-    citation_appendix = sorted(
-        {
-            f"{claim.citation_label} [{claim.doc_id}:{claim.anchor}]"
-            for claim in report.verified_claims
-            if claim.citation_label or claim.anchor
-        }
-    )
+    quote_attributed_claims = [
+        claim
+        for claim in report.verified_claims
+        if claim.quote.strip()
+        and claim.doc_id.strip()
+        and claim.version_id.strip()
+        and claim.anchor.strip()
+    ]
+    source_grounded_option_count = len(option_set.verified_options)
+    draft_option_count = len(option_set.hypothesis_options)
     executive_summary = (
-        f"Scientist verified {len(report.verified_claims)} legal claims for '{frame.policy_question}'. "
-        f"{len(option_set.verified_options)} verified option(s) and "
-        f"{len(option_set.hypothesis_options)} hypothesis option(s) were prepared."
+        f"Source review found {len(quote_attributed_claims)} quote-attributed legal claims "
+        f"for '{frame.policy_question}'. "
+        f"{source_grounded_option_count} source-grounded option(s) and "
+        f"{draft_option_count} draft option(s) needing legal evidence were prepared."
     )
     return VerifiedPolicyReport(
         request_id=frame.request_id,
         executive_summary=executive_summary,
         verified_legal_basis=report.verified_claims,
         policy_options=[*option_set.verified_options, *option_set.hypothesis_options],
-        constraints_and_timing=constraints_and_timing[:_CONSTRAINTS_AND_TIMING_LIMIT],
+        constraints_and_timing=constraints_and_timing,
         simulation_and_causal_implications=simulation_notes,
         verified_findings=verified_findings,
         hypotheses=[option.summary for option in option_set.hypothesis_options],

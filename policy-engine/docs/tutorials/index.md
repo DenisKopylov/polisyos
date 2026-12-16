@@ -19,7 +19,7 @@ architecture documents linked from Contributor Start Here.
 | Step | Tutorial | Outcome |
 | --- | --- | --- |
 | Set up the environment and see a first run | [Getting Started](getting-started.md) | Contributor setup, import surface, and a short compile → execute smoke |
-| Explore a first policy question | [First Policy Analysis](first-policy-analysis.md) | Candidate framing, optional raw-data demo, separate synthetic Foundry smoke, and draft-handoff boundaries |
+| Explore a first policy question | [First Policy Analysis](first-policy-analysis.md) | Candidate framing, World Bank fetch then synthetic Foundry smoke in the complete script, and draft-handoff limits |
 | Extend Fabric with a data source | [Writing a Connector](writing-a-connector.md) | Connector class, built-in profile, mock-path test, and local-check commands |
 | Add a Scientist governance pass | [Creating a Governance Pass](creating-governance-pass.md) | Pass registration and a unit-test example for a blocker case |
 

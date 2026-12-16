@@ -27,6 +27,19 @@ describe("BureaucraticTemplateBadge", () => {
       "data-presentation-tone",
       "ok",
     );
+    expect(screen.getByText("Template legal review: Approved")).toHaveAttribute(
+      "data-raw-status",
+      "approved",
+    );
+
+    view.rerender(
+      <BureaucraticTemplateBadge
+        template={template("pending_external_review")}
+      />,
+    );
+    expect(
+      screen.getByText("Template legal review: Pending external review"),
+    ).toHaveAttribute("data-raw-status", "pending_external_review");
 
     view.rerender(
       <BureaucraticTemplateBadge
@@ -43,5 +56,10 @@ describe("BureaucraticTemplateBadge", () => {
       "data-presentation-tone",
       "neutral",
     );
+    expect(
+      screen.getByText(
+        "Template legal review: Unrecognized review status: future-owner-status",
+      ),
+    ).toHaveAttribute("data-status-recognition", "unrecognized");
   });
 });

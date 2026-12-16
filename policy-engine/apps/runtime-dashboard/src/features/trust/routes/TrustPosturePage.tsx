@@ -104,6 +104,7 @@ export default function TrustPosturePage() {
             <TimeSemanticsLabel
               epochSemantics={epochSemantics}
               payloadAsOf={result.register.register_as_of}
+              payloadTimeRole="register_snapshot"
             >
               <div data-testid="trust-basis-currentness">
                 <dt className="font-semibold">{tTrust("currentnessLabel")}</dt>

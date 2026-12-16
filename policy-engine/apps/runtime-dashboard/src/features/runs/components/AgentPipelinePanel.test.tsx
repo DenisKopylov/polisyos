@@ -209,6 +209,28 @@ describe("AgentPipelinePanel phase budget", () => {
   });
 });
 
+describe("AgentPipelinePanel owner verdict labels", () => {
+  beforeEach(() => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+  });
+
+  afterEach(() => {
+    window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+  });
+
+  it("shows warn as a caution label while retaining the raw owner verdict", async () => {
+    await mountPipeline({ latest_verdict: "warn" });
+
+    const verdict = screen.getByText("Warning recorded");
+    expect(verdict).toHaveAttribute("data-owner-verdict-diagnostic", "warn");
+    expect(verdict).toHaveAttribute("data-owner-verdict-caution", "true");
+    expect(
+      screen.queryByText(/approved|passed|publishable/i, { selector: "p" }),
+    ).not.toBeInTheDocument();
+    expect(verdict).not.toHaveTextContent(/approved|passed|publishable/i);
+  });
+});
+
 describe("AgentPipelinePanel observed timing", () => {
   beforeEach(() => {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");

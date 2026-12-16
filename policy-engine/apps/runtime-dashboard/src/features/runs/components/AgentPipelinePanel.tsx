@@ -31,15 +31,20 @@ function OwnerVerdictLabel({
   fallback: string;
   ownerValue: unknown;
 }) {
+  const { t } = useI18n();
   const verdict =
     typeof ownerValue === "string" && ownerValue.trim() ? ownerValue : null;
+  const isWarning = verdict === "warn";
 
   return (
     <span
       className={className}
+      data-owner-verdict-caution={isWarning ? "true" : undefined}
       data-owner-verdict-diagnostic={verdict ?? undefined}
     >
-      {verdict ?? fallback}
+      {isWarning
+        ? t("panels.agentPipeline.verdictWarning")
+        : (verdict ?? fallback)}
     </span>
   );
 }

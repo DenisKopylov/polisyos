@@ -9,6 +9,7 @@ const allowedFiles = new Set([
   "governedProjectionProof.js",
   "governedProjectionProof.test.mjs",
   "index.html",
+  "nodeGraphPresentation.js",
   "package.json",
   "scripts/check-architecture.mjs",
   "styles.css",
@@ -21,15 +22,19 @@ const expectedImports = new Map([
     [
       "../../packages/runtime-api-client/canonicalRuntimeApiClient.js",
       "./governedProjectionProof.js",
+      "./nodeGraphPresentation.js",
     ],
   ],
   ["governedProjectionProof.js", []],
+  ["nodeGraphPresentation.js", []],
   [
     "governedProjectionProof.test.mjs",
     [
       "../../packages/runtime-api-client/canonicalRuntimeApiClient.js",
       "./governedProjectionProof.js",
+      "./nodeGraphPresentation.js",
       "node:assert/strict",
+      "node:fs",
       "node:test",
     ],
   ],

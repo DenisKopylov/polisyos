@@ -95,7 +95,9 @@ describe("epoch staleness surface", () => {
       within(view).getByText("polisyos.runtime.quality.derived_observations"),
     ).toBeInTheDocument();
     expect(
-      within(view).getByRole("button", { name: /MACHINE/u }),
+      within(view).getByRole("button", {
+        name: "Download run validity report (JSON)",
+      }),
     ).toBeEnabled();
     expect(within(view).getByText(/Replay inspection/u)).toBeInTheDocument();
     expect(

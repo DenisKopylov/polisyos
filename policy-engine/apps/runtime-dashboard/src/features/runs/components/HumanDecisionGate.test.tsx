@@ -105,6 +105,10 @@ describe("HumanDecisionGate", () => {
       semantics.getByTestId("time-semantics-epoch-status"),
     ).toHaveTextContent("not established");
     expect(semantics.getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "Time not established",
+    );
+    expect(semantics.getByTestId("time-semantics-as-of")).toHaveAttribute(
+      "data-raw-value",
       "epoch_projection_not_established",
     );
     for (const axis of ["valid-at", "tx-at", "source-as-of"]) {

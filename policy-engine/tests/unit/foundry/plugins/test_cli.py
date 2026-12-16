@@ -129,7 +129,7 @@ def test_supported_training_returns_success_after_real_native_update(
     assert result.trained_policy is not None
     assert result.artifact is not None
     assert result.loss_history
-    assert "Training complete!" in output
+    assert "Training result status: trained." in output
     assert "PPO loss:" in output
     assert "Artifact:" in output
     assert "Final loss:" not in output
@@ -174,7 +174,7 @@ def test_blocked_training_exits_unsuccessfully_without_claiming_a_model(
     assert "Training bridge pending." in completed.stdout
     assert "bridge_pending" in completed.stdout
     assert "training_composite_profile_unsupported" in completed.stdout
-    assert "Training complete!" not in completed.stdout
+    assert "Training result status: trained." not in completed.stdout
     assert "PPO loss:" not in completed.stdout
     assert "Artifact:" not in completed.stdout
     assert not output_dir.exists()

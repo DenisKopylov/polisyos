@@ -1,13 +1,15 @@
 import type { ScenarioListPayload } from "@/api/validators";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
-import { DualInput, DualSlider } from "@/shared/ui/counterfactual";
+import { DualSlider } from "@/shared/ui/counterfactual";
+
+import { ScenarioInterventionValues } from "./ScenarioInterventionValues";
 
 type ScenarioManifest = NonNullable<ScenarioListPayload["scenarios"]>[number];
 type ScenarioIntervention = ScenarioManifest["interventions"][number];
 
 type ScenarioInterventionEditorProps = {
   intervention: ScenarioIntervention;
-  onScenarioValueChange?: (value: number) => void;
+  onScenarioValueChange: (value: number) => void;
 };
 
 export function ScenarioInterventionEditor({
@@ -15,8 +17,18 @@ export function ScenarioInterventionEditor({
   onScenarioValueChange,
 }: ScenarioInterventionEditorProps) {
   const { t } = useI18n();
-  const baselinePoint = intervention.baseline_value?.point ?? 0;
-  const scenarioPoint = intervention.value.point ?? baselinePoint;
+  const baselinePoint = intervention.baseline_value?.point;
+  const scenarioPoint = intervention.value.point;
+
+  if (
+    typeof baselinePoint !== "number" ||
+    !Number.isFinite(baselinePoint) ||
+    typeof scenarioPoint !== "number" ||
+    !Number.isFinite(scenarioPoint)
+  ) {
+    return <ScenarioInterventionValues intervention={intervention} />;
+  }
+
   const min = Math.min(baselinePoint, scenarioPoint) * 0.5;
   const max = Math.max(baselinePoint, scenarioPoint) * 1.5 || 1;
   const label =
@@ -29,18 +41,6 @@ export function ScenarioInterventionEditor({
         count: constraintIds.length,
       })
     : null;
-
-  if (!onScenarioValueChange) {
-    return (
-      <DualInput
-        baselineValue={baselinePoint}
-        constraintMessage={constraintMessage}
-        label={label}
-        scenarioValue={scenarioPoint}
-        onScenarioChange={() => undefined}
-      />
-    );
-  }
 
   return (
     <DualSlider

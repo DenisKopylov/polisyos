@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { IntlMessageFormat } from "intl-messageformat";
 
 import { formatIcuMessage, isPluralMessage } from "./messages/icu-messages";
+import governanceCopy from "./messages/governance-copy.json";
 import en from "./locales/en.json";
 import ru from "./locales/ru.json";
 import uk from "./locales/uk.json";
@@ -24,6 +25,10 @@ function collectPaths(value: unknown, prefix = ""): string[] {
 }
 
 const COUNT_MESSAGE_ALLOWLIST = new Map<string, string>([
+  [
+    "causal.canvas.svgAccessibleName",
+    "The node total follows a fixed graph label in both languages.",
+  ],
   [
     "pages.dashboard.toolbar.addWidget",
     "Parenthesized badge counter; the imperative label does not agree with the count.",
@@ -118,6 +123,7 @@ const COUNT_MESSAGE_ALLOWLIST = new Map<string, string>([
 ]);
 
 const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
+  ["edges", "Number of edges in the rendered graph."],
   ["above", "Number of finite estimates above the supplied reference."],
   ["scale", "Source-declared numeric scale factor."],
   [
@@ -461,6 +467,11 @@ for (const [variable, reason] of [
   NON_NUMERIC_VARIABLE_REASONS.set(variable, reason);
 }
 
+NON_NUMERIC_VARIABLE_REASONS.set(
+  "id",
+  "Opaque graph node identifier used for selection.",
+);
+
 const NON_NUMERIC_VARIABLE_KEY_SET_SHA256 =
   "d2dd694a72a00a58b03e5bc576e9f86fa9814ee13fd17efee986301efca347ce";
 const INTERPOLATION_VARIABLE_KEY_SET_SHA256 =
@@ -643,7 +654,7 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "pages.composer.dataSource.retainedScopeUnit",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "c5de3c4d6089cf8f0d1f7a10a9287edff7a78e488853a6bb7478fb05d5c1abb6";
+  "988e7f79eb14977c85ac1b8d5a58e5154fbb7c65dc0a53bc1bea020e7f2f749f";
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
@@ -1126,10 +1137,84 @@ const R07_ACTIVE_LOCALE_ADDITIONS = new Set([
   "trust.unknownReasonCode",
 ]);
 
+const PRESENTATION_ADDITIONS = new Set([
+  "causal.canvas.canvas2dAccessibleName",
+  "causal.canvas.nodeList",
+  "causal.canvas.selectNode",
+  "causal.canvas.svgAccessibleName",
+  "clerk.diff.localEditNotice",
+  "clerk.diff.useEditedText",
+  "clerk.downloadConversationJson",
+  "clerk.downloadConversationMarkdown",
+  "clerk.downloadConversationPlainText",
+  "clerk.downloadConversationTitle",
+  "clerk.localHistoryNotice",
+  "epochChrome.asOfReason.epoch_projection_not_established",
+  "epochChrome.asOfReason.epoch_scope_unresolved",
+  "epochChrome.asOfReason.owner_time_not_established",
+  "epochChrome.decisionValidityStatus.active",
+  "epochChrome.decisionValidityStatus.reissued",
+  "epochChrome.decisionValidityStatus.requires_human_review",
+  "epochChrome.decisionValidityStatus.review_required",
+  "epochChrome.decisionValidityStatus.revoked",
+  "epochChrome.decisionValidityStatus.stale",
+  "epochChrome.decisionValidityStatus.superseded",
+  "epochChrome.decisionValidityStatus.warning",
+  "epochChrome.decisionValidityStatus.withdrawn",
+  "epochChrome.unrecognizedDecisionValidityStatus",
+  "epochChrome.valueUnknown",
+  "labels.runStatuses.cancelled",
+  "labels.runStatuses.paused",
+  "pages.artifacts.bureaucratic.appendices",
+  "pages.artifacts.bureaucratic.blockOrigin",
+  "pages.artifacts.bureaucratic.manifestProfileNotEstablished",
+  "pages.artifacts.bureaucratic.supplementaryMaterials",
+  "pages.artifacts.bureaucratic.templateReviewStatus.approved",
+  "pages.artifacts.bureaucratic.templateReviewStatus.pending_external_review",
+  "pages.artifacts.bureaucratic.templateReviewStatus.rejected",
+  "pages.artifacts.bureaucratic.templateReviewStatus.unrecognized",
+  "pages.artifacts.bureaucratic.templateReviewStatusLabel",
+  "pages.artifacts.decisionCard.levelUnknown",
+  "pages.artifacts.translationCheck.constraintStatus.feasible",
+  "pages.artifacts.translationCheck.constraintStatus.near_binding",
+  "pages.artifacts.translationCheck.constraintStatus.not_assessed",
+  "pages.artifacts.translationCheck.constraintStatus.unknown",
+  "pages.artifacts.translationCheck.constraintStatus.unrecognized",
+  "pages.artifacts.translationCheck.constraintStatus.violated",
+  "pages.composer.policySearchObjectError",
+  "pages.composer.policySearchObjectField",
+  "pages.composer.policySearchObjectPlaceholder",
+  "pages.cycleBoard.health.uncertaintyMessages.not_established",
+  "pages.evidence.degraded.artifactProfileAmbiguous",
+  "pages.lex.columns.extractedClaim",
+  "pages.lex.columns.extractionConfidence",
+  "pages.lex.csvRefusalNotice",
+  "pages.lex.downloadExtractedClaimsTableCsv",
+  "pages.lex.downloadLegalSearchSourceDetailsJson",
+  "pages.lex.extractionConfidenceNotice",
+  "panels.agentPipeline.verdictWarning",
+  "shared.ui.counterfactual.baselineValueUnavailable",
+  "shared.ui.counterfactual.metricsLoadError",
+  "shared.ui.counterfactual.metricsResponseMismatch",
+  "shared.ui.counterfactual.scenarioInventory",
+  "shared.ui.counterfactual.scenarioInventoryAvailable",
+  "shared.ui.counterfactual.scenarioStatus",
+  "shared.ui.counterfactual.scenarioValueUnavailable",
+  "shared.ui.counterfactual.validationUnavailable",
+  "shared.ui.trustView.toggleLabel",
+  "sourceClaims.publishability.blocked",
+  "sourceClaims.publishability.draft",
+  "sourceClaims.publishability.internal_only",
+  "sourceClaims.publishability.publishable",
+  "sourceClaims.publishability.review_required",
+  "sourceClaims.publishability.unknown",
+]);
+
 const RECONCILED_ACTIVE_LOCALE_KEYS = new Set([
   ...INTERVENING_BASE_ACTIVE_LOCALE_KEYS,
   ...V32_ACTIVE_LOCALE_ADDITIONS,
   ...R07_ACTIVE_LOCALE_ADDITIONS,
+  ...PRESENTATION_ADDITIONS,
 ]);
 
 const V32_ACTIVE_LOCALE_LEAF_COUNT = 292;
@@ -1137,7 +1222,7 @@ const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
   "2f5469466de374330622247f30f254820167c42881bb51a81ede1a1255aac056";
 const V32_RU_LOCALE_LEAF_COUNT = 39;
 const V32_RU_LEAF_VALUE_SHA256 =
-  "f570b39245f31177f16d996b98e252399f15bb57a7885859588a716851ca12bd";
+  "33f4d9d27f67d080591391f581dada0d4562e95c466d0163f2fc516b5317bf5a";
 
 function isV32ActiveLocalePath(path: string): boolean {
   return V32_ACTIVE_LOCALE_ROOTS.some(
@@ -1151,7 +1236,8 @@ const ACTIVE_LOCALE_LEAF_COUNT =
   V32_ACTIVE_LOCALE_LEAF_COUNT +
   INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
   V32_ACTIVE_LOCALE_ADDITIONS.size +
-  R07_ACTIVE_LOCALE_ADDITIONS.size;
+  R07_ACTIVE_LOCALE_ADDITIONS.size +
+  PRESENTATION_ADDITIONS.size;
 const BASE_NON_COUNT_MESSAGE_COUNT = 351;
 const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
   "pages.runs.candidateSimulation.modelInputContinuationBoundary",
@@ -1358,6 +1444,11 @@ const NON_COUNT_MESSAGE_COUNT =
   MONOGRAPH_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
   SOURCE_CLAIMS_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
   new Set([
+    "pages.evidence.degraded.artifactProfileAmbiguous",
+    "sourceClaims.publishability.unknown",
+    "causal.canvas.svgAccessibleName",
+    "causal.canvas.selectNode",
+    "shared.ui.trustView.toggleLabel",
     "pages.artifacts.distributionalHistogram.chartLabel",
     "pages.artifacts.distributionalHistogram.nominalYear",
     "pages.artifacts.distributionalHistogram.priceBase",
@@ -1378,6 +1469,7 @@ const NON_COUNT_MESSAGE_COUNT =
     "pages.cycleBoard.acquisition.backlog.tiedScoreGroups",
   ]).size;
 const ADDITIVE_VARIABLE_NAMES = new Set([
+  "id",
   ...MODEL_INPUT_USE_VARIABLE_NAMES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_NAMES,
   ...ADDITIVE_NUMERIC_VARIABLE_NAMES,
@@ -1391,6 +1483,12 @@ const ADDITIVE_VARIABLE_NAMES = new Set([
   "years",
 ]);
 const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
+  "causal.canvas.svgAccessibleName#{edges}",
+  "causal.canvas.selectNode#{id}",
+  "causal.canvas.selectNode#{label}",
+  "pages.evidence.degraded.artifactProfileAmbiguous#{artifactId}",
+  "sourceClaims.publishability.unknown#{status}",
+  "shared.ui.trustView.toggleLabel#{mode}",
   ...MODEL_INPUT_USE_VARIABLE_IDENTITIES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES,
   ...E02_CLOSEOUT_VARIABLE_USE_IDENTITIES,
@@ -2208,6 +2306,15 @@ function mergeNumericUseDeclarations(
   return declarations;
 }
 
+NUMERIC_INVARIANT_USE_DECLARATIONS.set(
+  "causal.canvas.svgAccessibleName#{edges}",
+  {
+    classification: "invariant",
+    reason:
+      "The edge tally follows a fixed label, independent of the node count.",
+  },
+);
+
 const QUANTITATIVE_USE_DECLARATIONS = mergeNumericUseDeclarations(
   NUMERIC_AGREEMENT_COHORT_DECLARATIONS,
   NUMERIC_INVARIANT_USE_DECLARATIONS,
@@ -2217,11 +2324,35 @@ const QUANTITATIVE_USE_DECLARATIONS = mergeNumericUseDeclarations(
 const QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256 =
   "df529e4776999101e58076cd5aaa9ca36930dba47e596565d417ba1665c83153";
 
+const RU_HTML_ADDITIONS = new Set([
+  "epochChrome.decisionValidityStatus.active",
+  "epochChrome.decisionValidityStatus.reissued",
+  "epochChrome.decisionValidityStatus.requires_human_review",
+  "epochChrome.decisionValidityStatus.review_required",
+  "epochChrome.decisionValidityStatus.revoked",
+  "epochChrome.decisionValidityStatus.stale",
+  "epochChrome.decisionValidityStatus.superseded",
+  "epochChrome.decisionValidityStatus.warning",
+  "epochChrome.decisionValidityStatus.withdrawn",
+  "epochChrome.unrecognizedDecisionValidityStatus",
+  "pages.artifacts.bureaucratic.appendices",
+  "pages.artifacts.bureaucratic.blockOrigin",
+  "pages.artifacts.bureaucratic.manifestProfileNotEstablished",
+  "pages.artifacts.bureaucratic.supplementaryMaterials",
+  "pages.artifacts.bureaucratic.templateReviewStatus.approved",
+  "pages.artifacts.bureaucratic.templateReviewStatus.pending_external_review",
+  "pages.artifacts.bureaucratic.templateReviewStatus.rejected",
+  "pages.artifacts.bureaucratic.templateReviewStatus.unrecognized",
+  "pages.artifacts.bureaucratic.templateReviewStatusLabel",
+]);
+const RU_HTML_ADDITION_VALUES =
+  "bd94a7b0daaba50643545015ae5bf3ddbd2b4f1a3ea12a150c784ade64d258b2";
+
 const LEGACY_CONTINUITY_RU_KEY_COUNT = 2485;
 const LEGACY_CONTINUITY_RU_KEY_SET_SHA256 =
   "246672ca2e2a483b99142b0b00b6918ff66519b16a5963a0cdc52c9b55a88de0";
 const LEGACY_CONTINUITY_RU_LEAF_VALUE_SHA256 =
-  "4da2e86d733b1cee6f0c8c095f4f8ff4cc5f3603175f91e8085ec5217c2b7175";
+  "f94fe1c0a4f7fe62c8d38378eab689ac46fb8370cefe8a149e1614696459fdc7";
 const RU_E02_EXTENSION_ROOTS = [
   "common.admissionRecovery",
   "pages.composer.dataSource.profileSha256",
@@ -2898,9 +3029,22 @@ describe("locale catalogs", () => {
     const ruLeaves = collectLeafPairs(ru).sort(([left], [right]) =>
       comparePaths(left, right),
     );
+    const htmlAdditions = ruLeaves.filter(([path]) =>
+      RU_HTML_ADDITIONS.has(path),
+    );
+    expect(htmlAdditions.map(([path]) => path)).toEqual(
+      [...RU_HTML_ADDITIONS].sort(comparePaths),
+    );
+    expect(
+      crypto
+        .createHash("sha256")
+        .update(JSON.stringify(htmlAdditions))
+        .digest("hex"),
+    ).toBe(RU_HTML_ADDITION_VALUES);
     const ruLegacyLeaves = ruLeaves.filter(
       ([path]) =>
         !isV32ActiveLocalePath(path) &&
+        !RU_HTML_ADDITIONS.has(path) &&
         !isBaselineRuE02ExtensionPath(path) &&
         !E02_CLOSEOUT_LOCALE_KEYS.has(path),
     );
@@ -3872,6 +4016,31 @@ describe("locale catalogs", () => {
     }
   });
 
+  it("checks both catalogs against the read-only governance claims before any fallback", () => {
+    const catalogs = {
+      en: new Map(collectLeafPairs(en)),
+      uk: new Map(collectLeafPairs(uk)),
+    };
+    expect(Object.keys(governanceCopy).sort()).toEqual(
+      [
+        "pages.runs.report.humanDecision.review.title",
+        ...Object.keys(en.panels.governance.blockerStatus).map(
+          (key) => "panels.governance.blockerStatus." + key,
+        ),
+      ].sort(),
+    );
+    for (const [path, expected] of Object.entries(governanceCopy)) {
+      expect({ path, value: catalogs.en.get(path) }).toEqual({
+        path,
+        value: expected.en,
+      });
+      expect({ path, value: catalogs.uk.get(path) }).toEqual({
+        path,
+        value: expected.uk,
+      });
+    }
+  });
+
   it("freezes the active keyset and quantitative-use declaration set", () => {
     const activeScans = [
       collectMessageVariables(en, "en-US"),
@@ -3946,6 +4115,7 @@ describe("locale catalogs", () => {
       .filter((variable) => !ADDITIVE_VARIABLE_NAMES.has(variable))
       .sort(comparePaths);
     const additiveNumericUseIdentities = new Set([
+      "causal.canvas.svgAccessibleName#{edges}",
       ...MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES,
       ...E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
       ...V32_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
@@ -4022,8 +4192,8 @@ describe("locale catalogs", () => {
 
     expect(paths.size).toBe(29);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(48);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(105);
-    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(139);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(106);
+    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(140);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
@@ -4034,8 +4204,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(244);
-    expect(new Set(declaredVariableNames).size).toBe(244);
+    expect(declaredVariableNames).toHaveLength(246);
+    expect(new Set(declaredVariableNames).size).toBe(246);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(v32ActiveLocaleKeys).toHaveLength(V32_ACTIVE_LOCALE_LEAF_COUNT);
@@ -4049,7 +4219,8 @@ describe("locale catalogs", () => {
     expect(RECONCILED_ACTIVE_LOCALE_KEYS.size).toBe(
       INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
         V32_ACTIVE_LOCALE_ADDITIONS.size +
-        R07_ACTIVE_LOCALE_ADDITIONS.size,
+        R07_ACTIVE_LOCALE_ADDITIONS.size +
+        PRESENTATION_ADDITIONS.size,
     );
     expect(
       activeLocaleKeys.filter((path) =>
@@ -4081,6 +4252,9 @@ describe("locale catalogs", () => {
     expect(
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
+    expect(hashPathSet(PRESENTATION_ADDITIONS)).toBe(
+      "b88159901b83f061df1989c9617a6ad9ef47dc071d9abfc18e16d1a501e64931",
+    );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
       "5c1a489cc483fa7c6c263f9854ea1f283258b8703dc4836a132a3a8704567330",
     );
@@ -4142,12 +4316,14 @@ describe("locale catalogs", () => {
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
     expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(
       198 +
+        1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         V32_NUMERIC_USE_DECLARATIONS.length,
     );
     expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(
       246 +
+        1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         V32_NUMERIC_USE_DECLARATIONS.length +
@@ -4211,6 +4387,7 @@ describe("locale catalogs", () => {
       pluralized: 12,
       invariant:
         236 +
+        1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         V32_NUMERIC_USE_DECLARATIONS.length,

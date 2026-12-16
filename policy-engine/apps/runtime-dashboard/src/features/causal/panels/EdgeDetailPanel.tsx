@@ -90,26 +90,7 @@ export function EdgeDetailPanel({
                   upper: edge.ci.upper.toFixed(4),
                 })}
               </p>
-              <GradedErrorBar
-                estimate={edge.estimate}
-                bands={[
-                  {
-                    level: 0.95,
-                    lower: edge.ci.lower,
-                    upper: edge.ci.upper,
-                  },
-                  {
-                    level: 0.8,
-                    lower: edge.ci.lower * 1.1,
-                    upper: edge.ci.upper * 1.1,
-                  },
-                  {
-                    level: 0.5,
-                    lower: edge.ci.lower * 1.3,
-                    upper: edge.ci.upper * 1.3,
-                  },
-                ]}
-              />
+              <GradedErrorBar estimate={edge.estimate} bands={[edge.ci]} />
             </>
           )}
         </div>

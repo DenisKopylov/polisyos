@@ -186,6 +186,19 @@ describe("ScenarioWorkbench", () => {
         scenario.id,
       );
       expect(requestedScenarios).toEqual([scenario.id]);
+      const intervention = scenario.interventions[0];
+      if (!intervention)
+        throw new Error(
+          "The selected test scenario must have an intervention.",
+        );
+      const values = screen.getByRole("group", {
+        name: intervention.value.label ?? intervention.field,
+      });
+      expect(
+        within(values).getByTestId("baseline-value"),
+      ).not.toHaveTextContent(/^0$/u);
+      expect(within(values).queryByRole("slider")).not.toBeInTheDocument();
+      expect(within(values).queryByRole("spinbutton")).not.toBeInTheDocument();
       expect(
         within(chart).getByTestId("counterfactual-value-actual"),
       ).toHaveTextContent("100");
@@ -212,6 +225,10 @@ describe("ScenarioWorkbench", () => {
         "Epoch not established",
       );
       expect(screen.getByTestId("time-semantics-as-of")).toHaveTextContent(
+        "Time not established",
+      );
+      expect(screen.getByTestId("time-semantics-as-of")).toHaveAttribute(
+        "data-raw-value",
         "epoch_projection_not_established",
       );
       for (const role of [
@@ -315,11 +332,12 @@ describe("ScenarioWorkbench", () => {
 
       renderWorkbench(fixture.run_id);
 
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Unable to load scenarios.",
+      );
       expect(
-        await screen.findByText("No scenario support for this run", {
-          selector: "li",
-        }),
-      ).toBeVisible();
+        screen.queryByText("No scenarios listed for this run"),
+      ).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Scenario" })).toBeDisabled();
       expect(requestMetrics).not.toHaveBeenCalled();
       expect(
@@ -460,9 +478,10 @@ describe("ScenarioWorkbench", () => {
       expect(
         await screen.findByRole("region", { name: "Scenario manifest" }),
       ).toBeVisible();
+      expect(await screen.findByRole("alert")).toHaveTextContent(/metrics/i);
       expect(
-        await screen.findByText("No scenario metrics available."),
-      ).toBeVisible();
+        screen.queryByText("No scenario metrics available."),
+      ).not.toBeInTheDocument();
       expect(requestMetrics).toHaveBeenCalledOnce();
       expect(screen.queryByRole("figure")).not.toBeInTheDocument();
       expect(
@@ -470,4 +489,63 @@ describe("ScenarioWorkbench", () => {
       ).not.toBeInTheDocument();
     },
   );
+
+  it("reports an explicit empty scenario list without inferring support", async () => {
+    const requestMetrics = vi.fn(() => HttpResponse.json(metricsFixture));
+    server.use(
+      http.get("*/api/v1/runs/:runId/scenarios", () =>
+        HttpResponse.json({ ...scenarioList(fixture), scenarios: [] }),
+      ),
+      http.get("*/api/v1/runs/:runId/metrics", requestMetrics),
+    );
+
+    renderWorkbench(fixture.run_id);
+
+    expect(
+      await screen.findByRole("combobox", { name: "Scenario" }),
+    ).toBeDisabled();
+    expect(
+      (await screen.findAllByText("No scenarios listed for this run")).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading scenarios...")).not.toBeInTheDocument();
+    expect(requestMetrics).not.toHaveBeenCalled();
+  });
+
+  it("reports a scenario-list request failure without claiming an empty response", async () => {
+    server.use(
+      http.get(
+        "*/api/v1/runs/:runId/scenarios",
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+    );
+
+    renderWorkbench(fixture.run_id);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to load scenarios.",
+    );
+    expect(
+      screen.queryByText("No scenarios listed for this run"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reports a metrics request failure separately from an empty result", async () => {
+    server.use(
+      http.get("*/api/v1/runs/:runId/scenarios", () =>
+        HttpResponse.json(scenarioList(fixture)),
+      ),
+      http.get(
+        "*/api/v1/runs/:runId/metrics",
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+    );
+
+    renderWorkbench(fixture.run_id);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/metrics/i);
+    expect(
+      screen.queryByText("No scenario metrics available."),
+    ).not.toBeInTheDocument();
+  });
 });

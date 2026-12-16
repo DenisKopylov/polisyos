@@ -819,45 +819,54 @@ describe("EvidenceFabricPage", () => {
     );
   });
 
-  it("refuses an ID-only selector when multiple manifest profiles are present", () => {
-    const profileA = `sha256:${"a".repeat(64)}`;
-    const profileB = `sha256:${"b".repeat(64)}`;
-    const refA = {
-      artifact_id: "shared-blob",
-      kind: "fabric.data_snapshot",
-      media_type: "application/json",
-      manifest_profile_sha256: profileA,
-    };
-    useRunEvidenceContextMock.mockReturnValueOnce({
-      data: {
-        context: {
-          dataNeeds: [],
-          dataSnapshotRef: refA,
-          dataViewRequestRef: null,
-          evidenceBundleRef: null,
-          executionPlanRef: null,
-          fetchPlans: [],
-          inputBindingsRef: null,
-          promotionCandidates: [],
-          relatedArtifacts: [{ ...refA, manifest_profile_sha256: profileB }],
-          runId: "run-profiled",
-          warnings: [],
+  it.each([
+    ["en", "Artifact shared-blob has multiple profiles."],
+    ["uk", "Артефакт shared-blob має кілька профілів."],
+  ] as const)(
+    "refuses an ambiguous ID-only selector in %s",
+    (locale, message) => {
+      const profileA = `sha256:${"a".repeat(64)}`;
+      const profileB = `sha256:${"b".repeat(64)}`;
+      const refA = {
+        artifact_id: "shared-blob",
+        kind: "fabric.data_snapshot",
+        media_type: "application/json",
+        manifest_profile_sha256: profileA,
+      };
+      useRunEvidenceContextMock.mockReturnValueOnce({
+        data: {
+          context: {
+            dataNeeds: [],
+            dataSnapshotRef: refA,
+            dataViewRequestRef: null,
+            evidenceBundleRef: null,
+            executionPlanRef: null,
+            fetchPlans: [],
+            inputBindingsRef: null,
+            promotionCandidates: [],
+            relatedArtifacts: [{ ...refA, manifest_profile_sha256: profileB }],
+            runId: "run-profiled",
+            warnings: [],
+          },
         },
-      },
-      error: null,
-      isError: false,
-      isLoading: false,
-    });
+        error: null,
+        isError: false,
+        isLoading: false,
+      });
 
-    renderEvidencePage("/evidence?runId=run-profiled&artifactId=shared-blob");
+      renderEvidencePage(
+        "/evidence?runId=run-profiled&artifactId=shared-blob",
+        locale,
+      );
 
-    expect(screen.getByTestId("selected-artifact-profile")).toHaveTextContent(
-      "none",
-    );
-    expect(screen.getByTestId("data-intelligence-panel")).toHaveTextContent(
-      "artifactProfileAmbiguous",
-    );
-  });
+      expect(screen.getByTestId("selected-artifact-profile")).toHaveTextContent(
+        "none",
+      );
+      expect(screen.getByTestId("data-intelligence-panel")).toHaveTextContent(
+        message,
+      );
+    },
+  );
 
   it("keeps same-ID same-profile refs with different kind or media selectable", async () => {
     const user = userEvent.setup();

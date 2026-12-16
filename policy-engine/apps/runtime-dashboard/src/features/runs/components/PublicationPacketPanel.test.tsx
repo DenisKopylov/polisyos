@@ -199,7 +199,7 @@ describe("PublicationPacketPanel trust framing", () => {
       "epoch-status": "current",
       epoch: epochRef,
       "as-of": ownerAsOf,
-      validity: "active",
+      validity: "Active",
     });
 
     rerender(
@@ -221,12 +221,16 @@ describe("PublicationPacketPanel trust framing", () => {
       ...packetClocks,
       "epoch-status": "not established",
       epoch: "Epoch not established",
-      "as-of": "owner_time_not_established",
+      "as-of": "Time not established by the owner",
       validity: "not established",
     });
     expect(clock.queryByText(epochRef)).not.toBeInTheDocument();
     expect(clock.queryByText(ownerAsOf)).not.toBeInTheDocument();
-    expect(clock.queryByText("active")).not.toBeInTheDocument();
+    expect(clock.queryByText("Active")).not.toBeInTheDocument();
+    expect(clock.getByTestId("time-semantics-as-of")).toHaveAttribute(
+      "data-raw-value",
+      "owner_time_not_established",
+    );
   });
 
   it("preserves a novel confidence label without minting a trust scenario", () => {

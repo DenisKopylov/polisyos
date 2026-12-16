@@ -1,1 +1,1 @@
-"""Honest head-to-head benchmark: PolicyOS vs raw open-source libraries."""
+"""Causal estimator comparison: PolicyOS and open-source libraries."""

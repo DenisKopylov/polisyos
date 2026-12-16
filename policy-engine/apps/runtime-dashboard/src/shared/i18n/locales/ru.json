@@ -1417,10 +1417,10 @@
         "needsReview": "нужна проверка",
         "passed": "пройдено",
         "templateVersion": "v{version}",
-        "draftArtifact": "PolicyOS draft artifact",
+        "draftArtifact": "Черновик PolicyOS",
         "packet": "Пакет",
         "packetHash": "Контрольная сумма пакета",
-        "manifestProfile": "Контрольная сумма профиля состава пакета",
+        "manifestProfile": "Контрольная сумма профиля манифеста",
         "rendered": "Сформировано",
         "status": "Статус",
         "annexes": "Приложения",
@@ -1441,7 +1441,7 @@
         "validationStatus": "AST {ast}; export parity {parity}; {filename}",
         "printPdf": "Печать / PDF",
         "docxSourceReady": "DOCX source готов",
-        "epochValidity": "Период и актуальность",
+        "epochValidity": "Эпоха и действительность решения",
         "epochUnestablished": "Текущий период не установлен",
         "epochAsOf": "на момент",
         "asOfNotEstablished": "время актуальности не установлено",
@@ -1477,7 +1477,18 @@
           "revalidation_required": "Требуется повторная проверка",
           "contested": "Оспариваемая",
           "not_established": "Не установлено"
-        }
+        },
+        "blockOrigin": "Происхождение",
+        "templateReviewStatusLabel": "Юридическая проверка шаблона",
+        "templateReviewStatus": {
+          "approved": "Согласовано",
+          "pending_external_review": "Ожидает внешней проверки",
+          "rejected": "Отклонено",
+          "unrecognized": "Нераспознанный статус проверки"
+        },
+        "manifestProfileNotEstablished": "Профиль манифеста не установлен",
+        "appendices": "Приложения",
+        "supplementaryMaterials": "Приложения"
       },
       "viewers": {
         "readyToRun": "Ready to run",
@@ -3909,5 +3920,19 @@
     "nist": {
       "description": "NIST SP 800-53 Rev. 5 controls: Account Management, Auditable Events, Auth, Encryption."
     }
+  },
+  "epochChrome": {
+    "decisionValidityStatus": {
+      "active": "Действует",
+      "warning": "Предупреждение",
+      "stale": "Устарело",
+      "review_required": "Требуется проверка",
+      "superseded": "Заменено новой версией",
+      "reissued": "Выдано повторно",
+      "withdrawn": "Отозвано",
+      "revoked": "Аннулировано",
+      "requires_human_review": "Требуется проверка человеком"
+    },
+    "unrecognizedDecisionValidityStatus": "Нераспознанный статус действительности решения"
   }
 }

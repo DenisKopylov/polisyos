@@ -29,12 +29,17 @@ Related references: [Compile Execute](../reference/foundry/compile-execute.md), 
     Fabric queries for selecting the country and period; and
     causal-observation contracts for identification details.
 
-## Three independent parts of the walkthrough
+<a id="three-independent-parts-of-the-walkthrough"></a>
 
-The examples below do not form one connected run:
+## Three distinct parts in one script
 
-1. **Framing demonstration:** `ProblemFrame` / `PolicySpec` describe an education question, while
-   a separate optional World Bank fetch returns raw country-year observations.
+Step 3 retrieves observations. Step 4 uses its own synthetic inputs.
+In the complete script, `main()` waits for the World Bank response before starting
+the Foundry smoke test. A failed fetch stops the script.
+
+1. **Candidate framing and raw retrieval.** `ProblemFrame` / `PolicySpec` describe
+   an education question, and the World Bank connector retrieves raw country-year
+   observations. Neither is passed to the synthetic Foundry bundle.
 2. **Bounded Foundry smoke:** a different `TrinityBundle` with the registry-backed `income_tax`
    mechanism and a synthetic empty `GlobalState` illustrates compile → execute.
 3. **Draft Scientist handoff:** the proposed transfer of the education question/data to Scientist
@@ -134,7 +139,9 @@ Key fields in the current schema:
 - `params`: intervention parameters;
 - `target_region_ids`: regional metadata carried with the intervention.
 
-## Step 3: Bind data through Fabric
+<a id="step-3-bind-data-through-fabric"></a>
+
+## Step 3: Fetch raw World Bank observations
 
 Use the production `WorldBankConnector` and real indicator codes:
 
@@ -181,7 +188,9 @@ When the API is available, this step shows a raw country-year panel. It does not
 into causal evidence, connect them to the intervention in Step 2, or compute a treatment effect. No
 World Bank request was made for this documentation refresh.
 
-## Step 4: Compile and execute
+<a id="step-4-compile-and-execute"></a>
+
+## Step 4: Compile and execute a synthetic Foundry smoke
 
 !!! warning "Bounded smoke; not connected to the education demonstration"
     The Trinity linker requires a registry-backed mechanism and metric IDs. Therefore, the code
@@ -309,10 +318,10 @@ with TemporaryDirectory(prefix="polisyos-first-analysis-") as tmp:
 
 ## What this walkthrough actually shows
 
-It shows candidate framing, optional raw data retrieval, and a separate bounded
-`compile_ok` / `execute_ok` Foundry smoke. Causal graphs, effect estimates, backtest metrics,
-sensitivity reports, or governance outcomes are produced by these steps. Their descriptions on
-other reference/how-to pages apply to separate surfaces, not to the result shown on this page.
+It shows candidate framing, raw World Bank retrieval, and a bounded
+`compile_ok` / `execute_ok` Foundry smoke. In the complete script, the network
+fetch runs first and must succeed. The smoke test uses synthetic data. These steps do not produce causal graphs, effect estimates,
+backtest metrics, sensitivity reports, or governance outcomes.
 
 ## Draft handoff to Scientist: not yet verified
 
@@ -334,7 +343,9 @@ snapshot to a registry-backed compiled policy, workflow-required evidence, and p
 inputs. See [Scientist Workflows](../reference/scientist/workflows.md) for the existing workflow
 contracts; the link does not claim that this tutorial connects them already.
 
-## Complete demonstration code
+<a id="complete-demonstration-code"></a>
+
+## One script: World Bank fetch followed by a separate Foundry smoke
 
 For a stable run on Apple Silicon, explicitly switch JAX to CPU:
 
@@ -342,10 +353,9 @@ For a stable run on Apple Silicon, explicitly switch JAX to CPU:
 JAX_PLATFORM_NAME=cpu JAX_PLATFORMS=cpu python first_policy_analysis.py
 ```
 
-The script below combines only two demonstrations: an optional World Bank fetch and a separate
-synthetic Foundry smoke. It does not connect the panel to a policy bundle. If the network fetch is
-unavailable, the script exits with an error and does not substitute fabricated observations. The
-script and tests were not run for this documentation refresh.
+The program exits with an error when the World Bank fetch fails. It never fills
+gaps with synthetic observations. The separate Foundry example supplies its own
+bundle. This walkthrough describes the source without claiming a live fetch.
 
 ```python
 import asyncio
@@ -543,11 +553,12 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-The script prints the real observations obtained during a local run and the smoke-path flags; this
-page does not give expected numeric values or retained artifact IDs. The CAS is created in
-`TemporaryDirectory` and removed when the context exits, so the printed artifact IDs are not
-persistent references. To inspect them after execution, choose a persistent CAS path explicitly
-and manage its cleanup.
+When run successfully, the script prints the observations returned by the World Bank
+API and the two smoke-test flags. This page does not give expected numeric values or
+retained artifact IDs. The CAS is created in `TemporaryDirectory` and removed when
+the context exits, so the printed artifact IDs are not persistent references. To
+inspect them after execution, choose a persistent CAS path explicitly and manage
+its cleanup.
 
 ## Next steps
 

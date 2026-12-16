@@ -1,4 +1,6 @@
-# E02 Persisted Artifact Compatibility and Recovery
+<a id="e02-persisted-artifact-compatibility-and-recovery"></a>
+
+# E02: Read legacy calibration results and data snapshots
 
 Owner: @runtime-owners, with the owning Core, Scientist, and Data Forge teams.
 Source of truth: [Predictive-calibration API](../reference/api/runs.md#predictive-calibration), [Artifact Inspection API](../reference/api/artifacts.md), [selected N4 inputs](../reference/api/nl-profiled-run-inputs.md), `src/polisyos/core/contracts/README.md`, and `src/polisyos/runtime/quality/README.md`.

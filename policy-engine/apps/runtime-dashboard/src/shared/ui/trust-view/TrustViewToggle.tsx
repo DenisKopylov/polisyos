@@ -16,19 +16,24 @@ export function TrustViewToggle({ className }: TrustViewToggleProps) {
     return null;
   }
   const { cycleMode, mode } = trustView;
+  const modeLabel = {
+    off: t("shared.ui.trustView.mode.off"),
+    compact: t("shared.ui.trustView.mode.compact"),
+    expanded: t("shared.ui.trustView.mode.expanded"),
+  }[mode];
   return (
     <button
       type="button"
       className={cn("trust-view-toggle", className)}
       aria-label={t("shared.ui.trustView.toggleAria", {
-        mode: t(`shared.ui.trustView.mode.${mode}`),
+        mode: modeLabel,
       })}
       aria-pressed={mode !== "off"}
       data-mode={mode}
       onClick={cycleMode}
     >
       <ShieldCheck className="size-4" aria-hidden="true" />
-      <span>{t(`shared.ui.trustView.mode.${mode}`)}</span>
+      <span>{t("shared.ui.trustView.toggleLabel", { mode: modeLabel })}</span>
     </button>
   );
 }

@@ -51,7 +51,6 @@ from polisyos.scientist.validation.policy_verified.currentness import (
 )
 from polisyos.scientist.validation.policy_verified.service import (
     build_verified_policy_report,
-    draft_policy_option_set,
 )
 
 _METADATA = ComponentMetadata(
@@ -129,13 +128,7 @@ class BuildVerifiedPolicyReportNode:
         )
         verification_report = load_source_verification_report(
             ctx.store, SourceVerificationReportRef.model_validate(report_ref.model_dump())
-        ).for_current_use()
-        # A cached option cannot restore authority lost by its underlying evidence.
-        if option_set.verified_options or any(
-            not option.hypothesis_basis or option.legal_basis_refs or option.evidence_links
-            for option in option_set.hypothesis_options
-        ):
-            option_set = draft_policy_option_set(state, frame, verification_report)
+        )
         payload = build_verified_policy_report(state, frame, verification_report, option_set)
         payload_ref = persist_verified_policy_report(
             ctx.store,

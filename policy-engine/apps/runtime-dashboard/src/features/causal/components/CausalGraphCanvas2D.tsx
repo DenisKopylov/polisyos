@@ -12,7 +12,7 @@ import type {
 import { NODE_WIDTH, NODE_HEIGHT, NODE_COLORS, NODE_SHAPES } from "../types";
 import { computeLayout } from "../layouts";
 
-type CausalGraphCanvasLargeProps = {
+type CausalGraphCanvas2DProps = {
   nodes: CausalNodeData[];
   edges: CausalEdgeData[];
   layout?: LayoutAlgorithm;
@@ -25,18 +25,17 @@ const MAX_SCALE = 2;
 const ZOOM_STEP = 0.1;
 
 /**
- * Canvas-based renderer for large causal graphs (100+ nodes).
+ * HTML Canvas 2D renderer selected explicitly by its consumer.
  *
- * Uses HTML Canvas 2D for performance — no SVG DOM overhead.
  * Supports zoom/pan and node click detection via hit testing.
  */
-export function CausalGraphCanvasLarge({
+export function CausalGraphCanvas2D({
   nodes,
   edges,
   layout: layoutAlg = "hierarchical",
   onNodeSelect,
   className,
-}: CausalGraphCanvasLargeProps) {
+}: CausalGraphCanvas2DProps) {
   const { t } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -104,9 +103,12 @@ export function CausalGraphCanvasLarge({
       } else if (edge.status.label === "unidentified") {
         ctx.strokeStyle = resolveColor("var(--chart-alert)");
         ctx.setLineDash([6, 4]);
-      } else {
+      } else if (edge.status.label === "bounds_only") {
         ctx.strokeStyle = resolveColor("var(--color-confidence-medium)");
         ctx.setLineDash([3, 3]);
+      } else {
+        ctx.strokeStyle = resolveColor("var(--chart-neutral)");
+        ctx.setLineDash([1, 4]);
       }
       ctx.stroke();
       ctx.setLineDash([]);
@@ -242,6 +244,14 @@ export function CausalGraphCanvasLarge({
   );
 
   // Click hit-testing
+  const selectNode = useCallback(
+    (id: string | null) => {
+      setSelectedId(id);
+      onNodeSelect?.(id);
+    },
+    [onNodeSelect],
+  );
+
   const handleClick = useCallback(
     (e: React.MouseEvent) => {
       const canvas = canvasRef.current;
@@ -266,10 +276,9 @@ export function CausalGraphCanvasLarge({
         }
       }
 
-      setSelectedId(hit);
-      onNodeSelect?.(hit);
+      selectNode(hit);
     },
-    [nodes, positions, onNodeSelect],
+    [nodes, positions, selectNode],
   );
 
   return (
@@ -286,16 +295,60 @@ export function CausalGraphCanvasLarge({
           {t("causal.canvas.modeSummary", { count: nodes.length })}
         </span>
       </div>
-      <canvas
-        ref={canvasRef}
+      <div
+        aria-label={t("causal.canvas.canvas2dAccessibleName", {
+          count: nodes.length,
+        })}
         className="absolute inset-0 size-full"
-        style={{ touchAction: "none" }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onWheel={handleWheel}
-        onClick={handleClick}
-      />
+        role="img"
+      >
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className="size-full"
+          style={{ touchAction: "none" }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onWheel={handleWheel}
+          onClick={handleClick}
+        />
+      </div>
+      {nodes.length > 0 ? (
+        <details
+          className={cn(
+            "bg-surface/95 border-line absolute right-3 bottom-3 z-10",
+            "max-w-60 rounded-lg border p-2 text-xs shadow-lg",
+          )}
+        >
+          <summary className="cursor-pointer font-semibold focus-visible:ring-2 focus-visible:ring-[var(--chart-primary)]">
+            {t("causal.canvas.nodeList")}
+          </summary>
+          <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+            {nodes.map((node) => (
+              <li key={node.id}>
+                <button
+                  type="button"
+                  aria-label={t("causal.canvas.selectNode", {
+                    label: node.label,
+                    id: node.id,
+                  })}
+                  aria-pressed={selectedId === node.id}
+                  className={cn(
+                    "w-full rounded px-2 py-1 text-left focus-visible:ring-2 focus-visible:ring-[var(--chart-primary)]",
+                    selectedId === node.id
+                      ? "bg-panel ring-1 ring-[var(--chart-primary)]"
+                      : "hover:bg-panel",
+                  )}
+                  onClick={() => selectNode(node.id)}
+                >
+                  {node.label}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </div>
   );
 }

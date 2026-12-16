@@ -64,7 +64,7 @@ def test_cli_preserves_legacy_trace_without_success_or_training_plot(
     output = tmp_path / "not-created"
     assert _present(monkeypatch, result, output) == 1
     text = capsys.readouterr().out
-    assert "Training complete!" not in text
+    assert "Training result status: trained." not in text
     assert "PPO loss:" not in text
     assert not output.exists()
     assert result.loss_history == [2.0, 2.0]
@@ -89,7 +89,7 @@ def test_trained_status_alone_does_not_qualify_cli(
         result, "plot_losses", lambda *_args: pytest.fail("unqualified output was plotted")
     )
     assert _present(monkeypatch, result, tmp_path / "not-created") == 1
-    assert "Training complete!" not in capsys.readouterr().out
+    assert "Training result status: trained." not in capsys.readouterr().out
 
 
 def test_explicit_current_role_supports_in_memory_presentation_without_cas(

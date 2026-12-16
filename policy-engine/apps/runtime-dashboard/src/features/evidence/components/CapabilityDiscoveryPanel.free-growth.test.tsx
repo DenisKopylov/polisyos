@@ -105,7 +105,7 @@ describeLive("DS10 capability discovery free growth", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Download MACHINE JSON" }),
+      screen.getByRole("button", { name: "Download search results (JSON)" }),
     );
     await waitFor(() => expect(downloaded).not.toBeNull());
     const machineBytes = await new Promise<Uint8Array>((resolve, reject) => {

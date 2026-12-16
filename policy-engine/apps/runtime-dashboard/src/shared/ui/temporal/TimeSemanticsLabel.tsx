@@ -10,6 +10,7 @@ import {
 import { cn } from "@/shared/lib/utils";
 
 import { presentCacheAgeLabel } from "./cacheAgePresentation";
+import { presentDecisionValidityStatus } from "./decisionValidityPresentation";
 
 export {
   epochNonreceipt,
@@ -42,6 +43,24 @@ export function useEpochSemantics(): EpochSemantics {
   return useContext(EpochSemanticsContext) ?? epochNonreceipt();
 }
 
+const AS_OF_REASONS = [
+  "epoch_projection_not_established",
+  "epoch_scope_unresolved",
+  "owner_time_not_established",
+] as const;
+
+type Translate = ReturnType<typeof useOptionalI18n>["t"];
+
+function asOfReasonLabel(
+  reason: EpochSemantics["asOfReason"],
+  t: Translate,
+): string | null {
+  if (reason === null) return null;
+  return (AS_OF_REASONS as readonly string[]).includes(reason)
+    ? t(`epochChrome.asOfReason.${reason}`)
+    : reason;
+}
+
 export type TimeSemanticsLabelProps = {
   cacheAgeLabel?: unknown;
   children?: ReactNode;
@@ -49,6 +68,7 @@ export type TimeSemanticsLabelProps = {
   epochSemantics?: EpochSemantics | null;
   freshness?: ProjectionFreshness | null;
   payloadAsOf?: string | null;
+  payloadTimeRole?: "payload" | "register_snapshot";
   txAt?: string | null;
   validAt?: string | null;
 };
@@ -60,6 +80,7 @@ export function TimeSemanticsLabel({
   epochSemantics,
   freshness,
   payloadAsOf,
+  payloadTimeRole = "payload",
   txAt,
   validAt,
 }: TimeSemanticsLabelProps) {
@@ -72,6 +93,10 @@ export function TimeSemanticsLabel({
   const cacheAge = presentCacheAgeLabel(cacheAgeLabel);
   const cacheAgeValue = cacheAge.ownerLabel ?? "unknown";
   const epochStatus = t(`epochChrome.status.${epoch.status}`);
+  const validity = presentDecisionValidityStatus(epoch.validityStatus, t);
+  const validityLabel =
+    validity.label ?? t("epochChrome.status.not_established");
+  const asOfLabel = epoch.asOf ?? asOfReasonLabel(epoch.asOfReason, t);
 
   return (
     <dl
@@ -85,6 +110,8 @@ export function TimeSemanticsLabel({
       data-cache-age-presentation={cacheAge.classification}
       data-epoch-presentation={epoch.kind}
       data-epoch-status={epoch.status}
+      data-validity-status={epoch.validityStatus ?? "not_established"}
+      data-validity-recognition={validity.recognition}
       data-testid="time-semantics"
     >
       <TimeEntry
@@ -94,7 +121,11 @@ export function TimeSemanticsLabel({
       />
       <TimeEntry label={t("epochChrome.txAt")} testId="tx-at" value={txAt} />
       <TimeEntry
-        label={t("epochChrome.payloadAsOf")}
+        label={
+          payloadTimeRole === "register_snapshot"
+            ? t("trust.asOfLabel")
+            : t("epochChrome.payloadAsOf")
+        }
         testId="payload-as-of"
         value={payloadAsOf}
       />
@@ -116,7 +147,8 @@ export function TimeSemanticsLabel({
       <TimeEntry
         label={t("epochChrome.asOf")}
         testId="as-of"
-        value={epoch.asOf ?? epoch.asOfReason}
+        value={asOfLabel}
+        rawValue={epoch.asOf ?? epoch.asOfReason}
       />
       <TimeEntry
         label={t("epochChrome.epoch")}
@@ -131,7 +163,9 @@ export function TimeSemanticsLabel({
       <TimeEntry
         label={t("epochChrome.validity")}
         testId="validity"
-        value={epoch.validityStatus ?? t("epochChrome.status.not_established")}
+        value={validityLabel}
+        rawValue={epoch.validityStatus}
+        recognition={validity.recognition}
       />
       <TimeEntry
         label={t("epochChrome.revalidation")}
@@ -158,19 +192,30 @@ function TimeEntry({
   label,
   testId,
   value,
+  rawValue = value,
+  recognition,
 }: {
   label: string;
   testId: string;
   value: string | null | undefined;
+  rawValue?: string | null;
+  recognition?: "recognized" | "unrecognized" | "not_established";
 }) {
+  const { t } = useOptionalI18n();
+  const visibleValue =
+    value !== null && value !== undefined && value.trim().length > 0
+      ? value
+      : t("epochChrome.valueUnknown");
   return (
     <div
       className="flex flex-wrap gap-1"
+      data-raw-value={rawValue ?? ""}
+      data-value-recognition={recognition}
       data-testid={`time-semantics-${testId}`}
     >
       <dt className="font-semibold">{label}:</dt>
       <dd className="min-w-0 font-mono [overflow-wrap:anywhere]">
-        {value || "unknown"}
+        {visibleValue}
       </dd>
     </div>
   );

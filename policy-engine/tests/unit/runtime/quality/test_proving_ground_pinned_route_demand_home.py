@@ -782,9 +782,25 @@ def test_task0a_missing_alias_row_blocks_without_code_fallback(tmp_path: Path) -
     assert data_home.status == "typed_blocker"
     assert "layer3_gx_pinned_construct_alias_missing" in data_home.issue_codes
     assert g1._default_requests(tmp_path) == ()
-    with pytest.raises(gx_home.Layer3GXDataHomeBlockedError):
+    with pytest.raises(gx_home.Layer3GXDataHomeBlockedError) as blocked:
         g2._default_g2_method_request(tmp_path)
+    assert str(blocked.value).startswith("Reference case inputs are unavailable.")
+    assert blocked.value.data_home.status == "typed_blocker"
+    assert blocked.value.data_home.issue_codes == data_home.issue_codes
+    assert all(code in str(blocked.value) for code in data_home.issue_codes)
     assert g4.build_g4_promotion_requests_from_gx_data_home(tmp_path) == ()
     g5_demand = g5.build_g5_demand_pull_request_from_gx_data_home(tmp_path)
     assert g5_demand.status == "fail"
     assert "layer3_gx_pinned_construct_alias_missing" in g5_demand.issue_codes
+
+
+def test_unknown_reference_case_preserves_the_selector_and_available_choices() -> None:
+    """An unknown ID never silently loads the default case."""
+    known = gx_home.resolve_layer3_gx_data_home_selection(case="ua-msme")
+    assert known.case_id == "ua-msme-affordable-loans-2022"
+    with pytest.raises(ValueError) as missing:
+        gx_home.resolve_layer3_gx_data_home_selection(case="missing-case")
+    detail = str(missing.value)
+    assert "Unknown reference case 'missing-case'." in detail
+    assert known.case_id in detail
+    assert "ua-msme" in detail.split("include ", 1)[1].split(", ")

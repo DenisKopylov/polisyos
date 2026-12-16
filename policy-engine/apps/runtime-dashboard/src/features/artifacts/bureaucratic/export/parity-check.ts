@@ -36,8 +36,16 @@ export function checkBureaucraticExportParity(
   const missingBlockIds = blocks
     .filter((block) => !actualIds.has(block.id))
     .map((block) => block.id);
-  const { labels, locale, draftNotice, packet, details, metadata, legend } =
-    describeBureaucraticHtml(document);
+  const {
+    labels,
+    locale,
+    draftNotice,
+    packet,
+    details,
+    metadata,
+    legend,
+    supplementHeading,
+  } = describeBureaucraticHtml(document);
   const article = parsed.body.firstElementChild;
   const watermark = article?.querySelector(":scope > header > p[role='note']");
   const watermarkPresent =
@@ -102,7 +110,7 @@ export function checkBureaucraticExportParity(
               annex.getAttribute("aria-labelledby") === "annexes" &&
               matchesChildren(annex, [
                 (heading) =>
-                  matchesText(heading, "H2", labels.annexes) &&
+                  matchesText(heading, "H2", supplementHeading) &&
                   heading.id === "annexes",
                 ...numberBureaucraticBlocks(document.annexes, locale).map(
                   (block): ElementCheck =>
@@ -167,16 +175,21 @@ function blockMatches(
   ) {
     return false;
   }
-  const { quantity, sources, provenance } = describeBureaucraticBlock(
-    document,
-    block,
-  );
+  const { originLabel, quantity, sources, provenance } =
+    describeBureaucraticBlock(document, block);
   const checks: ElementCheck[] = [];
   const { title, text, number } = block;
   if (title) {
     const heading = `H${Math.min(6, Math.max(2, block.level + 1))}`;
     checks.push((node) => numberedTextMatches(node, heading, title, number));
   }
+  checks.push(
+    (node) =>
+      node.tagName === "P" &&
+      node.getAttribute("data-epistemic-origin-label") ===
+        block.epistemic_origin &&
+      node.textContent === labels.blockOrigin + ": " + originLabel,
+  );
   if (text) {
     const language = readDeclaredLanguage(block.metadata?.citation_language);
     checks.push(

@@ -5,6 +5,8 @@ import { renderWithProviders } from "@/test/render";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY, type ProductLocale } from "@/shared/i18n/locale";
 
+import ukCatalog from "@/shared/i18n/locales/uk.json" with { type: "json" };
+
 import GovernanceReport from "./GovernanceReport";
 
 describe("GovernanceReport", () => {
@@ -158,7 +160,7 @@ describe("GovernanceReport", () => {
       },
       state: "no_blockers_reported",
       source: "report",
-      message: "The report lists no blocking issues.",
+      message: "No governance blockers reported",
       displayedCount: "0",
     },
     {
@@ -232,8 +234,8 @@ describe("GovernanceReport", () => {
     ],
     [
       0,
-      "The report lists no blocking issues.",
-      "У\u00a0звіті зазначено, що перешкод для рішення немає.",
+      "No governance blockers reported",
+      "У\u00a0звіті не зазначено перешкод для рішення",
     ],
     [
       "unclassified",
@@ -302,6 +304,47 @@ describe("GovernanceReport", () => {
       window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
     },
   );
+
+  it("rejects a publication promise substituted for an observed zero in one language", () => {
+    const labels = ukCatalog.panels.governance.blockerStatus;
+    const original = labels.noBlockersReported;
+    const previousLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    try {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+      labels.noBlockersReported = "Можна публікувати";
+      renderWithProviders(
+        <GovernanceReport
+          data={{
+            run_id: "R_debug_governance_presence",
+            source_kind: "core_run",
+            issue_summary: { blocker_count: 0, unknown_count: 0 },
+            report_ref: {
+              artifact_id: "same-report",
+              kind: "scientist.governance_report",
+              media_type: "application/json",
+            },
+          }}
+        />,
+      );
+      const status = screen.getByRole("status", {
+        name: "У\u00a0звіті не зазначено перешкод для рішення",
+      });
+      expect(status).toHaveTextContent(original);
+      expect(status).toHaveAttribute(
+        "data-governance-blocker-state",
+        "no_blockers_reported",
+      );
+      expect(
+        screen.queryByText(labels.noBlockersReported),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    } finally {
+      labels.noBlockersReported = original;
+      if (previousLocale === null)
+        window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+      else window.localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+    }
+  });
 
   it("keeps open owner severity opaque and runtime novelty unrecognized", () => {
     const data = {

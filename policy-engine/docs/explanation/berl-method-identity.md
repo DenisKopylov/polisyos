@@ -1,4 +1,6 @@
-# BERL method identity
+<a id="berl-method-identity"></a>
+
+# Requested and executed explanation methods (BERL)
 
 **Owner:** `@scientist-owners`
 

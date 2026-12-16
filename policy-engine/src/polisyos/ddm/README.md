@@ -1,9 +1,17 @@
-# polisyos.ddm
+<a id="polisyosddm"></a>
 
-- Last updated: 2026-05-05
+# Monitoring data drift, metric degradation and model readiness (DDM)
 
-Canonical Drift-and-Degradation Monitor package for readiness, incident, shift,
-calibration, and root-cause evidence contracts.
+- Last updated: 2026-12-16
+
+`polisyos.ddm` defines evidence contracts for data drift, metric degradation,
+model readiness, incidents, shifts, calibration, and root-cause evidence. It
+supports bounded replay checks. The default monitor has no admitted production
+observation source and therefore does not claim live production monitoring.
+
+See the [source admission rules](calibration/observations.py) and
+[admission tests](../../../tests/unit/ddm/test_observation_source_admission.py)
+for the conditions under which an observation can enter a replay.
 
 Schema IDs, YAML contract IDs, and policy IDs that still contain `ddm_15_7`
 are compatibility identifiers, not Python package names. DDM behavior tests

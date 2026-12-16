@@ -1,4 +1,6 @@
-# Scholar (`polisyos.scholar`)
+<a id="scholar-polisyos-scholar"></a>
+
+# Research source discovery and evidence bundles (Scholar)
 
 `polisyos.scholar` builds deterministic knowledge bundles from `ResearchIntent` inputs and seed
 sources. It orchestrates discover, acquire, docs, claims, reconcile, and bundle persistence while

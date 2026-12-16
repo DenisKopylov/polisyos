@@ -68,7 +68,7 @@ export function AtlasBrand({
 
   return (
     <img
-      alt={alt ?? "PolisyOS Atlas wordmark"}
+      alt={alt ?? "PolicyOS Atlas"}
       className={cn("atlas-brand__lockup-image", className)}
       data-testid="atlas-logo-lockup"
       height={Math.round(size * 0.2333)}

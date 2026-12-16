@@ -1,6 +1,5 @@
 import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
 
-import { epistemicLabel } from "../../ast/epistemic-map";
 import type { BureaucraticEpistemicSummary } from "../../ast/bureaucratic-document-ast";
 import { EPISTEMIC_COLORS } from "./bureaucratic-tokens";
 
@@ -28,7 +27,9 @@ export function EpistemicLegend({ summary }: EpistemicLegendProps) {
             key={origin}
             className={`rounded-md border p-2 ${EPISTEMIC_COLORS[origin]}`}
           >
-            <dt className="text-xs font-semibold">{epistemicLabel(origin)}</dt>
+            <dt className="text-xs font-semibold">
+              {t("pages.artifacts.bureaucratic.epistemicOrigins." + origin)}
+            </dt>
             <dd className="mt-1 text-lg font-semibold">
               {Math.round((summary[origin] ?? 0) * 100)}%
             </dd>

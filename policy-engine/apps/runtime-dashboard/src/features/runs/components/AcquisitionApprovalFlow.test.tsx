@@ -397,7 +397,7 @@ describe("AcquisitionApprovalFlow", () => {
     ).toHaveTextContent("current");
     expect(
       within(semantics).getByTestId("time-semantics-validity"),
-    ).toHaveTextContent("active");
+    ).toHaveTextContent("Active");
 
     rerender(flowTree(route, epoch("revalidation_required")));
     const moved = within(
@@ -413,7 +413,7 @@ describe("AcquisitionApprovalFlow", () => {
       "revalidation required",
     );
     expect(moved.getByTestId("time-semantics-validity")).toHaveTextContent(
-      "review_required",
+      "Review required",
     );
     expect(moved.getByTestId("time-semantics-revalidation")).toHaveTextContent(
       "required",
@@ -744,7 +744,7 @@ describe("AcquisitionApprovalFlow", () => {
 
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(
-        "The human decision could not be checked. You cannot submit a decision here.",
+        "The required check for submitting a decision could not be completed. You cannot submit a decision here.",
       );
       expect(alert).not.toHaveTextContent(diagnostic);
       expect(screen.queryByText("private context")).not.toBeInTheDocument();

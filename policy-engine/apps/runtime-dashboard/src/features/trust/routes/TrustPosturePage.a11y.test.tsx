@@ -56,13 +56,13 @@ describe("TrustPosturePage accessibility", () => {
 
     await screen.findByTestId("trust-posture-register");
     expect(
-      screen.getByRole("group", { name: "Evidence detail" }),
+      screen.getByRole("group", { name: "View by audience" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Public summary" }),
+      screen.getByRole("button", { name: "Public view" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Reviewer details" }),
+      screen.getByRole("button", { name: "Reviewer view" }),
     ).toBeInTheDocument();
     /* eslint-disable testing-library/no-container, testing-library/no-node-access -- Audit the actual limitation element independently of its variable claim text. */
     expect(

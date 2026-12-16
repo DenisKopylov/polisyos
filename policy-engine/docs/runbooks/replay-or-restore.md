@@ -63,12 +63,19 @@ cd policy-engine
 uv run python -m polisyos.data_forge.kernel.snapshot.cli finalize --snapshot-root /path/to/snapshot
 ```
 
-Archive legacy runs with report:
+### Archive legacy runs
 
 ```bash
 cd policy-engine
-uv run python tools/ops_runners/runtime/archive_legacy_runs.py --runs-root runs --archive-dir _build/.tmp/legacy_runs_archive
+uv run python -m tools.ops_runners.runtime.archive_legacy_runs --runs-root runs --archive-dir _build/.tmp/legacy_runs_archive
 ```
+
+The helper in `tools/ops_runners/runtime/archive_legacy_runs.py` writes an
+archive and a JSON inventory report. It does not reopen the archive or establish
+readability or restorability. Source inspection shows that a missing `runs/` path
+produces a zero-byte archive and a successful exit. This command was not run for
+this documentation update. Confirm the source directory exists and the report
+lists the expected entries before relying on the output.
 
 Record/replay regression coverage:
 

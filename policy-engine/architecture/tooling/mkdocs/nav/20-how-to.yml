@@ -24,7 +24,7 @@
       - Apply GitHub Governance: how-to/apply-github-governance.md
       - Onboarding Tracks:
           - how-to/onboarding/index.md
-          - Domain / Policy Reader: how-to/onboarding/domain-policy-reader.md
+          - Read a Policy Case in the Local Runtime: how-to/onboarding/domain-policy-reader.md
           - Backend Engineer: how-to/onboarding/backend-engineer.md
           - Frontend Engineer: how-to/onboarding/frontend-engineer.md
           - Platform / Ops Engineer: how-to/onboarding/platform-ops-engineer.md

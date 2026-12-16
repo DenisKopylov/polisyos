@@ -9,7 +9,7 @@
     "select": "Твердження",
     "selectPrompt": "Виберіть твердження",
     "support": "Попередня оцінка доказів: {status}",
-    "publication": "Статус публікації: {status}",
+    "publication": "Статус публікації за повідомленням власника твердження: {status}",
     "revision": "Редакція джерела {revision}",
     "applicability": "Межі використання: {scope}",
     "noResult": "Для цього використання немає підтвердженого результату.",
@@ -22,6 +22,14 @@
       "contested": "Оскаржено",
       "refuted": "Спростовано",
       "not_evaluable": "Неможливо оцінити"
+    },
+    "publishability": {
+      "draft": "Чернетка",
+      "internal_only": "Лише для внутрішнього використання",
+      "review_required": "Потрібна перевірка",
+      "publishable": "Позначено як придатне до публікації",
+      "blocked": "Заблоковано",
+      "unknown": "Невідомий статус публікації ({status})"
     }
   },
   "policyRevision": {
@@ -238,7 +246,7 @@
     "asOf": "Твердження станом на",
     "epoch": "Епоха",
     "epochStatus": "Стан епохи",
-    "validity": "Чинність",
+    "validity": "Чинність рішення",
     "revalidation": "Повторна валідація",
     "cacheAge": "Вік кешу",
     "required": "потрібна",
@@ -275,7 +283,7 @@
     "admission": "Допуск проєкції епохи",
     "admissionPending": "Проєкція епохи проходить допуск; твердження про актуальність ще не зроблено.",
     "admissionUnavailable": "Проєкцію епохи не вдалося допустити; твердження про актуальність не зроблено.",
-    "machine": "Завантажити MACHINE twin",
+    "machine": "Завантажити звіт про актуальність розрахунку (JSON)",
     "openWorldFreeze": "Просування заморожене через ризик відкритого світу",
     "eyebrow": "Епоха й чинність",
     "title": "Супровід твердження в часі",
@@ -324,7 +332,25 @@
       "completed": "завершено",
       "failed": "не вдалося"
     },
-    "inspectableNoncurrent": "Твердження залишається доступним для перевірки; його епохальний стан не є поточним."
+    "inspectableNoncurrent": "Твердження залишається доступним для перевірки; його епохальний стан не є поточним.",
+    "valueUnknown": "невідомо",
+    "decisionValidityStatus": {
+      "active": "Чинне",
+      "warning": "Попередження",
+      "stale": "Застаріле",
+      "review_required": "Потрібен перегляд",
+      "superseded": "Замінене новою версією",
+      "reissued": "Перевидане",
+      "withdrawn": "Відкликане",
+      "revoked": "Анульоване",
+      "requires_human_review": "Потрібен перегляд людиною"
+    },
+    "unrecognizedDecisionValidityStatus": "Нерозпізнаний статус чинності рішення",
+    "asOfReason": {
+      "epoch_projection_not_established": "Час не встановлено",
+      "epoch_scope_unresolved": "Часовий контекст не визначено",
+      "owner_time_not_established": "Власник не встановив час"
+    }
   },
   "shell": {
     "liveUpdates": {
@@ -381,8 +407,8 @@
         "light": "Тема: світла",
         "system": "Тема: авто"
       },
-      "analystShell": "Atlas analyst shell",
-      "shellLite": "Atlas shell-lite",
+      "analystShell": "Робочий простір аналітика",
+      "shellLite": "Робочий простір для підготовки справ",
       "workspaceDisabled": "Цей workspace вимкнений feature flags для поточного deployment.",
       "workspaceAccessDenied": "Ваш обліковий запис не має доступу до цієї робочої області.",
       "workspaceAccessChecking": "Перевіряємо доступ до робочої області…",
@@ -455,8 +481,8 @@
       "runsLoadError": "Не вдалося завантажити runtime-запуски",
       "queueEmptyTitle": "У цій вибірці немає запусків з артефактами",
       "queueEmptyBody": "Це твердження стосується лише показаної вибірки.",
-      "actionQueueTitle": "Черга дій",
-      "actionQueueHeading": "Запуски з артефактами для перегляду · показано до чотирьох",
+      "actionQueueTitle": "Запуски з артефактами",
+      "actionQueueHeading": "До чотирьох запусків з артефактами з цієї вибірки, у порядку отримання.",
       "narrativeTitle": "Порядок оператора",
       "narrativeHeading": "Підсумки вибірки черги та останні матеріали",
       "narrativeAttention": "Що потребує уваги",
@@ -554,7 +580,7 @@
       "orchestration": "Керування виконанням",
       "expectedOutputs": "Очікувані outputs",
       "governanceConstraints": "Обмеження governance",
-      "plan": "Execution plan",
+      "plan": "План розрахунку",
       "modelComparison": "Порівняння моделей",
       "severity": "Severity",
       "summaryTitle": "Сценарний blueprint",
@@ -723,7 +749,10 @@
         "governanceSummaryDescription": "Governance blockers, legal findings і transport summary",
         "legalConstraintRule": "Показувати blockers перед рекомендацією",
         "budgetConstraintRule": "Зупиняти або переплановувати при високому тиску бюджету"
-      }
+      },
+      "policySearchObjectField": "Параметри пошуку варіантів політики",
+      "policySearchObjectPlaceholder": "JSON-об’єкт",
+      "policySearchObjectError": "Введіть параметри пошуку варіантів політики у форматі JSON-об’єкта. Після запуску виконавець перевіряє вміст і може відхилити неповні дані."
     },
     "login": {
       "eyebrow": "Доступ до облікового запису",
@@ -736,18 +765,18 @@
     },
     "cycleBoard": {
       "eyebrow": "Evidence surface для reviewer",
-      "title": "Cycle Board",
-      "subtitle": "Відомий cohort циклу дизайну, факти його producers і точні capabilities, яких досі бракує.",
+      "title": "Огляд робіт із проєктування політик",
+      "subtitle": "Відомі запуски проєктування політик, їхні зафіксовані етапи та відсутні дані.",
       "projectionObservedAt": "Транзакцію projection зафіксовано о",
-      "exportPacket": "Експортувати packet Cycle Board",
+      "exportPacket": "Завантажити дані огляду робіт",
       "accessUnsettledTitle": "Перевірка review-доступу",
-      "accessUnsettledBody": "Board не запитує evidence, доки reviewer authorization не визначена.",
+      "accessUnsettledBody": "Огляд запитає дані після підтвердження доступу до перевірки.",
       "accessDeniedTitle": "Потрібен review-доступ",
-      "accessDeniedBody": "Evidence Cycle Board доступні лише аудиторіям reviewer та expert.",
-      "loadErrorTitle": "Cycle Board недоступна",
-      "loadErrorBody": "Composed owner projection не завантажилась. Суміжний стан run не використовується як заміна.",
-      "boundaryTitle": "Панель Cycle Board припинила роботу",
-      "boundaryBody": "Панель Cycle Board припинила рендеринг. Панель confidence ledger лишається незалежно доступною.",
+      "accessDeniedBody": "Лише рецензенти й експерти мають доступ до доказів за різними запусками.",
+      "loadErrorTitle": "Огляд робіт із проєктування політик недоступний",
+      "loadErrorBody": "Не вдалося завантажити дані огляду. Інші запуски не використовувалися для заміни.",
+      "boundaryTitle": "Не вдалося показати огляд робіт",
+      "boundaryBody": "Огляд припинив показувати дані. Панель статистичного ризику доступна окремо.",
       "coverageGap": "Прогалина покриття відомих рядків",
       "movementGap": "Прогалина руху acquisition",
       "historicalDs4": "Рішення щодо компонента в попередньому циклі (DS4)",
@@ -756,7 +785,7 @@
       "rows": "Відомі design problems",
       "stageTrace": "Stage trace",
       "openStageTrace": "Відкрити owner stage trace",
-      "globalCohortLink": "Відкрити глобальний cohort Cycle Board — не цей run",
+      "globalCohortLink": "Відкрити огляд робіт за різними запусками",
       "health": {
         "title": "Стан системи",
         "loading": "Завантаження показників стану системи",
@@ -765,7 +794,7 @@
         "notEstablished": "Не встановлено",
         "reported": "Збережений звіт. Перевірку джерела не встановлено.",
         "ownerReadings": {
-          "routed": "Передано на наступний етап (G5)",
+          "routed": "Передано на наступний етап",
           "grounded_result": "Обґрунтований результат",
           "grounded_abstention": "Обґрунтоване утримання",
           "unchanged_blocker": "Незмінний блокер",
@@ -800,7 +829,8 @@
         "uncertaintyMessages": {
           "frozen_local_rehearsal": "Обмежено цією зафіксованою репетицією.",
           "bounded_grounding_run": "Обмежено виміряним запуском обґрунтування та його вибраним набором операцій.",
-          "bounded_seed_probe_not_campaign": "Обмежений набір відомих прикладів. Невизначеність для кампанії не встановлено."
+          "bounded_seed_probe_not_campaign": "Обмежений набір відомих прикладів. Невизначеність для кампанії не встановлено.",
+          "not_established": "Немає підтвердженої оцінки невизначеності."
         },
         "ceiling": {
           "not_established": "Межу не встановлено"
@@ -813,7 +843,7 @@
         "loadErrorTitle": "Дані про використання бюджету статистичного ризику недоступні",
         "loadErrorBody": "Protected owner projection не завантажилась. Стан board або run не використовується як заміна.",
         "boundaryTitle": "Панель confidence ledger припинила роботу",
-        "boundaryBody": "Панель confidence ledger припинила рендеринг. Cycle Board лишається незалежно доступною.",
+        "boundaryBody": "Панель статистичного ризику припинила показувати дані. Огляд робіт доступний окремо.",
         "instrumentDefinitions": "Визначення інструментів",
         "certificateRoutes": "Маршрути сертифікатів",
         "downloadMachine": "Завантажити точний MACHINE packet",
@@ -844,7 +874,7 @@
         },
         "evaluationBlocked": {
           "title": "Оцінювання confidence ledger не встановлено",
-          "body": "Попередня перевірка захищеного пакета не створила точного запису перевірки для цього пакета. Значення пакета й завантаження не показуються."
+          "body": "Під час попередньої перевірки захищеного пакета не створено потрібного запису перевірки. Значення приховано. Завантажити пакет неможливо."
         },
         "positiveEmpty": {
           "title": "Позитивні сертифікати промоції",
@@ -915,7 +945,7 @@
           "title": "Проміжне впорядкування residual — лише ranking, не VOI",
           "zeroScoreBasis": "Серед рядків із встановленою оцінкою ранжування: {scoreCount, plural, one {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнює 0.0} few {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнюють 0.0} many {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнюють 0.0} other {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнюють 0.0}}; {confidenceCount, plural, one {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнює 0.0} few {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнюють 0.0} many {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнюють 0.0} other {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнюють 0.0}}.",
           "scoreCoverage": "Встановлені оцінки ранжування: {scored}/{total}; не встановлені: {unavailable}.",
-          "legacySourceNotice": "Показано описове ранжування старого формату v1. У каталозі немає відповідного запису про публікацію та актуальність типізованого пакета v2. Оцінки ранжування й упевненість у звʼязуванні не встановлено.",
+          "legacySourceNotice": "Показано описове ранжування попередньої версії v1. У каталозі немає відповідного запису, який підтверджує публікацію або актуальність типізованого пакета v2. Оцінки ранжування й упевненість у відповідності не встановлено.",
           "legacyScoreUnestablished": "Оцінка старого формату v1 недоступна: немає відповідного запису пакета v2.",
           "emptyQueue": "Черга acquisition не містить рядків residual.",
           "tiedScoreGroups": "{tiedGroupCount, plural, one {Серед відображених рядків є # група з однаковою оцінкою.} few {Серед відображених рядків є # групи з однаковою оцінкою.} many {Серед відображених рядків є # груп з однаковою оцінкою.} other {Серед відображених рядків кількість груп з однаковою оцінкою: #.}}",
@@ -1178,7 +1208,7 @@
         "artifactStatus": "Статус артефакту: {status}",
         "childProfileStatus": "Статус профілю дочірніх вузлів: {status}",
         "currentnessStatus": "Поточність: {status}",
-        "n4SourceStatus": "Стан джерела вхідних даних (N4): {status}",
+        "n4SourceStatus": "Стан джерела пропозицій (N4) · {status}",
         "cycleHistoryTitle": "Збережена історія циклів",
         "cycleHistoryStatus": "Статус історії циклів: {status}",
         "cycleHistoryLimitation": "Обмеження історії циклів: {reason}",
@@ -1191,8 +1221,8 @@
         "jointParentValue": "Результат перевірки цінності (N8): {status}, рівень рішення: {grade}",
         "jointParentSelection": "Вибір батьківського кандидата: {status}; зв’язок вихідних кандидатів: {relationship}",
         "jointParentAuthoredComposition": "Вибраний зв’язок: {selected}; композиція: {composition}; уточнення дочірніх: {refinement}",
-        "jointParentSourceAtoms": "Вихідні елементарні компоненти (N4): {atoms}",
-        "jointParentDerivedAtoms": "Сформовані елементарні компоненти симуляції (N5): {atoms}",
+        "jointParentSourceAtoms": "Початкові запропоновані втручання · {atoms}",
+        "jointParentDerivedAtoms": "Втручання, сформовані для цього сценарію · {atoms}",
         "jointParentAuthoredRelation": "Кандидатний зв’язок композиції: {ref}",
         "jointParentAuthoredRequest": "Початковий авторизований запит композиції: {ref}",
         "v4InteractionClassificationUnsupported": "Класифікація взаємодії в цьому історичному результаті не підтримується.",
@@ -1316,8 +1346,8 @@
         "candidateCurrentUnavailable": "Поточне подання кандидатної основи недоступне: {issues}",
         "candidateCurrentHash": "Знімок генерації, відтворений власником: {hash}",
         "occurrenceBasis": "Обрана кандидатна основа: цикл {cycle}, {hash} ({status})",
-        "occurrenceHistorical": "Раніше кандидат був у групі {front}. Є підтвердження N9 для цього кандидата? {certified}. Записане значення {status} ({grade}). {ref}",
-        "occurrenceCurrent": "Значення обраного кандидата {status} ({grade}). Є підтвердження N9 для цього кандидата? {certified}. {ref}",
+        "occurrenceHistorical": "Раніше кандидат був у групі {front}. Статус сертифікації N9 для цього кандидата · {certified}. Записане значення {status} ({grade}). {ref}",
+        "occurrenceCurrent": "Значення обраного кандидата {status} ({grade}). Статус сертифікації N9 для цього кандидата · {certified}. {ref}",
         "attemptHistoryTitle": "Зафіксовані спроби кандидатів",
         "attemptHistoryScope": "Це зафіксовані локальні відмови, а не резервування виконання. Числові результати за посиланнями не перевірено незалежно в цьому поданні.",
         "attemptSubject": "Кандидат {candidate}, цикл {cycle}: локальна відмова {stage}",
@@ -1332,7 +1362,7 @@
         "modelInputContinuationScope": "Збережене кандидатне спостереження після продовження; воно не надає поточного права на виконання чи публікацію.",
         "modelInputContinuationBoundary": "Мета повноважень: {purpose}; поточність: {currentness}; право публікації: {publication}.",
         "modelInputContinuationSimulation": "Зафіксований статус симуляції: {status}",
-        "modelInputContinuationN6Deferred": "Розрахунок кандидата відкладено: залишку бюджету симуляції недостатньо для N5. Числового результату для цього продовження немає.",
+        "modelInputContinuationN6Deferred": "Цикл формування варіантів (N6) відклав розрахунок, бо для моделювання (N5) не вистачило залишку бюджету. Числового результату для цього продовження немає.",
         "modelInputContinuationLimitations": "Зафіксовані обмеження:",
         "modelInputContinuationBlockers": "Блокувальні умови повноважень симуляції:",
         "modelInputContinuationNoBlockers": "Для цього запису блокувальні умови симуляції не зафіксовані. Це не надає права публікації.",
@@ -1499,7 +1529,7 @@
       },
       "compare": {
         "requiredTitle": "Для порівняння запусків потрібні два run id",
-        "requiredBody": "Відкрийте /runs/compare?base=<runId>&target=<runId>, щоб порівняти governance, evidence та дельти артефактів поруч.",
+        "requiredBody": "Відкрийте /runs/compare?base=RUN_ID&target=OTHER_RUN_ID з ідентифікаторами двох запусків, щоб порівняти перевірки, докази й результати.",
         "eyebrow": "Порівняння запусків",
         "title": "{baseRunId} vs {targetRunId}",
         "subtitle": "Порівняйте score, governance blockers, evidence plans і artifact footprint.",
@@ -1673,7 +1703,7 @@
         "humanDecision": {
           "machineExport": "MACHINE-рішення людини",
           "unavailableTitle": "Рішення людини недоступне",
-          "unavailableBody": "Не вдалося перевірити рішення людини. Подати рішення тут неможливо.",
+          "unavailableBody": "Не вдалося завершити обов’язкову перевірку перед поданням рішення. Подати рішення тут неможливо.",
           "notEstablished": "не встановлено",
           "submission": {
             "created": "Запис рішення людини створено. Сам запис не надає поточних повноважень на дію.",
@@ -2178,7 +2208,8 @@
         "planMissing": "Plan {planId} більше недоступний у поточному run context.",
         "promotionMissing": "Promotion {promotionId} більше недоступна у поточному run context.",
         "artifactMissing": "Artifact {artifactId} більше не прив'язаний у поточному run context.",
-        "artifactReferenceInvalid": "Селектор посилання на артефакт пошкоджений, повторений або не відповідає run context. Артефакт не вибрано."
+        "artifactReferenceInvalid": "Селектор посилання на артефакт пошкоджений, повторений або не відповідає run context. Артефакт не вибрано.",
+        "artifactProfileAmbiguous": "Артефакт {artifactId} має кілька профілів. Лише за ідентифікатором неможливо визначити вибраний запис."
       }
     },
     "artifacts": {
@@ -2309,17 +2340,17 @@
       "bureaucratic": {
         "renderAs": "Рендер як...",
         "title": "Нативний бюрократичний рендеринг",
-        "trustView": "Показувати відомості про докази",
+        "trustView": "Додати додаток із посиланнями на джерела",
         "loading": "Формуємо бюрократичний документ...",
         "error": "Не вдалося відрендерити цей пакет як бюрократичний документ.",
         "valid": "валідний",
         "needsReview": "потребує перевірки",
         "passed": "пройдено",
         "templateVersion": "v{version}",
-        "draftArtifact": "PolicyOS draft artifact",
+        "draftArtifact": "Чернетка PolicyOS",
         "packet": "Пакет",
         "packetHash": "Хеш пакета",
-        "manifestProfile": "Профіль маніфесту",
+        "manifestProfile": "Контрольна сума профілю маніфесту",
         "rendered": "Сформовано",
         "status": "Статус",
         "annexes": "Додатки",
@@ -2340,7 +2371,7 @@
         "validationStatus": "AST {ast}; export parity {parity}; {filename}",
         "printPdf": "Друк / PDF",
         "docxSourceReady": "DOCX source готовий",
-        "epochValidity": "Епоха й чинність",
+        "epochValidity": "Епоха й чинність рішення",
         "epochUnestablished": "Епоху не встановлено",
         "epochAsOf": "станом на",
         "asOfNotEstablished": "час актуальності не встановлено",
@@ -2376,7 +2407,18 @@
           "revalidation_required": "Потрібна повторна перевірка",
           "contested": "Оспорювана",
           "not_established": "Не встановлено"
-        }
+        },
+        "blockOrigin": "Походження",
+        "templateReviewStatusLabel": "Юридична перевірка шаблону",
+        "templateReviewStatus": {
+          "approved": "Погоджено",
+          "pending_external_review": "Очікує зовнішнього перегляду",
+          "rejected": "Відхилено",
+          "unrecognized": "Нерозпізнаний статус перевірки"
+        },
+        "manifestProfileNotEstablished": "Профіль маніфесту не встановлено",
+        "appendices": "Додатки",
+        "supplementaryMaterials": "Додатки"
       },
       "viewers": {
         "readyToRun": "Готовність до запуску",
@@ -2422,9 +2464,9 @@
         "coverageGaps": "Прогалини coverage",
         "assumptions": "Припущення",
         "portabilityBlockers": "Блокери portability",
-        "loadingTrinity": "Завантаження Trinity viewer...",
-        "loadingDecision": "Завантаження decision viewer...",
-        "loadingSimulation": "Завантаження simulation viewer...",
+        "loadingTrinity": "Завантажуємо постановку задачі, політику й модель…",
+        "loadingDecision": "Завантажуємо відомості про рішення…",
+        "loadingSimulation": "Завантажуємо відомості про моделювання…",
         "loadingTranslationCheck": "Завантаження діагностики відповідності тексту..."
       },
       "translationCheck": {
@@ -2502,6 +2544,14 @@
           "tradeoffs": "Компроміси",
           "risks": "Ризики",
           "recommended_actions": "Рекомендовані дії"
+        },
+        "constraintStatus": {
+          "feasible": "Зазначено як допустиме",
+          "near_binding": "Значення близьке до порогу. Умову виконано.",
+          "violated": "Зазначено як порушене",
+          "not_assessed": "Не оцінено",
+          "unknown": "Статус невідомий, бо в записі його не вказано",
+          "unrecognized": "Нерозпізнаний статус"
         }
       },
       "decisionGradeExport": {
@@ -2563,7 +2613,8 @@
         "delta": "дельта",
         "winnersLosers": "Переможці / Ті, хто програв",
         "winnerShare": "Частка переможців",
-        "vulnerableLosers": "Вразливі програвші"
+        "vulnerableLosers": "Вразливі програвші",
+        "levelUnknown": "Рівень інтервалу невідомий"
       },
       "hteOutcome": {
         "title": "Гетерогенний ефект впливу",
@@ -2581,7 +2632,7 @@
           "candidate": "Результат-кандидат",
           "refusal": "Відмова"
         },
-        "point": "Обчислена точка",
+        "point": "Точкова оцінка",
         "computedScope": "Обчислена цільова область",
         "computedEstimand": "Обчислений оцінюваний параметр",
         "measureUnit": "Одиниця виміру",
@@ -2729,7 +2780,7 @@
       "trinity": {
         "viewerTitle": "Trinity viewer",
         "invalidPayload": "Payload не відповідає структурі `ir.trinity_bundle`.",
-        "bundleTitle": "Trinity bundle",
+        "bundleTitle": "Постановка задачі, політика й модель",
         "schemaVersion": "Schema v{version}",
         "bundleSummary": "WHY: {why} | WHAT: {what} | HOW: {how}",
         "problemFrame": "ProblemFrame (Why)",
@@ -2901,8 +2952,14 @@
         "fact": "Факт",
         "type": "Тип",
         "document": "Документ",
-        "confidence": "Дов."
-      }
+        "confidence": "Дов.",
+        "extractedClaim": "Витягнуте твердження",
+        "extractionConfidence": "Впевненість у вилученні"
+      },
+      "extractionConfidenceNotice": "Текст твердження вилучено з матеріалів джерела. Показник упевненості оцінює лише вилучення, а не чинність норми чи статус джерела.",
+      "csvRefusalNotice": "Експорт CSV недоступний, бо перевірку правового джерела не встановлено. Відповідь пошуку все ще можна завантажити у JSON.",
+      "downloadLegalSearchSourceDetailsJson": "Завантажити результати правового пошуку та відомості про перевірку джерел (JSON)",
+      "downloadExtractedClaimsTableCsv": "Завантажити таблицю витягнутих тверджень (CSV)"
     }
   },
   "panels": {
@@ -2948,11 +3005,11 @@
       "timeStart": "Початок періоду",
       "timeEnd": "Кінець періоду",
       "qualityMin": "Мінімум якості",
-      "retrievalMode": "Режим retrieval",
+      "retrievalMode": "Режим пошуку",
       "retrievalModeOptions": {
-        "fastlane": "fastlane",
-        "hybrid": "hybrid",
-        "explorelane": "explorelane"
+        "fastlane": "Каталог",
+        "hybrid": "Комбінований режим із додатковим пошуком джерел",
+        "explorelane": "Пошук джерел"
       },
       "catalogRunProfile": "Профіль запуску каталогу (необов'язково)",
       "catalogRunProfileHelp": "Якщо профіль не задано, використовується профіль runtime. Якщо його не налаштовано або явний вибір конфліктує з ним, resolve поверне типізовану відмову.",
@@ -2965,7 +3022,7 @@
         "preflightCore": "Попередня перевірка core (preflight_core)",
         "observationsBackfill": "Backfill спостережень (observations_backfill)"
       },
-      "allowExploreFallback": "дозволити explore fallback",
+      "allowExploreFallback": "Дозволити пошук джерел для прогалин у каталозі лише в комбінованому режимі",
       "resolving": "Виконується resolve...",
       "resolve": "Resolve DataNeeds",
       "discovering": "Виконується discovery...",
@@ -3094,7 +3151,8 @@
       "response": "Response",
       "rawDetails": "Raw details",
       "rawDetailsNotEstablished": "Необроблені дані — непрозорі діагностичні відомості; грошові значення не встановлено та їх не включено до поточних підсумків.",
-      "selectStep": "Виберіть agent step, щоб переглянути prompt/response та metadata."
+      "selectStep": "Виберіть agent step, щоб переглянути prompt/response та metadata.",
+      "verdictWarning": "Зафіксовано попередження"
     },
     "governance": {
       "verdict": "Governance verdict",
@@ -3103,7 +3161,7 @@
         "reportUnavailable": "Звіт недоступний. Невідомо, чи є перешкоди для рішення.",
         "countNotReported": "Кількість перешкод для рішення у звіті невідома.",
         "packetCountNotReported": "У пакеті рішення не вказано кількість перешкод.",
-        "noBlockersReported": "У звіті зазначено, що перешкод для рішення немає.",
+        "noBlockersReported": "У звіті не зазначено перешкод для рішення",
         "blocked": "Перешкоди для рішення у звіті · {count}",
         "blockedFromPacket": "Перешкоди в пакеті рішення · {count}"
       },
@@ -3315,7 +3373,7 @@
       },
       "trustView": {
         "label": "Відомості про докази",
-        "toggleAria": "Режим відображення відомостей про докази: {mode}. Натисніть, щоб змінити режим.",
+        "toggleAria": "Деталізація відомостей про докази та перевірки: {mode}. Натисніть, щоб змінити режим.",
         "mode": {
           "off": "Приховано",
           "compact": "Коротко",
@@ -3366,7 +3424,8 @@
         "profileBindingStatus": "Прив’язка профілю",
         "profileLineage": "Пов’язаний lineage",
         "profileBindingFollowOnGeneric": "Deep dive та експорт відкривають загальне lineage-подання й не зберігають цю прив’язку профілю.",
-        "profileBindingExportGeneric": "Цей граф використовує вибраний профіль. Посилання експорту відкривають загальний lineage-експорт і не зберігають цю прив’язку."
+        "profileBindingExportGeneric": "Цей граф використовує вибраний профіль. Посилання експорту відкривають загальний lineage-експорт і не зберігають цю прив’язку.",
+        "toggleLabel": "Відомості про докази та перевірки: {mode}"
       },
       "evidenceCoverageRadar": {
         "overall": "Загалом: {percent}%"
@@ -3461,57 +3520,65 @@
         "cacheOwnerAsOf": "Власник кешу станом на"
       },
       "counterfactual": {
-        "workbench": "Scenario workbench",
-        "workbenchSubtitle": "Compare actual runtime values with a named scenario manifest.",
-        "modeSwitchLabel": "Counterfactual mode",
+        "workbench": "Майстерня сценаріїв",
+        "workbenchSubtitle": "Порівнюйте фактичні значення виконання з іменованим сценарієм.",
+        "modeSwitchLabel": "Режим контрфактичного аналізу",
         "mode": {
-          "actual": "Actual",
-          "actual_vs_scenario": "Actual + Scenario",
-          "scenario_only": "Scenario"
+          "actual": "Фактичні дані",
+          "actual_vs_scenario": "Фактичні дані + сценарій",
+          "scenario_only": "Лише сценарій"
         },
         "status": {
-          "draft": "Draft",
-          "computed": "Computed",
-          "stale": "Stale",
-          "failed": "Failed"
+          "draft": "Чернетка",
+          "computed": "Розраховано",
+          "stale": "Застарілий",
+          "failed": "Помилка"
         },
         "assumptionStatus": {
-          "operator_assumption": "operator",
-          "model_assumption": "model",
-          "observed_evidence": "observed",
-          "disputed": "disputed"
+          "operator_assumption": "оператор",
+          "model_assumption": "модель",
+          "observed_evidence": "спостережені",
+          "disputed": "оспорювані"
         },
-        "scenario": "Scenario",
-        "chooseScenario": "Choose scenario",
-        "loadingScenarios": "Loading scenarios...",
-        "scenarioLoadError": "Unable to load scenarios.",
-        "noScenarioSupport": "No scenario support for this run",
-        "manifest": "Scenario manifest",
-        "baselineRun": "Baseline run {runId}",
-        "author": "Author",
-        "model": "Model",
-        "computedAt": "Computed",
-        "latest": "latest",
-        "assumptions": "Assumptions",
-        "staleReasons": "Stale reasons",
-        "knownLimitations": "Known limitations",
-        "baselineValue": "Baseline value",
-        "scenarioValue": "Scenario value",
-        "deltaAria": "Scenario difference {value}",
-        "chartAria": "{label}: baseline, scenario and difference chart for {scenarioId}",
-        "ci95": "95% CI {interval}",
-        "invalidScenarioValue": "Invalid scenario value",
-        "quantityAria": "{label}: actual and scenario values for {scenarioId}",
-        "actualValueAria": "{label} baseline value",
-        "scenarioValueAria": "{label} scenario value in {scenarioId}",
-        "actual": "Actual",
-        "delta": "Delta",
-        "validation": "Scenario validation",
+        "scenario": "Сценарій",
+        "chooseScenario": "Оберіть сценарій",
+        "loadingScenarios": "Завантаження сценаріїв…",
+        "scenarioLoadError": "Не вдалося завантажити сценарії.",
+        "noScenarioSupport": "Для цього запуску немає сценаріїв у списку",
+        "manifest": "Маніфест сценарію",
+        "baselineRun": "Базовий запуск {runId}",
+        "author": "Автор",
+        "model": "Модель",
+        "computedAt": "Обчислено",
+        "latest": "найновіший",
+        "assumptions": "Припущення",
+        "staleReasons": "Причини застарівання",
+        "knownLimitations": "Відомі обмеження",
+        "baselineValue": "Базове значення",
+        "scenarioValue": "Значення сценарію",
+        "deltaAria": "Різниця сценарію {value}",
+        "chartAria": "{label}: графік базового значення, сценарію та різниці для {scenarioId}",
+        "ci95": "95% довірчий інтервал {interval}",
+        "invalidScenarioValue": "Недійсне значення сценарію",
+        "quantityAria": "{label}: фактичне значення та значення сценарію для {scenarioId}",
+        "actualValueAria": "{label}: базове значення",
+        "scenarioValueAria": "{label}: значення сценарію у {scenarioId}",
+        "actual": "Фактичне",
+        "delta": "Різниця",
+        "validation": "Перевірка сценарію",
         "validationReady": "Scenario manifest, assumptions and lineage are present.",
-        "constraintHint": "{count, plural, one {# constraint applies} other {# constraints apply}}",
-        "metrics": "Scenario metrics",
-        "loadingMetrics": "Loading scenario metrics...",
-        "noMetrics": "No scenario metrics available."
+        "constraintHint": "{count, plural, one {застосовується # обмеження} few {застосовуються # обмеження} many {застосовується # обмежень} other {застосовується # обмеження}}",
+        "metrics": "Метрики сценарію",
+        "loadingMetrics": "Завантаження метрик сценарію…",
+        "noMetrics": "Метрики сценарію недоступні.",
+        "scenarioInventory": "Доступність сценарію",
+        "scenarioInventoryAvailable": "Список сценаріїв доступний.",
+        "baselineValueUnavailable": "Базове значення недоступне.",
+        "scenarioValueUnavailable": "Значення сценарію недоступне.",
+        "scenarioStatus": "Статус сценарію",
+        "validationUnavailable": "Деталі перевірки недоступні.",
+        "metricsLoadError": "Не вдалося завантажити метрики сценарію.",
+        "metricsResponseMismatch": "Отримані метрики не відповідають вибраному сценарію."
       }
     },
     "charts": {
@@ -3637,9 +3704,9 @@
       "unknown": "Невідомо"
     },
     "retrievalLane": {
-      "fastlane": "FastLane",
-      "explorelane": "ExploreLane",
-      "hybrid": "Hybrid",
+      "fastlane": "Каталог",
+      "explorelane": "Пошук джерел",
+      "hybrid": "Комбінований режим із додатковим пошуком джерел",
       "none": "Немає"
     },
     "connectorStatus": {
@@ -3662,7 +3729,9 @@
       "pending": "В очікуванні",
       "rejected": "Відхилено",
       "review_required": "Потрібен review",
-      "running": "Виконується"
+      "running": "Виконується",
+      "paused": "Призупинено",
+      "cancelled": "Скасовано"
     },
     "runSourceKinds": {
       "core_run": "Core run",
@@ -3681,7 +3750,7 @@
       "lex.legal_report": "Юридичний звіт",
       "fabric.quality_report": "Звіт якості",
       "ir.causal_effect_report": "Звіт про causal effect",
-      "ir.trinity_bundle": "Trinity bundle",
+      "ir.trinity_bundle": "Постановка задачі, політика й модель",
       "ir.uncertainty_envelope": "Конверт невизначеності"
     },
     "capabilityCategories": {
@@ -3823,8 +3892,15 @@
       "acceptedSummary": "{accepted}/{total} прийнято",
       "acceptAll": "Прийняти все",
       "rejectAll": "Відхилити все",
-      "applyDecisions": "Застосувати рішення"
-    }
+      "applyDecisions": "Застосувати рішення",
+      "useEditedText": "Використати цю правку",
+      "localEditNotice": "Це змінює чернетку лише в цьому перегляді. Початкове повідомлення або запуск не оновлюються."
+    },
+    "localHistoryNotice": "Браузер зберігає історію розмов локально. За 24 години застосунок припиняє її завантажувати.",
+    "downloadConversationTitle": "Завантажити розмову",
+    "downloadConversationMarkdown": "Завантажити розмову з висновками та джерелами (Markdown .md)",
+    "downloadConversationJson": "Завантажити дані розмови, включно зі структурованими полями (JSON .json)",
+    "downloadConversationPlainText": "Завантажити текст розмови з висновками та ID запусків (.txt)"
   },
   "commandPalette": {
     "savedDrafts": "Збережені чернетки",
@@ -3843,8 +3919,8 @@
   "surfaceRegistry": {
     "run": {
       "cycleBoard": {
-        "label": "Cycle Board",
-        "description": "Глобальний reviewer cohort фактів design cycle, typed absences, staleness джерел та чесно порожнього movement."
+        "label": "Огляд робіт із проєктування політик",
+        "description": "Переглядайте відомі запуски, відсутні дані, застарілі джерела та зміни у збиранні даних."
       },
       "overview": {
         "description": "Підсумок рішення, показники впевненості та первинний огляд оператором."
@@ -3881,15 +3957,15 @@
         "description": "Fingerprint конекторів для latency, cost, error budget та last-green pull."
       },
       "runChoreography": {
-        "label": "Run choreography",
+        "label": "Часова шкала виконання запуску",
         "description": "Партитурний execution-view для стадій, retry, branch та SSE-подій."
       },
       "ambientTelemetry": {
-        "label": "Ambient telemetry",
-        "description": "Always-on runtime health, transport status, temporal scope та flags."
+        "label": "Стан запуску та налаштування перевірки",
+        "description": "Перевірте стан з’єднання, вибраний період, увімкнені функції та налаштування перевірки."
       },
       "causalAtlas": {
-        "label": "Causal Atlas",
+        "label": "Редактор причинного графа",
         "description": "Editable causal DAG surface для причин, медіаторів, confounders та effects."
       },
       "identifiabilitySurface": {
@@ -3901,11 +3977,11 @@
         "description": "E-value threshold control, який показує які decision-bearing claims згасають за жорсткішої sensitivity."
       },
       "sensitivityAvailability": {
-        "label": "Доступність E-значення",
+        "label": "Наявність доказів для аналізу чутливості",
         "description": "Перевірити, чи доступне E-значення для цього запуску."
       },
       "cohortTimeTraveler": {
-        "label": "Cohort time traveler",
+        "label": "Зміни в групах населення з часом",
         "description": "Valid-time cohort flow з policy-overlay станами для зміни eligibility та risk."
       },
       "stressTestTheatre": {
@@ -3913,12 +3989,12 @@
         "description": "Детерміновані stress scenes, що цитують який edge case обгрунтовує block або warning."
       },
       "stressTestAvailability": {
-        "label": "Доступність стрес-тестування",
+        "label": "Наявність доказів для стрес-тесту",
         "description": "Перевірити, чи доступне ранжування стрес-сценаріїв для цього запуску."
       },
       "disputeRegistry": {
-        "label": "Dispute registry",
-        "description": "Audit-grade timeline заперечень, привʼязаний до decisions та governance review."
+        "label": "Спори та нотатки до справи",
+        "description": "Переглядайте повідомлені проблеми та нотатки до справи, збережені на цьому пристрої."
       },
       "stakeholderLens": {
         "label": "Stakeholder lens",
@@ -4034,7 +4110,7 @@
     },
     "choreography": {
       "eyebrow": "Процес запуску · Operations (D1)",
-      "title": "Run choreography",
+      "title": "Часова шкала виконання запуску",
       "body": "Партитура стадій parse, plan, check, execute, audit, retries та runtime events.",
       "loadError": "Не вдалося завантажити run choreography",
       "emptyTitle": "Немає choreography events",
@@ -4049,7 +4125,7 @@
       "noLaneEvents": "У цій lane немає timeline events."
     },
     "telemetry": {
-      "title": "Ambient telemetry",
+      "title": "Стан запуску та налаштування перевірки",
       "live": "live",
       "degraded": "degraded",
       "transport": "Transport",
@@ -4060,8 +4136,8 @@
       "surface": "Surface"
     },
     "causal": {
-      "eyebrow": "Причинна модель · Causal Atlas (A1)",
-      "title": "Editable causal DAG",
+      "eyebrow": "Причинний аналіз",
+      "title": "Редактор причинного графа",
       "body": "DAG edits залишаються локальними до появи canonical causal artifact, але run вже можна перевіряти як causal object.",
       "artifactBacked": "artifact backed",
       "draft": "draft",
@@ -4075,8 +4151,8 @@
       "addEdge": "Add edge"
     },
     "disputes": {
-      "eyebrow": "Реєстр спорів (C1)",
-      "title": "Реєстр заперечень",
+      "eyebrow": "Реєстр спорів",
+      "title": "Спори та нотатки до справи",
       "body": "Переглядайте питання врядування цього запуску та локально збережені нотатки до справи.",
       "openCount": "Відкрито: {value}",
       "titleLabel": "Заперечення",
@@ -4768,7 +4844,11 @@
       "conditioningSummary": "{count, plural, one {Conditioning на # змінній блокує всі некаузальні шляхи.} few {Conditioning на # змінних блокує всі некаузальні шляхи.} many {Conditioning на # змінних блокує всі некаузальні шляхи.} other {Conditioning на # змінної блокує всі некаузальні шляхи.}}"
     },
     "canvas": {
-      "modeSummary": "{count, plural, one {Canvas mode (# вузол)} few {Canvas mode (# вузли)} many {Canvas mode (# вузлів)} other {Canvas mode (# вузла)}}"
+      "modeSummary": "{count, plural, one {Відображення Canvas 2D (# вузол)} few {Відображення Canvas 2D (# вузли)} many {Відображення Canvas 2D (# вузлів)} other {Відображення Canvas 2D (# вузла)}}",
+      "svgAccessibleName": "Причинний граф. Вузли: {count}; ребра: {edges}.",
+      "canvas2dAccessibleName": "{count, plural, =0 {Порожній причинний граф.} one {Причинний граф має # вузол. Виберіть його зі списку.} few {Причинний граф має # вузли. Виберіть вузол зі списку.} many {Причинний граф має # вузлів. Виберіть вузол зі списку.} other {Причинний граф має # вузла. Виберіть вузол зі списку.}}",
+      "nodeList": "Вибрати вузол",
+      "selectNode": "Вибрати {label} ({id})"
     },
     "identification": {
       "title": "Статус ідентифікації"
@@ -4827,13 +4907,13 @@
       "versus": "vs",
       "nodes": "{count, plural, one {# node} few {# nodes} many {# nodes} other {# node}}",
       "edges": "{count, plural, one {# edge} few {# edges} many {# edges} other {# edge}}",
-      "modified": "{count, plural, one {# modified} few {# modified} many {# modified} other {# modified}}",
+      "modified": "{count, plural, one {Змінено # поле} few {Змінено # поля} many {Змінено # полів} other {Змінено # поля}}",
       "identical": "Графи ідентичні.",
       "edge": "Ребро",
       "node": "Вузол"
     },
     "pathAnalysis": {
-      "title": "Аналіз шляхів",
+      "title": "Орієнтовані ребра та ланцюжки з двох ребер",
       "effectDecomposition": "Декомпозиція ефекту",
       "direct": "Прямий",
       "indirect": "Непрямий",
@@ -4930,14 +5010,14 @@
         "count": "{count, plural, one {# insight} few {# insights} many {# insights} other {# insight}}"
       },
       "systemHealth": {
-        "aria": "Система {status}",
-        "summary": "Система: {status}",
+        "aria": "Стан перевірюваних сервісів: {status}",
+        "summary": "Стан перевірюваних сервісів: {status}",
         "latencyMs": "{latency}ms",
         "status": {
-          "healthy": "Healthy",
-          "degraded": "Degraded",
-          "down": "Down",
-          "unknown": "Unknown"
+          "healthy": "Усі справні",
+          "degraded": "Працюють з обмеженнями",
+          "down": "Недоступні",
+          "unknown": "Не встановлено"
         }
       }
     }
@@ -5033,7 +5113,7 @@
     "packetBindings": "Прив’язки повного пакета відповіді",
     "eyebrow": "Пошук спроможностей",
     "title": "Пошук спроможностей",
-    "downloadMachine": "Завантажити MACHINE JSON",
+    "downloadMachine": "Завантажити результати пошуку (JSON)",
     "searchLabel": "Шукати спроможності",
     "unavailable": "Пошук спроможностей недоступний.",
     "complete": "Пошук охопив усі визначені джерела.",
@@ -5044,12 +5124,12 @@
   },
   "trust": {
     "eyebrow": "Стани публічних тверджень",
-    "title": "Стани тверджень і обмеження",
+    "title": "Реєстр станів тверджень і обмежень",
     "pageFrame": "Реєстр показує заявлений стан кожного публічного твердження, причини, обмеження, цільову аудиторію та джерела. Він не надає схвалення чи дозволу на публікацію.",
     "loading": "Завантаження стану публічних тверджень.",
     "unavailableTitle": "Стан публічних тверджень недоступний",
     "unavailableFrame": "Артефакт позиції не вдалося допустити. Стан тверджень залишається недоступним.",
-    "detailControlLabel": "Деталі доказів",
+    "detailControlLabel": "Вибір аудиторії",
     "downloadMachine": "Завантажити реєстр станів тверджень (JSON)",
     "registerEyebrow": "Публічні твердження",
     "registerTitle": "Деталі тверджень",
@@ -5081,8 +5161,8 @@
       "REVIEWER": "Рецензент",
       "EXPERT": "Експерт"
     },
-    "publicSummary": "Публічний огляд",
-    "reviewerDetails": "Деталі для рецензента",
+    "publicSummary": "Публічний вигляд",
+    "reviewerDetails": "Для рецензента",
     "claimIdLabel": "Ідентифікатор твердження",
     "claimTopicLabel": "Тема твердження",
     "claimNotDescribed": "Тему твердження не описано",
@@ -5096,7 +5176,7 @@
     "unknownReasonCode": "Нерозпізнаний код причини",
     "stateSupported": "Заявлено як підтверджене",
     "statePlanned": "Заплановано",
-    "stateBlocked": "Заблоковано",
+    "stateBlocked": "Твердження заблоковано",
     "currentnessLabel": "Стан основи політики",
     "basisCurrentnessUnknown": "Актуальну версію основи не встановлено.",
     "timeReasonCodeLabel": "Код причини",
@@ -5106,10 +5186,10 @@
     "subjectCurrentAccessibility": "Поточний стан доступності",
     "subjectExternalAccessibility": "Зовнішнє підтвердження доступності",
     "subjectGroundedPerformance": "Продуктивність, підтверджена доказами",
-    "subjectFutureProviderSelection": "Майбутній вибір постачальника та моделі",
+    "subjectFutureProviderSelection": "Вибір постачальника й моделі для майбутніх розрахунків",
     "reasonOwnerUnknown": "Відповідального власника не встановлено",
     "reasonClosureMissing": "Для запланованої роботи не визначено ознаку завершення",
-    "reasonGateNotEstablished": "Обов’язкову умову не встановлено",
+    "reasonGateNotEstablished": "Не підтверджено умову допуску.",
     "reasonRuntimeBound": "Джерело вдалося прочитати лише під час роботи системи",
     "reasonSourcesDisagree": "Розташування джерела неоднозначне",
     "reasonUseNotAllowed": "Джерело не підтверджує це використання",

@@ -266,7 +266,7 @@ describe("RunReportPage", () => {
     ).toBeInTheDocument();
     expect(
       within(timeSemantics).getByTestId("time-semantics-valid-at"),
-    ).toHaveTextContent("unknown");
+    ).toHaveTextContent("epochChrome.valueUnknown");
     expect(documentRoot).toHaveTextContent("artifact_missing");
     expect(documentRoot).toHaveTextContent("producer_missing");
     expect(documentRoot).toHaveTextContent("case-record-not-run-bound");

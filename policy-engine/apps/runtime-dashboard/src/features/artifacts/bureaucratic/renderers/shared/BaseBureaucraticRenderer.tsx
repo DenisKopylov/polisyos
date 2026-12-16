@@ -5,9 +5,10 @@ import { readDeclaredLanguage } from "@/shared/i18n/locale";
 import { Quantity } from "@/shared/ui/quantity";
 import { TrustMetadata, useMaybeTrustView } from "@/shared/ui/trust-view";
 
-import type {
-  BureaucraticBlock,
-  BureaucraticDocumentAST,
+import {
+  flattenBureaucraticBlocks,
+  type BureaucraticBlock,
+  type BureaucraticDocumentAST,
 } from "../../ast/bureaucratic-document-ast";
 import { numberBureaucraticBlocks } from "../../ast/numbering";
 import { BureaucraticHeader } from "./BureaucraticHeader";
@@ -27,6 +28,17 @@ export function BaseBureaucraticRenderer({
   const { t } = useOptionalI18n();
   const numberedBlocks = numberBureaucraticBlocks(document.blocks);
   const numberedAnnexes = numberBureaucraticBlocks(document.annexes);
+  const supplementKinds = new Set(
+    flattenBureaucraticBlocks({ annexes: document.annexes, blocks: [] }).map(
+      (block) => block.kind,
+    ),
+  );
+  const supplementHeadingKey =
+    supplementKinds.has("appendix") && !supplementKinds.has("annex")
+      ? "appendices"
+      : supplementKinds.has("annex") && !supplementKinds.has("appendix")
+        ? "annexes"
+        : "supplementaryMaterials";
 
   return (
     <article
@@ -45,7 +57,7 @@ export function BaseBureaucraticRenderer({
       {numberedAnnexes.length ? (
         <section aria-labelledby="bureaucratic-annexes" className="space-y-4">
           <h2 id="bureaucratic-annexes" className="text-lg font-semibold">
-            {t("pages.artifacts.bureaucratic.annexes")}
+            {t("pages.artifacts.bureaucratic." + supplementHeadingKey)}
           </h2>
           {numberedAnnexes.map((block) => (
             <BureaucraticBlockView key={block.id} block={block} />
@@ -58,7 +70,11 @@ export function BaseBureaucraticRenderer({
 }
 
 export function BureaucraticBlockView({ block }: { block: BureaucraticBlock }) {
+  const { t } = useOptionalI18n();
   const trustView = useMaybeTrustView();
+  const originLabel = t(
+    "pages.artifacts.bureaucratic.epistemicOrigins." + block.epistemic_origin,
+  );
   const trustMode =
     trustView?.mode === "expanded"
       ? "expanded"
@@ -82,6 +98,13 @@ export function BureaucraticBlockView({ block }: { block: BureaucraticBlock }) {
       data-epistemic-origin={block.epistemic_origin}
     >
       {heading}
+      <p
+        className="text-xs text-zinc-600"
+        data-testid="bureaucratic-block-origin"
+        data-epistemic-origin-label={block.epistemic_origin}
+      >
+        {t("pages.artifacts.bureaucratic.blockOrigin")}: {originLabel}
+      </p>
       {block.text ? (
         <p
           className="leading-7"

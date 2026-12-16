@@ -1,4 +1,4 @@
 export { NodeDetailPanel } from "./NodeDetailPanel";
 export { EdgeDetailPanel } from "./EdgeDetailPanel";
-export { PathAnalysisPanel } from "./PathAnalysisPanel";
-export type { CausalPath } from "./PathAnalysisPanel";
+export { DirectedPathPreview } from "./DirectedPathPreview";
+export type { CausalPath } from "./DirectedPathPreview";

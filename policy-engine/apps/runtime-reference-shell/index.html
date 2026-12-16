@@ -37,7 +37,7 @@
       <nav class="tabs card">
         <button class="tab is-active" data-page="runs">Run List</button>
         <button class="tab" data-page="timeline">
-          Run Timeline + Node Graph
+          Run timeline and node graph
         </button>
         <button class="tab" data-page="node-debug">Node Debug Panel</button>
         <button class="tab" data-page="artifacts">Artifact Inspector</button>
@@ -79,7 +79,7 @@
       </section>
 
       <section id="page-timeline" class="page card">
-        <h2>Timeline + Node Graph</h2>
+        <h2>Run timeline and node graph</h2>
         <form id="timeline-form" class="inline-form">
           <label>
             Run ID
@@ -97,7 +97,7 @@
             <pre id="timeline-summary" class="json-view"></pre>
           </article>
           <article>
-            <h3>Node Graph</h3>
+            <h3>Step graph</h3>
             <div id="node-graph" class="node-graph"></div>
           </article>
         </div>
@@ -107,7 +107,7 @@
             <thead>
               <tr>
                 <th>#</th>
-                <th>TS</th>
+                <th>Event time (UTC if supplied by API)</th>
                 <th>Phase</th>
                 <th>Event</th>
                 <th>Errors</th>
@@ -130,7 +130,7 @@
             />
           </label>
           <label>
-            Alias
+            Step alias
             <input
               id="node-debug-alias"
               type="text"
@@ -149,10 +149,16 @@
             Artifact ID
             <input id="artifact-id" type="text" placeholder="sha256:..." />
           </label>
-          <button type="button" id="artifact-manifest-btn">Manifest</button>
-          <button type="button" id="artifact-content-btn">Content</button>
-          <button type="button" id="artifact-lineage-btn">Lineage</button>
-          <button type="button" id="artifact-schema-btn">Schema</button>
+          <button type="button" id="artifact-manifest-btn">
+            Artifact manifest
+          </button>
+          <button type="button" id="artifact-content-btn">
+            Artifact content
+          </button>
+          <button type="button" id="artifact-lineage-btn">Data lineage</button>
+          <button type="button" id="artifact-schema-btn">
+            Artifact schema
+          </button>
         </form>
         <pre id="artifact-view" class="json-view"></pre>
       </section>

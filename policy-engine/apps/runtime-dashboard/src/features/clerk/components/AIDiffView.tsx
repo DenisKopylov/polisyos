@@ -127,7 +127,7 @@ function DiffSectionCard({
   section: DiffSection;
   index: number;
   decision: SectionDecision;
-  onDecision: (d: SectionDecision) => void;
+  onDecision: (d: SectionDecision, editedText?: string) => void;
   t: ReturnType<typeof useI18n>["t"];
 }) {
   const { before, after } = useMemo(
@@ -235,11 +235,11 @@ function DiffSectionCard({
               variant="primary"
               size="sm"
               onClick={() => {
-                onDecision("edited");
+                onDecision("edited", editText);
                 setShowEdit(false);
               }}
             >
-              {t("clerk.diff.applyEdit")}
+              {t("clerk.diff.useEditedText")}
             </Button>
           </div>
         </div>
@@ -259,11 +259,25 @@ export function AIDiffView({
   const [decisions, setDecisions] = useState<SectionDecision[]>(() =>
     sections.map(() => "pending"),
   );
+  const [editedTexts, setEditedTexts] = useState<Record<number, string>>({});
 
-  const handleDecision = (index: number, decision: SectionDecision) => {
+  const handleDecision = (
+    index: number,
+    decision: SectionDecision,
+    editedText?: string,
+  ) => {
     setDecisions((prev) => {
       const next = [...prev];
       next[index] = decision;
+      return next;
+    });
+    setEditedTexts((prev) => {
+      const next = { ...prev };
+      if (decision === "rejected") {
+        Reflect.deleteProperty(next, index);
+      } else if (editedText !== undefined) {
+        next[index] = editedText;
+      }
       return next;
     });
   };
@@ -275,6 +289,12 @@ export function AIDiffView({
 
   return (
     <div className={cn("space-y-3", className)}>
+      {Object.keys(editedTexts).length > 0 && (
+        <p role="note" className="text-xs text-[var(--slate)]">
+          {t("clerk.diff.localEditNotice")}
+        </p>
+      )}
+
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
@@ -309,6 +329,7 @@ export function AIDiffView({
               size="sm"
               onClick={() => {
                 setDecisions(sections.map(() => "rejected"));
+                setEditedTexts({});
                 onRejectAll();
               }}
             >
@@ -325,6 +346,9 @@ export function AIDiffView({
                   sections.map((s, i) => ({
                     section: s,
                     decision: decisions[i],
+                    ...(editedTexts[i] === undefined
+                      ? {}
+                      : { editedText: editedTexts[i] }),
                   })),
                 )
               }
@@ -339,11 +363,15 @@ export function AIDiffView({
       {sections.map((section, i) => (
         <DiffSectionCard
           key={i}
-          section={section}
+          section={
+            editedTexts[i] === undefined
+              ? section
+              : { ...section, after: editedTexts[i] }
+          }
           index={i}
           decision={decisions[i]}
           t={t}
-          onDecision={(d) => handleDecision(i, d)}
+          onDecision={(d, editedText) => handleDecision(i, d, editedText)}
         />
       ))}
     </div>

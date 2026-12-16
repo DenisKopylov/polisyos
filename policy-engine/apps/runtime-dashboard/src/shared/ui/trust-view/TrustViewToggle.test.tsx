@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 
 import { TrustViewToggle } from "./TrustViewToggle";
 import { TrustViewBridgeProvider, type TrustViewMode } from "./TrustViewBridge";
@@ -35,8 +36,9 @@ function TestTrustViewProvider({ children }: PropsWithChildren) {
 }
 
 describe("TrustViewToggle", () => {
-  it("cycles off, compact and expanded modes", async () => {
+  it("cycles off, compact and expanded modes with an explicit label", async () => {
     window.history.replaceState(null, "", "/runs/run_1");
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
     const user = userEvent.setup();
 
     render(
@@ -47,12 +49,35 @@ describe("TrustViewToggle", () => {
       </LocaleProvider>,
     );
 
-    expect(screen.getByRole("button")).toHaveAttribute("data-mode", "off");
+    const button = screen.getByRole("button");
+    expect(button).toHaveAttribute("data-mode", "off");
+    expect(button).toHaveTextContent("Evidence and checks: Hidden");
+    expect(button).toHaveAttribute(
+      "aria-label",
+      "Evidence and checks detail: Hidden. Press to change the mode.",
+    );
+    expect(button).toHaveAttribute("aria-pressed", "false");
 
-    await user.click(screen.getByRole("button"));
-    expect(screen.getByRole("button")).toHaveAttribute("data-mode", "compact");
+    await user.click(button);
+    expect(button).toHaveAttribute("data-mode", "compact");
+    expect(button).toHaveTextContent("Evidence and checks: Brief");
+    expect(button).toHaveAttribute(
+      "aria-label",
+      "Evidence and checks detail: Brief. Press to change the mode.",
+    );
+    expect(button).toHaveAttribute("aria-pressed", "true");
 
-    await user.click(screen.getByRole("button"));
-    expect(screen.getByRole("button")).toHaveAttribute("data-mode", "expanded");
+    await user.click(button);
+    expect(button).toHaveAttribute("data-mode", "expanded");
+    expect(button).toHaveTextContent("Evidence and checks: Detailed");
+    expect(button).toHaveAttribute(
+      "aria-label",
+      "Evidence and checks detail: Detailed. Press to change the mode.",
+    );
+    expect(button).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(button);
+    expect(button).toHaveAttribute("data-mode", "off");
+    expect(button).toHaveAttribute("aria-pressed", "false");
   });
 });

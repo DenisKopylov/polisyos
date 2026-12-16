@@ -126,7 +126,7 @@ vi.mock("@/shared/i18n/LocaleProvider", async (importOriginal) => {
             return `${key}:${JSON.stringify(interpolation)}`;
           }
           return key === "pages.cycleBoard.globalCohortLink"
-            ? "Cycle Board global cohort — not this run"
+            ? "Open the policy design overview across runs"
             : key;
         },
       };
@@ -319,7 +319,7 @@ vi.mock("@/features/causal", async (importOriginal) => {
     AdjustmentSetHighlight: () => (
       <div data-testid="adjustment-set-highlight" />
     ),
-    CausalGraphCanvas: ({
+    CausalGraphSvg: ({
       edges,
       highlightedPath,
       nodes,
@@ -335,7 +335,7 @@ vi.mock("@/features/causal", async (importOriginal) => {
     EdgeDetailPanel: () => <div data-testid="edge-detail-panel" />,
     IdentificationOverlay: () => <div data-testid="identification-overlay" />,
     NodeDetailPanel: () => <div data-testid="node-detail-panel" />,
-    PathAnalysisPanel: ({ paths }: { paths: unknown[] }) => (
+    DirectedPathPreview: ({ paths }: { paths: unknown[] }) => (
       <div data-testid="path-analysis-panel">{paths.length}</div>
     ),
     TransportOverlay: () => <div data-testid="transport-overlay" />,
@@ -2161,7 +2161,9 @@ describe("run detail surfaces", () => {
       screen.queryByTestId("governed-depth-projection"),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: /Cycle Board.*global cohort/iu }),
+      screen.getByRole("link", {
+        name: "Open the policy design overview across runs",
+      }),
     ).toHaveAttribute("href", "/runs/cycle-board");
   });
 
@@ -2174,7 +2176,9 @@ describe("run detail surfaces", () => {
 
     expect(useDepthNCycleBoardProjectionMock).not.toHaveBeenCalled();
     expect(
-      screen.queryByRole("link", { name: /Cycle Board.*global cohort/iu }),
+      screen.queryByRole("link", {
+        name: "Open the policy design overview across runs",
+      }),
     ).not.toBeInTheDocument();
   });
 

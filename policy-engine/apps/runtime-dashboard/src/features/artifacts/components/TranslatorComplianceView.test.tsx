@@ -98,6 +98,12 @@ function makeDiagnosticReport() {
       candidate_id: "candidate_transit",
       constraints: [
         { constraint_name: "coverage", status: "violated", threshold: 65 },
+        {
+          constraint_name: "energy",
+          status: "near_binding",
+          observed_value: 9,
+          threshold: 10,
+        },
       ],
     },
     subgroup_report: {
@@ -127,6 +133,23 @@ function makeDiagnosticReport() {
         unresolved_dimensions: ["unit", "time_scope"],
         limitation:
           "Magnitude is candidate evidence and has not been independently verified.",
+      },
+      {
+        kind: "constraint",
+        source_field: "ConstraintSatisfactionReport.constraints[1]",
+        source_schema_version: "1.0",
+        source: "case19 constraint check",
+        subject: "energy",
+        direction: null,
+        status: "near_binding",
+        observed_value: 9,
+        threshold: 10,
+        group: null,
+        unit: "MWh",
+        time_scope: "annual",
+        modality: "reported_constraint_evaluation",
+        unresolved_dimensions: ["independent_source_verification"],
+        limitation: "Reported proximity remains candidate evidence.",
       },
     ],
     candidate_sections: entries.map(([field, item_index, text]) => ({
@@ -161,8 +184,12 @@ describe("TranslatorComplianceView", () => {
     expect(view).toHaveAttribute("data-outcome", "blocked");
     const reports = screen.getByTestId("translator-structured-reports");
     expect(reports).toHaveTextContent("transit_alt");
-    expect(reports).toHaveTextContent("violated");
+    expect(reports).toHaveTextContent("Reported as violated");
+    expect(reports).toHaveTextContent("Near the reported limit");
+    expect(reports).toHaveTextContent('"threshold":10');
     expect(reports).toHaveTextContent("group_A");
+    expect(view).toHaveTextContent("Near the reported limit");
+    expect(view).toHaveTextContent("near_binding");
     expect(reports).toHaveTextContent("cost_variance");
     expect(view).toHaveTextContent(
       "A candidate summary that contradicts the required safeguard.",
@@ -202,12 +229,50 @@ describe("TranslatorComplianceView", () => {
 
     const view = screen.getByTestId("translator-compliance-view");
     expect(view).toHaveAttribute("data-outcome", "candidate");
+    expect(view).toHaveTextContent("Candidate only");
     expect(view).toHaveTextContent(
       "candidate summary that contradicts the required safeguard",
     );
     expect(view).toHaveTextContent("has not been independently verified");
     expect(view).not.toHaveTextContent(/verified prose|verified brief/i);
     expect(view).not.toHaveTextContent(/\bapproved\b/i);
+  });
+
+  it("keeps a missing constraint status unknown and preserves an unrecognized raw status", () => {
+    const report = makeDiagnosticReport();
+    const constraintBasis = report.claim_basis[1];
+    const missing = { ...constraintBasis, status: undefined };
+    renderWithProviders(
+      <TranslatorComplianceView
+        payload={{
+          ...report,
+          constraint_report: {
+            ...report.constraint_report,
+            constraints: [
+              { constraint_name: "missing_threshold", threshold: 10 },
+              { constraint_name: "future_status", status: "future_state" },
+            ],
+          },
+          claim_basis: [missing],
+        }}
+      />,
+    );
+
+    const view = screen.getByTestId("translator-compliance-view");
+    const structured = screen.getByTestId("translator-structured-reports");
+    expect(structured).toHaveTextContent(
+      "Status unknown because the record omits it",
+    );
+    expect(screen.getByTestId("translator-claim-basis")).toHaveTextContent(
+      "Status unknown because the record omits it",
+    );
+    expect(structured).toHaveTextContent("Unrecognized status");
+    expect(structured).toHaveTextContent("future_state");
+    expect(view).toHaveTextContent(
+      "Status unknown because the record omits it",
+    );
+    expect(view).toHaveTextContent('"threshold":10');
+    expect(view).toHaveTextContent("Candidate only");
   });
 
   it("does not turn a conflicted quotation into ordinary candidate prose by dropping its section markers", () => {

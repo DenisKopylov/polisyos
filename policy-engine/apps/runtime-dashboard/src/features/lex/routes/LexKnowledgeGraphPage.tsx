@@ -225,8 +225,8 @@ export default function LexKnowledgeGraph() {
         exportValue: (row: (typeof searchResults)[number]) => row.object_name,
       },
       {
-        key: "fact",
-        header: t("pages.lex.columns.fact"),
+        key: "extractedClaim",
+        header: t("pages.lex.columns.extractedClaim"),
         exportValue: (row: (typeof searchResults)[number]) => row.fact_text,
       },
       {
@@ -243,8 +243,8 @@ export default function LexKnowledgeGraph() {
             : row.doc_name,
       },
       {
-        key: "confidence",
-        header: t("pages.lex.columns.confidence"),
+        key: "extractionConfidence",
+        header: t("pages.lex.columns.extractionConfidence"),
         exportValue: (row: (typeof searchResults)[number]) => row.confidence,
       },
     ],
@@ -766,7 +766,7 @@ export default function LexKnowledgeGraph() {
                       }
                       variant="ghost"
                     >
-                      {t("common.exportCsv")}
+                      {t("pages.lex.downloadExtractedClaimsTableCsv")}
                     </Button>
                   )}
                   <Button
@@ -788,9 +788,27 @@ export default function LexKnowledgeGraph() {
                     }
                     variant="ghost"
                   >
-                    {t("common.exportJson")}
+                    {t("pages.lex.downloadLegalSearchSourceDetailsJson")}
                   </Button>
                 </div>
+              </div>
+              <div className="mb-2 space-y-1">
+                {legalRelationRefusal && (
+                  <p
+                    role="note"
+                    data-testid="lex-csv-export-refusal"
+                    className="text-muted text-xs"
+                  >
+                    {t("pages.lex.csvRefusalNotice")}
+                  </p>
+                )}
+                <p
+                  role="note"
+                  data-testid="lex-extraction-confidence-note"
+                  className="text-muted text-xs"
+                >
+                  {t("pages.lex.extractionConfidenceNotice")}
+                </p>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -806,7 +824,7 @@ export default function LexKnowledgeGraph() {
                         {t("pages.lex.columns.object")}
                       </th>
                       <th className="px-2 py-1">
-                        {t("pages.lex.columns.fact")}
+                        {t("pages.lex.columns.extractedClaim")}
                       </th>
                       <th className="px-2 py-1">
                         {t("pages.lex.columns.type")}
@@ -815,7 +833,7 @@ export default function LexKnowledgeGraph() {
                         {t("pages.lex.columns.document")}
                       </th>
                       <th className="px-2 py-1 text-right">
-                        {t("pages.lex.columns.confidence")}
+                        {t("pages.lex.columns.extractionConfidence")}
                       </th>
                     </tr>
                   </thead>

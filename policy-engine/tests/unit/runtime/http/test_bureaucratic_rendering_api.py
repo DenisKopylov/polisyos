@@ -83,6 +83,16 @@ def test_bureaucratic_render_returns_draft_ast_with_watermark_and_quantities(
     assert policy_cost["quantity"]["time"]["valid_at"] == valid_at
     assert policy_cost["quantity"]["time"]["tx_at"] == tx_at
     assert any(block["id"] == "annex_raw_refs" for block in document["annexes"])
+    provenance = next(block for block in document["annexes"] if block["id"] == "annex_provenance")
+    assert f"Діє на дату: {datetime.fromisoformat(valid_at).isoformat()}" in provenance["items"]
+    assert (
+        f"Відомості враховано станом на: {datetime.fromisoformat(tx_at).isoformat()}"
+        in provenance["items"]
+    )
+    header = next(block for block in document["blocks"] if block["id"] == "header")
+    assert header["text"].startswith("Матеріали до рішення")
+    assert packet_id not in header["text"]
+    assert header["metadata"]["packet_id"] == packet_id
 
 
 @pytest.mark.parametrize(
@@ -224,6 +234,121 @@ def test_citation_link_requires_one_exact_fragment_matching_the_quoted_bytes(tmp
         assert citation.metadata["citation_language"] == "fr"
         assert citation.metadata.get("citation_source") == expected_source
         assert "citation_source" not in different.metadata
+
+
+def test_bureaucratic_render_projects_statuses_diagnostics_and_missing_dates(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    packet = store.put_json(
+        {
+            "run_id": "render-copy-control",
+            "governance": {"verdict": "human_gate"},
+            "diagnostics_summary": {
+                "contract_warnings": [
+                    "effective_sample_size_not_established",
+                    "partner_specific_warning",
+                ]
+            },
+        },
+        PutOptions(kind="test.decision_packet", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    document = bureaucratic_rendering.BureaucraticRenderingService(store=store).render_document(
+        packet.artifact_id,
+        BureaucraticRenderRequest(
+            genre="expert_vysnovok",
+            manifest_profile_sha256=packet.manifest_profile_sha256,
+        ),
+    )
+    header = next(block for block in document.blocks if block.id == "header")
+    operative = next(block for block in document.blocks if block.id == "operative")
+    requisites = next(block for block in document.blocks if block.id == "requisites")
+    limitations = next(block for block in document.blocks if block.id == "calculation_limitations")
+    warning_appendix = next(
+        block for block in document.annexes if block.id == "annex_contract_warning_codes"
+    )
+    provenance = next(block for block in document.annexes if block.id == "annex_provenance")
+
+    assert header.text == "Матеріали до рішення для запуску render-copy-control."
+    assert header.metadata["packet_id"] == str(packet.artifact_id)
+    assert header.metadata["packet_hash"] == document.packet_hash
+    assert operative.metadata["governance_verdict_code"] == "human_gate"
+    assert "потрібна перевірка фахівцем" in operative.text
+    assert "human_gate" not in operative.text
+    assert any("governance.verdict для аудиту: human_gate" in item for item in requisites.items)
+    assert limitations.title == "Обмеження розрахунку"
+    assert limitations.items[0] == "Ефективний розмір вибірки не підтверджено."
+    assert limitations.metadata["contract_warning_codes"] == [
+        "effective_sample_size_not_established",
+        "partner_specific_warning",
+    ]
+    assert limitations.metadata["unmapped_contract_warning_codes"] == ["partner_specific_warning"]
+    assert warning_appendix.items == [
+        "effective_sample_size_not_established",
+        "partner_specific_warning",
+    ]
+    assert warning_appendix.metadata["contract_warning_codes"] == warning_appendix.items
+    assert "Діє на дату: Дата не задана" in provenance.items
+    assert "Відомості враховано станом на: Дата не задана" in provenance.items
+
+    html = bureaucratic_rendering.render_document_html(document)
+    assert 'data-document-status="draft"' in html
+    assert 'data-legal-review-status="pending_external_review"' in html
+    assert "Статус документа" in html and ">Проєкт</dd>" in html
+    assert "Стан погодження шаблону" in html and "Очікує зовнішнього перегляду" in html
+    assert "Мова документа" in html and "Мова шаблону" in html and "Юрисдикція" in html
+    assert "Походження блоків документа" in html
+    assert '<p class="block-origin">Походження: Створено моделлю</p>' in html
+    assert f"<dd>{packet.manifest_profile_sha256}</dd>" in html
+    assert 'name="polisyos:source-manifest-profile-status" content="reported"' in html
+    for value in [None, "not-a-profile<raw>"]:
+        unbound = document.model_copy(
+            update={"metadata": {"source_manifest_profile_sha256": value}}
+        )
+        rendered = bureaucratic_rendering.render_document_html(unbound)
+        assert (
+            'name="polisyos:source-manifest-profile-status" content="not_established"' in rendered
+        )
+        assert 'name="polisyos:source-manifest-profile-sha256"' not in rendered
+        assert "<dd>не встановлено</dd>" in rendered
+        if value is not None:
+            assert 'content="not-a-profile&lt;raw&gt;"' in rendered
+    assert "не факт людської перевірки" in html
+    assert "Обмеження розрахунку" in html
+    assert "Ефективний розмір вибірки не підтверджено." in html
+    assert "partner_specific_warning" in html
+    assert ">current<" not in html and ">latest<" not in html
+
+
+def test_bureaucratic_governance_verdicts_are_labeled_as_review_outcomes(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    service = bureaucratic_rendering.BureaucraticRenderingService(store=store)
+    outcomes = (
+        ("approve", "перевірку рекомендації завершено з позитивним результатом"),
+        ("human_gate", "потрібна перевірка фахівцем"),
+        ("needs_revision", "потрібне доопрацювання рекомендації"),
+        ("reject", "перевірку рекомендації завершено з негативним результатом"),
+    )
+
+    for index, (verdict, expected_label) in enumerate(outcomes):
+        packet = store.put_json(
+            {"run_id": f"governance-outcome-{index}", "governance": {"verdict": verdict}},
+            PutOptions(kind="test.decision_packet", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        document = service.render_document(
+            packet.artifact_id,
+            BureaucraticRenderRequest(
+                genre="expert_vysnovok",
+                manifest_profile_sha256=packet.manifest_profile_sha256,
+            ),
+        )
+        operative = next(block for block in document.blocks if block.id == "operative")
+        requisites = next(block for block in document.blocks if block.id == "requisites")
+
+        assert expected_label in operative.text
+        assert verdict not in operative.text
+        assert operative.metadata["governance_verdict_code"] == verdict
+        assert any(f"governance.verdict для аудиту: {verdict}" in item for item in requisites.items)
 
 
 def test_bureaucratic_render_supports_all_first_class_genres(runtime_api_env) -> None:

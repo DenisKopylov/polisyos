@@ -74,8 +74,13 @@ describe("HumanDecisionReviewEffectivenessPanel", () => {
           "human-decision-review-effectiveness",
         );
         expect(
-          within(panel).getByRole("heading", { name: caption ?? original }),
+          within(panel).getByRole("heading", { name: original }),
         ).toBeVisible();
+        const elevated = /Затверджено|Можна публікувати/u;
+        expect(panel).not.toHaveTextContent(elevated);
+        expect(
+          within(panel).queryByRole("heading", { name: elevated }),
+        ).not.toBeInTheDocument();
         expect(panel).toHaveTextContent("incomplete");
         expect(panel).toHaveTextContent("partial");
         for (const purpose of [

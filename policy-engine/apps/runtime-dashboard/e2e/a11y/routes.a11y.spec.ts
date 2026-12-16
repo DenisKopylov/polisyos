@@ -294,7 +294,7 @@ test.describe("runtime-dashboard route accessibility", () => {
     await page.getByTestId("run-tab-link-overview").click();
     await waitForDashboardSurface(page, "run-overview");
     const globalCohort = page.getByRole("link", {
-      name: "Open Cycle Board global cohort — not this run",
+      name: "Open the policy design overview across runs",
     });
     await expect(globalCohort).toHaveAttribute("href", "/runs/cycle-board");
     const board = page.waitForResponse(

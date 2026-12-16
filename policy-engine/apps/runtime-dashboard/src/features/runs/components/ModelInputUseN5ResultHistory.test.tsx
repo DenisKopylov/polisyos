@@ -286,7 +286,10 @@ describe("ModelInputUseN5ResultHistory", () => {
     ).toHaveTextContent(/not established/i);
     expect(
       within(currentRow).getByTestId("time-semantics-as-of"),
-    ).toHaveTextContent("epoch_projection_not_established");
+    ).toHaveTextContent("Time not established");
+    expect(
+      within(currentRow).getByTestId("time-semantics-as-of"),
+    ).toHaveAttribute("data-raw-value", "epoch_projection_not_established");
     expect(
       within(currentRow).getByTestId("time-semantics-valid-at"),
     ).toHaveTextContent(/unknown/i);
@@ -356,7 +359,10 @@ describe("ModelInputUseN5ResultHistory", () => {
     ).toHaveTextContent(/not established/i);
     expect(
       within(retainedRow).getByTestId("time-semantics-as-of"),
-    ).toHaveTextContent("epoch_projection_not_established");
+    ).toHaveTextContent("Time not established");
+    expect(
+      within(retainedRow).getByTestId("time-semantics-as-of"),
+    ).toHaveAttribute("data-raw-value", "epoch_projection_not_established");
     const retainedRefs = within(retainedRow).getByTestId(
       "model-input-use-references",
     );

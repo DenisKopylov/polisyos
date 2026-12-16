@@ -100,12 +100,20 @@ describe("TrustPosturePage", () => {
         view.container.querySelectorAll("[data-trust-claim-row]").length,
       ).toBeGreaterThan(0),
     );
-    expect(
-      screen.getByRole("button", { name: "Public summary" }),
-    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Public view" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(
       screen.getByTestId("time-semantics-payload-as-of"),
     ).toHaveTextContent(artifactValue.register_as_of);
+    expect(
+      screen.getByTestId("time-semantics-payload-as-of"),
+    ).toHaveTextContent("Register snapshot date");
+    expect(screen.getByTestId("time-semantics-payload-as-of")).toHaveAttribute(
+      "data-raw-value",
+      artifactValue.register_as_of,
+    );
     expect(screen.getByTestId("time-semantics-epoch-status")).toHaveTextContent(
       /not established/i,
     );
@@ -157,12 +165,12 @@ describe("TrustPosturePage", () => {
     expect(
       view.container.querySelectorAll("[data-trust-evidence-detail]"),
     ).toHaveLength(0);
-    const levels = screen.getByRole("group", { name: "Evidence detail" });
+    const levels = screen.getByRole("group", { name: "View by audience" });
     expect(within(levels).getAllByRole("button")).toHaveLength(2);
     expect(within(levels).queryByRole("button", { name: "Expert" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Reviewer details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reviewer view" }));
     expect(
-      screen.getByRole("button", { name: "Reviewer details" }),
+      screen.getByRole("button", { name: "Reviewer view" }),
     ).toHaveAttribute("aria-pressed", "true");
     const claimBearingAfter = [
       ...view.container.querySelectorAll("[data-trust-claim-bearing]"),
@@ -180,6 +188,13 @@ describe("TrustPosturePage", () => {
     expect(
       screen.getByTestId("time-semantics-payload-as-of"),
     ).toHaveTextContent(artifactValue.register_as_of);
+    expect(
+      screen.getByTestId("time-semantics-payload-as-of"),
+    ).toHaveTextContent("Register snapshot date");
+    expect(screen.getByTestId("time-semantics-payload-as-of")).toHaveAttribute(
+      "data-raw-value",
+      artifactValue.register_as_of,
+    );
     expect(screen.getByTestId("time-semantics-epoch-status")).toHaveTextContent(
       /not established/i,
     );

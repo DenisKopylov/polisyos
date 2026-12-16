@@ -34,7 +34,11 @@ const artifactKindLabels = [
     "Causal effect report",
     "Звіт про\u00a0causal effect",
   ],
-  ["ir.trinity_bundle", "Trinity bundle", "Trinity bundle"],
+  [
+    "ir.trinity_bundle",
+    "Problem, policy and model",
+    "Постановка задачі, політика й\u00a0модель",
+  ],
   ["ir.uncertainty_envelope", "Uncertainty envelope", "Конверт невизначеності"],
 ] as const;
 

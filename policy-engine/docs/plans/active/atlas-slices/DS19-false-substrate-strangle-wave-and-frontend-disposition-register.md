@@ -480,7 +480,7 @@ apps/runtime-dashboard/src/features/whatif/types.ts
 - Do not add cleanup or migration code for inert
   `polisyos.runtime.whatif` localStorage.
 - Preserve `ScenarioWorkbench`, `ScenarioInterventionEditor`,
-  `ScenarioValidationPanel`, API scenario/counterfactual hooks, and
+  `ScenarioStatusPanel`, API scenario/counterfactual hooks, and
   `enableWhatIfAnalysis`.
 
 **Fresh census and focused gate:**
@@ -488,7 +488,7 @@ apps/runtime-dashboard/src/features/whatif/types.ts
 ```bash
 rg -n -S 'WhatIfPanel|ParameterSlider|ImpactPreview|ScenarioSnapshot|useWhatIfStore|polisyos\.runtime\.whatif|whatIf\.' apps/runtime-dashboard/src apps/runtime-dashboard/e2e
 rg -n -S '<ScenarioWorkbench|parameters=|onParametersChange=' apps/runtime-dashboard/src/features/whatif apps/runtime-dashboard/src/features/runs
-rg -n -S 'ScenarioWorkbench|ScenarioInterventionEditor|ScenarioValidationPanel|enableWhatIfAnalysis|counterfactual' apps/runtime-dashboard/src apps/runtime-dashboard/e2e
+rg -n -S 'ScenarioWorkbench|ScenarioInterventionEditor|ScenarioStatusPanel|enableWhatIfAnalysis|counterfactual' apps/runtime-dashboard/src apps/runtime-dashboard/e2e
 corepack pnpm exec vitest run src/features/runs/routes/runDetailSurfaces.test.tsx
 ```
 

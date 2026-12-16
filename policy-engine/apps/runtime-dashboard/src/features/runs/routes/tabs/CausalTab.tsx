@@ -51,13 +51,13 @@ import {
 } from "@polisyos/atlas-ui";
 import { FeatureAsyncBoundary } from "@/shared/components/FeatureAsyncBoundary";
 import {
-  CausalGraphCanvas,
+  CausalGraphSvg,
   IdentificationOverlay,
   TransportOverlay,
   AdjustmentSetHighlight,
   NodeDetailPanel,
   EdgeDetailPanel,
-  PathAnalysisPanel,
+  DirectedPathPreview,
   type CausalNodeData,
   type CausalEdgeData,
   type GraphInteractionState,
@@ -113,7 +113,7 @@ function buildPathLabel(
     .join(" -> ");
 }
 
-function deriveCausalPaths(
+function deriveDirectedEdgesAndTwoEdgeChains(
   nodes: CausalNodeData[],
   edges: CausalEdgeData[],
 ): CausalPath[] {
@@ -196,7 +196,7 @@ function asCandidateCausalGraph(
     edges,
     excludedUnresolvedEdgeCount: graph.edges.length - resolvedEdges.length,
     nodes,
-    paths: deriveCausalPaths(nodes, edges),
+    paths: deriveDirectedEdgesAndTwoEdgeChains(nodes, edges),
   };
 }
 
@@ -270,7 +270,7 @@ function buildFallbackCausalGraph(): CausalArtifactPayload {
     adjustmentSet: [],
     edges,
     nodes,
-    paths: deriveCausalPaths(nodes, edges),
+    paths: deriveDirectedEdgesAndTwoEdgeChains(nodes, edges),
   };
 }
 
@@ -444,7 +444,7 @@ function decodeStoredCausalGraph(value: unknown): CausalArtifactPayload | null {
     adjustmentSet: [],
     edges,
     nodes,
-    paths: deriveCausalPaths(nodes, edges),
+    paths: deriveDirectedEdgesAndTwoEdgeChains(nodes, edges),
   };
 }
 
@@ -1429,7 +1429,10 @@ function CausalTabContent({
                   setDraftGraph({
                     ...draftGraph,
                     nodes,
-                    paths: deriveCausalPaths(nodes, draftGraph.edges),
+                    paths: deriveDirectedEdgesAndTwoEdgeChains(
+                      nodes,
+                      draftGraph.edges,
+                    ),
                   });
                   setPersistenceDirty(true);
                   setDraftNodeLabel("");
@@ -1495,7 +1498,10 @@ function CausalTabContent({
               setDraftGraph({
                 ...draftGraph,
                 edges,
-                paths: deriveCausalPaths(draftGraph.nodes, edges),
+                paths: deriveDirectedEdgesAndTwoEdgeChains(
+                  draftGraph.nodes,
+                  edges,
+                ),
               });
               setPersistenceDirty(true);
             }}
@@ -1521,7 +1527,7 @@ function CausalTabContent({
 
       {/* Main graph canvas */}
       <div className="relative min-h-[400px]">
-        <CausalGraphCanvas
+        <CausalGraphSvg
           nodes={draftGraph.nodes}
           edges={draftGraph.edges}
           adjustmentSet={draftGraph.adjustmentSet}
@@ -1601,9 +1607,9 @@ function CausalTabContent({
         )}
       </div>
 
-      {/* Path analysis */}
+      {/* Directed path preview */}
       {draftGraph.paths.length > 0 && (
-        <PathAnalysisPanel
+        <DirectedPathPreview
           nodes={draftGraph.nodes}
           paths={draftGraph.paths}
           selectedPathId={selectedPathId}

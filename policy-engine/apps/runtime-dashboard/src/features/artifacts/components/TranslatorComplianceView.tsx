@@ -439,6 +439,13 @@ function fieldTranslationKey(field: TextField): string {
   return "pages.artifacts.translationCheck.fields." + field;
 }
 
+const CONSTRAINT_STATUS_KEYS = {
+  feasible: "feasible",
+  near_binding: "near_binding",
+  violated: "violated",
+  not_assessed: "not_assessed",
+} as const;
+
 export default function TranslatorComplianceView({
   payload,
 }: TranslatorComplianceViewProps) {
@@ -456,6 +463,28 @@ export default function TranslatorComplianceView({
   }
 
   const raw = report.raw;
+  const constraintStatus = (status: unknown) => {
+    const knownKey =
+      typeof status === "string" &&
+      Object.hasOwn(CONSTRAINT_STATUS_KEYS, status)
+        ? CONSTRAINT_STATUS_KEYS[status as keyof typeof CONSTRAINT_STATUS_KEYS]
+        : null;
+    const key =
+      status === null || status === undefined || status === ""
+        ? "unknown"
+        : (knownKey ?? "unrecognized");
+    return (
+      <span data-constraint-status={key}>
+        {t(basePath + ".constraintStatus." + key)}
+        {typeof status === "string" && status ? (
+          <>
+            {" "}
+            <code>{status}</code>
+          </>
+        ) : null}
+      </span>
+    );
+  };
   const basisFields = [
     ["kind", "kind"],
     ["source_field", "sourceField"],
@@ -531,7 +560,16 @@ export default function TranslatorComplianceView({
                   <ul>
                     {value.map((row, index) => (
                       <li key={index}>
-                        {showValue(row, t(basePath + ".notReported"))}
+                        {key === "constraints" && isRecord(row) ? (
+                          <div className="space-y-1">
+                            {constraintStatus(row.status)}
+                            <code className="block break-words">
+                              {showValue(row, t(basePath + ".notReported"))}
+                            </code>
+                          </div>
+                        ) : (
+                          showValue(row, t(basePath + ".notReported"))
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -656,11 +694,13 @@ export default function TranslatorComplianceView({
                         {t(basePath + "." + label)}
                       </dt>
                       <dd className="break-words">
-                        {showValue(
-                          basis[field],
-                          t(basePath + ".notReported"),
-                          t(basePath + ".noneReported"),
-                        )}
+                        {basis.kind === "constraint" && field === "status"
+                          ? constraintStatus(basis.status)
+                          : showValue(
+                              basis[field],
+                              t(basePath + ".notReported"),
+                              t(basePath + ".noneReported"),
+                            )}
                       </dd>
                     </div>
                   ))}

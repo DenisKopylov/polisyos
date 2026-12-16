@@ -1,4 +1,6 @@
-# Q2 source-bound consumer runner
+<a id="q2-source-bound-consumer-runner"></a>
+
+# Run source-bound host/Linux consumer-profile checks (Q2 protocol)
 
 This package contains the tracked R6/R7 packaging helpers and the R9/R10
 host/Linux orchestration bridge. The executable helpers are loaded from this

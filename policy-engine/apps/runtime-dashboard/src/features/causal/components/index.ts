@@ -1,5 +1,5 @@
-export { CausalGraphCanvas } from "./CausalGraphCanvas";
-export { CausalGraphCanvasLarge } from "./CausalGraphCanvasLarge";
+export { CausalGraphSvg } from "./CausalGraphSvg";
+export { CausalGraphCanvas2D } from "./CausalGraphCanvas2D";
 export { CausalNode } from "./CausalNode";
 export { CausalEdge } from "./CausalEdge";
 export { CausalGraphControls } from "./CausalGraphControls";

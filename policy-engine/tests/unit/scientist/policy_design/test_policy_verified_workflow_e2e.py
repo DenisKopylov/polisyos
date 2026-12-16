@@ -298,6 +298,17 @@ def test_policy_verified_workflow_keeps_unproven_facts_unresolved(monkeypatch, t
     assert verified_policy_report.needs_expert_review is True
     assert verified_policy_report.policy_options
     assert all(option.hypothesis_basis for option in verified_policy_report.policy_options)
+    assert [option.title for option in verified_policy_report.policy_options] == [
+        "Policy option draft"
+    ]
+    assert verified_policy_report.executive_summary.startswith(
+        "Source review found 0 quote-attributed legal claims"
+    )
+    assert (
+        "0 source-grounded option(s) and 1 draft option(s) needing legal evidence"
+        in verified_policy_report.executive_summary
+    )
+    assert "Scientist verified" not in verified_policy_report.executive_summary
     assert (
         result.state.reports_index[REPORT_GOVERNANCE_REPORT_REF].kind
         == "scientist.governance_report"

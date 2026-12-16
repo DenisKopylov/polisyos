@@ -5,7 +5,7 @@ import { jsonValueEquals } from "@/shared/lib/domain/jsonValueEquals";
 import { cn } from "@/shared/lib/utils";
 
 import type { CausalNodeData, CausalEdgeData, LayoutAlgorithm } from "../types";
-import { CausalGraphCanvas } from "./CausalGraphCanvas";
+import { CausalGraphSvg } from "./CausalGraphSvg";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -208,6 +208,7 @@ export function CompareGraphsPanel({
                   ? "bg-paper text-foreground shadow-sm"
                   : "text-muted hover:text-foreground",
               )}
+              aria-pressed={mode === m}
               onClick={() => setMode(m)}
             >
               {m === "side_by_side"
@@ -245,7 +246,6 @@ export function CompareGraphsPanel({
           )}
           {diff.changedNodes.length + diff.changedEdges.length > 0 && (
             <span className="text-[var(--chart-warning)]">
-              ~
               {t("causal.compare.modified", {
                 count: diff.changedNodes.length + diff.changedEdges.length,
               })}
@@ -261,7 +261,7 @@ export function CompareGraphsPanel({
             <p className="border-line border-b p-2 text-xs font-semibold">
               {graphA.label}
             </p>
-            <CausalGraphCanvas
+            <CausalGraphSvg
               nodes={graphA.nodes}
               edges={graphA.edges}
               className="min-h-[260px] border-0"
@@ -273,7 +273,7 @@ export function CompareGraphsPanel({
             <p className="border-line border-b p-2 text-xs font-semibold">
               {graphB.label}
             </p>
-            <CausalGraphCanvas
+            <CausalGraphSvg
               nodes={graphB.nodes}
               edges={graphB.edges}
               className="min-h-[260px] border-0"
@@ -287,7 +287,7 @@ export function CompareGraphsPanel({
       {mode === "overlay" && (
         <div className="border-line relative min-h-[400px] rounded-xl border">
           <div className="absolute inset-0 opacity-60">
-            <CausalGraphCanvas
+            <CausalGraphSvg
               nodes={graphA.nodes}
               edges={graphA.edges}
               className="min-h-[400px] border-0"
@@ -299,7 +299,7 @@ export function CompareGraphsPanel({
             className="absolute inset-0 opacity-60"
             style={{ mixBlendMode: "multiply" }}
           >
-            <CausalGraphCanvas
+            <CausalGraphSvg
               nodes={graphB.nodes}
               edges={graphB.edges}
               className="min-h-[400px] border-0"

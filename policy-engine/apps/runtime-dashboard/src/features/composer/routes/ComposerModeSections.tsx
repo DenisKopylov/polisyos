@@ -583,6 +583,9 @@ function WorkflowParamList({
   removeLabel,
   s2InputErrorId,
   s2InputErrorIndex,
+  s2InputIndex,
+  policySearchObjectFieldLabel,
+  policySearchObjectPlaceholder,
   valuePlaceholder,
 }: {
   fields: Array<{ id: string } & ParamFormValue>;
@@ -592,6 +595,9 @@ function WorkflowParamList({
   removeLabel: string;
   s2InputErrorId: string;
   s2InputErrorIndex: number;
+  s2InputIndex: number;
+  policySearchObjectFieldLabel: string;
+  policySearchObjectPlaceholder: string;
   valuePlaceholder: string;
 }) {
   return (
@@ -599,6 +605,7 @@ function WorkflowParamList({
       {fields.map((field, index) => {
         const keyInputId = `workflow-custom-param-key-${index}`;
         const valueInputId = `workflow-custom-param-value-${index}`;
+        const isPolicySearchObject = index === s2InputIndex;
         return (
           <div
             key={field.id}
@@ -618,17 +625,27 @@ function WorkflowParamList({
             </div>
             <div>
               <Label htmlFor={valueInputId} className="text-muted text-xs">
-                {valuePlaceholder}
+                {isPolicySearchObject
+                  ? policySearchObjectFieldLabel
+                  : valuePlaceholder}
               </Label>
               <Input
                 id={valueInputId}
                 {...register(`customParams.${index}.value`)}
-                aria-label={`${valuePlaceholder} ${index + 1}`}
+                aria-label={
+                  isPolicySearchObject
+                    ? policySearchObjectFieldLabel
+                    : `${valuePlaceholder} ${index + 1}`
+                }
                 {...fieldErrorAttributes(
                   s2InputErrorId,
                   index === s2InputErrorIndex,
                 )}
-                placeholder={valuePlaceholder}
+                placeholder={
+                  isPolicySearchObject
+                    ? policySearchObjectPlaceholder
+                    : valuePlaceholder
+                }
                 className="mt-1"
               />
             </div>
@@ -1769,11 +1786,10 @@ export function WorkflowComposerSection({
   });
   const s2InputInvalid = hasInvalidDesignSearchInput(workflowParamValues);
   const s2InputErrorId = useId();
-  const s2InputErrorIndex = s2InputInvalid
-    ? workflowParamValues
-        .map(({ key }) => key.trim())
-        .lastIndexOf(DESIGN_SEARCH_INPUT_PARAMETER)
-    : -1;
+  const s2InputIndex = workflowParamValues
+    .map(({ key }) => key.trim())
+    .lastIndexOf(DESIGN_SEARCH_INPUT_PARAMETER);
+  const s2InputErrorIndex = s2InputInvalid ? s2InputIndex : -1;
   const dataSourceType = useWatch({
     control: form.control,
     name: "dataSourceType",
@@ -2236,6 +2252,13 @@ export function WorkflowComposerSection({
                     keyPlaceholder={t("pages.composer.paramKey")}
                     s2InputErrorId={s2InputErrorId}
                     s2InputErrorIndex={s2InputErrorIndex}
+                    s2InputIndex={s2InputIndex}
+                    policySearchObjectFieldLabel={t(
+                      "pages.composer.policySearchObjectField",
+                    )}
+                    policySearchObjectPlaceholder={t(
+                      "pages.composer.policySearchObjectPlaceholder",
+                    )}
                     valuePlaceholder={t("pages.composer.paramValue")}
                   />
                   {s2InputInvalid ? (
@@ -2244,7 +2267,6 @@ export function WorkflowComposerSection({
                       className="text-danger mt-2 text-xs"
                       role="alert"
                     >
-                      {DESIGN_SEARCH_INPUT_PARAMETER}{" "}
                       {t(DESIGN_SEARCH_INPUT_ERROR)}
                     </p>
                   ) : null}

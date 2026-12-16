@@ -87,14 +87,14 @@ describe("surface registry", () => {
     ).toBe(true);
   });
 
-  it("presents E-value and stress ranking commands as availability checks", () => {
+  it("presents sensitivity and stress-test evidence availability labels", () => {
     const commands = getCommandPaletteSurfaceEntries({ runId: "run-42" });
     const cases = [
       {
         panel: "sensitivityRotor",
         messages: "sensitivityAvailability",
         en: [
-          "E-value availability",
+          "Sensitivity evidence availability",
           "Check whether the run has a selected E-value estimate.",
         ],
         ru: [
@@ -102,7 +102,7 @@ describe("surface registry", () => {
           "Проверить, доступно ли для этого запуска E-значение.",
         ],
         uk: [
-          "Доступність E-значення",
+          "Наявність доказів для аналізу чутливості",
           "Перевірити, чи доступне E-значення для цього запуску.",
         ],
       },
@@ -110,7 +110,7 @@ describe("surface registry", () => {
         panel: "stressTestTheatre",
         messages: "stressTestAvailability",
         en: [
-          "Stress-test availability",
+          "Stress-test evidence availability",
           "Check whether the run has a selected stress ranking.",
         ],
         ru: [
@@ -118,7 +118,7 @@ describe("surface registry", () => {
           "Проверить, доступно ли ранжирование стресс-сценариев для этого запуска.",
         ],
         uk: [
-          "Доступність стрес-тестування",
+          "Наявність доказів для стрес-тесту",
           "Перевірити, чи доступне ранжування стрес-сценаріїв для цього запуску.",
         ],
       },
@@ -139,6 +139,60 @@ describe("surface registry", () => {
         expect([label, description], `${locale} ${entry.panel}`).toEqual(
           entry[locale],
         );
+      }
+    }
+  });
+
+  it("uses descriptive names while preserving panel identity and links", () => {
+    const commands = getCommandPaletteSurfaceEntries({ runId: "run-42" });
+    const cases = [
+      {
+        aliases: ["choreography", "run score", "event score"],
+        en: "Run execution timeline",
+        href: "/runs/run-42/workflow?surface=choreography",
+        id: "runs.runChoreography",
+        key: "surfaceRegistry.panels.runChoreography.label",
+        messages: "runChoreography",
+        routeId: "surface.runs.runChoreography",
+        uk: "Часова шкала виконання запуску",
+      },
+      {
+        aliases: ["causal atlas", "dag", "identification"],
+        en: "Causal graph editor",
+        href: "/runs/run-42/causal?surface=causal-atlas",
+        id: "runs.causalAtlas",
+        key: "surfaceRegistry.panels.causalAtlas.label",
+        messages: "causalAtlas",
+        routeId: "surface.runs.causalAtlas",
+        uk: "Редактор причинного графа",
+      },
+      {
+        aliases: ["cohort", "time traveler", "valid time", "policy overlay"],
+        en: "Population group changes over time",
+        href: "/runs/run-42/overview?surface=cohort-time-traveler",
+        id: "runs.cohortTimeTraveler",
+        key: "surfaceRegistry.panels.cohortTimeTraveler.label",
+        messages: "cohortTimeTraveler",
+        routeId: "surface.runs.cohortTimeTraveler",
+        uk: "Зміни в групах населення з часом",
+      },
+    ] as const;
+    const activeCatalogs = { en, uk } as const;
+
+    for (const entry of cases) {
+      expect(getSurfaceById(entry.id)).toMatchObject({
+        aliases: entry.aliases,
+        id: entry.id,
+        labelKey: entry.key,
+        routeId: entry.routeId,
+      });
+      expect(commands.find((surface) => surface.id === entry.id)).toMatchObject(
+        { href: entry.href },
+      );
+      for (const locale of ["en", "uk"] as const) {
+        expect(
+          activeCatalogs[locale].surfaceRegistry.panels[entry.messages].label,
+        ).toBe(entry[locale]);
       }
     }
   });

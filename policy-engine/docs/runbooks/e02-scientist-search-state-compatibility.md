@@ -1,4 +1,6 @@
-# E02 Scientist search-state compatibility runbook
+<a id="e02-scientist-search-state-compatibility-runbook"></a>
+
+# E02: Upgrade Scientist search state
 
 This is a source-version migration procedure for local Scientist state and CAS history.
 It does not establish the state of any deployed or production environment.

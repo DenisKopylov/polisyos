@@ -246,9 +246,10 @@ class Layer3GXDataHomeBlockedError(RuntimeError):
     """Raised when a consumer requires the GX data home but it is blocked."""
 
     def __init__(self, data_home: Layer3GXDataHome) -> None:
-        super().__init__(
-            "Layer 3 GX data home is typed_blocker: " + ", ".join(data_home.issue_codes)
-        )
+        message = "Reference case inputs are unavailable."
+        if data_home.issue_codes:
+            message += " Issues include " + ", ".join(data_home.issue_codes)
+        super().__init__(message)
         self.data_home = data_home
 
 
@@ -721,8 +722,8 @@ def resolve_layer3_gx_data_home_selection(
                 | {alias for row in registry.cases for alias in row.aliases}
             )
             raise ValueError(
-                "Unknown Layer 3 GX data-home case selector "
-                f"{requested!r}; known selectors: {', '.join(known)}"
+                f"Unknown reference case {requested!r}. "
+                f"Available case IDs and aliases include {', '.join(known)}"
             )
         return Layer3GXDataHomeSelection(
             case_id=selected.case_id,

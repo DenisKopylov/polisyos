@@ -194,7 +194,7 @@ export function ExportConversation({ className }: ExportConversationProps) {
   return (
     <div className={cn("flex items-center gap-2", className)}>
       <span className="text-xs font-semibold text-[var(--slate)]">
-        {t("clerk.export")}:
+        {t("clerk.downloadConversationTitle")}
       </span>
       <Button
         type="button"
@@ -202,7 +202,7 @@ export function ExportConversation({ className }: ExportConversationProps) {
         size="sm"
         onClick={() => handleExport("markdown")}
       >
-        {t("clerk.exportMarkdown")}
+        {t("clerk.downloadConversationMarkdown")}
       </Button>
       <Button
         type="button"
@@ -210,7 +210,7 @@ export function ExportConversation({ className }: ExportConversationProps) {
         size="sm"
         onClick={() => handleExport("json")}
       >
-        {t("clerk.exportJson")}
+        {t("clerk.downloadConversationJson")}
       </Button>
       <Button
         type="button"
@@ -218,7 +218,7 @@ export function ExportConversation({ className }: ExportConversationProps) {
         size="sm"
         onClick={() => handleExport("text")}
       >
-        {t("clerk.exportText")}
+        {t("clerk.downloadConversationPlainText")}
       </Button>
     </div>
   );

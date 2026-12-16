@@ -9,7 +9,7 @@ import {
   type CausalNodeData,
 } from "../types";
 import { EdgeDetailPanel } from "../panels/EdgeDetailPanel";
-import { CausalGraphCanvas } from "./CausalGraphCanvas";
+import { CausalGraphSvg } from "./CausalGraphSvg";
 import { TransportOverlay } from "./TransportOverlay";
 
 function edge(id: string, transportable?: boolean): CausalEdgeData {
@@ -83,7 +83,7 @@ describe("causal transport status consumers", () => {
       { id: item.target, kind: "outcome", label: item.target },
     ]);
     const { container } = renderWithProviders(
-      <CausalGraphCanvas
+      <CausalGraphSvg
         edges={edges}
         nodes={nodes}
         initialOverlay="transport"

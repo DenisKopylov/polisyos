@@ -107,7 +107,7 @@ describe("CapabilityDiscoveryPanel accessibility", () => {
     input.focus();
     expect(input).toHaveFocus();
     const download = screen.getByRole("button", {
-      name: "Download MACHINE JSON",
+      name: "Download search results (JSON)",
     });
     download.focus();
     expect(download).toHaveFocus();

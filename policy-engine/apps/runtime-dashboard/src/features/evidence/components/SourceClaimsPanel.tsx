@@ -8,6 +8,20 @@ import {
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { Button, Card } from "@polisyos/atlas-ui";
 
+const PUBLISHABILITY_STATUS_KEYS = {
+  draft: "draft",
+  internal_only: "internal_only",
+  review_required: "review_required",
+  publishable: "publishable",
+  blocked: "blocked",
+} as const;
+
+function isPublishabilityStatus(
+  value: string,
+): value is keyof typeof PUBLISHABILITY_STATUS_KEYS {
+  return Object.hasOwn(PUBLISHABILITY_STATUS_KEYS, value);
+}
+
 /** Read a deployment-selected claim without inferring a case or currentness binding. */
 export function SourceClaimsPanel() {
   const { t } = useI18n();
@@ -39,6 +53,19 @@ export function SourceClaimsPanel() {
 
   const revision = visible?.claim.metadata.source_claim_revision;
   const result = visible?.scoped_result;
+  const publishability = visible?.claim.publishability;
+  const publishabilityKey =
+    publishability && isPublishabilityStatus(publishability)
+      ? PUBLISHABILITY_STATUS_KEYS[publishability]
+      : undefined;
+  const publishabilityLabel =
+    publishability === undefined
+      ? t("sourceClaims.publishability.unknown", { status: "" })
+      : publishabilityKey
+        ? t(`sourceClaims.publishability.${publishabilityKey}`)
+        : t("sourceClaims.publishability.unknown", {
+            status: publishability,
+          });
   return (
     <Card className="space-y-3" data-testid="source-claims-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -109,7 +136,11 @@ export function SourceClaimsPanel() {
             </div>
           ) : null}
           {visible && activeId ? (
-            <div className="space-y-2" data-testid="source-claim-result">
+            <div
+              className="space-y-2"
+              data-claim-publishability={visible.claim.publishability}
+              data-testid="source-claim-result"
+            >
               <p className="font-semibold">{visible.claim.text}</p>
               <p>
                 {t("sourceClaims.support", {
@@ -118,9 +149,9 @@ export function SourceClaimsPanel() {
                   ),
                 })}
               </p>
-              <p>
+              <p data-testid="source-claim-publication-status">
                 {t("sourceClaims.publication", {
-                  status: visible.claim.publishability,
+                  status: publishabilityLabel,
                 })}
               </p>
               {typeof revision === "number" &&

@@ -38,6 +38,7 @@ from tools.quality.validation.adr_index_compiler import (  # noqa: F401 - retain
     TOPIC_DEFINITIONS,
     TOPIC_DESCRIPTIONS,
     TOPIC_KEYWORDS,
+    AdrDisplayTitleBinding,
     AdrEntry,
     StaleReference,
     _classify_package,
@@ -58,10 +59,13 @@ from tools.quality.validation.adr_index_compiler import (  # noqa: F401 - retain
     _toml_array,
     _toml_string,
     _topic_error_prefix,
+    display_title_for_source,
+    parse_display_title_bindings,
     render_by_topic,
     render_index,
     render_stale_report,
     render_toml,
+    validate_display_title_source_paths,
 )
 from tools.quality.validation.adr_index_compiler import (
     load_index_entries as _load_index_entries,
@@ -73,13 +77,36 @@ DEFAULT_TOML = ADR_DIR / "index.toml"
 DEFAULT_INDEX = ADR_DIR / "index.md"
 DEFAULT_BY_TOPIC = ADR_DIR / "by-topic.md"
 DEFAULT_STALE_REPORT = REPO_ROOT / "docs" / "archive" / "reports" / "ADR_STALE_LINK_REPORT.md"
+DISPLAY_TITLE_BINDINGS_PATH = Path("tools/quality/validation/adr_display_titles.toml")
+
+
+def load_display_title_bindings() -> dict[str, AdrDisplayTitleBinding]:
+    """Load the approved source-bound display-title crosswalk with a measured read."""
+    path = REPO_ROOT / DISPLAY_TITLE_BINDINGS_PATH
+    return parse_display_title_bindings(measured_read_text(path, encoding="utf-8"))
 
 
 def load_index_entries(
-    path: Path = DEFAULT_TOML, *, allow_legacy_topics: bool = False
+    path: Path = DEFAULT_TOML,
+    *,
+    allow_legacy_topics: bool = False,
+    display_title_bindings: dict[str, AdrDisplayTitleBinding] | None = None,
+    validate_display_titles: bool = True,
 ) -> list[AdrEntry]:
     """Load and validate ADR index entries while preserving the facade default path."""
-    return _load_index_entries(path, allow_legacy_topics=allow_legacy_topics)
+    bindings = None
+    if validate_display_titles:
+        bindings = (
+            display_title_bindings
+            if display_title_bindings is not None
+            else load_display_title_bindings()
+        )
+    return _load_index_entries(
+        path,
+        allow_legacy_topics=allow_legacy_topics,
+        display_title_bindings=bindings,
+        validate_display_titles=validate_display_titles,
+    )
 
 
 def _markdown_files(
@@ -172,7 +199,14 @@ def _index_entries_by_path(index_path: Path) -> dict[str, AdrEntry]:
         raise ValueError(
             f"{_display_path(index_path)} is missing; add ADR rows with stable topics."
         )
-    return {entry.path: entry for entry in load_index_entries(index_path, allow_legacy_topics=True)}
+    return {
+        entry.path: entry
+        for entry in load_index_entries(
+            index_path,
+            allow_legacy_topics=True,
+            validate_display_titles=False,
+        )
+    }
 
 
 def _entries(
@@ -185,6 +219,10 @@ def _entries(
     source_paths = _markdown_files(
         measurement=measurement,
         selection_receipt=selection_receipt,
+    )
+    display_title_bindings = load_display_title_bindings()
+    validate_display_title_source_paths(
+        {_display_path(path) for path in source_paths}, display_title_bindings
     )
     indexed_entries = _index_entries_by_path(index_path)
     raw: list[tuple[Path, str, str, str]] = []
@@ -266,6 +304,14 @@ def _entries(
                 topic=indexed_entry.topic,
                 package=indexed_entry.package,
                 path=relative_path,
+                display_title=display_title_for_source(
+                    relative_path, adr_id, text, display_title_bindings
+                ),
+                scope_note=(
+                    display_title_bindings[relative_path].scope_note
+                    if relative_path in display_title_bindings
+                    else None
+                ),
                 supersedes=supersedes,
                 superseded_by=superseded_by,
                 related=related,
@@ -355,9 +401,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_inventory=source_inventory,
             )
             generated_on = _generated_on_for_run(args)
-            index_entries = (
-                load_index_entries(args.toml, allow_legacy_topics=True) if args.check else entries
-            )
+            index_entries = entries
             outputs = {
                 args.toml: render_toml(entries, generated_on=generated_on),
                 args.index: render_index(index_entries),

@@ -18,6 +18,22 @@ export function BureaucraticTemplateBadge({
   const legalReview = issueLegalReviewPresentation(
     template.legal_review_status,
   );
+  const legalReviewLabels = {
+    approved: t("pages.artifacts.bureaucratic.templateReviewStatus.approved"),
+    pending_external_review: t(
+      "pages.artifacts.bureaucratic.templateReviewStatus.pending_external_review",
+    ),
+    rejected: t("pages.artifacts.bureaucratic.templateReviewStatus.rejected"),
+  };
+  const legalReviewRecognized = Object.hasOwn(
+    legalReviewLabels,
+    template.legal_review_status,
+  );
+  const legalReviewLabel = legalReviewRecognized
+    ? legalReviewLabels[template.legal_review_status]
+    : t("pages.artifacts.bureaucratic.templateReviewStatus.unrecognized") +
+      ": " +
+      template.legal_review_status;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <Badge {...authorityStatusBadgeProps(legalReview)}>{template.id}</Badge>
@@ -26,7 +42,16 @@ export function BureaucraticTemplateBadge({
           version: template.version,
         })}
       </span>
-      <span className="text-muted">{template.legal_review_status}</span>
+      <span
+        className="text-muted"
+        data-raw-status={template.legal_review_status}
+        data-status-recognition={
+          legalReviewRecognized ? "recognized" : "unrecognized"
+        }
+      >
+        {t("pages.artifacts.bureaucratic.templateReviewStatusLabel")}:{" "}
+        {legalReviewLabel}
+      </span>
     </div>
   );
 }

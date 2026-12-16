@@ -1,4 +1,4 @@
-"""Estimator adapters for honest comparison benchmark."""
+"""Estimator adapters for causal estimator comparison."""
 
 from __future__ import annotations
 

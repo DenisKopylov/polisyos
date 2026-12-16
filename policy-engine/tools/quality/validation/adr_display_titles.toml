@@ -1,0 +1,544 @@
+# Approved public display captions, bound to exact ADR path, full id, and H1 digest.
+schema_version = 1
+
+[[binding]]
+path = "docs/adr/0001-remove-legacy-foundry-engine.md"
+id = "0001"
+heading = "# ADR-0001: Удаляем legacy Foundry engine"
+heading_sha256 = "33f92def89b2688216102e8f6806ef0d1f6e980d111d9d6249ed6d2f4bf00262"
+display_title = "Remove the Legacy Foundry Engine After the Compatibility Window"
+
+[[binding]]
+path = "docs/adr/0002-scientist-flow-nodes-only.md"
+id = "0002"
+heading = "# ADR-0002: Сводим Scientist на flow_nodes-only"
+heading_sha256 = "1edc46a3562f974deebad7e734eaf181e88d5480b71ffee4b8ef0fea09d2843e"
+display_title = "Use One Scientist Workflow Path Through flow_nodes"
+
+[[binding]]
+path = "docs/adr/0003-ir-v1-deprecate-remove.md"
+id = "0003"
+heading = "# ADR-0003: IR v1.0 → deprecate → remove"
+heading_sha256 = "d5ba319060c564454e8f56a3163b80d73e455ff6bf44f38176eabb0012e57939"
+display_title = "Migrate from Intermediate Representation (IR) v1.0 to PolicySurfaceIR v2, then remove v1"
+
+[[binding]]
+path = "docs/adr/0005-abi-schema-gate-versioning.md"
+id = "0005"
+heading = "# ADR-0005: ABI Versioning Gate via JSON Schema Snapshots"
+heading_sha256 = "b099f803c3d28054c2cec03b28f6d8abf6b581bc27d0d215a10410df413963cf"
+display_title = "JSON Schema Snapshots for Cross-Package Contract Compatibility Checks"
+
+[[binding]]
+path = "docs/adr/0006-slo-definitions.md"
+id = "0006"
+heading = "# ADR-0006: SLO Definitions for Scientist DAG"
+heading_sha256 = "a5d843f796f679919182028a20e2ad3ae1a7191667f59a1cbe138f2492319479"
+display_title = "Service Level Objectives (SLOs) for the Scientist Directed Acyclic Workflow Graph"
+
+[[binding]]
+path = "docs/adr/0007-human-gate-protocol.md"
+id = "0007"
+heading = "# ADR-0007: Human Gate Protocol in IR"
+heading_sha256 = "b346fb18e2e50920aaf7b868a7c23ef9ed3b1e6d1a2f8eaf6ed3983d20cea63f"
+display_title = "Human Gate Protocol in the Intermediate Representation (IR)"
+
+[[binding]]
+path = "docs/adr/0009-decision-packet-replay-protocol.md"
+id = "0009"
+heading = "# ADR-0009: DecisionPacket Replay Protocol"
+heading_sha256 = "8df1218cb053d4544d4d1bc7e066ec8d7336c27aad2c8908e1512a7bbac3c7c7"
+display_title = "Offline Replay and Verification for DecisionPacket"
+
+[[binding]]
+path = "docs/adr/0010-cas-artifact-signing-ed25519.md"
+id = "0010"
+heading = "# ADR-0010: CAS Artifact Signing (Ed25519)"
+heading_sha256 = "50c0e12a28d8959e666b1da65415b07f58eb7bf291b7cac377990ae5bd4c91c4"
+display_title = "Content-Addressed Storage (CAS) Artifact Signing with Ed25519"
+
+[[binding]]
+path = "docs/adr/0011-scientist-checkpoint-resume.md"
+id = "0011"
+heading = "# ADR-0011: Scientist DAG Checkpoint/Resume"
+heading_sha256 = "f9a4cf9237cba4ef38405eb56191850ebef5b72642dddcbaed0d75f66c4e4f58"
+display_title = "Scientist Workflow Checkpoints and Run Resumption"
+
+[[binding]]
+path = "docs/adr/0012-uncertainty-envelope-ir-contract.md"
+id = "0012"
+heading = "# ADR-0012: UncertaintyEnvelope IR Contract"
+heading_sha256 = "23070f7b8dc493ef22d2445de3dcf4a41a21c7f0aa5249b337ab3186de3dc73b"
+display_title = "UncertaintyEnvelope Contract in the Intermediate Representation (IR)"
+
+[[binding]]
+path = "docs/adr/0018-causal-estimator-protocol.md"
+id = "0018"
+heading = "# ADR-0018: Causal Estimator Protocol (Phase 12)"
+heading_sha256 = "0a154044d3ce2816780ab05c510bcca172b7371092fc32bde7e3fc89a0a793ef"
+display_title = "Causal Effect Estimation Contract for Foundry Methods"
+
+[[binding]]
+path = "docs/adr/0019-lex-norm-impact-analysis.md"
+id = "0019"
+heading = "# ADR-0019: Lex Norm Impact Analysis API (Phase 13)"
+heading_sha256 = "db51a89d890ef88440ef35320af77e47366c4ca64464eb7f0ad52f40fa2b0c87"
+display_title = "Lex Analysis of Legal Rule Change Impacts"
+
+[[binding]]
+path = "docs/adr/0020-robustness-sensitivity-stress.md"
+id = "0020"
+heading = "# ADR-0020: Robustness Modes (Sensitivity + Stress Test) (Phase 13)"
+heading_sha256 = "6b51e9d38f51d923535bb8f6d3e91481d6bbee39d2fcdd75c7805068e91b745a"
+display_title = "Robustness Analysis: Sensitivity Analysis and Stress Testing"
+
+[[binding]]
+path = "docs/adr/0022-policy-portfolio-ir-extension.md"
+id = "0022"
+heading = "# ADR-0022: PolicyPortfolio IR Extension"
+heading_sha256 = "cd22e96cefaf0ff87fb47abf0b4d7789670f4e0124354b76c25c1e4cc8ae825f"
+display_title = "PolicyPortfolio Extension to the Intermediate Representation (IR)"
+
+[[binding]]
+path = "docs/adr/0027-dowhy-primary-graph-identify-estimate.md"
+id = "0027"
+heading = "# ADR-0027: DoWhy as Primary Graph-Based Identify/Estimate Method"
+heading_sha256 = "aa207cd7bf150c983a4c69ab23377a2c2ce19ea8031bbbb9913bfb5e32af92b7"
+display_title = "DoWhy for Graph-Based Causal Effect Identification and Estimation"
+
+[[binding]]
+path = "docs/adr/0029-e-value-ate-rr-conversion-strategy.md"
+id = "0029"
+heading = "# ADR-0029: E-Value ATE-to-Risk-Ratio Conversion Strategy"
+heading_sha256 = "1c31e2009a4e3af805eac58913cb249c6ed86faa6132dc4cd281a4ab148e6e20"
+display_title = "E-Value Conversion from Average Treatment Effect (ATE) to Risk Ratio (RR)"
+
+[[binding]]
+path = "docs/adr/0030-causal-graph-model-ir-artifact.md"
+id = "0030"
+heading = "# ADR-0030: CausalGraphModel as IR Artifact (DAG / CPDAG / PAG)"
+heading_sha256 = "1860b8ce5e7d577381491255dd6ab4f31b76503d606cebf242e3b592afc8f59b"
+display_title = "CausalGraphModel Artifact in the Intermediate Representation: Directed Acyclic Graph (DAG), Completed Partially Directed Acyclic Graph (CPDAG), and Partial Ancestral Graph (PAG)"
+
+[[binding]]
+path = "docs/adr/0032-llm-as-context-interpreter-not-structure-source.md"
+id = "0032"
+heading = "# ADR-0032: LLM as Context Interpreter, Not Structural Source"
+heading_sha256 = "39ff4ea9e090f41e7614fb520996f615b86e81afeb5c8084f58bfcd5acc00061"
+display_title = "Large Language Models (LLMs) Interpret Context, Not Causal Structure"
+
+[[binding]]
+path = "docs/adr/0033-json-serializable-mechanism-families-only.md"
+id = "0033"
+heading = "# ADR-0033: JSON-Serializable Mechanism Families Only"
+heading_sha256 = "62e27a8dbc53fd1895815d8c820137239da83a4d1443d8407fc63993a0081888"
+display_title = "Only Mechanism Families Serializable as JavaScript Object Notation (JSON)"
+
+[[binding]]
+path = "docs/adr/0034-simplified-tr-backdoor-only.md"
+id = "0034"
+heading = "# ADR-0034: Simplified Transportability -- Backdoor-Only (Phase 12a)"
+heading_sha256 = "be716a1304893719d2d15e9025d55c2b5f88c0a4dae0121f74d08a07b0ab2759"
+display_title = "Simplified Transportability Analysis: Backdoor Criterion Only"
+
+[[binding]]
+path = "docs/adr/0036-variable-canonizer-hierarchical-names.md"
+id = "0036"
+heading = "# ADR-0036: Variable Canonizer with Hierarchical Names"
+heading_sha256 = "f833a571761000f39dbe500dae1b7e55480130a6170e0f49e8bf98d541af69ae"
+display_title = "Canonical Variable Names with a Hierarchical Structure"
+
+[[binding]]
+path = "docs/adr/0037-law-l-edges-without-evidence-support.md"
+id = "0037"
+heading = "# ADR-0037: Law L -- Edges Without Evidence Support"
+heading_sha256 = "75fcde53c5cafceda408e0c24d34ca22bcb655edbea7f6786d6d8ce2988982c9"
+display_title = "Causal Graph Edges Must Declare Their Evidence Support"
+scope_note = "Unsupported edges trigger a warning in STANDARD and block the governance check in STRICT."
+
+[[binding]]
+path = "docs/adr/0038-law-t-transportability-required.md"
+id = "0038"
+heading = "# ADR-0038: Law T -- Transportability Required for External Estimates"
+heading_sha256 = "7cc22519aabda36b3f60201ea2a676312bcba1871181c5e799b81da5a0966d22"
+display_title = "External Causal Estimates Require a Transportability Check"
+
+[[binding]]
+path = "docs/adr/0040-max-transport-confidence-evidence-weight.md"
+id = "0040"
+heading = "# ADR-0040: Parameter Selection by Max Transport Confidence x Evidence Weight"
+heading_sha256 = "31d50622011288b901f5a00dd0a5600b4367d8048eced3378d8ec442eb68e353"
+display_title = "Select Parameters by Transport Confidence × Evidence Weight"
+scope_note = "Exclude transport confidence below 0.3 and maximize the product among eligible parameters."
+
+[[binding]]
+path = "docs/adr/0042-duckdb-for-skg-storage.md"
+id = "0042"
+heading = "# ADR-0042: DuckDB for SKG Storage"
+heading_sha256 = "49c6333dc88c6f214e5394915212ba408bd22a11b6f04e51f02b89f4a3731e18"
+display_title = "DuckDB for Scientific Knowledge Graph (SKG) Storage"
+
+[[binding]]
+path = "docs/adr/0043-skg-versioning-retraction-handling.md"
+id = "0043"
+heading = "# ADR-0043: SKG Versioning and Retraction Handling"
+heading_sha256 = "c947e6dbac1f3f9a8cc258160c3e2a9fd0a81b8689ede8a4697c3e90a0906429"
+display_title = "Scientific Knowledge Graph (SKG) Versioning and Article Retraction Handling"
+
+[[binding]]
+path = "docs/adr/0046-three-graph-closure-transportability.md"
+id = "0046"
+heading = "# ADR-0046: Three-Graph Closure for Transportability"
+heading_sha256 = "02160655abcb93567b02d6553f213bfae00dbacaeafabb0cb42a3cfb8647d14a"
+display_title = "Transportability Closure Across the Scientific Knowledge Graph, Dataset Graph, and Legal Constraint Graph"
+
+[[binding]]
+path = "docs/adr/0049-constraint-severity-hard-blocks-transport.md"
+id = "0049"
+heading = "# ADR-0049: Constraint Severity -- HARD Blocks Transportability"
+heading_sha256 = "6c8919d474f4b4764bad1e128abe5f2de4289d51b15bad4d88c9aeee349a9945"
+display_title = "Constraint Severity: Hard Constraints Block Transportability"
+
+[[binding]]
+path = "docs/adr/0051-legal-to-dag-mapping-types.md"
+id = "0051"
+heading = "# ADR-0051: Legal-to-DAG Mapping Types"
+heading_sha256 = "7ecf52f93e7758d9d8b3723ca44f7ec970e351291163423fb1c09f56fb95f4a1"
+display_title = "Legal Constraint Mapping Types for a Directed Acyclic Graph (DAG)"
+
+[[binding]]
+path = "docs/adr/0052-data-gap-first-class-object.md"
+id = "0052"
+heading = "# ADR-0052: DataGap as a First-Class Object"
+heading_sha256 = "20ca4be7aba03a0bb19e0e2fb59af67813298fc7bc894e4656cbb25cbee4a658"
+display_title = "DataGap: A Typed Record of Missing Context Data"
+
+[[binding]]
+path = "docs/adr/0054-skg-on-academic-module.md"
+id = "0054"
+heading = "# ADR-0054: SKG Built on the Academic Module"
+heading_sha256 = "2e3ec60b8b2dd61d7b7bbcd907f85398d92343c8c51e0cd104a2bd91e929fdac"
+display_title = "Initial Placement of the Scientific Knowledge Graph (SKG) in the Academic Module"
+
+[[binding]]
+path = "docs/adr/0056-wgi-wdi-fabric-connector-wvs-new.md"
+id = "0056"
+heading = "# ADR-0056: WGI/WDI via fabric WorldBankConnector, WVS as new fabric connector"
+heading_sha256 = "9f2518f30640a46c9d0eea4ab9b63f593671da6c66f93854ce1a3f286c1c584b"
+display_title = "World Governance Indicators (WGI) and World Development Indicators (WDI) via the World Bank; World Values Survey (WVS) via a New Connector"
+
+[[binding]]
+path = "docs/adr/0061-import-gate-ci-contract.md"
+id = "0061"
+heading = "# ADR-0061: Import gate as CI contract (lint_foundry.py --strict on every PR)"
+heading_sha256 = "d4bd8e89185a935f39d109a04fe93809850f8f0494928f517858f1f6cf8a00ea"
+display_title = "Foundry import boundary as a required pull-request check"
+
+[[binding]]
+path = "docs/adr/0062-knowledge-snapshot-id-mandatory-input-ref.md"
+id = "0062"
+heading = "# ADR-0062: knowledge_snapshot_id + mandatory InputRef for lineage sync"
+heading_sha256 = "0c18020bd86f0ad8f02e916abbd4c7509e6650d3d31f1ed177add54427680941"
+display_title = "Knowledge snapshot identity and required provenance reference"
+
+[[binding]]
+path = "docs/adr/0063-mediator-conditional-covariate-marginal.md"
+id = "0063"
+heading = "# ADR-0063: Mediator P*(z|x) conditional; covariate P*(z) marginal (Pearl & Bareinboim 2011)"
+heading_sha256 = "226792e0e610b69c44aece981ca9046bf32ba3841e85597041844c88211179fc"
+display_title = "Conditional mediator and marginal covariate distributions for transport"
+
+[[binding]]
+path = "docs/adr/0064-compute-combined-confidence-noisy-or.md"
+id = "0064"
+heading = "# ADR-0064: compute_combined_confidence() = 1 - Prod(1-conf_i)^w_i (Noisy-OR)"
+heading_sha256 = "1eeda2ea97c099542e59df0d0ec6c06b57c08f415c13dcb1dd630f491aaf5b25"
+display_title = "Weighted Noisy-OR for confidence composition"
+
+[[binding]]
+path = "docs/adr/0066-pag-dag-projection-u-dummy-nodes.md"
+id = "0066"
+heading = "# ADR-0066: PAG to DAG projection: bidirectional edges to U-dummy nodes for dowhy.gcm"
+heading_sha256 = "feb4e91c87abea581a322db9095422662351a79a8b800cec8664a97c26e7e96e"
+display_title = "PAG (partial ancestral graph) to DAG (directed acyclic graph) projection via latent U common-cause nodes"
+
+[[binding]]
+path = "docs/adr/0068-wvs-wave-temporal-matching.md"
+id = "0068"
+heading = "# ADR-0068: WVS wave-based temporal matching find_closest_in_wave(max_distance=3)"
+heading_sha256 = "d8077e9125bc164b32d2eb5cfa532771b4f03dae9cf4cc105251fdc812a8cec5"
+display_title = "World Values Survey (WVS) wave matching within a three-year limit"
+
+[[binding]]
+path = "docs/adr/0069-collider-check-s-node-elimination.md"
+id = "0069"
+heading = "# ADR-0069: Collider (selection bias) check in \\_try_eliminate_s_node_simplified"
+heading_sha256 = "4277bffe44cddda423a25f63749e703b6bfa8dea996c9d653d229730f19e1622"
+display_title = "Collider selection-bias check before S-node elimination"
+
+[[binding]]
+path = "docs/adr/0070-bidirectional-edge-u-node-backdoor-invalid.md"
+id = "0070"
+heading = "# ADR-0070: Bidirectional edge (U-node) implies backdoor invalid, needs_advanced_tr"
+heading_sha256 = "24e1cba50a221e7aaee7fd9a9b8d91e15bb4e040d52618f700901d3e2f4f0c58"
+display_title = "U-node on a backdoor path requires advanced transportability analysis"
+
+[[binding]]
+path = "docs/adr/0071-intervention-spec-soft-stochastic.md"
+id = "0071"
+heading = "# ADR-0071: InterventionSpec for soft/stochastic interventions from Legal Graph (Phase 11)"
+heading_sha256 = "af26eaf9821bd09556dfd814ce9df15eea06290c2808d319eaacb70df64e8553"
+display_title = "InterventionSpec for soft and stochastic interventions"
+
+[[binding]]
+path = "docs/adr/0072-phase-12b-via-y0-causaleffect.md"
+id = "0072"
+heading = "# ADR-0072: Phase 12b full do-calculus via y0/causaleffect bridge, not from-scratch s-ID"
+heading_sha256 = "9857b0b83aecad4a121d974eca803ccfbb8fce7460079417834db37c3673345e"
+display_title = "Full do-calculus and transportability identification through the y0 bridge"
+
+[[binding]]
+path = "docs/adr/0074-numpyro-bayesian-scm.md"
+id = "0074"
+heading = "# ADR-0074: NumPyro for Bayesian SCMs (Phase 15)"
+heading_sha256 = "097a89f4b8016b366efdfd5af560cd892a692c746132f334b9cdace048045550"
+display_title = "NumPyro for Bayesian structural causal models"
+
+[[binding]]
+path = "docs/adr/0075-econml-cate-heterogeneous-effects.md"
+id = "0075"
+heading = "# ADR-0075: EconML/CATE: heterogeneous effects via DML, Causal Forests (Phases 2/11)"
+heading_sha256 = "d989b730fb99922063a6f8bcb20e434c554970c0c7e520b88623df155861985c"
+display_title = "EconML for heterogeneous treatment effects"
+
+[[binding]]
+path = "docs/adr/0078-phase-8-split-8a-8b.md"
+id = "0078"
+heading = "# ADR-0078: Phase 8 split into 8A + 8B; TransportabilityRequiredPass moved to end of Phase 12"
+heading_sha256 = "2ecade4630e11b7af62b73d4cbd15071c78449ac97e66970d07eecbf0d8f3d51"
+display_title = "Separate transportability diagram construction from post-identification gating"
+
+[[binding]]
+path = "docs/adr/0081-break-cycles-time-aware.md"
+id = "0081"
+heading = "# ADR-0081: \\_break_cycles time-aware: skip for PCMCI output (tags={\"time-series\"})"
+heading_sha256 = "5fac760ab2769f11a69e48a04ae40074b50d5de6199b71f5bea106cd0aed859f"
+display_title = "Preserve temporal cycles in PCMCI output during graph reconciliation"
+
+[[binding]]
+path = "docs/adr/0082-abm-bridge-adaptive-tolerance.md"
+id = "0082"
+heading = "# ADR-0082: ABM bridge adaptive tolerance (2-sigma variance) + NON_LINEAR_DIVERGENCE at phase transitions"
+heading_sha256 = "a4feaff22f27a0e05b73b20ec51381ef1855b3b4529a2d343ea46f1949ca3e4b"
+display_title = "Two-standard-deviation adaptive tolerance for agent-based model comparison with a large nonlinear divergence (NON_LINEAR_DIVERGENCE) outcome"
+
+[[binding]]
+path = "docs/adr/0085-pag-identification-conservative-policy.md"
+id = "0085"
+heading = "# ADR-0085: PAG to Identification: CONSERVATIVE policy (identify iff identifiable in all DAGs in PAG)"
+heading_sha256 = "571c4ece0f416f35ec1c2fdff0edc53784e854d1b41c8363086279e54e69d8a0"
+display_title = "Conservative identification across a PAG (partial ancestral graph) equivalence class"
+
+[[binding]]
+path = "docs/adr/0086-sutva-assumption-check-pass.md"
+id = "0086"
+heading = "# ADR-0086: SUTVA Assumption Check Pass"
+heading_sha256 = "4bd67032683aae4cfe35667d605d201fdf791e9a0fd335966967f3a0878d8c55"
+display_title = "Stable Unit Treatment Value Assumption check before estimation"
+
+[[binding]]
+path = "docs/adr/0087-llm-prior-calibration-ceiling.md"
+id = "0087"
+heading = "# ADR-0087: LLM Prior Calibration Ceiling"
+heading_sha256 = "216eab980e095a1d87371a6f56e79d8208a84484074ba97ff673af8b9086cb7b"
+display_title = "Large Language Model Prior Calibration Ceiling"
+
+[[binding]]
+path = "docs/adr/0089-pre-implementation-survey-tr-scope.md"
+id = "0089"
+heading = "# ADR-0089: Pre-Implementation Survey for Simplified TR Scope Validation"
+heading_sha256 = "2d6555523f13e156233c077286a51c384ad40d4700cfa773a8efab0ad3ea1b58"
+display_title = "Pre-implementation survey to validate transportability scope"
+
+[[binding]]
+path = "docs/adr/0091-partial-identification-manski-bounds.md"
+id = "0091"
+heading = "# ADR-0091: Partial Identification Bounds as Fallback for Non-Transportable Results"
+heading_sha256 = "b1a2c80f1188f07818a09a2f46122117760fc995f73cd7d9522f37a8f65eb633"
+display_title = "Manski bounds for non-transportable results"
+
+[[binding]]
+path = "docs/adr/0095-canonical-scm-test-fixtures.md"
+id = "0095"
+heading = "# ADR-0095: Canonical SCM Test Fixtures"
+heading_sha256 = "21f7fcfcf7b675495b1144a6569e8521e90ed91dc50d4e68044b640cff4b6212"
+display_title = "Canonical structural causal model test fixtures"
+
+[[binding]]
+path = "docs/adr/0100-runtime-api-versioning-and-deprecation-policy.md"
+id = "0100"
+heading = "# ADR-0100: Runtime API Versioning and Deprecation Policy"
+heading_sha256 = "6aca65c324e92857b63a59d229c1668e11b737638119697813e215daef21a033"
+display_title = "Runtime HTTP versioning and deprecation policy"
+
+[[binding]]
+path = "docs/adr/0103-async-cas-adapter-roadmap.md"
+id = "0103"
+heading = "# ADR-0103: Async CAS Adapter Roadmap"
+heading_sha256 = "40fa3fce0092f52136f03d000143bafd61bf07788959eeee416d8b1fb3ffcdc9"
+display_title = "Asynchronous CAS adapter roadmap"
+
+[[binding]]
+path = "docs/adr/0105-trinity-linking-validation-policy.md"
+id = "0105"
+heading = "# ADR-0105: Trinity Linking, Dependency Ordering, and Validation Containment"
+heading_sha256 = "e295419b929795b00bd555d273d197e74d8d94aaa378a72acfbb5e5163bf2866"
+display_title = "Registry Fragment Linking, Dependency Ordering, and Validation Containment"
+scope_note = "Applies to Trinity bundle composition."
+
+[[binding]]
+path = "docs/adr/0106-ir-shared-validation-and-id-policy.md"
+id = "0106"
+heading = "# ADR-0106: IR Shared Validation Toolkit and Identifier Policy"
+heading_sha256 = "91188426dff7e096c63c00e18b7d7bd81a41c402f00d9e6f2431219fbcc378a6"
+display_title = "Shared Intermediate Representation Validation Toolkit and Identifier Policy"
+
+[[binding]]
+path = "docs/adr/0107-ir-analytics-normalization-and-schema-compatibility.md"
+id = "0107"
+heading = "# ADR-0107: IR Analytics Normalization and Schema Compatibility Policy"
+heading_sha256 = "63501665eff6232bb6d416dc6cafbe4879e4493a7c0fe840167a493ff35424dd"
+display_title = "Intermediate Representation Analytics Normalization and Schema Compatibility Policy"
+
+[[binding]]
+path = "docs/adr/0108-ir-schema-catalog-and-reflection.md"
+id = "0108"
+heading = "# ADR-0108: IR Schema Catalog and Reflection API"
+heading_sha256 = "0269aae1c25015f1d358513158dd7a62a7138074d966de60f953c0acfa56dc91"
+display_title = "Intermediate Representation Schema Catalog and Reflection API"
+
+[[binding]]
+path = "docs/adr/0109-ir-transport-and-interoperability-bridges.md"
+id = "0109"
+heading = "# ADR-0109: IR Transport and Interoperability Bridges"
+heading_sha256 = "3fe169bdeba96fd94b65b2ad6124bd3d505b7db35fe187741b200664d6768ae8"
+display_title = "Intermediate Representation Transport and Interoperability Bridges"
+
+[[binding]]
+path = "docs/adr/0110-ir-frontier-governance-and-causal-contracts.md"
+id = "0110"
+heading = "# 0110. IR Frontier Governance and Causal Contracts"
+heading_sha256 = "4cb8b833b8318b8b8234c85f998701d711232581a4c584da56aba3b8c48914dd"
+display_title = "Intermediate Representation Contracts for Temporal Policy, Policy Composition, Mechanism Design, and Causal Analytics"
+
+[[binding]]
+path = "docs/adr/0111-workspace-root-boundary-sota-contract.md"
+id = "0111"
+heading = "# ADR-0111: Workspace Root Boundary as a SOTA Contract"
+heading_sha256 = "23d189abb66471e5224b2ba5c3b0a48f80069ff50fdbf90e2ff0a51ae7ed008a"
+display_title = "Product and Workspace Root Boundary Contract"
+
+[[binding]]
+path = "docs/adr/0116-observability-otel-first.md"
+id = "0116"
+heading = "# ADR-0116: OTel-First Observability"
+heading_sha256 = "29eaedce48d701d794a06844b9179bf4be334b69532cfa85c144f267d71c3da2"
+display_title = "OpenTelemetry-First Observability"
+
+[[binding]]
+path = "docs/adr/0118-release-train-and-semver-contracts.md"
+id = "0118"
+heading = "# ADR-0118: Release Train and SemVer Contracts"
+heading_sha256 = "38a0ecb22f2e58d4b9fcce8714e48e65f458f8908625ab7cb1a7cd9e2e60315a"
+display_title = "Release Train and Semantic Versioning Contracts"
+
+[[binding]]
+path = "docs/adr/0123-artifact-ref-governance.md"
+id = "0123"
+heading = "# ADR-0123: ArtifactRef Governance Metadata"
+heading_sha256 = "a3be138ca94e11178840a853f7f92cdb93b515031fc68eef6d934fee7e5cca43"
+display_title = "Artifact Reference Governance Metadata"
+
+[[binding]]
+path = "docs/adr/0124-llm-idempotency-and-prompt-versioning.md"
+id = "0124"
+heading = "# ADR-0124: LLM Idempotency and Prompt Versioning"
+heading_sha256 = "03722630d3a54bfc966015c693b222948f62bf8c79c056988b17d149e5e7f3c6"
+display_title = "Large Language Model Idempotency and Prompt Versioning"
+
+[[binding]]
+path = "docs/adr/0130-scientist-research-dag.md"
+id = "0130"
+heading = "# ADR-0130: Scientist Research DAG Boundary"
+heading_sha256 = "4c2c4bd60f211cb4d774824957662e7204e919bc031509a3d21237da53334aea"
+display_title = "Scientist Research Directed Acyclic Graph Boundary"
+
+[[binding]]
+path = "docs/adr/0132-scientist-voi-compute-law.md"
+id = "0132"
+heading = "# ADR-0132: Scientist VOI Compute Law"
+heading_sha256 = "932f0d8b1e906255d84ce41cc1ffdcadee948acd2dc819625cd1eac7402a9d7b"
+display_title = "Scientist Value of Information Computation Rule"
+
+[[binding]]
+path = "docs/adr/0133-fabric-streaming-scale-semantics.md"
+id = "0133"
+heading = "# ADR 0133: Fabric Streaming and Scale Semantics"
+heading_sha256 = "0406b1b73b567603ec6c13baee58ca2ec24397ab9f0fadb0876859092c6a05d2"
+display_title = "Fabric Streaming and Scale Semantics"
+
+[[binding]]
+path = "docs/adr/0153-diagnostic-slos-assurance-case-and-attestation.md"
+id = "0153"
+heading = "# ADR-0153: Diagnostic SLOs, Assurance Case, And Attestation"
+heading_sha256 = "f2ab164d17d09428a01c07a16a915f5d2e9115315d6d62a0176a9c31a6badfb0"
+display_title = "Diagnostic Service-Level Objectives, Assurance Case, and Attestation"
+
+[[binding]]
+path = "docs/adr/0163-lifecycle-ddm-ex-post-calibration.md"
+id = "0163"
+heading = "# ADR-0163: Lifecycle, DDM, Ex-Post Outcomes, And Calibration"
+heading_sha256 = "5702cb6dcd883e358186b3fb3b90b377d750810293c7e1ab04c1aaebe182edd5"
+display_title = "Policy Lifecycle, Drift and Degradation Monitoring, Ex-Post Outcomes, and Calibration"
+
+[[binding]]
+path = "docs/adr/0169-bounded-liveness-and-runtime-escalation.md"
+id = "0169"
+heading = "# ADR-0169: Bounded Liveness And Runtime Escalation"
+heading_sha256 = "c3f8ac60d98ea9fe21454d280de800199fba26e20275519346ff034774023689"
+display_title = "Bounded Runtime Progress (Liveness) and Escalation"
+
+[[binding]]
+path = "docs/adr/0170-contestability-and-recourse-boundaries.md"
+id = "0170"
+heading = "# ADR-0170: Contestability And Recourse Boundaries"
+heading_sha256 = "52b5fde109e880bcaef4a90c3262c0c5194a9c00c5893ddc726b68ddbfa971bc"
+display_title = "Contestability and Deployment-Owned Appeal and Remedy Boundaries"
+
+[[binding]]
+path = "docs/adr/0175-layer3-grounding-subordination-discipline.md"
+id = "0175"
+heading = "# ADR-0175: Layer 3 Grounding Subordination Discipline"
+heading_sha256 = "dffffc5549ddb10e1a2b4eafb304461d6e98a8fdba028d80c6deb336fa03015a"
+display_title = "Policy Design Case Layer 3 Pre-Adapter Readiness and Grounding Discipline"
+
+[[binding]]
+path = "docs/adr/0178-promotion-posture-admission-resolves-owner-artifacts.md"
+id = "0178"
+heading = "# ADR-0178: Promotion admits the S6, S7 and S8 postures only from owner artifacts it resolves and recomputes"
+heading_sha256 = "f4295423eec8c64cfdee772c00209b2076470d93ee4899d1a8aed71000143d81"
+display_title = "Promotion Requires Resolved and Recomputed Evidence for S6 Blind-Spot, S7 Delegation, and S8 Value Postures"
+
+[[binding]]
+path = "docs/adr/ADR-004-policy-surface-removal.md"
+id = "ADR-004"
+heading = "# ADR-004: Trinity-Only IR Runtime"
+heading_sha256 = "270216901968810f468c6a705c94a0d87c6cca600c5f1682b9acb9faa3d45ae5"
+display_title = "Legacy Surface Intermediate Representation (IR) Support Removal and TrinityBundle-Only Runtime Path"
+
+[[binding]]
+path = "docs/adr/ADR-044-time-as-primitive.md"
+id = "ADR-044"
+heading = "# ADR-044: Time as a UI Primitive"
+heading_sha256 = "ccef0a6d4349cdc9d07603ea85d89a5703042dfa6fed5f23111dffc793769404"
+display_title = "Time as a User Interface Primitive"

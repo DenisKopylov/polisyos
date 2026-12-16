@@ -111,7 +111,7 @@ vi.mock("@/features/causal", async (importOriginal) => {
         purpose: "interaction_only" as const,
         authorityPurpose: "candidate_display" as const,
       }),
-    CausalGraphCanvas: ({
+    CausalGraphSvg: ({
       edges,
       interaction,
       layoutAlgorithm = "hierarchical",
@@ -122,7 +122,7 @@ vi.mock("@/features/causal", async (importOriginal) => {
       onNodeSelect,
       onOverlayChange,
       overlay = "none",
-    }: ComponentProps<typeof actual.CausalGraphCanvas>) => {
+    }: ComponentProps<typeof actual.CausalGraphSvg>) => {
       causalCanvasRenderMock(nodes);
       return (
         <>
@@ -204,11 +204,11 @@ vi.mock("@/features/causal", async (importOriginal) => {
     NodeDetailPanel: ({ node }: { node: { id: string } }) => (
       <output data-testid="node-detail-panel">{node.id}</output>
     ),
-    PathAnalysisPanel: (
-      props: ComponentProps<typeof actual.PathAnalysisPanel>,
+    DirectedPathPreview: (
+      props: ComponentProps<typeof actual.DirectedPathPreview>,
     ) => (
       <>
-        <actual.PathAnalysisPanel {...props} />
+        <actual.DirectedPathPreview {...props} />
         <output data-testid="causal-draft-paths">
           {JSON.stringify(props.paths)}
         </output>
@@ -1084,8 +1084,15 @@ describe("CausalTab", () => {
                   { id: "u-y", source: "u", target: "y" },
                   { id: "x-z", source: "x", target: "z" },
                   { id: "z-y", source: "z", target: "y" },
+                  { id: "a-b", source: "a", target: "b" },
+                  { id: "b-c", source: "b", target: "c" },
+                  { id: "c-d", source: "c", target: "d" },
                 ],
                 nodes: [
+                  { id: "a", kind: "mediator", label: "A" },
+                  { id: "b", kind: "mediator", label: "B" },
+                  { id: "c", kind: "mediator", label: "C" },
+                  { id: "d", kind: "outcome", label: "D" },
                   { id: "u", kind: "confounder", label: "U" },
                   { id: "x", kind: "treatment", label: "X" },
                   { id: "z", kind: "instrument", label: "Z" },
@@ -1129,6 +1136,20 @@ describe("CausalTab", () => {
       ]),
     );
     expect(paths.every((path) => path.totalEffect === undefined)).toBe(true);
+    expect(paths.map((path) => path.nodeIds.join("→")).sort()).toEqual([
+      "a→b",
+      "a→b→c",
+      "b→c",
+      "b→c→d",
+      "c→d",
+      "u→x",
+      "u→x→z",
+      "u→y",
+      "x→z",
+      "x→z→y",
+      "z→y",
+    ]);
+    expect(paths.every((path) => path.nodeIds.length <= 3)).toBe(true);
     expect(paths.map((path) => path.type)).not.toContain("backdoor");
     expect(paths.map((path) => path.type)).not.toContain("frontdoor");
     expect(
@@ -1304,6 +1325,10 @@ describe("CausalTab", () => {
       );
     }
     expect(within(panel).getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "Time not established",
+    );
+    expect(within(panel).getByTestId("time-semantics-as-of")).toHaveAttribute(
+      "data-raw-value",
       "epoch_projection_not_established",
     );
     expect(panel).not.toHaveTextContent(fixture.projection.reader_at);

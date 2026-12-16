@@ -325,6 +325,10 @@ describe("CaseWorkspacePage", () => {
       expect(
         humanDecision.getByTestId("time-semantics-as-of"),
       ).toHaveTextContent(
+        expose ? "Time not established by the owner" : "Time not established",
+      );
+      expect(humanDecision.getByTestId("time-semantics-as-of")).toHaveAttribute(
+        "data-raw-value",
         expose
           ? "owner_time_not_established"
           : "epoch_projection_not_established",

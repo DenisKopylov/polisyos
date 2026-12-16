@@ -1,9 +1,9 @@
-"""Launch the source-bound Q2 host/Linux profile composite from an R6 receipt.
+"""Run source-bound host/Linux consumer-profile checks (Q2 protocol).
 
 The command verifies the actual R6 build/transfer receipt, recomputes the R7
 composite plan from its source inputs, constructs the concrete host and worker
 consumers, and routes all callbacks through R7's common primary barrier. It
-does not build or install dependencies; host profile installs are offline,
+does not build or install dependencies. Host profile installs are offline,
 wheel-only consumer actions performed by the selected executor.
 """
 

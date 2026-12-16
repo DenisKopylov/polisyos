@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { useState } from "react";
@@ -10,13 +10,14 @@ import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 
 import { EdgeDetailPanel } from "../panels/EdgeDetailPanel";
+import { NodeDetailPanel } from "../panels/NodeDetailPanel";
 import {
   createCausalDraftIdentificationDisplay,
   type CausalEdgeData,
   type CausalNodeData,
   type GraphInteractionState,
 } from "../types";
-import { CausalGraphCanvas } from "./CausalGraphCanvas";
+import { CausalGraphSvg } from "./CausalGraphSvg";
 
 const nodes: CausalNodeData[] = [
   { id: "policy", kind: "treatment", label: "Living wage" },
@@ -46,27 +47,54 @@ const edges: CausalEdgeData[] = [
   },
 ];
 
-function MountedCausalGraph() {
-  const [interaction, setInteraction] = useState<GraphInteractionState>({
-    selectedNodeId: null,
-    selectedEdgeId: null,
-    hoveredNodeId: null,
-    hoveredEdgeId: null,
-    focusedNodeId: null,
-  });
+type MountedCausalGraphProps = {
+  initialInteraction?: GraphInteractionState;
+  onNodeSelect?: (id: string | null) => void;
+};
+
+function MountedCausalGraph({
+  initialInteraction,
+  onNodeSelect,
+}: MountedCausalGraphProps) {
+  const [interaction, setInteraction] = useState<GraphInteractionState>(
+    () =>
+      initialInteraction ?? {
+        selectedNodeId: null,
+        selectedEdgeId: null,
+        hoveredNodeId: null,
+        hoveredEdgeId: null,
+        focusedNodeId: null,
+      },
+  );
   const selectedEdge = edges.find(
     (edge) => edge.id === interaction.selectedEdgeId,
   );
+  const selectedNode = nodes.find(
+    (node) => node.id === interaction.selectedNodeId,
+  );
   return (
     <>
-      <CausalGraphCanvas
+      <CausalGraphSvg
         nodes={nodes}
         edges={edges}
         interaction={interaction}
         onInteractionChange={setInteraction}
         onEdgeSelect={() => undefined}
+        onNodeSelect={onNodeSelect}
         showControls={false}
       />
+      {selectedNode ? (
+        <NodeDetailPanel
+          edges={edges}
+          node={selectedNode}
+          onClose={() =>
+            setInteraction((previous) => ({
+              ...previous,
+              selectedNodeId: null,
+            }))
+          }
+        />
+      ) : null}
       {selectedEdge ? (
         <EdgeDetailPanel
           edge={selectedEdge}
@@ -82,15 +110,27 @@ function MountedCausalGraph() {
   );
 }
 
-function renderCausalGraph() {
+function renderCausalGraph(props: MountedCausalGraphProps = {}) {
   renderWithProviders(
     <WorkspaceBoundary workspaceKey="runsDecisions">
-      <MountedCausalGraph />
+      <MountedCausalGraph {...props} />
     </WorkspaceBoundary>,
   );
 }
 
-describe("CausalGraphCanvas edge access", () => {
+function expectActiveNode(tree: HTMLElement, nodeId: string): void {
+  const activeDescendantId = tree.getAttribute("aria-activedescendant");
+  if (!activeDescendantId) {
+    throw new Error("The focused node is missing from aria-activedescendant.");
+  }
+  const activeNode = within(tree)
+    .getAllByRole("treeitem")
+    .find((item) => item.id === activeDescendantId);
+  expect(activeNode).toHaveAttribute("role", "treeitem");
+  expect(activeNode).toHaveAttribute("data-node-id", nodeId);
+}
+
+describe("CausalGraphSvg edge access", () => {
   beforeEach(() => window.localStorage.setItem(LOCALE_STORAGE_KEY, "en"));
   afterEach(() => window.localStorage.removeItem(LOCALE_STORAGE_KEY));
 
@@ -158,6 +198,52 @@ describe("CausalGraphCanvas edge access", () => {
     expect(screen.queryByText("+0.2500")).not.toBeInTheDocument();
   });
 
+  it("moves the active descendant with arrows and routes Enter to node details", async () => {
+    const user = userEvent.setup();
+    const onNodeSelect = vi.fn();
+    renderCausalGraph({ onNodeSelect });
+
+    const tree = await screen.findByRole("tree");
+    tree.focus();
+    await user.keyboard("{ArrowDown}");
+    expectActiveNode(tree, "policy");
+    await user.keyboard("{ArrowDown}");
+    expectActiveNode(tree, "employment");
+    await user.keyboard("{Enter}");
+
+    expect(onNodeSelect).toHaveBeenCalledWith("employment");
+    expect(
+      screen.getByRole("heading", { name: "Employment" }),
+    ).toBeInTheDocument();
+  });
+
+  it("ignores a focused node removed from the rendered graph", async () => {
+    const user = userEvent.setup();
+    const onNodeSelect = vi.fn();
+    renderCausalGraph({
+      initialInteraction: {
+        selectedNodeId: null,
+        selectedEdgeId: null,
+        hoveredNodeId: null,
+        hoveredEdgeId: null,
+        focusedNodeId: "removed-node",
+      },
+      onNodeSelect,
+    });
+
+    const tree = await screen.findByRole("tree");
+    tree.focus();
+    expect(tree).not.toHaveAttribute("aria-activedescendant");
+    await user.keyboard("{Enter}");
+    expect(onNodeSelect).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowLeft}");
+    expectActiveNode(tree, "prices");
+    await user.keyboard("{Enter}");
+    expect(onNodeSelect).toHaveBeenCalledWith("prices");
+    expect(screen.getByRole("heading", { name: "Prices" })).toBeInTheDocument();
+  });
+
   it("does not offer a keyboard control for an edge missing a visible endpoint", async () => {
     renderCausalGraph();
 
@@ -170,4 +256,23 @@ describe("CausalGraphCanvas edge access", () => {
       screen.queryByText("missing-node -> prices"),
     ).not.toBeInTheDocument();
   });
+  it.each([1, 2, 5])(
+    "names an SVG graph with %i nodes and its edge count",
+    (count) => {
+      const graphNodes = Array.from({ length: count }, (_, index) => ({
+        id: "node-" + String(index),
+        kind: "treatment" as const,
+        label: "Node " + String(index),
+      }));
+      renderWithProviders(
+        <CausalGraphSvg nodes={graphNodes} edges={[]} showControls={false} />,
+      );
+
+      expect(
+        screen.getByRole("tree", {
+          name: "Causal graph. Nodes: " + String(count) + "; edges: 0.",
+        }),
+      ).toBeInTheDocument();
+    },
+  );
 });

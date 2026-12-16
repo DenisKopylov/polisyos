@@ -260,6 +260,63 @@ def test_editable_word_applies_declared_language_only_to_the_citation_run() -> N
     ]
 
 
+def test_editable_word_localizes_document_facts_and_preserves_raw_status_metadata() -> None:
+    document = BureaucraticDocument(
+        id="status-language-control",
+        packet_id="local-packet",
+        genre="expert_vysnovok",
+        jurisdiction="ua",
+        template=BureaucraticTemplateRef(
+            id="test-template",
+            version="1.0",
+            genre="expert_vysnovok",
+            jurisdiction="ua",
+            locale="uk-UA",
+            legal_review_status="pending_external_review",
+        ),
+        status="draft",
+        title="Decision materials",
+        language="en",
+        watermark="Draft",
+        packet_hash="0" * 64,
+    )
+    editable = render_editable_policy_draft_docx(document)
+    with ZipFile(BytesIO(base64.b64decode(editable.content_base64, validate=True))) as archive:
+        body = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
+        custom = ElementTree.fromstring(archive.read("docProps/custom.xml"))  # noqa: S314
+
+    body_text = [node.text or "" for node in body.findall(".//w:t", _WORD)]
+    custom_namespace = "{http://schemas.openxmlformats.org/officeDocument/2006/custom-properties}"
+    value_namespace = "{http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes}"
+    raw_properties = {
+        item.attrib["name"]: item.findtext(f"{value_namespace}lpwstr")
+        for item in custom.findall(f"{custom_namespace}property")
+    }
+
+    assert "Document status: Draft" in body_text
+    assert "Template review status: Awaiting external review" in body_text
+    assert "Document language: English" in body_text
+    assert "Template language: Ukrainian (Ukraine)" in body_text
+    assert "Jurisdiction: Ukraine" in body_text
+    assert "pending_external_review" not in body_text
+    assert raw_properties["PolicyOSDocumentStatus"] == "draft"
+    assert raw_properties["PolicyOSSourceManifestProfileStatus"] == "not_established"
+    assert "Manifest profile checksum: Not established" in body_text
+    assert raw_properties["PolicyOSTemplateReviewStatus"] == "pending_external_review"
+    assert raw_properties["PolicyOSDocumentLanguage"] == "en"
+    assert raw_properties["PolicyOSTemplateLocale"] == "uk-UA"
+    assert raw_properties["PolicyOSJurisdiction"] == "ua"
+
+    approved_template = document.template.model_copy(update={"legal_review_status": "approved"})
+    approved_document = document.model_copy(update={"template": approved_template})
+    approved = render_editable_policy_draft_docx(approved_document)
+    with ZipFile(BytesIO(base64.b64decode(approved.content_base64, validate=True))) as archive:
+        approved_body = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
+    approved_text = [node.text or "" for node in approved_body.findall(".//w:t", _WORD)]
+    assert "Document status: Draft" in approved_text
+    assert "Template review status: Template approved" in approved_text
+
+
 def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
     editions,  # noqa: F811 - Imported pytest fixture.
     tmp_path,

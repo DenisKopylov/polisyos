@@ -259,7 +259,7 @@ describe("CapabilityDiscoveryPanel", () => {
     );
     expect(screen.queryByText("Stale executable")).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Download MACHINE JSON" }),
+      screen.queryByRole("button", { name: "Download search results (JSON)" }),
     ).not.toBeInTheDocument();
   });
 

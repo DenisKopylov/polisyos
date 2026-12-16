@@ -140,7 +140,7 @@ test.describe("runtime-dashboard keyboard-only journeys", () => {
 
     await page.keyboard.press("Shift+Tab");
     const downloadButton = panel.getByRole("button", {
-      name: "Download MACHINE JSON",
+      name: "Download search results (JSON)",
     });
     await expect(downloadButton).toBeFocused();
     const downloadPromise = page.waitForEvent("download");

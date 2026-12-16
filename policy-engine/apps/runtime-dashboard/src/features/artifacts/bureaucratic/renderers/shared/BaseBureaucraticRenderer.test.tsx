@@ -28,6 +28,9 @@ describe("BureaucraticBlockView Trust View authority", () => {
       "data-lineage-status",
       "verified",
     );
+    expect(screen.getByTestId("bureaucratic-block-origin")).toHaveTextContent(
+      "Origin: Model-generated",
+    );
     expect(screen.queryByTestId("trust-verification-status")).toBeNull();
     expect(
       screen.queryByRole("dialog", { name: "Trust inspector" }),

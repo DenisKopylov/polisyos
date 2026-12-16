@@ -593,7 +593,7 @@ Red-first tests:
 Red-first PI-06 tests land before positive work:
 
 - `features/runs/routes/tabs/CausalTab.test.tsx > keeps local causal drafts out of identified effect authority slots` (`DS1-N002`).
-- `features/whatif/ScenarioValidationPanel.test.tsx > does not infer validation readiness from empty local issue arrays` (`DS1-N003`).
+- `features/whatif/ScenarioStatusPanel.test.tsx > does not infer validation readiness from empty local issue arrays` (`DS1-N003`).
 - `features/composer/routes/LaunchRunPage.test.tsx > does not raise readiness from local model-count scoring` (`DS1-N005`).
 - `shared/lib/domain/projectionFailClosed.test.ts > never infers closeout authority from projection label text` (`DS1-N008`).
 

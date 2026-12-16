@@ -28,6 +28,69 @@ def current_deep_import_edges() -> tuple[guardrails.DeepImportEdge, ...]:
     return tuple(guardrails.collect_deep_import_edges(policies))
 
 
+def test_public_surface_markdown_labels_entrypoints_by_classification() -> None:
+    classifications = (
+        ("internal", "Registered internal import paths", "polisyos.fixture.internal"),
+        ("public_experimental", "Experimental entrypoints", "polisyos.fixture.experimental"),
+        ("public_stable", "Supported entrypoints", "polisyos.fixture.stable"),
+    )
+    inventory = []
+    for classification, _, module in classifications:
+        entrypoint = guardrails.SupportedEntrypointInventory(
+            module=module,
+            facade_mode_observed="eager_exports",
+            export_count=0,
+            known_export_count=0,
+            exports=(),
+            has___getattr__=False,
+            has___dir__=False,
+            source_file=f"src/{module.replace('.', '/')}/__init__.py",
+            summary="",
+            export_resolution={},
+        )
+        inventory.append(
+            guardrails.PackageInventory(
+                module=module,
+                classification=classification,
+                facade_mode_expected="eager_exports",
+                facade_mode_observed="eager_exports",
+                owner="team-architecture",
+                readme=f"src/{module.replace('.', '/')}/README.md",
+                reference_doc="docs/reference/public-surface.md",
+                supported_entrypoints=(module,),
+                major_subsystem=False,
+                export_count=0,
+                known_export_count=0,
+                exports=(),
+                has___getattr__=False,
+                has___dir__=False,
+                source_file=entrypoint.source_file,
+                summary="",
+                notes="",
+                entrypoints=(entrypoint,),
+            )
+        )
+
+    markdown = guardrails.render_public_surface_markdown(inventory)
+    payload = json.loads(guardrails.render_public_surface_json(inventory))
+
+    for (classification, label, module), package in zip(
+        classifications, payload["packages"], strict=True
+    ):
+        assert f"- {label}: `{module}`" in markdown
+        assert package["classification"] == classification
+        assert package["supported_entrypoints"] == [module]
+        assert package["owner"] == "team-architecture"
+        assert package["readme"] == f"src/{module.replace('.', '/')}/README.md"
+        assert package["reference_doc"] == "docs/reference/public-surface.md"
+        assert package["entrypoints"][0]["module"] == module
+
+        section = markdown.split(f"## `{module}`\n", 1)[1].split("\n## ", 1)[0]
+        assert f"### {label}\n" in section
+        if classification != "public_stable":
+            assert "supported entrypoints" not in section.lower()
+
+
 def test_scaffold_governance_pass_writes_expected_templates(tmp_path: Path) -> None:
     source = tmp_path / "sample_pass.py"
     tests = tmp_path / "test_sample_pass.py"

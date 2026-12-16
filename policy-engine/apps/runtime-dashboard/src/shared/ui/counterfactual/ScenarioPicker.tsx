@@ -31,7 +31,10 @@ export function ScenarioPicker({
   const { t } = useI18n();
   const pickerId = useId();
   const counterfactual = useMaybeCounterfactualInteraction();
-  const selectedId = value ?? counterfactual?.scenarioId ?? "";
+  const requestedId = value ?? counterfactual?.scenarioId ?? "";
+  const selectedId = scenarios.some((scenario) => scenario.id === requestedId)
+    ? requestedId
+    : "";
   const disabled = Boolean(disabledReason) || scenarios.length === 0;
   const handleChange =
     onChange ??
@@ -65,7 +68,8 @@ export function ScenarioPicker({
       >
         <option value="">
           {disabled
-            ? t("shared.ui.counterfactual.noScenarioSupport")
+            ? (disabledReason ??
+              t("shared.ui.counterfactual.noScenarioSupport"))
             : t("shared.ui.counterfactual.chooseScenario")}
         </option>
         {scenarios.map((scenario) => (
@@ -75,7 +79,7 @@ export function ScenarioPicker({
           </option>
         ))}
       </select>
-      {disabledReason ? (
+      {disabledReason && scenarios.length > 0 ? (
         <p className="text-muted text-xs">{disabledReason}</p>
       ) : null}
     </div>

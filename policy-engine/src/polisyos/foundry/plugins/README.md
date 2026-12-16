@@ -1,10 +1,11 @@
 # Plugins (`polisyos.foundry.plugins`)
 
-`polisyos.foundry.plugins` is the legacy domain-plugin layer on top of
-`polisyos.foundry.agent_sim`: it packages mechanisms, rewards, objectives,
-observations, and composite orchestration into reusable simulation domains.
+`polisyos.foundry.plugins` is the compatibility layer for existing
+domain-simulation plugins built on `polisyos.foundry.agent_sim`. It packages
+mechanisms, rewards, objectives, observations, and composite orchestration into
+reusable simulation domains.
 
-- Last updated: 2026-10-12
+- Last updated: 2026-12-16
 - Sunset status: compatibility surface. New Foundry method extensions must use
   `polisyos.foundry.extensions` and the `polisyos.foundry_methods` entry-point
   group; `polisyos.plugins` remains only for existing domain-simulation plugins.
@@ -91,12 +92,14 @@ under `examples/extensions/foundry_method/`.
 | `DomainPlugin`            | Base contract for a pluggable domain.                |
 | `PluginRegistry`          | Registry for loaded plugins and metadata.            |
 | `discover_plugins()`      | Finds built-ins, explicit declarations, dev roots, and prefix fallback in precedence order. |
-| `auto_register_plugins()` | Registers built-in plugins into a registry.          |
+| `auto_register_plugins()` | Registers discovered plugins into a registry. |
 | `create_simple_plugin()`  | Helper for lightweight plugin scaffolding.           |
 | `CompositeState`          | Combined state across multiple domains.              |
 | `CompositeExecutor`       | Cross-domain executor for composite runs.            |
 | `PolisySimulator`         | High-level run/train/orchestration facade.           |
 | `SimulationConfig`        | Top-level configuration for multi-domain simulation. |
+
+See [discovery.py](discovery.py) for the plugin discovery and registration logic.
 
 ### Reading a training result
 

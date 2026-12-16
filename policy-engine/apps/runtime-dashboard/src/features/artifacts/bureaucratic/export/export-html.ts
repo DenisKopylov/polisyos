@@ -19,6 +19,7 @@ import en from "@/shared/i18n/locales/en.json";
 import ru from "@/shared/i18n/locales/ru.json";
 import uk from "@/shared/i18n/locales/uk.json";
 import { formatIcuMessage } from "@/shared/i18n/messages/icu-messages";
+import { presentDecisionValidityStatus } from "@/shared/ui/temporal/decisionValidityPresentation";
 import {
   fromApiTemporalScope,
   normalizeTemporalScope,
@@ -113,6 +114,56 @@ function sourceHref(
   return url.username || url.password ? null : ref;
 }
 
+function supplementHeading(
+  document: BureaucraticDocumentAST,
+  labels: BureaucraticExportLabels,
+): string {
+  const blocks = flattenBureaucraticBlocks({
+    annexes: document.annexes,
+    blocks: [],
+  });
+  const hasAppendix = blocks.some((block) => block.kind === "appendix");
+  const hasAnnex = blocks.some((block) => block.kind === "annex");
+  if (hasAppendix && !hasAnnex) return labels.appendices;
+  if (hasAnnex && !hasAppendix) return labels.annexes;
+  return labels.supplementaryMaterials;
+}
+
+function catalogString(locale: Locale, path: string): string {
+  const catalog = { en, ru, uk }[locale] as unknown as Record<string, unknown>;
+  let value: unknown = catalog;
+  for (const segment of path.split(".")) {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      !Object.hasOwn(value, segment)
+    ) {
+      return path;
+    }
+    value = (value as Record<string, unknown>)[segment];
+  }
+  return typeof value === "string" ? value : path;
+}
+
+function decisionValidityLabel(
+  status: string | null,
+  locale: Locale,
+): string | null {
+  return presentDecisionValidityStatus(status, (path) =>
+    catalogString(locale, path),
+  ).label;
+}
+
+function templateReviewLabel(
+  status: string,
+  labels: BureaucraticExportLabels,
+): string {
+  const statusLabels = labels.templateReviewStatus as Record<string, string>;
+  if (Object.hasOwn(statusLabels, status)) return statusLabels[status]!;
+  const unknown = statusLabels.unrecognized ?? "Unrecognized review status";
+  return unknown + ": " + status;
+}
+
 export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
   const locale = exportLocale(document.language);
   const labels = exportLabels(locale);
@@ -122,6 +173,11 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
     /^sha256:[0-9a-f]{64}$/u.test(manifestProfile)
       ? manifestProfile
       : null;
+  const profileDisplay =
+    exactProfile ??
+    (typeof manifestProfile === "string" && manifestProfile.trim()
+      ? labels.manifestProfileNotEstablished + ": " + manifestProfile
+      : labels.manifestProfileNotEstablished);
   const epoch = bureaucraticEpochSemantics(document);
   const selectedScope = describeSelectedTemporalScope(
     document.temporal_scope,
@@ -134,7 +190,8 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
           epoch.currentEpochRef ?? labels.epochUnestablished,
           `${labels.epochAsOf} ${epoch.asOf ?? labels.asOfNotEstablished}`,
           labels.epochStatus[epoch.status],
-          epoch.validityStatus ?? labels.validityUnestablished,
+          decisionValidityLabel(epoch.validityStatus, locale) ??
+            labels.validityUnestablished,
           ...(epoch.revalidationRequired ? [labels.revalidationRequired] : []),
         ].join(" · ");
   return {
@@ -152,18 +209,29 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
     },
     details: [
       [labels.packetHash, document.packet_hash],
-      ...(exactProfile ? [[labels.manifestProfile, exactProfile]] : []),
+      [labels.manifestProfile, profileDisplay],
+      [
+        labels.templateReviewStatusLabel,
+        templateReviewLabel(document.template.legal_review_status, labels),
+      ],
       [labels.rendered, document.render_timestamp],
       [labels.selectedTemporalScope, selectedScope.visible],
       [labels.epochValidity, epochText],
       [labels.status, labels.documentStatus[document.status]],
     ],
+    supplementHeading: supplementHeading(document, labels),
     metadata: {
       "document-id": document.id,
       "packet-id": document.packet_id,
       "packet-hash": document.packet_hash,
+      "source-manifest-profile-status": exactProfile
+        ? "reported"
+        : "not_established",
       ...(exactProfile
         ? { "source-manifest-profile-sha256": exactProfile }
+        : {}),
+      ...(!exactProfile && typeof manifestProfile === "string"
+        ? { "source-manifest-profile-raw": manifestProfile }
         : {}),
       watermark: document.watermark,
       "template-id": document.template.id,
@@ -239,6 +307,7 @@ export function describeBureaucraticBlock(
   const sourceRefs =
     lineageRef && !refs.includes(lineageRef) ? [...refs, lineageRef] : refs;
   return {
+    originLabel: labels.epistemicOrigins[block.epistemic_origin],
     quantity: quantity
       ? {
           text: `${finitePoint(quantity.point) ? formatter.format(quantity.point) : "-"} ${quantity.unit.display ?? quantity.unit.code}`,
@@ -269,8 +338,16 @@ export function describeBureaucraticBlock(
 export function exportBureaucraticHtml(
   document: BureaucraticDocumentAST,
 ): string {
-  const { labels, locale, draftNotice, packet, details, metadata, legend } =
-    describeBureaucraticHtml(document);
+  const {
+    labels,
+    locale,
+    draftNotice,
+    packet,
+    details,
+    metadata,
+    legend,
+    supplementHeading,
+  } = describeBureaucraticHtml(document);
   const numberedBlocks = numberBureaucraticBlocks(document.blocks, locale);
   const numberedAnnexes = numberBureaucraticBlocks(document.annexes, locale);
   const blockIds = flattenBureaucraticBlocks({
@@ -315,7 +392,7 @@ export function exportBureaucraticHtml(
     </div>
     ${
       numberedAnnexes.length
-        ? `<section aria-labelledby="annexes"><h2 id="annexes">${escapeHtml(labels.annexes)}</h2>${numberedAnnexes
+        ? `<section aria-labelledby="annexes"><h2 id="annexes">${escapeHtml(supplementHeading)}</h2>${numberedAnnexes
             .map(renderBlock)
             .join("\n")}</section>`
         : ""
@@ -348,10 +425,8 @@ function renderBlockHtml(
   const text = block.text
     ? `<p${languageAttribute}>${block.title ? "" : renderNumber(block.number)}${escapeHtml(block.text)}</p>`
     : "";
-  const { quantity, sources, provenance } = describeBureaucraticBlock(
-    document,
-    block,
-  );
+  const { originLabel, quantity, sources, provenance } =
+    describeBureaucraticBlock(document, block);
   const values = quantity
     ? `<p ${Object.entries(quantity.attributes)
         .map(([key, value]) => `${key}="${escapeHtml(value)}"`)
@@ -388,6 +463,7 @@ function renderBlockHtml(
     : "";
   return `<section data-block-id="${escapeHtml(block.id)}" data-epistemic-origin="${escapeHtml(block.epistemic_origin)}" data-raw-source-refs="${escapeHtml((block.raw_source_refs ?? []).join(" "))}">
     ${title}
+    <p data-epistemic-origin-label="${escapeHtml(block.epistemic_origin)}">${escapeHtml(labels.blockOrigin)}: ${escapeHtml(originLabel)}</p>
     ${text}
     ${values}
     ${items}

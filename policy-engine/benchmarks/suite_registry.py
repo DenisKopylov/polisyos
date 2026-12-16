@@ -867,7 +867,7 @@ _SUITES: tuple[SuiteSpec, ...] = (
     ),
     SuiteSpec(
         suite_id="honest_comparison",
-        label="Honest head-to-head: PolicyOS vs raw open-source causal inference",
+        label="Causal estimator comparison on synthetic data",
         script_relpath="honest_comparison/run_honest_benchmark.py",
         aliases=("honest", "head_to_head"),
         profiles=("extended",),
@@ -881,7 +881,6 @@ _SUITES: tuple[SuiteSpec, ...] = (
         required_comparators=("econml", "zepid", "dowhy"),
         primary_metrics=(
             "ate_rmse",
-            "ci_coverage",
             "pehe",
             "failure_rate",
         ),

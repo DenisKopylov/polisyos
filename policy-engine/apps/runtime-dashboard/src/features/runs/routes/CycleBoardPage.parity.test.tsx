@@ -762,6 +762,13 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, "click")
       .mockImplementation(() => undefined);
+    // An absent health report cannot change the bytes of the overview.
+    server.use(
+      http.get(
+        "*/api/v1/exports/governed-projections/cycle-board-health",
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+    );
     const { requests, wireBytes, wireText } = await renderRealBoard();
     expect(wireText).not.toBe(
       JSON.stringify(cycleBoardProjectionPacketFixture()),
@@ -769,7 +776,9 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
     expect(requests()).toBe(1);
 
     await user.click(
-      screen.getByRole("button", { name: /export.*cycle board/iu }),
+      screen.getByRole("button", {
+        name: "Download policy design overview data",
+      }),
     );
 
     expect(requests()).toBe(1);

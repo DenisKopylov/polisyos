@@ -112,6 +112,14 @@ describe("composer form schemas and mappers", () => {
       },
     });
 
+    const emptyObject = workflowLaunchSchema.parse({
+      ...values,
+      customParams: [...rows, { key: inputParam, value: "{}" }],
+    });
+    expect(
+      buildWorkflowLaunchRequest(emptyObject, context).params?.[inputParam],
+    ).toEqual({});
+
     for (const value of [undefined, "{", "[]", "null", '"text"']) {
       const invalid = {
         ...values,

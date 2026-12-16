@@ -141,6 +141,79 @@ describe("SourceClaimsPanel", () => {
     );
   });
 
+  it("localizes owner-reported publishability separately from contested support", async () => {
+    let publication = "review_required";
+    const labels: Record<string, string> = {
+      draft: "Draft",
+      internal_only: "Internal only",
+      review_required: "Review required",
+      publishable: "Marked publishable",
+      blocked: "Blocked",
+    };
+    server.use(
+      http.get("*/api/v1/evidence/source-claims", () =>
+        HttpResponse.json({ claim_ids: ["contested-claim"] }, privateResponse),
+      ),
+      http.get("*/api/v1/evidence/source-claims/:claimId", () => {
+        const body = {
+          ...factualClaim("contested-claim", 18, 1),
+          scoped_result: null,
+        };
+        body.claim.support_status = "contested";
+        body.claim.publishability = publication;
+        return HttpResponse.json(body, privateResponse);
+      }),
+    );
+    const user = userEvent.setup();
+    const rendered = renderWithProviders(<SourceClaimsPanel />);
+    await waitForObservedAuthMe(rendered.queryClient);
+    await user.click(
+      await screen.findByRole("button", { name: "View claims" }),
+    );
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: "Claim" }),
+      "contested-claim",
+    );
+
+    const publicationStatus = await screen.findByTestId(
+      "source-claim-publication-status",
+    );
+    const expectedStatuses = [
+      ["review_required", labels.review_required],
+      ["publishable", labels.publishable],
+      ["draft", labels.draft],
+      ["internal_only", labels.internal_only],
+      ["blocked", labels.blocked],
+      ["awaiting_review", "Unknown publication status (awaiting_review)"],
+    ] as const;
+    for (const [status, label] of expectedStatuses) {
+      publication = status;
+      await user.click(screen.getByRole("button", { name: "Check again" }));
+      await waitFor(() => {
+        expect(publicationStatus).toHaveTextContent(
+          `Owner-reported publication status: ${label}`,
+        );
+      });
+      expect(publicationStatus).toHaveAttribute(
+        "data-testid",
+        "source-claim-publication-status",
+      );
+      expect(screen.getByTestId("source-claim-result")).toHaveAttribute(
+        "data-claim-publishability",
+        status,
+      );
+      expect(publicationStatus).not.toHaveTextContent(
+        /approved|authorized|permission/i,
+      );
+    }
+
+    expect(
+      screen.getByText("Candidate evidence assessment: Contested"),
+    ).toBeVisible();
+    expect(publicationStatus).toHaveTextContent("Unknown publication status");
+    expect(publicationStatus).toHaveTextContent("awaiting_review");
+  });
+
   it("refuses an unsupported result returned with a positive value", async () => {
     server.use(
       http.get("*/api/v1/evidence/source-claims", () =>

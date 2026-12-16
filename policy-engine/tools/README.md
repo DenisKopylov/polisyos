@@ -53,6 +53,29 @@ releases its live execution holds, and restores its own import hooks. A closed o
 failed capture cannot support a later authority decision or be restarted in the
 same process. An in-progress initializer prevents closing.
 
+### Callable Foundry package check
+
+To check the selected compile and execute packages, start a fresh process from
+`policy-engine/` with the retained distribution archives for this interpreter.
+Select each wheel by the installed name, version and wheel tags in `uv.lock`.
+Use its original filename and verify its SHA-256, WHEEL and METADATA before use.
+The host independently checks selected members. A missing archive remains an
+unresolved provider input.
+
+```bash
+tools/authority --wheel-dir "${WHEELS:?select the local locked provider directory}" test \
+  --assert=plain --noconftest -o addopts=--import-mode=importlib \
+  tests/unit/runtime/quality/test_confidence_ledger_execution_optional_import.py::test_retained_callable_foundry_facade_maps
+```
+
+The test checks both complete export maps, resolves representative provider
+routes, and rejects a missing recorder, a changed map and a replaced callable.
+Check the test's terminal status. A failure after a successful map read can
+come from importing a provider. The first unavailable module and the recorder's
+terminal reason are separate observations. Neither the number of refused
+modules nor the number of expected exceptions measures faulty exports.
+The result applies only to this selected plain-assertion profile.
+
 ## Where to Start
 
 - CLI boundary: `pyproject.toml` (`[project.scripts] polisyos-tools = "tools.cli:main"`).

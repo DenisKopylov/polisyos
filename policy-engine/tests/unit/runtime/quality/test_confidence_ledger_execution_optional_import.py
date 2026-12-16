@@ -1318,6 +1318,21 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
     for facade, export, provider in routes:
         assert callable(facade)
         assert getattr(facade, export) is vars(importlib.import_module(provider))[export]
+        if observed.capture.failed:
+            session = sys.__dict__["_polisyos_loaded_host_v1"]
+            selector = session.get("external_source_selector")
+            refused = getattr(selector, "_refused", {})
+            finder_types = [
+                type.__getattribute__(type(finder), "__module__")
+                for finder in sys.meta_path
+                if not isinstance(finder, type)
+            ]
+            pytest.fail(
+                f"capture failed while resolving {provider}.{export}: "
+                f"{observed.capture.failure_reason}, "
+                f"first unavailable provider={next(iter(refused.items()), None)!r}, "
+                f"refused provider count={len(refused)}, finder modules={finder_types}"
+            )
     selected_projection = project()
     assert {
         (row["facade"], row["export"], row["provider"]) for row in selected_projection["bindings"]
